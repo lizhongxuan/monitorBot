@@ -1,0 +1,3 @@
+  - waiting for locator('.mb-action').getByText('只找和「AI 新闻」有关的内容') to be visible
+    "  - waiting for locator('.mb-action').getByText('只找和「AI 新闻」有关的内容') to be visible"
+  name: 'TimeoutError'

@@ -1,0 +1,16 @@
+2026-12-18 14:16:04.959 CST [6058] LOG:  starting PostgreSQL 18.7 on aarch64-apple-darwin24.6.0, compiled by Apple clang version 17.0.0 (clang-1700.0.13.5), 64-bit
+2026-12-18 14:16:04.959 CST [6058] LOG:  listening on IPv4 address "127.0.0.1", port 53493
+2026-12-18 14:16:04.959 CST [6058] LOG:  listening on Unix socket "/tmp/flya-GFjhbm/.s.PGSQL.53493"
+2026-12-18 14:16:04.963 CST [6064] LOG:  database system was shut down at 2026-12-18 14:16:04 CST
+2026-12-18 14:16:04.966 CST [6058] LOG:  database system is ready to accept connections
+2026-12-18 14:21:04.965 CST [6062] LOG:  checkpoint starting: time
+2026-12-18 14:21:58.111 CST [6062] LOG:  checkpoint complete: wrote 580 buffers (3.5%), wrote 5 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=53.138 s, sync=0.001 s, total=53.147 s; sync files=0, longest=0.000 s, average=0.000 s; distance=11929 kB, estimate=11929 kB; lsn=0/23A2208, redo lsn=0/23419B8
+2026-12-18 14:21:58.112 CST [6062] LOG:  checkpoint starting: immediate force wait
+2026-12-18 14:21:58.113 CST [6062] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 2 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.002 s; sync files=0, longest=0.000 s, average=0.000 s; distance=386 kB, estimate=10774 kB; lsn=0/23A22D8, redo lsn=0/23A2280
+2026-12-18 14:21:58.154 CST [6058] LOG:  received fast shutdown request
+2026-12-18 14:21:58.154 CST [6058] LOG:  aborting any active transactions
+2026-12-18 14:21:58.155 CST [6058] LOG:  background worker "logical replication launcher" (PID 6067) exited with exit code 1
+2026-12-18 14:21:58.155 CST [6062] LOG:  shutting down
+2026-12-18 14:21:58.155 CST [6062] LOG:  checkpoint starting: shutdown immediate
+2026-12-18 14:21:58.157 CST [6062] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.002 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=9697 kB; lsn=0/23A23F0, redo lsn=0/23A23F0
+2026-12-18 14:21:58.159 CST [6058] LOG:  database system is shut down

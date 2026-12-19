@@ -1,0 +1,268 @@
+{
+  "asOf": "2026-12-18T10:12:09.328Z",
+  "policy": {
+    "dueMs": 86400000,
+    "observeMs": 604800000
+  },
+  "outcome": {
+    "matured": 0,
+    "pending": 1,
+    "pendingKnownF": 0,
+    "S": 0,
+    "F": 0,
+    "U": 0,
+    "X": 0,
+    "N": 0,
+    "confirmed": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "coverage": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "upper": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "sIdentityUnchecked": 0
+  },
+  "rows": [
+    {
+      "key": "2fab1d0b-1bb3-44ec-8578-4d2243d6a80f",
+      "verdict": "U",
+      "reasons": [
+        "30d16ae3-c880-4a5c-af72-aa8a6e35b794 还没结束（PAUSED）",
+        "5202ceab-2952-4cfd-ae22-d50289b1298e 没有给本人的结果记录"
+      ],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:11:01.589Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "30d16ae3-c880-4a5c-af72-aa8a6e35b794",
+          "requestId": "follow:4d2e0fb5-8b81-420b-95fb-aa3db2438204:0",
+          "link": "linked",
+          "turn": "4d2e0fb5-8b81-420b-95fb-aa3db2438204",
+          "status": "PAUSED",
+          "revision": 1,
+          "verdict": null,
+          "resultAt": null,
+          "identity": "unchecked"
+        },
+        {
+          "taskId": "5202ceab-2952-4cfd-ae22-d50289b1298e",
+          "requestId": "follow:4d2e0fb5-8b81-420b-95fb-aa3db2438204:1",
+          "link": "linked",
+          "turn": "4d2e0fb5-8b81-420b-95fb-aa3db2438204",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": null,
+          "identity": "unchecked"
+        }
+      ]
+    }
+  ],
+  "corrected": [],
+  "gates": {
+    "items": 2,
+    "drafts": {
+      "missing": 1,
+      "unchecked": 0,
+      "undecidable": 1
+    },
+    "firstDraftRecurrence": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "blocked": 0,
+    "wrongCaught": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "correctBlocked": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "missed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "reworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "firstReworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "passedAfterRework": 0,
+    "rework": {
+      "calls": 0,
+      "timeouts": 0,
+      "items": 0
+    },
+    "newErrors": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "newErrorsAtDelivery": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "correctToBad": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "wrongDelivered": {
+      "num": 0,
+      "den": 2,
+      "value": 0,
+      "text": "0/2（0%）"
+    },
+    "undelivered": {
+      "num": 2,
+      "den": 2,
+      "value": 1,
+      "text": "2/2（100%）"
+    },
+    "unknownDelivered": {
+      "num": 0,
+      "den": 2,
+      "value": 0,
+      "text": "0/2（0%）"
+    },
+    "correctDelivered": {
+      "num": 0,
+      "den": 2,
+      "value": 0,
+      "text": "0/2（0%）"
+    }
+  },
+  "pipeline": {
+    "accepted": 1,
+    "notTriggered": 0,
+    "structureOnly": 0,
+    "blocked": 0,
+    "repaired": 0,
+    "resultRecorded": 0,
+    "shown": 0,
+    "read": 0,
+    "late": 0,
+    "done": 0
+  },
+  "gaps": {
+    "noResult": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noAcceptance": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noTrial": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    }
+  },
+  "denominator": {
+    "serverTasks": 0,
+    "monitorOnly": 0,
+    "links": {
+      "linked": 1,
+      "missing": 0,
+      "unknown": 0
+    },
+    "clientNotAccepted": 0,
+    "acceptedNoTask": 0,
+    "rejected": 0,
+    "cancelled": 0,
+    "longOpen": 0
+  },
+  "usage": {
+    "tasks": {
+      "measured": {
+        "tokens": 41432,
+        "readings": 1,
+        "threads": 1
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 0
+    },
+    "trials": {
+      "measured": {
+        "tokens": 72709,
+        "readings": 2,
+        "threads": 2
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 2
+    },
+    "planningUnmetered": 4
+  },
+  "learning": {
+    "items": [],
+    "total": {
+      "applicable": 0,
+      "recurred": 0,
+      "rate": {
+        "num": 0,
+        "den": 0,
+        "value": null,
+        "text": "证据不足"
+      }
+    }
+  }
+}

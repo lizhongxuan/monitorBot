@@ -1,0 +1,11 @@
+[2026-12-18T14:45:38.716Z] stack up http://127.0.0.1:53746 omb http://127.0.0.1:53412 model deepseek-flash
+[2026-12-18T14:45:39.022Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T14:45:39.021Z"}
+[2026-12-18T14:45:39.049Z] main bot 200 {"state":"ok"}
+[2026-12-18T14:45:39.078Z] scenario Pb start
+[2026-12-18T14:45:39.412Z] said "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 r" turn 114ae4bf-f206-48b3-bebf-4108b716d86c READY
+[2026-12-18T14:45:42.417Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T14:46:00.438Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:46:04.948Z] task T-000001 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-18T14:46:06.452Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T14:47:37.106Z] said "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出" turn e9340bd8-c0bd-4472-8daf-889a50330be1 READY
+[2026-12-18T14:51:37.522Z] scenario Pb error timeout: 1 task(s) after turn e9340bd8-c0bd-4472-8daf-889a50330be1

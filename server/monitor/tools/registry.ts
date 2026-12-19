@@ -122,7 +122,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["健康", "出问题", "异常", "哪里坏了", "故障", "health", "心跳", "静默"],
     inputSchema: obj({}) },
   { no: 14, name: "improvement_record_write", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "db",
-    description: "Record a lesson for a capability from a real task (attached to its next tasks); the same lesson counts up; mark one invalid. 写改进档案、教训。",
+    description: "Record a lesson candidate for a capability from a real task (shown on the sub-Bot page, not carried into briefs by itself); mark one invalid. 写改进档案、教训。",
     keywords: ["教训", "改进", "记下来", "下次注意", "经验", "lesson", "improvement", "复盘"],
     inputSchema: obj({ capability: str(40), lesson: str(500), task: taskArg, severity: { enum: ["low", "medium", "high"] }, invalidate: uuid, reason: str(200) }) },
 

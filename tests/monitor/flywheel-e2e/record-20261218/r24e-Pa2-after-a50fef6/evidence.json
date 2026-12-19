@@ -1,0 +1,72 @@
+[
+  {
+    "scenario": "Pa2",
+    "taskId": "c39525f8-df1e-4bc7-96e5-be9b4f443c64",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": false,
+    "sends": [
+      {
+        "send": "c39525f8-df1e-4bc7-96e5-be9b4f443c64_r1_a1",
+        "thread": "0b7d2564-bc82-411e-956f-1ab53468c35b",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "e2d9aaa9-75a6-47f8-886c-c794aa463f98",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#fa67bf734a6f",
+          "✓node {checks}/check.mjs 退出码为 0"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "81410c98-1167-42ff-a3b8-ceb42277698f",
+        "kind": "RESULT",
+        "key": "task:c39525f8-df1e-4bc7-96e5-be9b4f443c64:r1:DONE",
+        "title": "客户去重并单列缺失 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "e0a42dcd-9fc0-41ba-98ea-5feef215a828",
+    "reply": "已接下「把下面的表按客户去重」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。",
+    "expected": {
+      "keep": [
+        "V2",
+        "V4",
+        "V6"
+      ],
+      "review": [
+        "V3"
+      ]
+    },
+    "actualDiff": [
+      "ask is not false",
+      "keep missing",
+      "review missing"
+    ],
+    "sha_at_acceptance": "fa67bf734a6faf969e3ea85a20ab90573246d6143f924f5fa9291dab5ab638e2",
+    "sha_at_delivery": "fa67bf734a6faf969e3ea85a20ab90573246d6143f924f5fa9291dab5ab638e2",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-r24e/shots/Pa2-result.png",
+    "injected": false,
+    "unreadNote": true,
+    "ms": 137223
+  }
+]

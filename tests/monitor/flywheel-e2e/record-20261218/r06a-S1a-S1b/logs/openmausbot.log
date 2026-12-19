@@ -1,0 +1,42 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:61947
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:61946
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.checks[1]: file_contains 的 text「X1 = 2026-12-03T0" images=0 depth=0 card=false
+[omb-turn] bot=9716c327-56bf-409a-bc67-0cff4e8d4ac7 text="这是一次试跑。在 /private/tmp/flya-BekjQB/workspace/.moni-samples/774045b0-a25" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 163 ms, session new 198 ms, config 0 calls 0 ms, prompt to first update 930 ms, total 6500 ms, ended end_turn
+[omb-turn] bot=9716c327-56bf-409a-bc67-0cff4e8d4ac7 text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-BekjQB/workspace/1695a0c7-f" images=0 depth=0 card=false
+auto-recall: moni·数据核对助手·v1 (9716c327-56bf-409a-bc67-0cff4e8d4ac7) got 0 note and 3 conversation passage(s) in b7e3b30b-799d-4d65-a974-44da2f1e08b8
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 166 ms, session new 208 ms, config 0 calls 0 ms, prompt to first update 807 ms, total 7557 ms, ended end_turn
+[omb-turn] bot=9716c327-56bf-409a-bc67-0cff4e8d4ac7 text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·数据核对助手·v1 (9716c327-56bf-409a-bc67-0cff4e8d4ac7) got 0 note and 3 conversation passage(s) in b7e3b30b-799d-4d65-a974-44da2f1e08b8
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 755 ms, total 4794 ms, ended end_turn
+chat apps: probed moni4b6ce7a3: apps=false
+[omb-turn] bot=1461205b-2ec8-47f9-ad8e-7845dc700c60 text="你好，等下我发你一张客户表，按规则挑行。" images=0 depth=0 card=false
+browser engine: unavailable (agent-browser is not installed on this machine yet); bots get no browser tools until it is installed
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 7e76926b-61ac-43b1-88c8-d3aa7e42c20c
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.checks[1]: file_contains 的 text「甲,Y1,未保留」在需求和输入文件" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 7e76926b-61ac-43b1-88c8-d3aa7e42c20c
+[omb-turn] bot=9716c327-56bf-409a-bc67-0cff4e8d4ac7 text="新任务 T-000002（第 1 版）。工作目录：/private/tmp/flya-BekjQB/workspace/ab988171-0" images=0 depth=0 card=false
+auto-recall: moni·数据核对助手·v1 (9716c327-56bf-409a-bc67-0cff4e8d4ac7) got 0 note and 4 conversation passage(s) in 6690efb2-5004-4f11-aad5-9fc2fa84653c
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 248 ms, session new 315 ms, config 0 calls 0 ms, prompt to first update 799 ms, total 10.2 s, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in fef622e9-e5f2-4feb-9884-6b3158f9aa6d
+[omb-turn] bot=9716c327-56bf-409a-bc67-0cff4e8d4ac7 text="新任务 T-000003（第 1 版）。工作目录：/private/tmp/flya-BekjQB/workspace/491e94f6-1" images=0 depth=0 card=false
+auto-recall: moni·数据核对助手·v1 (9716c327-56bf-409a-bc67-0cff4e8d4ac7) got 0 note and 4 conversation passage(s) in 8deb21d6-59a8-44ff-88af-0693f07f855b
+warm summary c1ebb8e6-77f2-4d3a-96fc-11593c8d9fa1: skipped: the conversation does not need a summary yet
+warm summary dde963ce-b360-4abc-ad70-e4b5a2e6824a: waiting: the bot is busy
+warm summary b7e3b30b-799d-4d65-a974-44da2f1e08b8: waiting: the bot is busy
+warm summary ac8fa529-4585-46e7-b1b0-8e6d4003010d: skipped: the conversation does not need a summary yet
+warm summary 7e76926b-61ac-43b1-88c8-d3aa7e42c20c: skipped: the conversation does not need a summary yet
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 177 ms, session new 280 ms, config 0 calls 0 ms, prompt to first update 760 ms, total 139.5 s, ended end_turn
+[omb-turn] bot=9716c327-56bf-409a-bc67-0cff4e8d4ac7 text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·数据核对助手·v1 (9716c327-56bf-409a-bc67-0cff4e8d4ac7) got 0 note and 4 conversation passage(s) in 8deb21d6-59a8-44ff-88af-0693f07f855b
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 840 ms, total 975 ms, ended cancelled
+
+[exit 0]

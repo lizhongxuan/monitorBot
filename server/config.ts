@@ -4,6 +4,13 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
+/** MONITOR_LEARNING: only 0 (off) or 1 / unset (on); anything else is refused, like MONITOR_LEDGER. */
+export function learningFlag(env: NodeJS.ProcessEnv): boolean {
+  const flag = env.MONITOR_LEARNING?.trim() ?? "";
+  if (!["", "0", "1"].includes(flag)) throw new Error("MONITOR_LEARNING must be 0 or 1");
+  return flag !== "0";
+}
+
 export interface AppConfig {
   nodeEnv: "development" | "test" | "production";
   host: string;
@@ -38,6 +45,8 @@ export interface AppConfig {
   taskCheckLoops?: number;
   /** PA-21 work ledger (MONITOR_LEDGER, default on; 0 = off: nothing reads goals, settles or parses reports). */
   ledger?: boolean;
+  /** 飞轮 P1-06 (MONITOR_LEARNING, default on; 0 = off: no lesson is written, carried or retired; acceptance and rework go on). */
+  learning?: boolean;
   /**
    * Tool registry L4/L2 (MONITOR_TOOL_GATEWAY, default on in personal mode with a local executor; 0 = off): the
    * main Bot runs with a narrowed tool scope plus MonitorBot's own tool gateway, reached by the executor at url.
@@ -283,6 +292,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const taskCheckLoops = boundedInteger(env.MONITOR_TASK_CHECK_LOOPS, 4, 1, 8, "MONITOR_TASK_CHECK_LOOPS");
   const ledgerFlag = env.MONITOR_LEDGER?.trim() ?? "";
   if (!["", "0", "1"].includes(ledgerFlag)) throw new Error("MONITOR_LEDGER must be 0 or 1");
+  // 飞轮 P1-06: read by managed-bots/lessons.ts at run time with the same rule; checked here so a typo fails at start-up.
+  const learning = learningFlag(env);
   const gatewayFlag = env.MONITOR_TOOL_GATEWAY?.trim() ?? "";
   if (!["", "0", "1"].includes(gatewayFlag)) throw new Error("MONITOR_TOOL_GATEWAY must be 0 or 1");
   const toolGateway = gatewayFlag !== "0" && personal && !!taskOrigin
@@ -355,6 +366,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     taskMaxRunning,
     taskCheckLoops,
     ledger: ledgerFlag !== "0",
+    learning,
     ...(toolGateway ? { toolGateway } : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),

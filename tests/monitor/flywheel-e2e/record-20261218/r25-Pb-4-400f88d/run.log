@@ -1,0 +1,17 @@
+[2026-12-19T04:14:51.344Z] stack up http://127.0.0.1:53516 omb http://127.0.0.1:53176 model deepseek-flash
+[2026-12-19T04:14:51.667Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-19T04:14:51.665Z"}
+[2026-12-19T04:14:51.704Z] main bot 200 {"state":"ok"}
+[2026-12-19T04:14:51.737Z] scenario Pb start
+[2026-12-19T04:14:52.112Z] said "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 r" turn d23d9b7f-e728-475c-9898-87da0e09e693 READY
+[2026-12-19T04:14:55.116Z] routed d23d9b7f-e728-475c-9898-87da0e09e693 work READY
+[2026-12-19T04:14:55.128Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-19T04:15:22.173Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-19T04:15:29.679Z] task T-000001 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-19T04:15:31.181Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-19T04:17:03.819Z] said "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出" turn 6e962410-3aca-4256-8cbb-994496212f7f READY
+[2026-12-19T04:17:06.350Z] routed 6e962410-3aca-4256-8cbb-994496212f7f work READY
+[2026-12-19T04:17:06.379Z] task T-000002 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-19T04:18:40.974Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-19T04:18:48.482Z] task T-000002 CHECKING/NONE/r1a1 这台电脑没有可用沙箱：验收要在沙箱外、以你的权限运行子 Bot 写的命令，请在任务卡上同意一次（只对这一版需求有效）
+[2026-12-19T04:18:54.485Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（2 项检查）
+[2026-12-19T04:20:28.580Z] scenario Pb done

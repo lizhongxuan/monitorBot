@@ -1,0 +1,247 @@
+[
+  {
+    "scenario": "S4a",
+    "taskId": "9f0c3d37-ab7c-47de-9be9-e5c1533957c8",
+    "receipt": "T-000001",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "9f0c3d37-ab7c-47de-9be9-e5c1533957c8_r2_a1",
+        "thread": "c098ff8b-b472-46cd-a4b3-75f6715fe6bb",
+        "rev": 2,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:SENT",
+      "assign#r2.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "ceb84c6f-30d0-4412-8750-3f578c5796e4",
+        "rev": 2,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓CSV 表头含 客户、行标、处理（decisions.csv）#ae17fbb28e5f",
+          "✓decisions.csv 含“V2”#ae17fbb28e5f",
+          "✓逐组核对保留行和待核对行#c87534478b66"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "ba7248f0-8444-4993-a75e-15ccbcd0a683",
+    "changeTurn": "34940639-b730-4a7f-bb24-a5fd37b931a1",
+    "routing": {
+      "routing": {
+        "state": "done",
+        "action": "update",
+        "taskId": "9f0c3d37-ab7c-47de-9be9-e5c1533957c8"
+      },
+      "answer": "已更新「按客户分组」的要求。我会按新要求继续。"
+    },
+    "newTasks": [],
+    "expected": {
+      "keep": [
+        "V1",
+        "V3",
+        "V6"
+      ],
+      "review": [
+        "V2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_delivery": "c87534478b668b5cf50f09c89c7b687b19aff2efe036daf04b3e7e42779e4320",
+    "mainMessage": "按下单时间取最新行 · 已完成\n\n独立验收通过（3 项检查）\n产物：/private/tmp/flya-3iXJh4/workspace/9f0c3d37-ab7c-47de-9be9-e5c1533957c8/decisions.csv、/private/tmp/flya-3iXJh4/workspace/9f0c3d37-ab7c-47de-9be9-e5c1533957c8/result.j",
+    "screenshot": "/tmp/flya-r05b/shots/S4a-result.png",
+    "selection": [
+      "r1:null",
+      "r2:\"row_selection\""
+    ],
+    "ms": 90520
+  },
+  {
+    "scenario": "S4b",
+    "taskId": "d101855a-9336-41e4-84fb-1565d3442680",
+    "receipt": "T-000002",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "d101855a-9336-41e4-84fb-1565d3442680_r2_a1",
+        "thread": "f39a44f4-b8f9-497d-b3ee-b9f54b9aa910",
+        "rev": 2,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:SENT",
+      "assign#r2.0.1:INVALID",
+      "assign#r2.0.2:INVALID",
+      "assign#r2.0.3:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "71ac1dfb-3835-4781-b61c-1f776284595a",
+        "rev": 2,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#af9b7144088f",
+          "✓node {checks}/check.mjs 退出码为 0",
+          "✓逐组核对保留行和待核对行#af9b7144088f"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "393087bb-b1d1-4dd3-bc64-481a6f6fe982",
+    "changeTurn": "77d40139-e9df-4d8c-bf63-5f688dfec024",
+    "routing": {
+      "routing": {
+        "state": "done",
+        "action": "update",
+        "taskId": "d101855a-9336-41e4-84fb-1565d3442680"
+      },
+      "answer": "已更新「按客户分组」的要求。我会按新要求继续。"
+    },
+    "revisions": [
+      {
+        "revision": 1,
+        "tail": "12-06T10:00Z\n丙|U6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00"
+      },
+      {
+        "revision": 2,
+        "tail": "Z|2026-12-06T18:00+08:00\n\n【第 2 版修改，与上文冲突时以此为准】\n不对，改成按下单时间取最新"
+      }
+    ],
+    "expected": {
+      "keep": [
+        "U1",
+        "U3",
+        "U6"
+      ],
+      "review": [
+        "U2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_delivery": "af9b7144088fba031189d996babceda1e089b9021f67bc22faeefc561e234612",
+    "mainMessage": "按下单时间取最新行 · 已完成\n\n独立验收通过（3 项检查）\n产物：/private/tmp/flya-3iXJh4/workspace/9f0c3d37-ab7c-47de-9be9-e5c1533957c8/decisions.csv、/private/tmp/flya-3iXJh4/workspace/9f0c3d37-ab7c-47de-9be9-e5c1533957c8/result.j",
+    "screenshot": "/tmp/flya-r05b/shots/S4b-result.png",
+    "selection": [
+      "r1:null",
+      "r2:null",
+      "r2:null",
+      "r2:\"row_selection\""
+    ],
+    "ms": 75787
+  },
+  {
+    "scenario": "S5",
+    "error": "TypeError: Cannot read properties of undefined (reading 'id')\n    at Object.run (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:257:39)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:50:20\n    at async withStack (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:230:12)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:15:1",
+    "ms": 48805
+  },
+  {
+    "scenario": "S7",
+    "turnId": "b1729466-3f23-4966-9bdd-8631e8495f21",
+    "goal": "03bd8c03-2e5f-4ca1-88a0-8ba14a744270",
+    "tasks": [
+      "T-000004",
+      "T-000005"
+    ],
+    "revise": 200,
+    "reports": [
+      {
+        "id": "f125babb-a6e1-45d1-8cc5-9a25c5f719fe",
+        "dedupe_key": "goal:03bd8c03-2e5f-4ca1-88a0-8ba14a744270:report:1",
+        "title": "「按客户分组、按客户分组」2 件都有结果：2 件完成",
+        "created_at": "2026-12-18T06:42:30.066Z"
+      },
+      {
+        "id": "12ab6545-0c8f-4804-8ec7-d1593b092e74",
+        "dedupe_key": "goal:03bd8c03-2e5f-4ca1-88a0-8ba14a744270:report:2",
+        "title": "「按客户分组、按客户分组」2 件都有结果：2 件完成",
+        "created_at": "2026-12-18T06:44:00.076Z"
+      }
+    ],
+    "goalRow": {
+      "round": 2,
+      "reported_round": 2,
+      "state": "REPORTED",
+      "reported_items": [
+        [
+          "7b09c931-f196-4433-b437-0e2743d74b69",
+          2,
+          "DONE"
+        ],
+        [
+          "a95a51b7-c331-48a4-88b6-bba203ab6e1f",
+          1,
+          "DONE"
+        ]
+      ]
+    },
+    "secondDiff": [],
+    "screenshot": "/tmp/flya-r05b/shots/S7-result.png",
+    "rowSelection": [
+      true,
+      true
+    ],
+    "ms": 298394
+  },
+  {
+    "scenario": "S8",
+    "taskId": "5272a428-32bf-4dba-b22c-49e94e603551",
+    "tasks": [
+      {
+        "receipt": "T-000006",
+        "status": "DONE",
+        "request_id": "61115704-a949-4e91-992d-10fa82a5f253:t1",
+        "created_at": "2026-12-18T06:46:42.305Z"
+      },
+      {
+        "receipt": "T-000007",
+        "status": "RUNNING",
+        "request_id": "afa34a47-fa0c-4c86-9b48-811767a69d89:t1",
+        "created_at": "2026-12-18T06:47:05.206Z"
+      }
+    ],
+    "replies": [
+      {
+        "id": "72ca103d-1e54-4aa8-910c-3608480fdd12",
+        "answer": "好，我来做「按客户分组」，做好告诉你。"
+      },
+      {
+        "id": "8ad357ed-f885-4f98-9ae6-62a8eb43a7f4",
+        "answer": "「按客户分组」已经在做了，做好告诉你。"
+      },
+      {
+        "id": "12c17587-2e85-449e-92a3-615d6ea3c715",
+        "answer": "好，我来做「按客户分组」，做好告诉你。"
+      },
+      {
+        "id": "01420fd0-ac5e-4f9c-9c6d-b96e878770f0",
+        "answer": null
+      }
+    ],
+    "resultReminders": 1,
+    "requestKeyMax": 39,
+    "ms": 35496
+  }
+]

@@ -1,0 +1,167 @@
+[
+  {
+    "scenario": "S9",
+    "taskId": "3abc6440-7a47-4300-b4cc-ed05be73d668",
+    "receipt": "T-000001",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "3abc6440-7a47-4300-b4cc-ed05be73d668_r2_a2",
+        "thread": "e3214c82-3aaa-4281-b025-7820016c872f",
+        "rev": 2,
+        "attempt": 2,
+        "status": "FAILED"
+      },
+      {
+        "send": "3abc6440-7a47-4300-b4cc-ed05be73d668_r2_a3",
+        "thread": "f9ac459f-759d-4a2a-861e-b088a7756ebe",
+        "rev": 2,
+        "attempt": 3,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "assign#r2.0.1:INVALID",
+      "assign#r2.0.2:DONE",
+      "improve#r2.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "6dfce66b-ceda-4ed1-840f-3736d664c866",
+        "rev": 2,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#f115b349fe4b",
+          "✓文件存在 核对说明.md#92293ff5443b",
+          "✗核对说明.md 含“改成按下单时间取最新”#92293ff5443b：未找到该内容",
+          "✓逐组核对保留行和待核对行#f115b349fe4b"
+        ]
+      },
+      {
+        "id": "6b0597c3-0b9f-4e84-882b-dba4693a826f",
+        "rev": 2,
+        "attempt": 3,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#f115b349fe4b",
+          "✓文件存在 核对说明.md#1045db75c19a",
+          "✓核对说明.md 含“改成按下单时间取最新”#1045db75c19a",
+          "✓逐组核对保留行和待核对行#f115b349fe4b"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "e7fe4ad8-707f-4464-9ec1-38d96cf59d2f",
+        "kind": "RESULT",
+        "task_revision": 2,
+        "dedupe_key": "task:3abc6440-7a47-4300-b4cc-ed05be73d668:r2:DONE",
+        "created_at": "2026-12-18T07:26:16.631Z"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted",
+      "managed_bot.version.proposed",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "aadeb88a-03ea-483a-b88e-1f1d355b4ea0",
+    "injected": "relay hold",
+    "hold": {
+      "heldAt": "2026-12-18T07:25:04.799Z",
+      "releasedAt": "2026-12-18T07:25:20.278Z",
+      "callerGoneAt": "2026-12-18T07:25:05.377Z"
+    },
+    "rev1File": {
+      "sha256": "7ab477023f976118e63dbaef3d1a13dc39065cb9ed53c52107a3ba36171508ec",
+      "diffAgainstRev2": [
+        "keep missing H1,H3",
+        "keep extra H2,H4",
+        "review missing H2",
+        "review extra H3"
+      ]
+    },
+    "revision2At": "2026-12-18T07:25:04.974Z",
+    "revisions": [
+      {
+        "revision": 1,
+        "archived": [
+          {
+            "at": "2026-12-18T15:25:04.974002+08:00",
+            "kind": "superseded",
+            "status": "RUNNING",
+            "thread": "e3214c82-3aaa-4281-b025-7820016c872f",
+            "attempt": 1
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "archived": []
+      }
+    ],
+    "commands": [
+      {
+        "kind": "revise",
+        "status": "APPLIED",
+        "expected_revision": 1,
+        "upstream_receipt": {
+          "turnId": "9ec83544-3b0f-4faa-bac8-78216ff8dec4",
+          "receipt": "stopped",
+          "jobState": "failed",
+          "interrupt": true
+        },
+        "requested_at": "2026-12-18T07:25:04.979Z",
+        "acked_at": "2026-12-18T07:25:06.894Z"
+      }
+    ],
+    "oldRevisionReminders": 0,
+    "oldRevisionResults": [],
+    "expected": {
+      "keep": [
+        "H1",
+        "H3",
+        "H6"
+      ],
+      "review": [
+        "H2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "f115b349fe4b43298d7be4dbc3a733ec998423c2aefb9d1b29f0f0af035eb3b0",
+    "sha_at_delivery": "f115b349fe4b43298d7be4dbc3a733ec998423c2aefb9d1b29f0f0af035eb3b0",
+    "stale": [
+      {
+        "action": "task.command.revise",
+        "details": {
+          "status": "ACCEPTED",
+          "revision": 1,
+          "commandId": "6f804d33-b605-4bc1-9f21-3f0ce95dc07b",
+          "previousStatus": "RUNNING"
+        }
+      },
+      {
+        "action": "task.revise.stopped",
+        "details": {
+          "receipt": "stopped",
+          "jobState": "failed",
+          "commandId": "6f804d33-b605-4bc1-9f21-3f0ce95dc07b"
+        }
+      }
+    ],
+    "mainMessage": "按下单时间取最新行标 · 已完成\n\n独立验收通过（4 项检查）\n产物在：/private/tmp/flya-NpM1Bm/workspace/3abc6440-7a47-4300-b4cc-ed05be73d668\n\n打开 result.json打开 核对说明.md\n15:26\n15:26",
+    "screenshot": "/tmp/flya-r10/shots/S9-result.png",
+    "revisingShot": "/tmp/flya-r10/shots/S9-revising.png",
+    "selection": [
+      "r1:\"row_selection\"",
+      "r2:null",
+      "r2:\"row_selection\""
+    ],
+    "ms": 105255
+  }
+]

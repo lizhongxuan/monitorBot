@@ -1,0 +1,15 @@
+[2026-12-18T06:38:00.721Z] stack up http://127.0.0.1:56225 omb http://127.0.0.1:55971 model deepseek-flash
+[2026-12-18T06:38:00.819Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T06:38:00.818Z"}
+[2026-12-18T06:38:00.857Z] main bot 200 {"state":"ok"}
+[2026-12-18T06:38:00.885Z] scenario S1a start
+[2026-12-18T06:38:01.222Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 98e85e5b-49a7-4339-96bf-58ac55ace756 READY
+[2026-12-18T06:38:01.224Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:38:34.257Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:38:49.277Z] task T-000001 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T06:39:16.304Z] task T-000001 QUEUED/FAILED/r1a2 主 Bot 正在分析漏检并安排改进
+[2026-12-18T06:39:49.340Z] task T-000001 NEEDS_CONFIRM/FAILED/r1a2 返工 2 次仍未通过验收
+[2026-12-18T06:42:19.438Z] scenario S1a done
+[2026-12-18T06:42:19.439Z] scenario S1b start
+[2026-12-18T06:42:19.731Z] said "你好，等下我发你一张客户表，按规则挑行。" turn 5978d3c2-27d9-4614-8d57-6e75522ad0a0 WORKING
+[2026-12-18T06:42:23.030Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn f6f9df2e-0861-4cea-862f-d6af0f083127 READY
+[2026-12-18T06:42:23.031Z] task T-000002 QUEUED/NONE/r1a0 已受理，排队中

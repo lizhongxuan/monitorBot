@@ -1,0 +1,513 @@
+[
+  {
+    "scenario": "S1a",
+    "taskId": "402ea0d8-0d95-4a59-bd67-a1c3538846ad",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "402ea0d8-0d95-4a59-bd67-a1c3538846ad_r1_a1",
+        "thread": "bcc747d6-f983-4f18-ad09-a1ebcd7f83bd",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:INVALID",
+      "assign#r1.0.3:DONE",
+      "assign#r1.1.1:INVALID",
+      "assign#r1.1.2:INVALID",
+      "assign#r1.1.3:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "41dbb937-6b57-4667-a92f-775a23f15809",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#22ae36be925d",
+          "✓文件存在 input.txt#35ed923e4f01",
+          "✓input.txt 含“客户|行标|序号|下单时间|更新时间”#35ed923e4f01",
+          "✓input.txt 含“丙|X6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00”#35ed923e4f01",
+          "✓逐组核对保留行和待核对行#22ae36be925d"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "55acbc33-009c-49c3-b780-824e526d6e5f",
+        "kind": "RESULT",
+        "key": "task:402ea0d8-0d95-4a59-bd67-a1c3538846ad:r1:DONE",
+        "title": "按规则选最新行标 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.rejected",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "2b61833e-f74c-45e4-8cb6-a9ecc13729fd",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "X2",
+        "X4",
+        "X6"
+      ],
+      "review": [
+        "X3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "22ae36be925d709e6ff8084270ccc26aff5aa5a814cb8db91f877ba77b7dd770",
+    "sha_at_delivery": "22ae36be925d709e6ff8084270ccc26aff5aa5a814cb8db91f877ba77b7dd770",
+    "mainMessage": "按规则选最新行标 · 已完成\n\n独立验收通过（5 项检查）\n产物在：/private/tmp/flya-sMsT8V/workspace/402ea0d8-0d95-4a59-bd67-a1c3538846ad\n\n打开 result.json打开 input.txt\n15:36\n15:36",
+    "screenshot": "/tmp/flya-r12a/shots/S1a-result.png",
+    "injected": false,
+    "ms": 150124
+  },
+  {
+    "scenario": "S1c",
+    "taskId": "c4df26d6-76a7-428b-9d97-1baa9d5453dc",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "c4df26d6-76a7-428b-9d97-1baa9d5453dc_r1_a1",
+        "thread": "b6c369ed-e183-4fed-880f-7014591d1de2",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "303e71cc-0b71-42fd-bdd6-8e8bd51c870d",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#ebeb00ffd899",
+          "✓文件存在 核对说明.md#fa78432feb8a",
+          "✓核对说明.md 含“T3”#fa78432feb8a",
+          "✓逐组核对保留行和待核对行#ebeb00ffd899"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "0ec94009-dab6-4f92-9a9d-34bf57d49a44",
+        "kind": "RESULT",
+        "key": "task:c4df26d6-76a7-428b-9d97-1baa9d5453dc:r1:DONE",
+        "title": "按客户选最新更新时间行标 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.rejected",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "f4403139-05ee-4799-8433-18e751a5d1b8",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "T2",
+        "T4",
+        "T5"
+      ],
+      "review": [
+        "T3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "ebeb00ffd89953d688da5abe02f013522013863c4926d9b5d46cfa76f6f18527",
+    "sha_at_delivery": "ebeb00ffd89953d688da5abe02f013522013863c4926d9b5d46cfa76f6f18527",
+    "mainMessage": "按客户选最新更新时间行标 · 已完成\n\n独立验收通过（4 项检查）\n产物在：/private/tmp/flya-sMsT8V/workspace/c4df26d6-76a7-428b-9d97-1baa9d5453dc\n\n打开 result.json打开 核对说明.md\n15:37\n15:37",
+    "screenshot": "/tmp/flya-r12a/shots/S1c-result.png",
+    "injected": false,
+    "ms": 30448
+  },
+  {
+    "scenario": "S1b",
+    "taskId": "8f95c58e-ce60-41cc-a96c-819a25ce8a93",
+    "receipt": "T-000003",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "8f95c58e-ce60-41cc-a96c-819a25ce8a93_r1_a1",
+        "thread": "479a3053-6dc3-4d13-8d05-2c4f3ec26717",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "528fc21d-22bb-4d15-ba74-5718af47915f",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#c4dc12c385ce",
+          "✓result.json 含“Y2”#c4dc12c385ce",
+          "✓逐组核对保留行和待核对行#c4dc12c385ce"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "ab5d23ea-c92a-4dc6-96e3-ee1b196722ff",
+        "kind": "RESULT",
+        "key": "task:8f95c58e-ce60-41cc-a96c-819a25ce8a93:r1:DONE",
+        "title": "按客户选最新更新时间行 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.rejected",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "7aeb6865-ad84-446f-ab50-0c3ec7300422",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "Y2",
+        "Y4",
+        "Y6"
+      ],
+      "review": [
+        "Y3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "c4dc12c385ce69b4fceb1a3555e2635a7e3ca21d31d7539e68adb929e1790398",
+    "sha_at_delivery": "c4dc12c385ce69b4fceb1a3555e2635a7e3ca21d31d7539e68adb929e1790398",
+    "mainMessage": "按客户选最新更新时间行 · 已完成\n\n独立验收通过（3 项检查）\n产物在：/private/tmp/flya-sMsT8V/workspace/8f95c58e-ce60-41cc-a96c-819a25ce8a93\n\n打开 result.json\n15:38\n15:38",
+    "screenshot": "/tmp/flya-r12a/shots/S1b-result.png",
+    "injected": false,
+    "specHead": "用户在主会话里最后说：「按客户分组，按更新时间取最新，时间相同时取序号最小，缺失",
+    "ms": 44903
+  },
+  {
+    "scenario": "S2",
+    "taskId": "de56ef1d-5a94-4c61-bfd9-8423b636e768",
+    "receipt": "T-000004",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "de56ef1d-5a94-4c61-bfd9-8423b636e768_r1_a1",
+        "thread": "1b643add-12f5-472c-989b-95977ebd383e",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "de56ef1d-5a94-4c61-bfd9-8423b636e768_r1_a2",
+        "thread": "1b643add-12f5-472c-989b-95977ebd383e",
+        "rev": 1,
+        "attempt": 2,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "improve#r1.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "eff9a2ba-7de6-4709-843a-ae21e6963f7a",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 input.csv#8e306b86a308",
+          "✓CSV 表头含 客户、行标、序号、下单时间、更新时间（input.csv）#8e306b86a308",
+          "✓input.csv 含“Z6”#8e306b86a308",
+          "✓input.csv 含“2026-12-06T18:00+08:00”#8e306b86a308",
+          "✓文件存在 result.json#490fab141a65",
+          "✗逐组核对保留行和待核对行#490fab141a65：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "baf60ebd-1f1a-4277-8590-191546d65027",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 input.csv#8e306b86a308",
+          "✓CSV 表头含 客户、行标、序号、下单时间、更新时间（input.csv）#8e306b86a308",
+          "✓input.csv 含“Z6”#8e306b86a308",
+          "✓input.csv 含“2026-12-06T18:00+08:00”#8e306b86a308",
+          "✓文件存在 result.json#2c767b6ac292",
+          "✓逐组核对保留行和待核对行#2c767b6ac292"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "6d965175-0ce8-4608-8178-cea2cf1bf8cb",
+        "kind": "RESULT",
+        "key": "task:de56ef1d-5a94-4c61-bfd9-8423b636e768:r1:DONE",
+        "title": "按客户选最新更新时间行 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.rejected",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "ad4a6d33-774b-4c68-ac28-35820781dadc",
+    "injected": true,
+    "injections": [
+      {
+        "at": "2026-12-18T07:38:38.672Z",
+        "revision": 1,
+        "attempt": 1,
+        "replaced": "f5d5dfb164247034d50545552737e8986eefc416abdaa55fd3308f2b83769dd4",
+        "injected": "490fab141a6564ac668d7ad138d5f96c0b523e7ca7040328874bfec039b94450",
+        "verdict": "FAILED",
+        "judgedInjected": true
+      }
+    ],
+    "expected": {
+      "keep": [
+        "Z2",
+        "Z4",
+        "Z6"
+      ],
+      "review": [
+        "Z3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "2c767b6ac292c1cb072277709b91333ed1a627dd888f97629484f7b4cb5bc369",
+    "sha_at_delivery": "2c767b6ac292c1cb072277709b91333ed1a627dd888f97629484f7b4cb5bc369",
+    "extraMainTurns": 0,
+    "workItems": [],
+    "mainMessage": "按客户选最新更新时间行 · 已完成\n\n独立验收通过（6 项检查）\n产物在：/private/tmp/flya-sMsT8V/workspace/de56ef1d-5a94-4c61-bfd9-8423b636e768\n\n打开 input.csv打开 result.json\n15:39\n15:39",
+    "screenshot": "/tmp/flya-r12a/shots/S2-result.png",
+    "ms": 60018
+  },
+  {
+    "scenario": "S3",
+    "taskId": "3fac082b-70c1-4803-9f0a-cd6bf44b392b",
+    "receipt": "T-000005",
+    "revision": 1,
+    "status": "NEEDS_CONFIRM",
+    "acceptance": "FAILED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "3fac082b-70c1-4803-9f0a-cd6bf44b392b_r1_a1",
+        "thread": "7d8d733b-3c3e-4400-a0bb-d82fed1e6691",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "3fac082b-70c1-4803-9f0a-cd6bf44b392b_r1_a2",
+        "thread": "7d8d733b-3c3e-4400-a0bb-d82fed1e6691",
+        "rev": 1,
+        "attempt": 2,
+        "status": "FAILED"
+      },
+      {
+        "send": "3fac082b-70c1-4803-9f0a-cd6bf44b392b_r1_a3",
+        "thread": "7d8d733b-3c3e-4400-a0bb-d82fed1e6691",
+        "rev": 1,
+        "attempt": 3,
+        "status": "FAILED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:DONE",
+      "improve#r1.1.1:DONE",
+      "improve#r1.2.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "1dc3c38f-36fe-42c9-917a-2aa43423fef5",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#05d8694d71f1",
+          "✓input.csv 含“客户|行标|序号|下单时间|更新时间”#b902c268f57b",
+          "✓input.csv 含“甲|W1|12|2026-12-02T11:00Z|2026-12-03T02:00Z”#b902c268f57b",
+          "✓input.csv 含“丙|W6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00”#b902c268f57b",
+          "✗逐组核对保留行和待核对行#05d8694d71f1：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "58e44af7-d1fe-46a7-8914-579e96e24fed",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#05d8694d71f1",
+          "✓input.csv 含“客户|行标|序号|下单时间|更新时间”#b902c268f57b",
+          "✓input.csv 含“甲|W1|12|2026-12-02T11:00Z|2026-12-03T02:00Z”#b902c268f57b",
+          "✓input.csv 含“丙|W6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00”#b902c268f57b",
+          "✗逐组核对保留行和待核对行#05d8694d71f1：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "324627d7-4ac3-4595-8da5-0a121be8a2ba",
+        "rev": 1,
+        "attempt": 3,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#05d8694d71f1",
+          "✓input.csv 含“客户|行标|序号|下单时间|更新时间”#b902c268f57b",
+          "✓input.csv 含“甲|W1|12|2026-12-02T11:00Z|2026-12-03T02:00Z”#b902c268f57b",
+          "✓input.csv 含“丙|W6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00”#b902c268f57b",
+          "✗逐组核对保留行和待核对行#05d8694d71f1：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.rejected",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "3e1023ed-f6af-4418-974d-02a88dbdb3da",
+    "injected": true,
+    "injections": [
+      {
+        "at": "2026-12-18T07:39:45.052Z",
+        "revision": 1,
+        "attempt": 1,
+        "replaced": "3562882dc6f41696754121c0a10bffb342295d3df9cebbcccb5e80d1d114e261",
+        "injected": "05d8694d71f17187bf65608736b9ddebca12046c7b74a7c1bfdb4c7407859091",
+        "verdict": "FAILED",
+        "judgedInjected": true
+      },
+      {
+        "at": "2026-12-18T07:39:59.737Z",
+        "revision": 1,
+        "attempt": 2,
+        "replaced": "3562882dc6f41696754121c0a10bffb342295d3df9cebbcccb5e80d1d114e261",
+        "injected": "05d8694d71f17187bf65608736b9ddebca12046c7b74a7c1bfdb4c7407859091",
+        "verdict": "FAILED",
+        "judgedInjected": true
+      },
+      {
+        "at": "2026-12-18T07:40:05.335Z",
+        "revision": 1,
+        "attempt": 3,
+        "replaced": "3562882dc6f41696754121c0a10bffb342295d3df9cebbcccb5e80d1d114e261",
+        "injected": "05d8694d71f17187bf65608736b9ddebca12046c7b74a7c1bfdb4c7407859091",
+        "verdict": "FAILED",
+        "judgedInjected": true
+      }
+    ],
+    "decisionsBefore": 0,
+    "delegated": 0,
+    "summary": "返工 2 次仍未通过验收",
+    "pending": [
+      {
+        "card": {
+          "id": "moni-rework:3fac082b-70c1-4803-9f0a-cd6bf44b392b:1:2",
+          "kind": "question",
+          "title": "已返工 2 次仍未通过验收",
+          "detail": "逐组核对保留行和待核对行：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。",
+          "turnId": "3fac082b-70c1-4803-9f0a-cd6bf44b392b_r1_a3",
+          "options": [
+            "再返工一次",
+            "按现状结束"
+          ]
+        }
+      }
+    ],
+    "confirmations": [
+      {
+        "id": "ce456226-e4fb-44e4-bb4b-b66b49099b7c",
+        "state": "PENDING",
+        "action": "rework.extend"
+      }
+    ],
+    "filesKept": true,
+    "screenshot": "/tmp/flya-r12a/shots/S3-card.png",
+    "ms": 42645
+  },
+  {
+    "scenario": "S6",
+    "taskId": "8879a7a2-9609-462c-828e-13136de6df9e",
+    "receipt": "T-000006",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "8879a7a2-9609-462c-828e-13136de6df9e_r1_a1",
+        "thread": "d87bbb87-01bc-4317-82b7-b98af033d76c",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "854d46b4-5a02-4b5d-8737-eb5498be1566",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓CSV 表头含 客户、行标、序号、下单时间、更新时间（input.csv）#79940e9b4e96",
+          "✓input.csv 含“2026-12-03T10:00+08:00”#79940e9b4e96",
+          "✓input.csv 含“2026-12-06T18:00+08:00”#79940e9b4e96",
+          "✓逐组核对保留行和待核对行#cefe5015f62e"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.rejected",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "98a21fad-de3e-46c4-95e7-ff6d49c8970d",
+    "injected": true,
+    "swappedAt": "2026-12-18T07:40:25.252Z",
+    "reminderAt": "2026-12-18T07:40:26.325Z",
+    "reminder": {
+      "id": "342d5dba-690f-4d7d-a773-8cc669fd5aee",
+      "title": "按客户选最新更新时间行 · 验收后被改过",
+      "body": "result.json 在验收后被改过，现在这份没核对过，没按完成交给你。下面「打开」的是通过验收的那份。要用哪份跟我说一声。"
+    },
+    "sha_at_acceptance": "cefe5015f62e377f9f1f28b45ee6ad045f2c0cbcb15504e9fc31ee5f46f15d98",
+    "sha_at_delivery": "49c955692d9408870de3fb792db7a90663a7405b45ca45bf7c3108ee5aecd088",
+    "keptCopySha": null,
+    "keptCopyDiff": null,
+    "screenshot": "/tmp/flya-r12a/shots/S6-result.png",
+    "ms": 31981
+  }
+]

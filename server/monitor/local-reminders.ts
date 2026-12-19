@@ -3,11 +3,12 @@ import { verifiedFiles } from "./verified-files-sql.ts";
 // A reminder is generated once per member (unique dedupe key), shown when an open window
 // displays it and read when the member opens it. Its text is source or task data: it is
 // stored and displayed as text, never sent to a Bot and never turned into a task.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "../../web/monitor/src/reminder-contract.ts";
 import type { ReceiptLookup } from "./notification-receipt.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import { appendAudit } from "./store/repositories.ts";
+import { acceptedDir, deliveryCheck, readKept, workspaceFile, type CheckResult } from "./managed-bots/acceptance.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 
 const RESULT_STATUSES = ["DONE", "FAILED"] as const;
@@ -98,6 +99,102 @@ export class LocalReminderAdapter {
   };
 }
 
+/** Flywheel S6: the result line when the folder no longer holds what passed (the passed copy is kept elsewhere). */
+export const CHANGED_SINCE = "验收后被改过";
+/**
+ * Flywheel S6 / S1: just before a DONE result is told, the files its PASSED verdict judged are compared with the
+ * task folder. Unchanged: the result names the files, so the owner can open them from the main session. Changed:
+ * it is not told as done; the copy of what passed is named, and nothing in the folder is overwritten.
+ */
+// links: the result card carries 「打开」 links to the kept copy (a single task); a merged goal result has none, so it names the folder.
+// links is true for a single task's result card (snapshot told 'task'); a goal's merged result has none ('goal', ledger/settle.ts).
+export async function deliveryOf(tx: StoreTransaction, task: { id: string; revision: number; workspace_path: string | null }, links = false)
+  : Promise<{ changed: boolean; line: string } | undefined> {
+  const passed = (await tx.query<{ attempt: number; checks: CheckResult[] }>(`SELECT attempt,checks FROM monitor_task_acceptance_results
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='PASSED'
+    ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, task.id, task.revision])).rows[0];
+  const seen = await deliveryCheck(task.workspace_path, task.id, task.revision, passed);
+  if (!seen) return;
+  // R2c (design 8.1 交付快照): what this telling found, for the reconciliation; the first one of a revision stays.
+  await tx.query(`INSERT INTO monitor_delivery_snapshots (organization_id,project_id,user_id,task_id,revision,attempt,told,files,changed,kept)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) ON CONFLICT DO NOTHING`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, task.id,
+    task.revision, passed!.attempt, links ? "task" : "goal", JSON.stringify(seen.digests), seen.changed.length > 0, seen.kept]);
+  if (!seen.changed.length) return { changed: false, line: "产物在：" + (task.workspace_path ?? "") };
+  await appendAudit(tx, { action: "task.delivery.changed", objectType: "task", objectId: task.id, outcome: "FAILED",
+    details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed, kept: seen.kept } });
+  return { changed: true, line: `${seen.changed.join("、")} 在验收后被改过，现在这份没核对过，没按完成交给你。` +
+    (links ? "下面「打开」的是通过验收的那份。" : `通过验收的那份留着：${seen.kept}。`) + RESULT_ASK };
+}
+
+/** The files a revision's last PASSED verdict judged (workspace-relative), for the result's 「打开」 links. */
+async function passedFiles(tx: StoreTransaction, pairs: { taskId: string; revision: number }[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!pairs.length) return out;
+  const rows = (await tx.query<{ task_id: string; task_revision: number; checks: CheckResult[] }>(`SELECT DISTINCT ON (task_id,task_revision) task_id,task_revision,checks
+    FROM monitor_task_acceptance_results WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND verdict='PASSED'
+      AND (task_id,task_revision) IN (SELECT * FROM unnest($4::uuid[],$5::int[])) ORDER BY task_id,task_revision,attempt DESC`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, pairs.map(p => p.taskId), pairs.map(p => p.revision)])).rows;
+  for (const r of rows) out.set(r.task_id + ":" + r.task_revision, [...new Set(r.checks.filter(c => c.ok && c.path && c.sha256).map(c => c.path!))]);
+  return out;
+}
+
+/** The card's ask on a result changed after its pass, dropped once the owner picks. */
+const RESULT_ASK = "要用哪份跟我说一声。";
+/** R3 P2-3: the owner's two picks for a result changed after its pass (092 monitor_delivery_snapshots.choice). */
+export const RESULT_CHOICES = { passed: "用通过验收的那份", current: "用现在这份" } as const;
+export type ResultChoice = keyof typeof RESULT_CHOICES;
+/** For each told revision whose file changed after the pass: the pick, or null while it waits on the owner. */
+async function resultChoices(tx: StoreTransaction, pairs: { taskId: string; revision: number }[]): Promise<Map<string, ResultChoice | null>> {
+  const out = new Map<string, ResultChoice | null>();
+  if (!pairs.length) return out;
+  const rows = (await tx.query<{ task_id: string; revision: number; choice: ResultChoice | null }>(`SELECT DISTINCT ON (task_id,revision) task_id,revision,choice
+    FROM monitor_delivery_snapshots WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND changed
+      AND (task_id,revision) IN (SELECT * FROM unnest($4::uuid[],$5::int[])) ORDER BY task_id,revision,choice NULLS LAST`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, pairs.map(p => p.taskId), pairs.map(p => p.revision)])).rows;
+  for (const r of rows) out.set(r.task_id + ":" + r.revision, r.choice);
+  return out;
+}
+/**
+ * R3 P2-3: the owner picks which result to use once its file changed after the pass. Either way the task is done
+ * again and leaves 等你决定; nothing in the folder is overwritten (the passed copy stays where 「打开」 reads it).
+ * Only the current revision of a done task, and only once.
+ */
+export async function chooseResult(tx: StoreTransaction, taskId: string, revision: number, use: ResultChoice): Promise<void> {
+  const r = await tx.query(`UPDATE monitor_delivery_snapshots s SET choice=$6,chosen_at=clock_timestamp()
+    FROM monitor_tasks t WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.task_id=$4 AND s.revision=$5
+      AND s.changed AND s.choice IS NULL AND t.organization_id=s.organization_id AND t.project_id=s.project_id AND t.user_id=s.user_id
+      AND t.id=s.task_id AND t.revision=s.revision AND t.status='DONE'`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision, use]);
+  if (!r.rowCount) throw Object.assign(new Error("这件没有要你选的结果，或已经选过了。"), { statusCode: 409 });
+  await appendAudit(tx, { action: "task.delivery.chosen", objectType: "task", objectId: taskId, outcome: "SUCCEEDED", details: { revision, use } });
+}
+
+const TEXT_TYPES: Record<string, string> = { json: "application/json", csv: "text/csv", txt: "text/plain", md: "text/plain", tsv: "text/tab-separated-values" };
+/**
+ * Flywheel S1/S6: a result file as it passed, for the owner to open from the main session. It is read from the copy
+ * kept at the pass (never the task folder, which may have changed since) and served only when it still has the bytes
+ * the verdict judged. Text files open in the browser; anything else downloads.
+ */
+export async function resultFile(tx: StoreTransaction, taskId: string, revision: number, path: string)
+  : Promise<{ bytes: Buffer; type: string; name: string; inline: boolean } | undefined> {
+  const passed = (await tx.query<{ attempt: number; checks: CheckResult[] }>(`SELECT attempt,checks FROM monitor_task_acceptance_results
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='PASSED'
+    ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision])).rows[0];
+  const judged = passed?.checks.find(c => c.ok && c.path === path && c.sha256);
+  if (!passed || !judged) return;
+  // R3b N3: the owner picked 用现在这份 for a result changed after its pass: 「打开」 gives the folder's file as it is now
+  // (a judged path only, read inside the task folder, no links out, 5 MB at most).
+  const current = (await tx.query<{ workspace_path: string }>(`SELECT c.workspace_path FROM monitor_delivery_snapshots s
+    JOIN monitor_task_acceptance_criteria c ON c.task_id=s.task_id AND c.task_revision=s.revision
+    WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.task_id=$4 AND s.revision=$5 AND s.changed AND s.choice='current'
+    LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision])).rows[0];
+  const bytes = current ? await workspaceFile(current.workspace_path, path) : await readKept(acceptedDir(taskId, revision, passed.attempt), path);
+  if (!bytes || (!current && createHash("sha256").update(bytes).digest("hex") !== judged.sha256)) return;
+  const ext = path.split(".").at(-1)?.toLowerCase() ?? "";
+  const type = TEXT_TYPES[ext];
+  return { bytes, type: type ? type + "; charset=utf-8" : "application/octet-stream", name: path.split("/").at(-1)!, inline: !!type };
+}
+
 /**
  * Read only on monitor_tasks: one RESULT reminder when a member's task revision ends
  * DONE or FAILED. The first scan only sets the cursor, so old history is not replayed.
@@ -128,8 +225,8 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
       let next = now;
       let inserted = 0;
       if (saved !== undefined) {
-        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string; blocked?: string | null }>(
-          `SELECT id, revision, status, title, summary, change_xid::text AS xid${blockedColumn} FROM monitor_tasks
+        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string; blocked?: string | null; workspace_path: string | null }>(
+          `SELECT id, revision, status, title, summary, change_xid::text AS xid, workspace_path${blockedColumn} FROM monitor_tasks
             WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)${single}${undelivered}
             ORDER BY change_xid, id LIMIT ${SCAN_LIMIT}`, [...owner, saved, [...RESULT_STATUSES]],
         )).rows;
@@ -140,20 +237,26 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
         if (rows.length === SCAN_LIMIT && next === saved) {
           const last = rows.at(-1)!;
           rows.push(...(await tx.query<typeof last>(
-            `SELECT id, revision, status, title, summary, change_xid::text AS xid${blockedColumn} FROM monitor_tasks
+            `SELECT id, revision, status, title, summary, change_xid::text AS xid, workspace_path${blockedColumn} FROM monitor_tasks
               WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid = $4::xid8 AND id > $5::uuid AND status = ANY($6)${single}${undelivered}
               ORDER BY id LIMIT 20000`, [...owner, saved, last.id, [...RESULT_STATUSES]])).rows);
           next = (BigInt(saved) + 1n).toString();
         }
         for (const task of rows) {
+          const key = `task:${task.id}:r${task.revision}:${task.status}`;
+          // Read the files only for a reminder that is not written yet (a page of rows can repeat).
+          if ((await tx.query(`SELECT 1 FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND dedupe_key=$4`,
+            [...owner, key])).rowCount) continue;
+          const delivered = task.status === "DONE" ? await deliveryOf(tx, task, true) : undefined;
+          // PA-21 review P1-2: a pass the sub-Bot itself called blocked says so.
+          const said = task.status === "DONE" && task.blocked ? `验收通过，但子 Bot 说没做成：${task.blocked}` : task.summary;
           const result = await tx.query(
             `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, task_id, task_revision, title, body)
              VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9)
              ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
-            [randomUUID(), ...owner, `task:${task.id}:r${task.revision}:${task.status}`, task.id, task.revision,
-              `${text(task.title, 260) || "任务"} · ${task.status === "DONE" ? "已完成" : "未完成"}`,
-              // PA-21 review P1-2: a pass the sub-Bot itself called blocked says so.
-              task.status === "DONE" && task.blocked ? text(`验收通过，但子 Bot 说没做成：${task.blocked}`, 2000) : text(task.summary, 2000)],
+            [randomUUID(), ...owner, key, task.id, task.revision,
+              `${text(task.title, 260) || "任务"} · ${task.status !== "DONE" ? "未完成" : delivered?.changed ? CHANGED_SINCE : "已完成"}`,
+              text(delivered ? (delivered.changed ? delivered.line : `${said}\n${delivered.line}`) : said, 2000)],
           );
           inserted += result.rowCount ?? 0;
         }
@@ -179,7 +282,7 @@ type Row = {
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
   // 2026-12-17: a task's result names the task by its current title (moni may have named it since,「可以」→ its summary).
-  const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成)$/.exec(row.title) : null;
+  const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成|验收后被改过)$/.exec(row.title) : null;
   if (outcome) row = { ...row, title: `${row.taskTitle!.slice(0, 260)} · ${outcome[1]}` };
   return {
     // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".
@@ -239,7 +342,23 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
   const { inQuietHours, settingValue } = await import("./settings.ts");
   const hours = await settingValue(tx, "notice.quiet_hours");
   for (const r of rows) if (r.kind !== "ALERT" && r.kind !== "NOTICE" && inQuietHours(hours, new Date(r.createdAt))) r.quiet = true;
-  const items = [...unknown, ...rows].map(view).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
+  // Flywheel S1: a done result links the files that passed; one changed after the pass links the kept copy too.
+  const results = rows.filter(r => r.kind === "RESULT" && r.taskId && r.taskRevision);
+  const files = await passedFiles(tx, results.map(r => ({ taskId: r.taskId!, revision: r.taskRevision! })));
+  const choices = await resultChoices(tx, results.filter(r => r.title.endsWith(" · " + CHANGED_SINCE)).map(r => ({ taskId: r.taskId!, revision: r.taskRevision! })));
+  const withFiles = (v: ReminderView, r: Row): ReminderView => {
+    const list = r.kind === "RESULT" && r.taskId && r.taskRevision && !/ · 未完成$/.test(r.title) ? files.get(r.taskId + ":" + r.taskRevision) : undefined;
+    const key = r.taskId + ":" + r.taskRevision, chosen = choices.get(key);
+    // R3 P2-3: a result changed after its pass asks which one to use (moni's 等你决定 card on that task), until picked.
+    const pick = choices.has(key) ? chosen ? { chosen: RESULT_CHOICES[chosen] } : { choice: { revision: r.taskRevision!, options: Object.values(RESULT_CHOICES) } } : {};
+    // R3b N3: once picked the card stops asking (r23e S6); after 用现在这份, 「打开」 gives the folder's file (resultFile), so the card says so.
+    if (chosen) v = { ...v, body: v.body.replace(RESULT_ASK, "") };
+    if (chosen === "current") v = { ...v, body: v.body.replace("下面「打开」的是通过验收的那份。", "下面「打开」的是现在这份。") };
+    return { ...v, ...(list?.length ? { files: list.map(name => ({ name,
+      href: `/api/monitor/tasks/${r.taskId}/result-file?revision=${r.taskRevision}&path=${encodeURIComponent(name)}` })) } : {}), ...pick };
+  };
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const items = [...unknown, ...rows].map(r => byId.has(r.id) ? withFiles(view(r), r) : view(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
   const unread = Number((await tx.query<{ n: number }>(
     "SELECT count(*)::int AS n FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND state<>'READ'", owner,
   )).rows[0]!.n) + unknown.length;

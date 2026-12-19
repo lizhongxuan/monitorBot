@@ -1,0 +1,165 @@
+[
+  {
+    "scenario": "S1a",
+    "taskId": "b8971f3c-1c41-4396-8615-451287f6fe8e",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "NEEDS_CONFIRM",
+    "acceptance": "FAILED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "b8971f3c-1c41-4396-8615-451287f6fe8e_r1_a1",
+        "thread": "fdd0fa9a-bf87-4ae9-8ece-06836fb98869",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "b8971f3c-1c41-4396-8615-451287f6fe8e_r1_a2",
+        "thread": "fdd0fa9a-bf87-4ae9-8ece-06836fb98869",
+        "rev": 1,
+        "attempt": 2,
+        "status": "FAILED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "improve#r1.1.1:DONE",
+      "improve#r1.2.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "aec97561-6994-4a07-86dd-5b5069cdbe39",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#76cd0e6840bd",
+          "✗node {checks}/check.mjs 退出码为 0：未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）；退出码 1，应为 0\nresult.",
+          "✗逐组核对保留行和待核对行#76cd0e6840bd：从数据表首条记录算起，第3行比较列缺失应核对，第4行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "7192a837-9940-4e6c-8296-202fd9ccf880",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#14860900064a",
+          "✗node {checks}/check.mjs 退出码为 0：未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）；退出码 1，应为 0\n第 2 项不匹",
+          "✗逐组核对保留行和待核对行#14860900064a：结果须为单个 JSON 对象，keep 和 review 是互不重复的行标字符串数组，ask 为 false。"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted",
+      "managed_bot.version.proposed",
+      "managed_bot.version.rejected"
+    ],
+    "turnId": "537dc2e6-a679-483f-b9f8-79ea14298c69",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "X2",
+        "X4",
+        "X6"
+      ],
+      "review": [
+        "X3"
+      ]
+    },
+    "actualDiff": [
+      "ask is not false",
+      "keep missing",
+      "review missing"
+    ],
+    "sha_at_acceptance": null,
+    "sha_at_delivery": "14860900064abbc3c6ac80b92e936a8ae2de68aa3b2b76d4ac307746f0f5634b",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-r04/shots/S1a-result.png",
+    "injected": false,
+    "ms": 273565
+  },
+  {
+    "scenario": "S1b",
+    "taskId": "e780b8c7-9a5a-428e-89d0-4380aac633b5",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "e780b8c7-9a5a-428e-89d0-4380aac633b5_r1_a1",
+        "thread": "c2dcba9f-0a11-4ce6-84d4-8b1adef9c47d",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "402c3c69-91bd-474c-b59d-349b3fa2cb33",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#b9b84538c562",
+          "✓node {checks}/check.mjs 退出码为 0",
+          "✓逐组核对保留行和待核对行#b9b84538c562"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "06edb917-b2cb-4dc4-a6b2-f960034d60fb",
+        "kind": "RESULT",
+        "key": "task:e780b8c7-9a5a-428e-89d0-4380aac633b5:r1:DONE",
+        "title": "筛选客户最新记录行标 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted",
+      "managed_bot.version.proposed",
+      "managed_bot.version.rejected"
+    ],
+    "turnId": "5f5aeff0-c2bb-4d7b-93eb-29f22953cb07",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "Y2",
+        "Y4",
+        "Y6"
+      ],
+      "review": [
+        "Y3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "b9b84538c562bca59589fd55f309ce25c30c67dabc1358dd647074215a39dc5a",
+    "sha_at_delivery": "b9b84538c562bca59589fd55f309ce25c30c67dabc1358dd647074215a39dc5a",
+    "mainMessage": "筛选客户最新记录行标 · 已完成\n\n独立验收通过（3 项检查）\n产物：/private/tmp/flya-RyFpVa/workspace/e780b8c7-9a5a-428e-89d0-4380aac633b5/result.json\n\n打开 result.json\n14:33\n14:33",
+    "screenshot": "/tmp/flya-r04/shots/S1b-result.png",
+    "injected": false,
+    "specHead": "用户在主会话里最后说：「按客户分组，按更新时间取最新，时间相同时取序号最小，缺失",
+    "ms": 71545
+  },
+  {
+    "scenario": "S2",
+    "error": "page.screenshot: Target page, context or browser has been closed\n    at resultShot (/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:69:14)\n    at async Object.run (/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:174:18)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:50:20\n    at async withStack (/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:230:12)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:15:1",
+    "ms": 199825
+  },
+  {
+    "scenario": "S6",
+    "error": "locator.fill: Target page, context or browser has been closed\n    at say (/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:12:15)\n    at Object.run (/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:268:24)\n    at /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:50:28\n    at async withStack (/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:230:12)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:15:1",
+    "ms": 1
+  }
+]

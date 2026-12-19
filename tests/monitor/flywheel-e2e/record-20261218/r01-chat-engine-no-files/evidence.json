@@ -1,0 +1,72 @@
+[
+  {
+    "scenario": "S1a",
+    "taskId": "3a8921e7-b65d-4381-b61d-632efe779729",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "NEEDS_CONFIRM",
+    "acceptance": "FAILED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "3a8921e7-b65d-4381-b61d-632efe779729_r1_a1",
+        "thread": "26a97bfd-aaa2-4c9c-8535-7b0964cce62f",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:INVALID",
+      "assign#r1.0.3:DONE",
+      "improve#r1.1.1:DONE",
+      "improve#r1.2.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "5e8a4fa6-9838-4bfe-a42e-8bfb40c47108",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json",
+          "✗node {checks}/check.mjs 退出码为 0：这台电脑没有可用的沙箱（sandbox-exec），未运行，不能判定通过",
+          "✗逐组核对保留行和待核对行：结果须为单个 JSON 对象，keep 和 review 是互不重复的行标字符串数组，ask 为 false。"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted",
+      "managed_bot.version.proposed",
+      "managed_bot.version.rejected",
+      "managed_bot.version.proposed",
+      "managed_bot.version.rejected"
+    ],
+    "turnId": "e55559bc-cc93-4389-822d-59e29d6e23bd",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "X2",
+        "X4",
+        "X6"
+      ],
+      "review": [
+        "X3"
+      ]
+    },
+    "actualDiff": [
+      "ask is not false",
+      "keep missing",
+      "review missing"
+    ],
+    "sha_at_acceptance": null,
+    "sha_at_delivery": "2618997f69533dec92b4851bb354ca9dd35b00c35c8e321d86197e438d846f21",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-run1/shots/S1a-result.png",
+    "injected": false,
+    "ms": 439122
+  }
+]

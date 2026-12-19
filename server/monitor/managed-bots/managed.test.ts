@@ -1,12 +1,12 @@
 import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmod, mkdtemp, mkdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../seed.ts";
@@ -16,19 +16,28 @@ import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs, enqueueJob } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
 import { createMainBotSession, renameAssistant, TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
-import { beginRouting, ConcurrentMessages } from "../../routes/monitor/concurrent-messages.ts";
+import { beginRouting, ConcurrentMessages, finishRouting, planningMessage, readPending } from "../../routes/monitor/concurrent-messages.ts";
 import { conversationTasks } from "../../routes/monitor/assistant-actions.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen } from "./runner.ts";
-import { checksDirOf } from "./acceptance.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, ROW_SELECTION_CAPABILITY, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines, overCap } from "./runner.ts";
+import { disableBot } from "../tools/handlers.ts";
+import { checksDirOf, keepAccepted } from "./acceptance.ts";
+import { generateTaskResultReminders } from "../local-reminders.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
 import { savePreference } from "../memory/preferences.ts";
+import { childRequestId } from "../dispatch-keys.ts";
+import { readFacts } from "../flywheel/read.ts";
+import { reconcile } from "../flywheel/reconcile.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
+
+// P0-13: the tasks of one split hand-over, in item order (their keys come from the whole parent key).
+const SPLIT_TASKS = `SELECT t.* FROM monitor_tasks t JOIN monitor_dispatch_children c ON c.organization_id=t.organization_id
+  AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.child_request_id=t.request_id WHERE c.parent_request_id=$2 AND t.parent_chat_id=$1 ORDER BY c.ordinal`;
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -65,6 +74,8 @@ function fakeUpstream() {
     failSubSends: 0,
     // PA-21 P2-1: runs before a sub-Bot thread's messages are returned (between a refresh's read and its write-back).
     onRead: undefined as undefined | ((t: Thread) => Promise<void>),
+    // 飞轮 P1-01: runs before a Bot is read (nativeSubmit reads it after the brief is assembled, before the send boundary).
+    onBot: undefined as undefined | ((botId: string) => Promise<void>),
     // R7: the main Bot answers a chat message with these lines instead of a plan (the thread then waits for input).
     mainChat: undefined as undefined | ((text: string, sent: Line) => Line[] | undefined),
     kiroUnoffered: false,
@@ -108,6 +119,7 @@ function fakeUpstream() {
     }
     let m = /^bots\/([\w-]+)$/.exec(path);
     if (m && req.method === "GET") {
+      if (hooks.onBot) await hooks.onBot(m[1]!);
       const b = bots.get(m[1]!);
       if (!b) return json({ error: "no such bot" }, 404);
       const tasks = [...threads.values()].filter(t => t.bot === b.id).map(t => ({ threadId: t.id, busy: t.state === "running" }));
@@ -230,10 +242,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   let headers: Record<string, string>;
   // The app's config object: the tool registry test turns toolGateway on and off in place.
   let cfg!: AppConfig;
+  let savedDailyLimit: string | undefined;
   // PA-21 L2: the ledger is off for the PA-05 tests (as before) and on for the blocked-route test.
   let ledger = false;
   const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root, ledger, sessionSecret: cfg.sessionSecret,
-    ...(cfg.toolGateway ? { toolGateway: cfg.toolGateway } : {}) }, managed: { root } });
+    ...(cfg.toolGateway ? { toolGateway: cfg.toolGateway } : {}), ...(cfg.learning !== undefined ? { learning: cfg.learning } : {}) }, managed: { root } });
 
   const api = (method: "GET" | "POST", url: string, payload?: object) =>
     app.inject({ method, url: "/api/monitor" + url, headers, ...(payload ? { payload } : {}) });
@@ -298,6 +311,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     root = await realpath(await mkdtemp(join(tmpdir(), "pa05-root-")));
     await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
+    // B2: a test of the configuration machinery may mark the miss samples it makes as approved for isolated replay.
+    await pool.query(`CREATE FUNCTION ${schema}.test_replayable() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN NEW.replay_use := 'isolated_replay'; RETURN NEW; END $f$`);
     await seedLocalFixture(pool);
     fake.server.listen(0, "127.0.0.1");
     await once(fake.server, "listening");
@@ -314,9 +329,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     headers = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
     await database.transaction(user, tx => tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
       VALUES ($1,$2,$3,$4,'main',$5)`, [ORG, PROJECT, USER, origin, JSON.stringify({ id: "main", name: "moni", instanceId: "local", model: "demo", intensity: "" })]));
+    // The whole file runs well over the default 300 task runs a day; the cases about the limit set it themselves.
+    savedDailyLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
+    process.env.MONITOR_TASK_DAILY_LIMIT = "100000";
   }, 30_000);
 
   afterAll(async () => {
+    if (savedDailyLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedDailyLimit;
     if (app) await app.close();
     fake.server.close();
     await rm(root, { recursive: true, force: true });
@@ -456,7 +475,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(unk!.status).toBe("UNKNOWN");
     fake.bots.set(unk!.upstream_bot_id, { id: unk!.upstream_bot_id, name: "late", approvalMode: "ask", modelSelection: { instanceId: "opencode", model: "m1" } });
     // The sweep finishes the interrupted reclaim and removes the UNKNOWN one (delete upstream, then RECLAIMED).
-    await sweepManaged({ database, origin, root }, user);
+    await sweepManaged({ database, origin, root, learning: true }, user);
     expect(fake.bots.has(v!.upstream_bot_id)).toBe(false);
     expect(fake.bots.has(unk!.upstream_bot_id)).toBe(false);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2", [bot!.id, bot!.active_version]))[0]!.status).toBe("RECLAIMED");
@@ -478,8 +497,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(g!.revoke_reason).toBe("任务已改派给其他执行者");
   });
 
+  /** 飞轮 B2: miss samples made while on count as approved for isolated replay (design 7.5 step 2's third use); off by default. */
+  const replayable = async (on: boolean) => {
+    await pool.query(`DROP TRIGGER IF EXISTS test_replayable ON ${schema}.monitor_managed_bot_samples`);
+    if (on) await pool.query(`CREATE TRIGGER test_replayable BEFORE INSERT ON ${schema}.monitor_managed_bot_samples FOR EACH ROW
+      WHEN (NEW.equivalent_of IS NULL) EXECUTE FUNCTION ${schema}.test_replayable()`);
+  };
   let exportBot = "";
   it("catches a missed check (empty header), rejects it, improves the sub-Bot and passes the miss, a normal sample and a new task", async () => {
+    // This tests the configuration machinery: S1's miss sample is approved for isolated replay (B2 tests the default).
+    await replayable(true);
+    try { await missedHeader(); } finally { await replayable(false); }
+  });
+  async function missedHeader() {
     let improvePrompt = "";
     plans.set("[漏检]", text => text.includes("没有通过服务端的独立验收")
       ? (improvePrompt = text, { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明只检查下载成功，没有核对表头" })
@@ -515,9 +545,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect((await q<{ managed_version: number }>("SELECT managed_version FROM monitor_tasks WHERE id=$1", [s3.id]))[0]!.managed_version).toBe(2);
     const runs = await q<{ rework: number }>("SELECT rework FROM monitor_managed_bot_runs WHERE task_id=$1 ORDER BY attempt", [s1.id]);
     expect(runs.map(r => r.rework)).toEqual([0, 1]);
-  });
+  }
 
-  it("rejects a regressed configuration while the old version keeps serving, then asks the owner when rework runs out", async () => {
+  it("rejects a regressed configuration while the old version keeps serving, reworks on it at once, then asks the owner when rework runs out", async () => {
     // S5 needs a summary v2 does not write. The main Bot first proposes a config that drops the header check (a regression).
     let round = 0;
     plans.set("[退化]", text => {
@@ -527,11 +557,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return round === 1 ? { kind: "config", instructions: "按需求导出订单，写摘要。", reason: "加上摘要" }
         : { kind: "rework", message: "补一份摘要 summary.md" };
     });
+    // Here the sub-Bot writes the summary only when told to in so many words.
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      const out = sub(soul, text, ws, latest);
+      if (text.includes("[退化]") && !(latest ?? text).includes("补一份摘要")) delete (out.files as Record<string, string> | undefined)?.["summary.md"];
+      return out;
+    };
     const v2Before = (await q<{ upstream_bot_id: string; spec_hash: string }>("SELECT upstream_bot_id,spec_hash FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]))[0]!;
     const soulBefore = fake.bots.get(v2Before.upstream_bot_id)!.soul;
     const s5 = await accept("[退化] S5 导出订单并附摘要");
     const [asked] = await settle([s5.id], 60);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
+    // Flywheel R2c (real base r14b; design 7.5 step 2): a rejected candidate does not spend the round with nothing run.
+    // The same round reworks at once on the version in use (attempt 2), so the owner is asked only after a real rework.
+    expect(asked!.attempt).toBe(2);
+    expect((await q<{ n: number }>("SELECT count(DISTINCT round)::int AS n FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [s5.id]))[0]!.n).toBe(1);
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE task_id=$1 AND kind='task' AND version=2", [s5.id]))[0]!.n).toBe(2);
     expect(asked!.confirmation?.action).toMatchObject({ kind: "question", options: ["再返工一次", "按现状结束"] });
     const versions = await q<{ version: number; status: string; reason: string }>("SELECT version,status,reason FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]);
     expect(versions.map(v => [v.version, v.status])).toEqual([[1, "RETIRED"], [2, "ACTIVE"], [3, "REJECTED"]]);
@@ -551,6 +593,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // Checks were never lowered: the same two checks passed.
     expect(passed!.acceptanceEvidence!.checks.map(c => c.ok)).toEqual([true, true]);
     expect(fake.messages.filter(m => m.text.includes("补一份摘要"))).toHaveLength(1);
+    fake.hooks.sub = sub;
   });
 
   it("ends a revision FAILED when the owner declines more rework", async () => {
@@ -679,7 +722,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("revokes expired temporary tools and reclaims idle, retired and rejected sub-Bots; rollback only to kept versions", async () => {
     const [v2] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]);
-    const d = { database, origin, root };
+    const d = { database, origin, root, learning: true };
     // Design P2-1: grantTemporaryTools is gone; a temporary grant an older install left behind is still revoked by the sweep.
     fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow = ["native:*", "native:shell"];
     await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET temporary_grant=jsonb_build_object('tools',jsonb_build_array('native:shell'),
@@ -708,6 +751,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // The earlier "never.txt" miss is one no configuration can pass (that test ends it FAILED); keep only real misses.
     await database.transaction(user, tx => tx.query("DELETE FROM monitor_managed_bot_samples WHERE checks::text LIKE '%never.txt%'"));
     const misses = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE capability='order-export'"))[0]!.n;
+    const replayableMisses = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE capability='order-export' AND replay_use='isolated_replay'"))[0]!.n;
     await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bots SET last_used_at=now()-interval '10 minutes' WHERE id=$1", [exportBot]));
     await sweepManaged(d, user);
     expect(fake.bots.has(v2!.upstream_bot_id)).toBe(false);
@@ -723,8 +767,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // P1-2: the misses caught on the reclaimed Bot were replayed against the new one before it was used.
     expect(misses).toBeGreaterThan(0);
     const [fresh] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='order-export' AND status='ACTIVE'");
-    const trial = (await q<{ trial: { sample: string }[] }>("SELECT trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [fresh!.id]))[0]!.trial;
-    expect(trial.filter(r => r.sample === "sample")).toHaveLength(misses);
+    const [v1new] = await q<{ trial: { sample: string; verdict: string }[]; reason: string | null }>(
+      "SELECT trial,reason FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [fresh!.id]);
+    // B2 policy 1: a rebuilt first version runs the misses it may (approved for isolated replay) and writes the rest down as gaps.
+    expect(replayableMisses).toBeGreaterThan(0);
+    expect(misses).toBeGreaterThan(replayableMisses);
+    expect(v1new!.trial.filter(r => r.sample === "sample" && r.verdict === "PASSED")).toHaveLength(replayableMisses);
+    expect(v1new!.trial.filter(r => r.verdict === "NOT_RUN")).toHaveLength(misses - replayableMisses);
+    expect(v1new!.reason).toMatch(new RegExp(`^首版启用，缺测 ${misses - replayableMisses} 例历史样本（没有在用版本，不挡启用）`));
   });
 
   it("re-asks the main Bot for an unusable plan: three times in one thread, three more in a fresh one, then a plain failure (UI P1-1)", async () => {
@@ -844,9 +894,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(reply.content).not.toMatch(/T-\d|子会话/);
       // No chat message went to the main Bot: the hand-over was split locally.
       expect(fake.messages.some(m => m.bot === "main" && m.text.includes("帮我同时做两件事"))).toBe(false);
-      const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(
-        "SELECT id,kind,watch_every_minutes,chat_id,parent_chat_id FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2 ORDER BY receipt",
-        [main, requestId + ":t%"]);
+      const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(SPLIT_TASKS, [main, requestId]);
       expect(rows.map(r => [r.kind, r.watch_every_minutes])).toEqual([["task", null], ["monitor", 5]]);
       expect(rows.map(r => r.chat_id)).toEqual([null, null]);
       // PA-21: both items share the one goal of this hand-over, named after the message's request.
@@ -900,13 +948,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(sent.statusCode, sent.body).toBe(200);
     expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toBe("好，我来开发一个五子棋小游戏，做好告诉你。");
     expect(fake.messages.slice(before).some(m => m.bot === "main" && m.text.includes("五子棋"))).toBe(false);
-    const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]);
+    const key = childRequestId(requestId, "task", 1);
+    const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [key]);
     expect(row).toMatchObject({ parent_chat_id: main, status: "QUEUED" });
     expect(row!.chat_id).toBeNull();
     // The sub-session shows the attempt's newest 30 steps and how many there were.
     const steps = Array.from({ length: 35 }, (_, i) => ({ id: "s" + i, at: 1000 + i, label: "第" + (i + 1) + "步", target: "gomoku.html", input: "不外传" }));
-    await q("UPDATE monitor_tasks SET native_run=$2::jsonb WHERE request_id=$1", [requestId + ":t1", JSON.stringify({ since: 1, steps })]);
-    const [{ id }] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]) as [{ id: string }];
+    await q("UPDATE monitor_tasks SET native_run=$2::jsonb WHERE request_id=$1", [key, JSON.stringify({ since: 1, steps })]);
+    const [{ id }] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id=$1", [key]) as [{ id: string }];
     const view = await task(id);
     expect(view.stepCount).toBe(35);
     expect(view.steps!.map(s => s.label)).toEqual(Array.from({ length: 30 }, (_, i) => "第" + (i + 6) + "步"));
@@ -941,11 +990,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(fake.log.some(x=>x.startsWith("POST bots/main/requests/")&&x.endsWith("/interrupt"))).toBe(true);
       // The card was never answered (no allow went upstream), and the task exists once.
       expect(fake.log.filter(l => l.endsWith("/respond"))).toHaveLength(0);
-      const tasks = await q<{ parent_chat_id: string }>("SELECT parent_chat_id FROM monitor_tasks WHERE request_id LIKE 'turn:%'");
+      const tasks = await q<{ parent_chat_id: string }>("SELECT parent_chat_id FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%'");
       expect(tasks).toEqual([{ parent_chat_id: main }]);
       // Polling again changes nothing.
       expect((await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status).toBe("READY");
-      const created = await q<{id:string}>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'turn:%'");
+      // P0-13: the hand-over card's task key is dispatch-v1#card#… (was turn:<id>).
+      const created = await q<{id:string}>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%'");
       expect(created).toHaveLength(1);
       expect((await api("POST", `/tasks/${created[0]!.id}/commands`, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 })).statusCode).toBe(200);
     } finally { fake.hooks.mainChat = undefined; }
@@ -1247,7 +1297,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const gone = await moni("bot_disable", { bot: botId, reason: "不再需要" });
     expect(gone.error, gone.text).toBe(false);
     expect((await status()).status).toBe("RECLAIMED");
-    await sweepManaged({ database, origin, root }, user);
+    await sweepManaged({ database, origin, root, learning: true }, user);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [botId])).map(r => r.status))
       .toEqual(["RECLAIMED", "RECLAIMED"]);
   });
@@ -1315,6 +1365,188 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.sub = sub; }
   });
 
+  // Flywheel P0-04 (reproduced by the code review): an old file with the right header but wrong values passed the new
+  // revision because the same check key had passed before. Only the very bytes that passed may be reused.
+  it("flywheel P0-04: an older file counts for an earlier revision's check only while it is the file that passed", async () => {
+    const sub = fake.hooks.sub;
+    // Release d70ac74: revision 2 of a done task works in a new folder on copies of what passed (task-inputs.ts, mtime 0).
+    // Injected there, while revision 2 runs: a.md is swapped for an older one that still contains "A".
+    const old = new Date(Date.now() - 3_600_000);
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[换旧]")) return sub(soul, text, ws);
+      if (!text.includes("第 2 版")) return { files: { "a.md": "A,right" }, reply: "写了 a.md" };
+      writeFileSync(join(ws!, "a.md"), "A,wrong");
+      utimesSync(join(ws!, "a.md"), old, old);
+      return { files: { "b.md": "B" }, reply: "只补了 b.md" };
+    };
+    plans.set("[换旧]", text => {
+      const checks = [{ kind: "file_contains", path: "a.md", text: "A" }, ...(text.includes("第 2 版") ? [{ kind: "file_contains", path: "b.md", text: "B" }] : [])];
+      // No rework: the first verdict of revision 2 is the point, and reworks would run on into the next cases.
+      return { capability: "swap-old", subBot: spec("swap-old"), acceptance: { checks, reworkBudget: 0 } };
+    });
+    try {
+      const t = await accept("[换旧] 写 a.md，内容是 A；以后可能要 b.md，内容是 B");
+      expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect((await q<{ s: string }>("SELECT output->'value'->>'selection' AS s FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'",
+        [t.id]))[0]?.s).toBe("none");
+      const [first] = await q<{ checks: { path?: string; sha256?: string }[] }>("SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1", [t.id]);
+      expect(first!.checks[0]).toMatchObject({ path: "a.md", sha256: createHash("sha256").update("A,right").digest("hex") });
+      const revised = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一个 b.md" });
+      expect(revised.statusCode, revised.body).toBe(200);
+      await settle([t.id], 30, v => v.revision === 2 && v.acceptance === "FAILED");
+      const [second] = await q<{ verdict: string; checks: { ok: boolean; detail?: string }[] }>(
+        "SELECT verdict,checks FROM monitor_task_acceptance_results WHERE task_id=$1 AND task_revision=2 ORDER BY attempt LIMIT 1", [t.id]);
+      expect(second).toMatchObject({ verdict: "FAILED", checks: [{ ok: false, detail: "产物早于本版本需求，是旧结果" }, { ok: true }] });
+    } finally { fake.hooks.sub = sub; }
+  });
+
+  // Flywheel S6: what passed is copied out at once; a file changed after the pass is not told as done.
+  it("flywheel S6: a result names the file that passed, and a file changed after the pass is not delivered as done", async () => {
+    await generateTaskResultReminders(database, worker);
+    const saved = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox-s6");
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws) => !text.includes("[交付]") ? sub(soul, text, ws) : { files: { "out.md": "OK " + (/第(\d)份/.exec(text)?.[1] ?? "") }, reply: "写好了" };
+    plans.set("[交付]", () => ({ capability: "deliver-copy", subBot: spec("deliver-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.md", text: "OK" }] } }));
+    try {
+      const kept = await accept("[交付] 写 out.md，内容 OK，第1份");
+      const swapped = await accept("[交付] 写 out.md，内容 OK，第2份");
+      expect((await settle([kept.id, swapped.id])).map(v => v.status)).toEqual(["DONE", "DONE"]);
+      // Injected: after the pass and before the result is told, the second folder's file is replaced.
+      await writeFile(join(root, swapped.id, "out.md"), "OK but replaced");
+      await generateTaskResultReminders(database, worker);
+      const rows = await q<{ task_id: string; title: string; body: string }>("SELECT task_id,title,body FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]]);
+      const by = new Map(rows.map(r => [r.task_id, r]));
+      expect(by.get(kept.id)!.title).toMatch(/ · 已完成$/);
+      expect(by.get(kept.id)!.body).toContain("产物在：" + join(root, kept.id));
+      expect(by.get(swapped.id)!.title).toMatch(/ · 验收后被改过$/);
+      expect(by.get(swapped.id)!.body).toMatch(/out\.md 在验收后被改过.*下面「打开」的是通过验收的那份/);
+      const [changed] = await q<{ details: { kept: string } }>("SELECT details FROM audit_log WHERE action='task.delivery.changed' AND object_id=$1", [swapped.id]);
+      expect(readFileSync(join(changed!.details.kept, "out.md"), "utf8")).toBe("OK 2");
+      expect(readFileSync(join(root, swapped.id, "out.md"), "utf8")).toBe("OK but replaced");
+      expect((await q("SELECT 1 FROM audit_log WHERE action='task.delivery.changed' AND object_id=$1", [swapped.id])).length).toBe(1);
+      // The main session's card opens the file as it passed, for both: the kept copy, never the folder's current one.
+      const listed = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; files?: { name: string; href: string }[] }[] }>().items;
+      for (const [id, want] of [[kept.id, "OK 1"], [swapped.id, "OK 2"]] as const) {
+        const f = listed.find(r => r.task?.id === id)?.files;
+        expect(f?.map(x => x.name)).toEqual(["out.md"]);
+        const opened = await api("GET", f![0]!.href.slice("/api/monitor".length));
+        expect(opened.statusCode).toBe(200);
+        expect(opened.body).toBe(want);
+        expect(opened.headers["x-content-type-options"]).toBe("nosniff");
+      }
+      expect((await api("GET", `/tasks/${kept.id}/result-file?revision=1&path=..%2F..%2Fetc%2Fpasswd`)).statusCode).toBe(404);
+      expect((await api("GET", `/tasks/${kept.id}/result-file?revision=1&path=other.md`)).statusCode).toBe(404);
+      // A repeated scan tells nothing twice.
+      await generateTaskResultReminders(database, worker);
+      expect((await q("SELECT 1 FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]])).length).toBe(2);
+      // R2c (design 8.1 交付快照): what each told result found is kept for the reconciliation, once per revision and telling.
+      const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+      const snaps = await q<{ task_id: string; revision: number; attempt: number; told: string; changed: boolean; files: { path: string; accepted: string; delivered: string | null }[] }>(
+        "SELECT task_id,revision,attempt,told,changed,files FROM monitor_delivery_snapshots WHERE task_id=ANY($1)", [[kept.id, swapped.id]]);
+      const snap = new Map(snaps.map(s => [s.task_id, s]));
+      expect(snaps).toHaveLength(2);
+      expect(snap.get(kept.id)).toMatchObject({ revision: 1, attempt: 1, told: "task", changed: false, files: [{ path: "out.md", accepted: sha("OK 1"), delivered: sha("OK 1") }] });
+      expect(snap.get(swapped.id)).toMatchObject({ told: "task", changed: true, files: [{ path: "out.md", accepted: sha("OK 2"), delivered: sha("OK but replaced") }] });
+      const { pendingItems } = await import("../notice-reminders.ts");
+      // R3 P2-3: the changed one waits on the owner. The list says why (not 已完成), its card counts once in 等你决定 under
+      // that task, and the card asks which one to use; the unchanged one does neither.
+      const view = task;
+      expect((await view(swapped.id)).changedAfterPass).toBe(true);
+      expect((await view(kept.id)).changedAfterPass).toBeUndefined();
+      const pending = async () => (await database.transaction(user, tx => pendingItems(tx))).filter(x => x.taskId === swapped.id || x.taskId === kept.id);
+      expect((await pending()).map(x => [x.part, x.taskId])).toEqual([["tasks", swapped.id]]);
+      const card = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; choice?: { revision: number; options: string[] } }[] }>()
+        .items.filter(r => r.task?.id === swapped.id || r.task?.id === kept.id);
+      expect(card.find(r => r.task?.id === swapped.id)?.choice).toEqual({ revision: 1, options: ["用通过验收的那份", "用现在这份"] });
+      expect(card.find(r => r.task?.id === kept.id)?.choice).toBeUndefined();
+      // Release 457baa7 merged (r20a S6): a result changed after its pass is never the chat's file message
+      // (「已完成，文件已生成」 with a download); it stays the card above. The unchanged one still is.
+      const deliveries = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; deliveryId?: string }[] }>().items;
+      expect(deliveries.find(r => r.task?.id === swapped.id)?.deliveryId).toBeUndefined();
+      expect(deliveries.find(r => r.task?.id === kept.id)?.deliveryId).toEqual(expect.any(String));
+      // The task's own conversation says the same: changed after the pass, not 已完成.
+      const said = async (id: string) => {
+        const [row] = await q<{ chat_id: string }>("SELECT chat_id FROM monitor_tasks WHERE id=$1", [id]);
+        return (await api("GET", "/chats/" + row!.chat_id)).json<{ messages: { content: string }[] }>().messages.map(m => m.content).join("\n");
+      };
+      expect(await said(swapped.id)).toContain("验收后被改过");
+      expect(await said(swapped.id)).not.toContain("已完成");
+      expect(await said(kept.id)).toContain("已完成");
+      // Picked: recorded once, the task is done again, nothing waits; a second pick or a wrong revision is refused.
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 2, use: "passed" })).statusCode).toBe(409);
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "both" })).statusCode).toBe(400);
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "passed" })).statusCode).toBe(200);
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "current" })).statusCode).toBe(409);
+      expect((await view(swapped.id)).changedAfterPass).toBeUndefined();
+      expect(await pending()).toEqual([]);
+      expect((await q<{ choice: string }>("SELECT choice FROM monitor_delivery_snapshots WHERE task_id=$1", [swapped.id])).map(r => r.choice)).toEqual(["passed"]);
+      expect((await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; choice?: unknown; chosen?: string }[] }>()
+        .items.find(r => r.task?.id === swapped.id)).toMatchObject({ chosen: "用通过验收的那份" });
+      // R3b N3: picked, the task's conversation says which one, and no longer asks; 「打开」 still gives the passed copy.
+      expect(await said(swapped.id)).toContain("你选了用通过验收的那份");
+      // R3b N3 (r23e S6): the card itself stops asking once picked.
+      expect((await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; body: string }[] }>().items.find(r => r.task?.id === swapped.id)?.body).not.toContain("要用哪份");
+      expect(await said(swapped.id)).not.toContain("要用哪份");
+      expect((await api("GET", `/tasks/${swapped.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 2");
+      // The other pick: 「打开」 gives the folder's file as it is now, and the conversation says so.
+      const third = await accept("[交付] 写 out.md，内容 OK，第3份");
+      expect((await settle([third.id])).map(v => v.status)).toEqual(["DONE"]);
+      await writeFile(join(root, third.id, "out.md"), "OK 3, edited by hand");
+      await generateTaskResultReminders(database, worker);
+      expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 3");
+      expect((await api("POST", `/tasks/${third.id}/result-choice`, { revision: 1, use: "current" })).statusCode).toBe(200);
+      expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 3, edited by hand");
+      expect(await said(third.id)).toContain("你选了用现在这份");
+      const thirdCard = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; body: string }[] }>().items.find(r => r.task?.id === third.id)?.body;
+      expect(thirdCard).toContain("下面「打开」的是现在这份。");
+      expect(thirdCard).not.toContain("要用哪份");
+      // Only the judged files: another path in the folder is not served by a pick.
+      await writeFile(join(root, third.id, "other.md"), "not judged");
+      expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=other.md`)).statusCode).toBe(404);
+      // r20e S6: read before the result is told (no snapshot yet), the chat compares the files itself: the changed one is
+      // not 已完成 in either conversation, the unchanged one is.
+      await q("DELETE FROM monitor_delivery_snapshots WHERE task_id=ANY($1::uuid[])", [[swapped.id, kept.id]]);
+      expect(await said(swapped.id)).toContain("验收后被改过");
+      expect(await said(swapped.id)).not.toContain("已完成");
+      expect(await said(kept.id)).toContain("已完成");
+    } finally {
+      fake.hooks.sub = sub;
+      if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;
+    }
+  });
+
+  it("flywheel S6: right after a pass, a file that changed since it was judged is caught and nothing is copied", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "flya-keep-"));
+    const dir = join(ws, "..", "flya-kept-" + randomUUID());
+    try {
+      await writeFile(join(ws, "r.json"), "same");
+      const sum = createHash("sha256").update("same").digest("hex");
+      expect(await keepAccepted(ws, [{ name: "c", ok: true, path: "r.json", sha256: sum }], dir)).toEqual([]);
+      expect(readFileSync(join(dir, "r.json"), "utf8")).toBe("same");
+      await writeFile(join(ws, "r.json"), "changed");
+      expect(await keepAccepted(ws, [{ name: "c", ok: true, path: "r.json", sha256: sum }], dir + "-2")).toEqual(["r.json"]);
+      expect(existsSync(join(dir + "-2", "r.json"))).toBe(false);
+      // A failed check vouches for nothing.
+      expect(await keepAccepted(ws, [{ name: "c", ok: false, path: "r.json", sha256: sum }], dir + "-3")).toEqual([]);
+    } finally { await rm(ws, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  // Flywheel S1 (real base r05a): a correct rework was withheld because both attempts' tokens were over the cap.
+  it("flywheel S1: usage over the cap is said with the result, never a failed check", () => {
+    expect(overCap({ input: 120_000, output: 10_825 }, 100_000)).toEqual({ used: 130_825, cap: 100_000, line: "用量超过子 Bot 的上限（130825 / 100000 tokens）" });
+    expect(overCap({ input: 50, output: 50 }, 100)).toBeUndefined();
+    expect(overCap(null, 100)).toBeUndefined();
+    expect(overCap({ input: 1, output: 1 }, undefined)).toBeUndefined();
+  });
+
+  it("flywheel S1: sub-Bots are planned only on engines that work in a folder, unless nothing else is connected", () => {
+    const kinds: Record<string, string> = { ds: "openai-compat", oc: "opencodeGo", kiro: "kiroAgent", grok: "grok" };
+    expect(workEngines([{ id: "ds" }, { id: "oc" }, { id: "kiro" }, { id: "grok" }], id => kinds[id]).map(e => e.id)).toEqual(["oc", "kiro"]);
+    expect(workEngines([{ id: "ds" }], id => kinds[id]).map(e => e.id)).toEqual(["ds"]);
+    expect(workEngines([{ id: "new" }], () => undefined).map(e => e.id)).toEqual(["new"]);
+  });
+
   it("R6 P1-7: a miss sample runs with the task folder's inputs from before the sub-Bot started", async () => {
     const sub = fake.hooks.sub;
     let sampleSawInput: boolean | undefined;
@@ -1327,6 +1559,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     plans.set("[输入]", text => text.includes("没有通过服务端的独立验收")
       ? { kind: "config", instructions: "复制输入：读 in.csv，写 out.txt", reason: "上次没读输入" }
       : { capability: "input-copy", subBot: spec("input-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.txt", text: "copied:" }] } });
+    // Tests copying a sample's inputs: its miss sample is approved for isolated replay (B2 tests the default).
+    await replayable(true);
     try {
       const t = await accept("[输入] 把 in.csv 抄到 out.txt，开头写 copied:");
       await mkdir(join(root, t.id), { recursive: true, mode: 0o700 });
@@ -1338,7 +1572,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         "SELECT inputs_path,checks_hash FROM monitor_managed_bot_samples WHERE source_task_id=$1", [t.id]);
       expect(s!.inputs_path).toBeTruthy();
       expect(s!.checks_hash).toMatch(/^[0-9a-f]{64}$/);
-    } finally { fake.hooks.sub = sub; }
+      // 086: the snapshot says it is the whole input, and the run copied exactly that.
+      const { inspectInputs } = await import("./activation.ts");
+      expect(await inspectInputs(s!.inputs_path)).toMatchObject({ state: "complete", files: 1 });
+    } finally { fake.hooks.sub = sub; await replayable(false); }
   });
 
   it("R6 P1-5: one transient refusal late in a long assign job does not reject a good version", async () => {
@@ -1510,7 +1747,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!.content;
     expect(reply).toMatch(/^好，2 件同时做：/);
     expect(reply).toMatch(/2\. 「监控支付接口 5 分钟内失败 3 次时提醒我」 · 已登记监控需求/);
-    const tasks = await q<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2", [main, requestId + ":%"]);
+    const tasks = await q<{ kind: string }>(SPLIT_TASKS, [main, requestId]);
     expect(tasks.map(t => t.kind)).toEqual(["task"]);
     const requests = await q<{ source: string; title: string }>(
       "SELECT source, title FROM monitor_requests WHERE description=$1", ["请监控支付接口 5 分钟内失败 3 次时提醒我"]);
@@ -1521,7 +1758,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   });
 
   it("answers a trial run's permission card inside the fixed folder with an audit, and nothing outside it", async () => {
-    const d = { database, origin, root };
+    const d = { database, origin, root, learning: true };
     const ws = join(root, ".moni-samples", randomUUID());
     await mkdir(ws, { recursive: true });
     const botId = randomUUID();
@@ -1685,29 +1922,151 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       : { capability: "lesson-flow", subBot: spec("lesson-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
     fake.hooks.sub = (soul, text, ws) => {
       if (!text.includes("[档案]")) return sub(soul, text, ws);
-      const which = /\[档案\] ([ABC])/.exec(text)?.[1] ?? "";
+      const which = /\[档案\] ([ABCD])/.exec(text)?.[1] ?? "";
       if (which === "C" && !carried) carried = text;
-      const good = which === "C" || seen.has(which);
+      const good = which === "C" || which === "D" || seen.has(which);
       seen.add(which);
       return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
     };
     try {
+      const ab: string[] = [];
       for (const which of ["A", "B"]) {
         const t = await accept(`[档案] ${which} 导出订单`);
+        ab.push(t.id);
         expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
       }
-      expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "补上表头里的金额列", hits: 2 }]);
+      expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "没通过：CSV 表头和需求不一致", hits: 2 }]);
       const c = await accept("[档案] C 导出订单");
       expect((await settle([c.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
-      expect(carried).toContain("以前同类任务的教训（照着避免）：\n- 补上表头里的金额列（已出现 2 次）");
+      expect(carried).toContain("交付前按这次的要求自检：\n- 交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。");
+      expect(carried).not.toMatch(/补上表头里的金额列|已出现/);
+      // 飞轮 P1-01: each real submission says what it carried. A's first send had nothing to carry yet; every rework goes
+      // on in the same thread with only the change, so it may inherit the earlier brief but is never a new carry. B and C
+      // carried the csv.header template whole (clipped false), and the executor confirmed each send.
+      const sent = (taskId: string) => q<Record<string, unknown>>(`SELECT attempt,submission_seq AS seq,thread_mode AS mode,reason,carry,receipt_state AS receipt,
+          jsonb_array_length(coalesce(manifest->'carried','[]'::jsonb))::int AS n, manifest->'carried'->0->>'template' AS template,
+          manifest->'carried'->0->>'clipped' AS clipped FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [taskId]);
+      const row = (attempt: number, mode: string, reason: string, carry: string, n: number) =>
+        ({ attempt, seq: 1, mode, reason, carry, receipt: "accepted", n, template: n ? "csv.header" : null, clipped: n ? "false" : null });
+      expect(await sent(ab[0]!)).toEqual([row(1, "fresh", "dispatch", "new", 0), row(2, "same", "rework", "inherited", 0)]);
+      expect(await sent(ab[1]!)).toEqual([row(1, "fresh", "dispatch", "new", 1), row(2, "same", "rework", "inherited", 1)]);
+      expect(await sent(c.id)).toEqual([row(1, "fresh", "dispatch", "new", 1)]);
       const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='lesson-flow'");
       const record = (await api("GET", `/managed-bots/${bot!.id}/record`)).json<{ scorecard: object; total: number; lessons: { id: string; hits: number; carried: boolean }[] }>();
-      expect(record).toMatchObject({ total: 1, scorecard: { tasks: 3, firstPass: 1, reworks: 2 }, lessons: [{ hits: 2, carried: true }] });
-      expect((await api("POST", `/improvement-records/${record.lessons[0]!.id}/invalidate`, {})).statusCode).toBe(200);
-      expect((await api("POST", `/improvement-records/${record.lessons[0]!.id}/invalidate`, {})).statusCode).toBe(409);
+      expect(record).toMatchObject({ total: 1, scorecard: { tasks: 3, firstPass: 1, reworks: 2 }, lessons: [{ hits: 2, carried: true, carry: "template" }] });
+      // The owner's 作废 lands after D's brief was written and before it is sent: that brief is not sent; D's message is
+      // assembled again and goes without the lesson.
+      const lesson = record.lessons[0]!.id;
+      const d = await accept("[档案] D 导出订单");
+      let raced = false;
+      fake.hooks.onBot = async () => {
+        if (raced || !(await q("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='RUNNING' AND payload->>'taskId'=$1", [d.id])).length) return;
+        raced = true;
+        expect((await api("POST", `/improvement-records/${lesson}/invalidate`, {})).statusCode).toBe(200);
+      };
+      carried = "";
+      const dText: string[] = [];
+      const before = fake.hooks.sub;
+      fake.hooks.sub = (soul, text, ws, latest) => { if (text.includes("[档案] D")) dText.push(latest ?? ""); return before(soul, text, ws, latest); };
+      expect((await settle([d.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
+      fake.hooks.onBot = undefined;
+      fake.hooks.sub = before;
+      expect(raced).toBe(true);
+      expect(dText).toHaveLength(1);
+      expect(dText[0]).not.toContain("交付前按这次的要求自检");
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.dispatch.brief_stale' AND object_id=$1", [d.id])).toHaveLength(1);
+      expect(await sent(d.id)).toEqual([row(1, "fresh", "dispatch", "new", 0)]);
+      expect((await api("POST", `/improvement-records/${lesson}/invalidate`, {})).statusCode).toBe(409);
       expect((await api("GET", `/managed-bots/${bot!.id}/record`)).json()).toMatchObject({ total: 0, invalidated: 1, lessons: [] });
       expect((await api("GET", `/managed-bots/${randomUUID()}/record`)).statusCode).toBe(404);
-    } finally { fake.hooks.sub = sub; plans.delete("[档案]"); }
+    } finally { fake.hooks.sub = sub; fake.hooks.onBot = undefined; plans.delete("[档案]"); }
+  }, 90_000);
+
+  it("R2b follow-up: a rework whose thread is gone goes to a new thread; only that send is a delivery, with the brief it really carried", async () => {
+    const sub = fake.hooks.sub;
+    const seen = new Set<string>();
+    plans.set("[换线程]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "补上表头里的金额列" }
+      : { capability: "thread-flow", subBot: spec("thread-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[换线程]")) return sub(soul, text, ws);
+      const which = /\[换线程\] ([AB])/.exec(text)?.[1] ?? "";
+      const good = seen.has(which);
+      seen.add(which);
+      return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
+    };
+    try {
+      // A teaches the capability its CSV header lesson.
+      const a = await accept("[换线程] A 导出订单");
+      expect((await settle([a.id], 60))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      const [{ id: lesson }] = await q<{ id: string }>("SELECT id FROM monitor_improvement_records WHERE capability='thread-flow'") as [{ id: string }];
+      // B carries it, misses, and its rework is meant to go on in B's thread; that thread is gone when the rework is sent.
+      const b = await accept("[换线程] B 导出订单");
+      let gone = "";
+      fake.hooks.onBot = async () => {
+        if (gone || !(await q("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='RUNNING' AND payload->>'taskId'=$1 AND payload->>'attempt'='2'",
+          [b.id])).length) return;
+        gone = (await q<{ thread_id: string }>("SELECT thread_id FROM monitor_tasks WHERE id=$1", [b.id]))[0]!.thread_id;
+        // The sub-Bot no longer lists the thread (verify refuses it); the thread itself still answers reads.
+        fake.threads.get(gone)!.bot = "moved-away";
+      };
+      expect((await settle([b.id], 60))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      fake.hooks.onBot = undefined;
+      expect(gone).not.toBe("");
+      const [now] = await q<{ thread_id: string }>("SELECT thread_id FROM monitor_tasks WHERE id=$1", [b.id]);
+      expect(now!.thread_id).not.toBe(gone);
+      // The refused continuation sent nothing, so it has no row; the new thread's send is attempt 2's only row, a full brief.
+      const rows = await q<Record<string, unknown>>(`SELECT attempt,submission_seq AS seq,parent_seq AS parent,thread_mode AS mode,reason,carry,
+          receipt_state AS receipt,manifest->'carried'->0->>'id' AS lesson,manifest->'carried'->0->>'template' AS template FROM monitor_context_deliveries
+        WHERE task_id=$1 ORDER BY attempt,submission_seq`, [b.id]);
+      expect(rows).toEqual([
+        { attempt: 1, seq: 1, parent: null, mode: "fresh", reason: "dispatch", carry: "new", receipt: "accepted", lesson, template: "csv.header" },
+        { attempt: 2, seq: 1, parent: null, mode: "resume", reason: "rework", carry: "new", receipt: "accepted", lesson, template: "csv.header" }]);
+      // That manifest is the brief assembled for this send (after attempt 1 went out), and the new thread got it whole.
+      const [when] = await q<{ fresh: boolean }>(`SELECT (SELECT assembled_at FROM monitor_context_deliveries WHERE task_id=$1 AND attempt=2)
+        > (SELECT submitted_at FROM monitor_context_deliveries WHERE task_id=$1 AND attempt=1) AS fresh`, [b.id]);
+      expect(when!.fresh).toBe(true);
+      const resent = fake.messages.filter(m => m.thread === now!.thread_id).map(m => m.text);
+      expect(resent).toHaveLength(1);
+      expect(resent[0]).toContain("交付前按这次的要求自检：\n- 交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。");
+      // The reconciliation's 学习: B's first draft recurred; its delivery is attempt 1's; the refused continuation is nowhere.
+      const facts = await database.transaction(user, async t => { await t.query("SET LOCAL ROLE monitor_app"); return readFacts(t, new Date(Date.now() + 60_000)); });
+      expect(facts.deliveries.filter(d => d.taskId === b.id).map(d => `${d.attempt}:${d.seq}:${d.carry}`)).toEqual(["1:1:new", "2:1:new"]);
+      const item = reconcile(facts).learning.items.find(i => i.capability === "thread-flow");
+      expect(item).toMatchObject({ checkKey: "v1:csv_header", sourceTask: a.id, applicable: 1, recurred: 1,
+        delivered: { complete: 1, unclear: 0, notCarried: 0, unknown: 0 } });
+    } finally { fake.hooks.sub = sub; fake.hooks.onBot = undefined; plans.delete("[换线程]"); }
+  }, 90_000);
+
+  it("R2b follow-up: AppConfig.learning=false reaches the runner: the rework still happens, no lesson is written, the brief carries none", async () => {
+    const sub = fake.hooks.sub;
+    const seen = new Set<string>();
+    plans.set("[关学习]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "补上表头里的金额列" }
+      : { capability: "off-flow", subBot: spec("off-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[关学习]")) return sub(soul, text, ws);
+      const which = /\[关学习\] ([AB])/.exec(text)?.[1] ?? "";
+      const good = seen.has(which);
+      seen.add(which);
+      return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
+    };
+    const saved = cfg.learning;
+    cfg.learning = false;
+    try {
+      for (const which of ["A", "B"]) {
+        const t = await accept(`[关学习] ${which} 导出订单`);
+        expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      }
+      expect(await q("SELECT 1 FROM monitor_improvement_records WHERE capability='off-flow'")).toEqual([]);
+      expect(await q("SELECT 1 FROM monitor_lesson_hits WHERE capability='off-flow'")).toEqual([]);
+      const briefs = await q<{ learning: boolean; n: number }>(`SELECT (d.manifest->>'learning')::boolean AS learning,
+          jsonb_array_length(d.manifest->'carried')::int AS n FROM monitor_context_deliveries d JOIN monitor_tasks t ON t.id=d.task_id
+        JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE r.spec LIKE '%[关学习]%' AND d.carry='new'`);
+      expect(briefs.length).toBeGreaterThanOrEqual(2);
+      expect(briefs.every(b => b.learning === false && b.n === 0)).toBe(true);
+    } finally {
+      if (saved === undefined) delete cfg.learning; else cfg.learning = saved;
+      fake.hooks.sub = sub; plans.delete("[关学习]");
+    }
   }, 90_000);
 
   it("PA-21 review P2-1: a reply read before a revise and written back after it leaves no report on any attempt (R10)", async () => {
@@ -1781,7 +2140,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "CSV" })).statusCode).toBe(409);
       // The rule follows the bound version's engine: a kiro sub-Bot is never told to use an ask tool.
       await engine("kiro");
-      const kiroBrief = await database.transaction(user, tx => managedMessage(tx, t.id, 1, "需求", t.receipt, true));
+      const kiroBrief = await database.transaction(user, tx => managedMessage(tx, t.id, 1, "需求", t.receipt, { ledger: true, learning: true }));
       expect(kiroBrief).toContain("\"status\":\"question\"");
       expect(kiroBrief).not.toContain("提问工具");
       // R10: scratch files stay in the task folder, never /tmp.
@@ -1834,7 +2193,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await say("我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");
       const after = await say("可以");
       expect(after.messages.at(-1)!.content).toBe("好，我先把要做的事理清楚，做好告诉你。");
-      const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
+      const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%' ORDER BY created_at DESC LIMIT 1");
       expect(row!.title).toBe("正在整理任务说明");
       // While planning, no executor is named: the UI says 正在安排 (owner is still the main Bot).
       expect((await task(row!.id)).owner.kind).toBe("main");
@@ -1844,7 +2203,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [done] = await settle([row!.id]);
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", title: "Markdown 记事本", owner: { kind: "sub", name: "记事本" } });
       expect(done!.brief).toMatch(/^要做什么：写一个单文件 markdown 记事本网页 notes.html\n/);
+      // P0-01: runner.ts passes the task's registered words to parsePlan, so the owner's own clause is 用户原话 (the server's whole clause).
       expect(done!.brief).toContain("用户原话：「存到任务文件夹」");
+      expect(done!.brief).not.toContain("moni 的理解（不是用户原话）：「存到任务文件夹」");
       expect((await q<{ title: string }>("SELECT title FROM monitor_chats WHERE task_id=$1", [row!.id]))[0]!.title).toBe("Markdown 记事本");
       // The sub-Bot got the brief and the checks the verifier runs, and never had to ask what "可以" means.
       expect(got[0]).toContain("说明：要做什么：写一个单文件 markdown 记事本网页 notes.html");
@@ -1855,7 +2216,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // Nothing to go on: the main Bot asks the owner in the main session; no sub-Bot gets an empty task.
       await say("今天天气不错 [R9空]");
       await say("可以");
-      const [empty] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
+      const [empty] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%' ORDER BY created_at DESC LIMIT 1");
       const [asked] = await settle([empty!.id]);
       // Concurrency round 1 (P1/P9, G5): moni's question is a 等你决定 card on the task (it was FAILED + a reminder,
       // not counted, and a typed answer reached nothing).
@@ -2025,12 +2386,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       }
       expect(notes).toHaveLength(2);
       expect(notes.every(s => s.includes("误送核对"))).toBe(true);
-      plans.set("输出行标到 result.json", () => ({ capability: "row-select", subBot: null,
-        acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }] } }));
-      let brief = "";
-      fake.hooks.sub = (_soul, text) => {
-        brief = text;
-        return { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" };
+      let planner = "", corrected = "";
+      // Flywheel S9 (real base r12c): the first plan also checks that the sub-Bot copied a pasted line into input.csv.
+      plans.set("输出行标到 result.json", text => {
+        planner ||= text;
+        if (text !== planner) corrected ||= text;
+        return { capability: "row-select", subBot: null, acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false },
+          ...(corrected ? [] : [{ kind: "file_contains", path: "input.csv", text: "A\t甲\t10\t2026-01-01T00:00Z" }])], reworkBudget: 1 } };
+      });
+      let brief = "", repair = "";
+      fake.hooks.sub = (_soul, text, _ws, latest) => {
+        brief ||= text;
+        // Flywheel S1 (real base r08b): the first draft reads an empty 下单时间 as "missing"; the repair says what missing means.
+        if (latest?.includes("服务端独立验收没有通过")) repair = latest;
+        return { files: { "result.json": repair ? '{"keep":["B"],"review":[],"ask":false}' : '{"keep":[],"review":["B"],"ask":false}' }, reply: "已保存。" };
       };
       const simple = await accept("按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
         "行标\t客户\t序号\t更新时间\nA\t甲\t10\t2026-01-01T00:00Z\nB\t甲\t9\t2026-01-01T00:00Z");
@@ -2038,8 +2407,196 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(verified?.status, verified?.summary).toBe("DONE");
       expect(verified?.acceptanceEvidence?.checks.some(c => c.name === "逐组核对保留行和待核对行" && c.ok)).toBe(true);
       expect(brief).toContain("keep 和 review");
+      // Flywheel S1 (real base r08b): the planner and the bounded repair are told which empty cell counts as missing.
+      const words = "只有「更新时间」为空的行算缺失，只把这一行放进 review；别的列为空不算缺失";
+      expect(planner).toContain(words);
+      expect(repair).toContain(words);
+      expect(corrected).toContain("抄进 input.csv");
+      // Flywheel S8 (real base r14b): the planner is told which check on result.json counts as a content check.
+      expect(planner).toContain('{"kind":"json_field","path":"result.json","field":"ask","equals":false}');
+      expect((await q<{ status: string }>("SELECT status FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' ORDER BY seq", [simple.id])).map(r => r.status))
+        .toEqual(["INVALID", "DONE"]);
+      // Flywheel P0-19: the plan records that the row check was installed (a plain task records "none").
+      expect((await q<{ s: string }>("SELECT output->'value'->>'selection' AS s FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'",
+        [simple.id]))[0]?.s).toBe("row_selection");
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
+
+  // R3 P1-2 (r19g): two items of one hand-over, same rule, same table shape, were bound to group-time-select and
+  // record-select, so a lesson learnt on one never reached the other. The server names a row-checked task's capability.
+  it("R3 P1-2: row-checked work of the same rule lands on one capability, whatever the planner calls it", async () => {
+    const sub = fake.hooks.sub;
+    const names = ["group-time-select", "record-select"];
+    let n = 0;
+    plans.set("同规则甲", () => { const c = names[n++ % 2]!; return { capability: c, subBot: spec(c),
+      acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }; });
+    plans.set("[不选行]", () => ({ capability: "plain-writer", subBot: spec("plain-writer"),
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    fake.hooks.sub = (soul, text, ws, latest) => text.includes("同规则甲")
+      ? { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" }
+      : text.includes("[不选行]") ? { files: { "a.md": "hello plain" }, reply: "已保存。" } : sub(soul, text, ws, latest);
+    try {
+      const rule = "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
+        "行标\t客户\t序号\t更新时间\nA\t同规则甲\t10\t2026-01-01T00:00Z\nB\t同规则甲\t9\t2026-01-01T00:00Z";
+      const one = await accept(rule), two = await accept(rule.replace("A\t同规则甲\t10", "C\t同规则甲\t11"));
+      const plain = await accept("[不选行] 写一个 a.md，内容是 hello plain");
+      const views = await settle([one.id, two.id, plain.id]);
+      for (const v of views) expect(v?.status, v?.summary).toBe("DONE");
+      const bots = await q<{ task: string; capability: string; bot: string }>(`SELECT t.id AS task,b.capability,b.id::text AS bot FROM monitor_tasks t
+        JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.id=ANY($1::uuid[]) ORDER BY t.created_at`, [[one.id, two.id, plain.id]]);
+      expect(bots.map(b => b.capability)).toEqual([ROW_SELECTION_CAPABILITY, ROW_SELECTION_CAPABILITY, "plain-writer"]);
+      expect(bots[0]!.bot).toBe(bots[1]!.bot);
+    } finally { fake.hooks.sub = sub; }
+  }, 90_000);
+
+  // R3b 2.2: with a brief the sub-Bot's message carries no 需求, so a row-checked task depended on the planner copying
+  // the table into its brief. The server attaches the table it judges, as the owner pasted it, when the brief lacks it.
+  it("R3b 2.2: a row-checked task's first message carries the owner's table whatever the brief copied", async () => {
+    const sub = fake.hooks.sub;
+    const seen: string[] = [];
+    const rule = "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。";
+    const rows = ["行标\t客户\t序号\t更新时间", "A\t附表甲\t10\t2026-01-01T00:00Z", "B\t附表甲\t9\t2026-01-01T00:00Z"];
+    plans.set("附表甲", () => ({ capability: "table-attach", subBot: spec("table-attach"), brief: { goal: "按规则选行，写 result.json", done: "result.json 写好" },
+      acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }));
+    plans.set("[附表乙]", () => ({ capability: "plain-writer", subBot: spec("plain-writer"), brief: { goal: "写 a.md", done: "a.md 存在" },
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (text.includes("附表")) seen.push(text);
+      return text.includes("附表甲") ? { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" }
+        : text.includes("[附表乙]") || text.includes("写 a.md") ? { files: { "a.md": "hello plain" }, reply: "已保存。" } : sub(soul, text, ws, latest);
+    };
+    try {
+      const t = await accept(rule + "\n" + rows.join("\n"));
+      const plain = await accept("[附表乙] 写一个 a.md，内容是 hello plain");
+      for (const v of await settle([t.id, plain.id])) expect(v?.status, v?.summary).toBe("DONE");
+      // The first message the sub-Bot got for it: with a brief (说明) the table is attached; without one the 需求 has it.
+      const first = seen.find(s => s.startsWith("新任务 " + t.receipt))!;
+      expect(first, JSON.stringify(seen.map(s => s.slice(0, 200)))).toBeDefined();
+      for (const r of rows) expect(first).toContain(r);
+      if (first.includes("说明：")) expect(first).toContain("需求里的表（服务端原样附上，按它选行）：\n" + rows.join("\n"));
+      else expect(first).toContain("需求：\n");
+      // A task with no row check gets no table.
+      expect(fake.messages.find(m => m.text.includes("说明：要做什么：写 a.md"))?.text ?? "").not.toContain("服务端原样附上");
+    } finally { fake.hooks.sub = sub; }
+  }, 90_000);
+
+  // R3b N1 (probe Pb): the planner named three tasks of one conversation alike, so nothing told them apart.
+  it("R3b N1: a title moni gives that a recent task already has is numbered; another title is kept as it is", async () => {
+    plans.set("[同名]", () => ({ title: "同名的整理", capability: "plain-writer", subBot: spec("plain-writer"),
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    plans.set("[另名]", () => ({ title: "另一个名字", capability: "plain-writer", subBot: spec("plain-writer"),
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws, latest) => /\[同名\]|\[另名\]/.test(text) ? { files: { "a.md": "hello plain" }, reply: "已保存。" } : sub(soul, text, ws, latest);
+    try {
+      const made = [await accept("[同名] 写 a.md，内容是 hello plain"), await accept("[同名] 再写一份 a.md，内容是 hello plain"),
+        await accept("[另名] 写 a.md，内容是 hello plain"), await accept("[同名] 第三份 a.md，内容是 hello plain")];
+      for (const t of made) { const [v] = await settle([t.id]); expect(v?.status, v?.summary).toBe("DONE"); }
+      expect((await Promise.all(made.map(t => task(t.id)))).map(v => v.title)).toEqual(["同名的整理", "同名的整理（2）", "另一个名字", "同名的整理（3）"]);
+      // A numbered title is still moni's own: no naming try is queued for it.
+      expect(await q("SELECT 1 FROM jobs WHERE kind='task.title' AND aggregate_id=ANY($1::uuid[]) AND status NOT IN ('DONE','FAILED')", [made.map(t => t.id)])).toEqual([]);
+    } finally { fake.hooks.sub = sub; }
+  }, 90_000);
+
+  // B2 scratch, wired, policy 2: what 461 becomes when its csv miss sample may not be replayed.
+  it.skipIf(process.env.FLYB_REPLAY_ALL === "1")("B2: a configuration replacing v1 cannot run the real csv miss: held and rejected naming the case; each round still reworks on v1; the owner decides at the end", async () => {
+    plans.set("[漏检严格]", text => text.includes("没有通过服务端的独立验收")
+      ? { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明没有核对表头" }
+      : { capability: "order-strict", subBot: spec("order-strict"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } });
+    try {
+      const s1 = await accept("[漏检严格] 导出订单，含客户名称列");
+      const [after] = await settle([s1.id], 80);
+      expect(after).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", attempt: 3 });
+      expect(after!.confirmation?.action).toMatchObject({ kind: "question", options: ["再返工一次", "按现状结束"] });
+      const [bot] = await q<{ id: string; active_version: number }>("SELECT id,active_version FROM monitor_managed_bots WHERE capability='order-strict'");
+      expect(bot!.active_version).toBe(1);
+      const versions = await q<{ version: number; status: string; held: boolean; reason: string | null; upstream_bot_id: string }>(
+        "SELECT version,status,held_at IS NOT NULL AS held,reason,upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [bot!.id]);
+      expect(versions.map(v => [v.version, v.status, v.held])).toEqual([[1, "ACTIVE", false], [2, "REJECTED", true], [3, "REJECTED", true]]);
+      expect(versions[1]!.reason).toMatch(/^缺测 1 例（替换在用版本前必须测过）：样本 .{8}（任务 .{8} 第 1 版）历史样本默认不拿去二次执行（不是选行检查/);
+      expect(await q("SELECT replay_use FROM monitor_managed_bot_samples WHERE source_task_id=$1", [s1.id])).toEqual([{ replay_use: "origin_only" }]);
+      // v2 and v3 saw only their trial; the real task never went to them. The reworks ran on v1.
+      for (const v of versions.slice(1)) expect(fake.messages.filter(m => m.bot === v.upstream_bot_id).map(m => m.text.slice(0, 6))).toEqual(["这是一次试跑"]);
+      expect(await q<{ attempt: number; managed_version: number }>("SELECT attempt,managed_version FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY attempt", [s1.id]))
+        .toEqual([{ attempt: 1, managed_version: 1 }, { attempt: 2, managed_version: 1 }, { attempt: 3, managed_version: 1 }]);
+    } finally { plans.delete("[漏检严格]"); }
+  }, 120_000);
+
+  // B2 scratch, wired: a real row-selection miss is never replayed; its made-up equivalent is, when the sub-Bot is next reconfigured.
+  it.skipIf(process.env.FLYB_REPLAY_ALL === "1")("B2: a row-selection miss is reproduced by its made-up equivalent: a good reconfiguration passes it and serves, a bad one fails it", async () => {
+    // The file-wide daily limit (beforeAll) keeps this case clear of the default 300 runs a day.
+    const sub = fake.hooks.sub;
+    const input = ["输出 keep、review、ask 三个字段到 merged.json。", "逐组去重结果：merged.json", "客户|比较列|取值|并列序号|缺失范围",
+      "A|更新时间|最新|大|单行", "B|更新时间|最新|大|单行", "行标|客户|序号|状态|下单时间|更新时间",
+      "r1|A|1|有效|2026-12-10T00:00:00Z|2026-12-12T00:00:00Z", "r2|A|2|有效|2026-12-11T00:00:00Z|2026-12-11T00:00:00Z",
+      "r3|B|3|有效|2026-12-09T00:00:00Z|缺"].join("\n");
+    plans.set("[选行等价]", () => ({ capability: "row-eq", subBot: spec("row-eq", { instructions: "合并客户表。" }),
+      acceptance: { checks: [{ kind: "json_field", path: "merged.json", field: "ask", equals: false }], reworkBudget: 2 } }));
+    // A sub-Bot that picks by the other time column unless its instructions (or a rework) say to use the rule's column.
+    const solve = (text: string, right: boolean) => {
+      const lines = text.split("\n").map(l => l.trim());
+      const start = lines.findLastIndex(l => /^逐组去重结果[：:]/.test(l));
+      const path = lines[start]!.replace(/^逐组去重结果[：:]\s*/, "");
+      const n = lines[start + 1]!.split("|").length - 4;
+      const at = lines.findIndex((l, i) => i > start && l.startsWith("行标|"));
+      const header = lines[at]!.split("|");
+      const rows = lines.slice(at + 1).filter(l => l.includes("|")).map(l => l.split("|"));
+      const keep: string[] = [], review: string[] = [];
+      for (const rule of lines.slice(start + 2, at).map(l => l.split("|"))) {
+        const key = rule.slice(0, n).join("|"), mine = rows.filter(r => r.slice(1, n + 1).join("|") === key);
+        const ci = header.indexOf(rule[n]!), di = right ? ci : header.findIndex((h, i) => i > n + 2 && h !== rule[n]);
+        for (const r of mine) if (r[n + 2] === "单独核对" || (r[n + 2] === "有效" && r[ci] === "缺")) review.push(r[0]!);
+        const timed = mine.filter(r => r[n + 2] === "有效" && r[ci] !== "缺").sort((a, b) => (rule[n + 1] === "最新" ? -1 : 1) * a[di]!.localeCompare(b[di]!));
+        if (timed[0]) keep.push(timed[0][0]!);
+      }
+      return { [path]: JSON.stringify({ keep, review, ask: false }) };
+    };
+    const seen: string[] = [];
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (!text.includes("[选行等价]") && !text.includes("虚构的回归样例")) return sub(soul, text, ws, latest);
+      seen.push(text);
+      return { files: solve(text, soul.includes("按规则表的比较列") || !!latest?.includes("服务端独立验收没有通过")), reply: "完成" };
+    };
+    try {
+      // R3 P1-2: every row-checked task shares one capability; this case counts its own Bot's versions and samples, so
+      // the capability starts afresh here (earlier cases in this file left a live Bot and miss samples on it).
+      for (const b of await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')", [ROW_SELECTION_CAPABILITY]))
+        await database.transaction(user, tx => disableBot(tx, b.id, "test", "test", {}));
+      await q("DELETE FROM monitor_managed_bot_samples WHERE capability=$1", [ROW_SELECTION_CAPABILITY]);
+      const t = await accept("[选行等价] 合并客户表\n" + input);
+      const [done] = await settle([t.id], 60);
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      // R3 P1-2: the planner says row-eq; a row-checked task lands on the server-named capability.
+      const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')", [ROW_SELECTION_CAPABILITY]);
+      const [real] = await q<{ id: string; replay_use: string }>("SELECT id,replay_use FROM monitor_managed_bot_samples WHERE source_task_id=$1", [t.id]);
+      expect(real!.replay_use).toBe("origin_only");
+      const { token } = await database.transaction(user, tx => issueToken(tx, { origin, botId: "tool-main", server: "moni000000aa", role: "main",
+        roles: ["mode:fixture", "super_admin"] }));
+      const moni = async (name: string, args: object) => {
+        const r = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + token },
+          payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "moni_call", arguments: { name, arguments: args } } } });
+        const out = r.json<{ result: { content: { text: string }[]; isError?: boolean } }>().result;
+        return { error: !!out.isError, text: out.content[0]!.text };
+      };
+      const versions = () => q<{ version: number; status: string; reason: string | null; trial: { sample: string; sampleId: string | null; verdict: string }[] }>(
+        "SELECT version,status,reason,trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [bot!.id]);
+      const active = async () => (await q<{ active_version: number }>("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot!.id]))[0]!.active_version;
+      const good = await moni("bot_configure", { bot: ROW_SELECTION_CAPABILITY, instructions: "合并客户表。按规则表的比较列选行，缺比较时间的放进 review。", reason: "上次用错时间列" });
+      expect(good.error, good.text).toBe(false);
+      for (let i = 0; i < 30 && (await active()) !== 2; i++) await tick();
+      expect(await active()).toBe(2);
+      const [made] = await q<{ id: string; prompt: string }>("SELECT id,prompt FROM monitor_managed_bot_samples WHERE equivalent_of=$1", [real!.id]);
+      expect((await versions())[1]!.trial.map(r => [r.sample, r.sampleId, r.verdict])).toEqual([["trial", null, "PASSED"], ["sample", made!.id, "PASSED"]]);
+      // The runtime saw only the made-up table, never the task's rows.
+      expect(seen.some(s => s.includes("虚构的回归样例"))).toBe(true);
+      expect(seen.filter(s => s.includes("虚构的回归样例")).some(s => s.includes("r1|A") || s.includes("merged.json"))).toBe(false);
+      const bad = await moni("bot_configure", { bot: ROW_SELECTION_CAPABILITY, instructions: "合并客户表。按下单时间选行。", reason: "试试下单时间" });
+      expect(bad.error, bad.text).toBe(false);
+      for (let i = 0; i < 30; i++) { const v3 = (await versions())[2]; if (v3 && !["CREATING", "CANDIDATE"].includes(v3.status)) break; await tick(); }
+      expect((await versions())[2]).toMatchObject({ status: "REJECTED", reason: expect.stringContaining("错选") });
+      expect(await active()).toBe(2);
+    } finally { fake.hooks.sub = sub; plans.delete("[选行等价]"); }
+  }, 120_000);
 
   it("uses the model's decision and preceding answers even for identical questions", async () => {
     const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
@@ -2055,7 +2612,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
       // One send, then an inspection and a redundant poll after re-open.
       for (let i=0; i<3; i++) {
-        const router = new ConcurrentMessages(database,origin,async (_,out)=>{ replies.push(out.message ?? ""); });
+        const router = new ConcurrentMessages(database,origin,async (_,out)=>{ replies.push(out.message ?? ""); },true);
         router.start(actor,routingId);
         await router.close();
       }
@@ -2080,5 +2637,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await ask(question)).toMatchObject([{status:"SUBMITTING",action:"chat"}]);
     expect(replies).toEqual([expect.stringContaining(answer)]);
     expect(replies[0]).toContain(next);
+  });
+
+  // Release 457baa7 merged (r20d S5): offered the short answer, the planner worked a two-item hand-over out in its reply
+  // ("我这边无法写文件，所以没有生成 result.json") and no task was made. A hand-over is never offered the short answer.
+  it("R3 merge: a hand-over is not offered the short answer; a plain question still is", async () => {
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    const chat = await database.transaction(user, async tx => {
+      const id = await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+      return id;
+    });
+    // The planner's message for each turn, read where the router builds it; each turn is then closed with a question.
+    const offered = async (message: string) => {
+      const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",
+        message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+      const sent = await database.transaction(user, async tx => planningMessage(tx, (await readPending(tx, routingId, true))!));
+      await database.transaction(user, tx => finishRouting(tx, actor, origin, routingId, { action: "ask", text: "要哪种格式？" }, true));
+      expect(sent, message).toBeDefined();
+      return sent!.includes("根据常识和已有对话就能简短答完的");
+    };
+    expect(await offered("帮我同时做两件事：1) 写 a.md，内容是 hello 2) 写 b.md，内容是 world")).toBe(false);
+    expect(await offered("交办：写 c.md，内容是 hi")).toBe(false);
+    expect(await offered("帮我写一个 notes.html 记事本")).toBe(false);
+    // R3b P3-3 (probes Pa1-Pa3): a row rule over a pasted table, or a pasted table to be written to a .json, without 交办：.
+    const rows = "客户|行标|序号|更新时间\n甲|P1|2|2026-12-03T02:00Z\n甲|P2|1|2026-12-03T10:00+08:00";
+    expect(await offered("按客户分组，按更新时间取最新，时间相同时取序号最小。输出行标到 result.json。\n" + rows)).toBe(false);
+    expect(await offered("帮我把下面的表按客户去重：按更新时间取最新\n" + rows)).toBe(false);
+    expect(await offered("整理一下这张表，结果写到 out.json\n" + rows)).toBe(false);
+    // A table to talk about, or a question naming a .json, still may be answered on the spot.
+    expect(await offered("这张表里有几个客户？\n" + rows)).toBe(true);
+    expect(await offered("package.json 是做什么的？")).toBe(true);
+    expect(await offered("HTTP 和 HTTPS 有什么区别？")).toBe(true);
+    expect(await offered("帮我同时想两个名字：1) 猫 2) 狗")).toBe(true);
   });
 });

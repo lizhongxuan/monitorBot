@@ -1,0 +1,29 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:58101
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:58100
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=d3e51893-e432-459d-8f5f-7c2980cbfa59 text="这是一次试跑。在 /private/tmp/flya-ob8A30/workspace/.moni-samples/09f44b3e-9f6" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 157 ms, session new 237 ms, config 0 calls 0 ms, prompt to first update 378 ms, total 7063 ms, ended end_turn
+[omb-turn] bot=d3e51893-e432-459d-8f5f-7c2980cbfa59 text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-ob8A30/workspace/1abafe82-4" images=0 depth=0 card=false
+auto-recall: moni·表格分组筛选助手·v1 (d3e51893-e432-459d-8f5f-7c2980cbfa59) got 0 note and 3 conversation passage(s) in 35640555-c541-4ce3-bacc-aa1f6be64888
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 160 ms, session new 213 ms, config 0 calls 0 ms, prompt to first update 464 ms, total 5209 ms, ended end_turn
+[omb-turn] bot=d3e51893-e432-459d-8f5f-7c2980cbfa59 text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格分组筛选助手·v1 (d3e51893-e432-459d-8f5f-7c2980cbfa59) got 0 note and 2 conversation passage(s) in 35640555-c541-4ce3-bacc-aa1f6be64888
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 345 ms, total 7877 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 3 conversation passage(s) in 15cd7315-ae6c-4d72-bf71-9566338fd15d
+[omb-turn] bot=d3e51893-e432-459d-8f5f-7c2980cbfa59 text="新任务 T-000002（第 1 版）。工作目录：/private/tmp/flya-ob8A30/workspace/4d9b0e9a-c" images=0 depth=0 card=false
+auto-recall: moni·表格分组筛选助手·v1 (d3e51893-e432-459d-8f5f-7c2980cbfa59) got 0 note and 4 conversation passage(s) in 8e7937ed-4de5-44b3-aea8-d0d2b2c5cc0a
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 149 ms, session new 185 ms, config 0 calls 0 ms, prompt to first update 528 ms, total 3719 ms, ended end_turn
+[omb-turn] bot=d3e51893-e432-459d-8f5f-7c2980cbfa59 text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格分组筛选助手·v1 (d3e51893-e432-459d-8f5f-7c2980cbfa59) got 0 note and 4 conversation passage(s) in 8e7937ed-4de5-44b3-aea8-d0d2b2c5cc0a
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 345 ms, total 5891 ms, ended end_turn
+[omb-turn] bot=d3e51893-e432-459d-8f5f-7c2980cbfa59 text="服务端独立验收没有通过，需要返工（第 3 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格分组筛选助手·v1 (d3e51893-e432-459d-8f5f-7c2980cbfa59) got 0 note and 4 conversation passage(s) in 8e7937ed-4de5-44b3-aea8-d0d2b2c5cc0a
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 367 ms, total 3516 ms, ended end_turn
+
+[exit 0]

@@ -39,6 +39,12 @@ export interface ReminderView {
   quiet?: boolean;
   /** D1: how many notices about the same thing this one line stands for (merged within 10 seconds). */
   mergedCount?: number;
+  /** Flywheel S1/S6: a task result's files as they passed acceptance, opened from the main session (the kept copy). */
+  files?: { name: string; href: string }[];
+  /** R3 P2-3: the result's file changed after the pass; moni asks which one to use (POST /tasks/:id/result-choice). */
+  choice?: { revision: number; options: string[] };
+  /** R3 P2-3: what the owner picked for it. */
+  chosen?: string;
 }
 
 export interface ReminderList {

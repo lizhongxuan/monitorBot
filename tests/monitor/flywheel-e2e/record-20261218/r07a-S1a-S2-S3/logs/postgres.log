@@ -1,0 +1,25 @@
+2026-12-18 14:50:12.150 CST [4468] LOG:  starting PostgreSQL 18.7 on aarch64-apple-darwin24.6.0, compiled by Apple clang version 17.0.0 (clang-1700.0.13.5), 64-bit
+2026-12-18 14:50:12.150 CST [4468] LOG:  listening on IPv4 address "127.0.0.1", port 50582
+2026-12-18 14:50:12.150 CST [4468] LOG:  listening on Unix socket "/tmp/flya-3PWVss/.s.PGSQL.50582"
+2026-12-18 14:50:12.154 CST [4474] LOG:  database system was shut down at 2026-12-18 14:50:12 CST
+2026-12-18 14:50:12.155 CST [4468] LOG:  database system is ready to accept connections
+2026-12-18 14:53:22.123 CST [10142] ERROR:  column "state" does not exist at character 11
+2026-12-18 14:53:22.123 CST [10142] HINT:  Perhaps you meant to reference the column "monitor_tasks.status".
+2026-12-18 14:53:22.123 CST [10142] STATEMENT:  SELECT id,state,left(coalesce(native_run->'pending'->>'title',''),80) AS title FROM monitor_tasks WHERE id=$1
+2026-12-18 14:55:12.156 CST [4472] LOG:  checkpoint starting: time
+2026-12-18 14:55:44.380 CST [13593] ERROR:  column reference "id" is ambiguous at character 8
+2026-12-18 14:55:44.380 CST [13593] STATEMENT:  select id,state,action from monitor_confirmations c join monitor_tasks t on t.id=c.task_id where t.receipt='T-000003'
+2026-12-18 14:55:59.690 CST [13968] ERROR:  column reference "thread_id" is ambiguous at character 16
+2026-12-18 14:55:59.690 CST [13968] STATEMENT:  select send_id,thread_id,attempt,status from monitor_managed_bot_runs r join monitor_tasks t on t.id=r.task_id where t.receipt='T-000003'
+2026-12-18 14:55:59.690 CST [13968] ERROR:  column reference "status" is ambiguous at character 26
+2026-12-18 14:55:59.690 CST [13968] STATEMENT:  select purpose,round,seq,status,output->>'source' src from monitor_task_plans p join monitor_tasks t on t.id=p.task_id where t.receipt='T-000003' order by purpose,round,seq
+2026-12-18 14:57:31.491 CST [4472] LOG:  checkpoint complete: wrote 1375 buffers (8.4%), wrote 6 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=139.335 s, sync=0.001 s, total=139.336 s; sync files=0, longest=0.000 s, average=0.000 s; distance=12613 kB, estimate=12613 kB; lsn=0/24C1FB0, redo lsn=0/23ECC40
+2026-12-18 14:57:31.493 CST [4472] LOG:  checkpoint starting: immediate force wait
+2026-12-18 14:57:31.496 CST [4472] LOG:  checkpoint complete: wrote 2 buffers (0.0%), wrote 2 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.003 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=853 kB, estimate=11437 kB; lsn=0/24C2098, redo lsn=0/24C2040
+2026-12-18 14:57:31.539 CST [4468] LOG:  received fast shutdown request
+2026-12-18 14:57:31.539 CST [4468] LOG:  aborting any active transactions
+2026-12-18 14:57:31.540 CST [4468] LOG:  background worker "logical replication launcher" (PID 4477) exited with exit code 1
+2026-12-18 14:57:31.540 CST [4472] LOG:  shutting down
+2026-12-18 14:57:31.540 CST [4472] LOG:  checkpoint starting: shutdown immediate
+2026-12-18 14:57:31.542 CST [4472] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.002 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=10293 kB; lsn=0/24C21B0, redo lsn=0/24C21B0
+2026-12-18 14:57:31.544 CST [4468] LOG:  database system is shut down

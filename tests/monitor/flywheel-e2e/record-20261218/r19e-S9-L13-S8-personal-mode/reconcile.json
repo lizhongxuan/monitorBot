@@ -1,0 +1,450 @@
+{
+  "asOf": "2026-12-18T10:16:09.384Z",
+  "policy": {
+    "dueMs": 86400000,
+    "observeMs": 604800000
+  },
+  "outcome": {
+    "matured": 0,
+    "pending": 8,
+    "pendingKnownF": 0,
+    "S": 0,
+    "F": 0,
+    "U": 0,
+    "X": 0,
+    "N": 0,
+    "confirmed": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "coverage": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "upper": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "sIdentityUnchecked": 0
+  },
+  "rows": [
+    {
+      "key": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:10:48.964Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80",
+          "requestId": "follow:b1caf75e-a637-4027-a7c3-ef3cdc5f3e23",
+          "link": "linked",
+          "turn": "b1caf75e-a637-4027-a7c3-ef3cdc5f3e23",
+          "status": "DONE",
+          "revision": 2,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:11:53.381Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "47759164-0e14-4fb2-8541-4b7f3dc7ed31",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:14:47.736Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "47759164-0e14-4fb2-8541-4b7f3dc7ed31",
+          "requestId": "follow:ec092647-cab2-47cf-a741-9d476319af21",
+          "link": "linked",
+          "turn": "ec092647-cab2-47cf-a741-9d476319af21",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:15:28.411Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "4f67905b-cfc3-4bfa-afc9-169de43f13c0",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:13:19.119Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "4f67905b-cfc3-4bfa-afc9-169de43f13c0",
+          "requestId": "follow:87c1fb23-4647-4819-9fe8-c83d9faf6f87",
+          "link": "linked",
+          "turn": "87c1fb23-4647-4819-9fe8-c83d9faf6f87",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:14:13.424Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "64338686-b1eb-415c-8d58-e7936446448d",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:14:15.445Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "64338686-b1eb-415c-8d58-e7936446448d",
+          "requestId": "follow:4584bb29-5553-4eb3-8744-9c5c633a0f31",
+          "link": "linked",
+          "turn": "4584bb29-5553-4eb3-8744-9c5c633a0f31",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:14:48.406Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "6def086e-f52d-425c-a19f-6a2399c3e4b3",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:12:04.781Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "6def086e-f52d-425c-a19f-6a2399c3e4b3",
+          "requestId": "follow:f36c06dc-a409-4fc9-8b57-5c93ea2247bb",
+          "link": "linked",
+          "turn": "f36c06dc-a409-4fc9-8b57-5c93ea2247bb",
+          "status": "DONE",
+          "revision": 2,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:13:13.389Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "9dabfd40-2f42-4853-9b72-f66e40a2f510",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:15:47.789Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "9dabfd40-2f42-4853-9b72-f66e40a2f510",
+          "requestId": "follow:d2995499-878a-432e-9e78-aa8c5d84e82b",
+          "link": "linked",
+          "turn": "d2995499-878a-432e-9e78-aa8c5d84e82b",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:16:03.416Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "cdc1c75c-bc8e-4362-8163-4ed58322f0c6",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:15:29.025Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "cdc1c75c-bc8e-4362-8163-4ed58322f0c6",
+          "requestId": "follow:e473085e-b966-44f7-b13e-d60ee2c84a88",
+          "link": "linked",
+          "turn": "e473085e-b966-44f7-b13e-d60ee2c84a88",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:15:48.414Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "dcc9650e-a6c1-467e-9f56-71e439955747",
+      "verdict": "U",
+      "reasons": [
+        "dcc9650e-a6c1-467e-9f56-71e439955747 还没结束（QUEUED）"
+      ],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:16:07.780Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "dcc9650e-a6c1-467e-9f56-71e439955747",
+          "requestId": "dispatch-v1#task#0a3c499914f858f68a6faaf41b700e7be976c940f19a45d3891d3a35a8840c25",
+          "link": "linked",
+          "turn": "8b15c2b2-3801-4f7c-a051-c2b0a809da12",
+          "status": "QUEUED",
+          "revision": 1,
+          "verdict": null,
+          "resultAt": null,
+          "identity": "unchecked"
+        }
+      ]
+    }
+  ],
+  "corrected": [],
+  "gates": {
+    "items": 8,
+    "drafts": {
+      "missing": 1,
+      "unchecked": 0,
+      "undecidable": 7
+    },
+    "firstDraftRecurrence": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "blocked": 5,
+    "wrongCaught": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "correctBlocked": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "missed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "reworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "firstReworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "passedAfterRework": 5,
+    "rework": {
+      "calls": 5,
+      "timeouts": 0,
+      "items": 5
+    },
+    "newErrors": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：返工前后没逐项比较"
+    },
+    "newErrorsAtDelivery": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：返工前后没逐项比较"
+    },
+    "correctToBad": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "wrongDelivered": {
+      "num": 0,
+      "den": 8,
+      "value": 0,
+      "text": "0/8（0%）"
+    },
+    "undelivered": {
+      "num": 1,
+      "den": 8,
+      "value": 0.125,
+      "text": "1/8（12.5%）"
+    },
+    "unknownDelivered": {
+      "num": 7,
+      "den": 8,
+      "value": 0.875,
+      "text": "7/8（87.5%）"
+    },
+    "correctDelivered": {
+      "num": 0,
+      "den": 8,
+      "value": 0,
+      "text": "0/8（0%）"
+    }
+  },
+  "pipeline": {
+    "accepted": 8,
+    "notTriggered": 0,
+    "structureOnly": 0,
+    "blocked": 5,
+    "repaired": 5,
+    "resultRecorded": 7,
+    "shown": 6,
+    "read": 0,
+    "late": 0,
+    "done": 0
+  },
+  "gaps": {
+    "noResult": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noAcceptance": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noTrial": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    }
+  },
+  "denominator": {
+    "serverTasks": 0,
+    "monitorOnly": 0,
+    "links": {
+      "linked": 8,
+      "missing": 0,
+      "unknown": 0
+    },
+    "clientNotAccepted": 0,
+    "acceptedNoTask": 0,
+    "rejected": 0,
+    "cancelled": 0,
+    "longOpen": 0
+  },
+  "usage": {
+    "tasks": {
+      "measured": {
+        "tokens": 869222,
+        "readings": 12,
+        "threads": 7
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 0
+    },
+    "trials": {
+      "measured": {
+        "tokens": 60293,
+        "readings": 1,
+        "threads": 1
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 1
+    },
+    "planningUnmetered": 15
+  },
+  "learning": {
+    "items": [
+      {
+        "capability": "table-filter",
+        "checkKey": "v1:row_selection.keep",
+        "learnedAt": "2026-12-18T10:11:41.105Z",
+        "sourceTask": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80",
+        "applicable": 6,
+        "recurred": 4,
+        "rate": {
+          "num": 4,
+          "den": 6,
+          "value": 0.6666666666666666,
+          "text": "4/6（66.67%）"
+        },
+        "delivered": {
+          "complete": 2,
+          "unclear": 1,
+          "notCarried": 3,
+          "unknown": 0
+        },
+        "untested": 0,
+        "outOfScope": 0,
+        "excluded": 1
+      },
+      {
+        "capability": "table-filter",
+        "checkKey": "v1:row_selection.review",
+        "learnedAt": "2026-12-18T10:11:41.106Z",
+        "sourceTask": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80",
+        "applicable": 6,
+        "recurred": 1,
+        "rate": {
+          "num": 1,
+          "den": 6,
+          "value": 0.16666666666666666,
+          "text": "1/6（16.67%）"
+        },
+        "delivered": {
+          "complete": 0,
+          "unclear": 0,
+          "notCarried": 6,
+          "unknown": 0
+        },
+        "untested": 0,
+        "outOfScope": 0,
+        "excluded": 1
+      }
+    ],
+    "total": {
+      "applicable": 12,
+      "recurred": 5,
+      "rate": {
+        "num": 5,
+        "den": 12,
+        "value": 0.4166666666666667,
+        "text": "5/12（41.67%）"
+      }
+    }
+  }
+}

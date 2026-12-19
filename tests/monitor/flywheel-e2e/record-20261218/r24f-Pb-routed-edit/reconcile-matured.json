@@ -1,0 +1,256 @@
+{
+  "asOf": "2026-12-26T14:51:39.029Z",
+  "policy": {
+    "dueMs": 86400000,
+    "observeMs": 604800000
+  },
+  "outcome": {
+    "matured": 1,
+    "pending": 0,
+    "pendingKnownF": 0,
+    "S": 0,
+    "F": 0,
+    "U": 1,
+    "X": 0,
+    "N": 1,
+    "confirmed": {
+      "num": 0,
+      "den": 1,
+      "value": 0,
+      "text": "0/1（0%）"
+    },
+    "coverage": {
+      "num": 0,
+      "den": 1,
+      "value": 0,
+      "text": "0/1（0%）"
+    },
+    "upper": {
+      "num": 1,
+      "den": 1,
+      "value": 1,
+      "text": "1/1（100%）"
+    },
+    "sIdentityUnchecked": 0
+  },
+  "rows": [
+    {
+      "key": "5385e9d6-94f4-4246-9b20-b51bd677eba9",
+      "verdict": "U",
+      "reasons": [
+        "5385e9d6-94f4-4246-9b20-b51bd677eba9 交付后又改了，原因不清"
+      ],
+      "matured": true,
+      "acceptedAt": "2026-12-18T14:45:41.969Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "5385e9d6-94f4-4246-9b20-b51bd677eba9",
+          "requestId": "follow:114ae4bf-f206-48b3-bebf-4108b716d86c",
+          "link": "linked",
+          "turn": "114ae4bf-f206-48b3-bebf-4108b716d86c",
+          "status": "DONE",
+          "revision": 2,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T14:48:21.499Z",
+          "identity": "match"
+        }
+      ]
+    }
+  ],
+  "corrected": [],
+  "gates": {
+    "items": 1,
+    "drafts": {
+      "missing": 0,
+      "unchecked": 0,
+      "undecidable": 1
+    },
+    "firstDraftRecurrence": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "blocked": 0,
+    "wrongCaught": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "correctBlocked": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "missed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "reworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "firstReworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "passedAfterRework": 0,
+    "rework": {
+      "calls": 0,
+      "timeouts": 0,
+      "items": 0
+    },
+    "newErrors": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "newErrorsAtDelivery": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "correctToBad": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "wrongDelivered": {
+      "num": 0,
+      "den": 1,
+      "value": 0,
+      "text": "0/1（0%）"
+    },
+    "undelivered": {
+      "num": 0,
+      "den": 1,
+      "value": 0,
+      "text": "0/1（0%）"
+    },
+    "unknownDelivered": {
+      "num": 1,
+      "den": 1,
+      "value": 1,
+      "text": "1/1（100%）"
+    },
+    "correctDelivered": {
+      "num": 0,
+      "den": 1,
+      "value": 0,
+      "text": "0/1（0%）"
+    }
+  },
+  "pipeline": {
+    "accepted": 1,
+    "notTriggered": 0,
+    "structureOnly": 0,
+    "blocked": 0,
+    "repaired": 0,
+    "resultRecorded": 1,
+    "shown": 1,
+    "read": 1,
+    "late": 0,
+    "done": 0
+  },
+  "gaps": {
+    "noResult": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noAcceptance": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noTrial": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    }
+  },
+  "denominator": {
+    "serverTasks": 0,
+    "monitorOnly": 0,
+    "links": {
+      "linked": 1,
+      "missing": 0,
+      "unknown": 0
+    },
+    "clientNotAccepted": 0,
+    "acceptedNoTask": 0,
+    "rejected": 0,
+    "cancelled": 0,
+    "longOpen": 0
+  },
+  "usage": {
+    "tasks": {
+      "measured": {
+        "tokens": 107406,
+        "readings": 2,
+        "threads": 2
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 0
+    },
+    "trials": {
+      "measured": {
+        "tokens": 59647,
+        "readings": 1,
+        "threads": 1
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 1
+    },
+    "planningUnmetered": 2
+  },
+  "learning": {
+    "items": [],
+    "total": {
+      "applicable": 0,
+      "recurred": 0,
+      "rate": {
+        "num": 0,
+        "den": 0,
+        "value": null,
+        "text": "证据不足"
+      }
+    }
+  }
+}

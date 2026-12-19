@@ -34,4 +34,7 @@ export const taskApi = {
   // PA-21: pause every item of one hand-over (each through its own pause command).
   stopGoal: (goalId: string, body: GoalStopBody) =>
     request<GoalStopView>(base + "/work-goals/" + id(goalId) + "/stop", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 }),
+  // R3 P2-3: which result to use once its file changed after the pass.
+  chooseResult: (taskId: string, body: { revision: number; use: "passed" | "current" }) =>
+    request<{ task: TaskView }>(base + "/tasks/" + id(taskId) + "/result-choice", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 }),
 };
