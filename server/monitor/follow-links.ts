@@ -27,10 +27,21 @@ export const FOLLOW_LIMIT = "未经用户确认，不要沿用这条结果，也
  * :213), worded so it can be written by as it stands: with FOLLOW_LIMIT the main Bot (self-checks 1a2ca65, 4d7cb22)
  * and the planner (8d2467d) asked which flow to use before writing anything. The owner's own later choice stands.
  */
-export const WRITE_LIMIT = "这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选；" +
-  "用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过";
-/** Design §3.3 :135: the main thread is told once per failure, and the reason is said once too. */
-export const SAY_ONCE = "原因说一次就够，之后改写不用再重述；用户追问或证据变了再说";
+const LIMIT_HEAD = "这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法";
+const LIMIT_TAIL = "不要先请用户选；用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过";
+/** The planner's limit until the owner was told. */
+export const WRITE_LIMIT = `${LIMIT_HEAD}，最后用一句话说明原因，${LIMIT_TAIL}`;
+/**
+ * R2-test F11 (design §3.3 :135): once the owner was told, the limit asks for no reason, or it fights ALREADY_TOLD and
+ * every rewrite says why again (4f6967b full-2 「开场白再改一版」). The planner's told fact and a main-thread line the
+ * owner already heard from the planner use it.
+ */
+export const TOLD_LIMIT = `${LIMIT_HEAD}，不再说明原因，${LIMIT_TAIL}；用户追问或证据变了再说`;
+/**
+ * R2-test F11: the main thread is told once, and the line stays in its history, so a standing 「最后用一句话说明原因」 was
+ * followed again on later turns (4f6967b full-1, full-2 quote turn). The reason belongs to this one reply.
+ */
+export const ONCE_LIMIT = `${LIMIT_HEAD}，${LIMIT_TAIL}。这次回复最后用一句话说明原因；之后改写不再重述，用户追问或证据变了再说`;
 /** At most this many links are told at once (one hand-over makes one link). */
 const MAX_FACTS = 3;
 
@@ -328,7 +339,8 @@ async function saidThen(states: FollowState[]): Promise<FollowState[]> {
 const failing = (s: FollowState) => s.active && s.ok === false;
 const lastRun = (s: FollowState, now: Date) => s.lastRunAt ? pastLabel(s.lastRunAt, now) : "最近一次";
 
-export function factOf(s: FollowState, now = new Date()) {
+/** told: the owner already saw this fact in a reply (R2-test F8), so its limit asks for no reason (F11). */
+export function factOf(s: FollowState, now = new Date(), told = false) {
   return {
     事项: `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}`,
     // R2-test F5: only when something says it (never an empty or 没有摘要 placeholder).
@@ -336,14 +348,15 @@ export function factOf(s: FollowState, now = new Date()) {
     依赖的检查: `「${s.checkTitle}」`,
     最新结果: `${lastRun(s, now)}没通过${s.lastDetail ? "：" + s.lastDetail : ""}`,
     // Round 6 (self-check 8d2467d full-3): the planner itself asked which flow to write for, so it gets the same limit.
-    限制: WRITE_LIMIT,
+    限制: told ? TOLD_LIMIT : WRITE_LIMIT,
   };
 }
 // A summary that already ends a sentence gets no second 。.
 const sentence = (t: string) => /[。！？!?]$/.test(t) ? t : t + "。";
-export function factLine(s: FollowState, now = new Date()): string {
+/** The main thread's line, sent once per failure; told: the owner already heard it from the planner (R2-test F11). */
+export function factLine(s: FollowState, now = new Date(), told = false): string {
   return `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过` +
-    `${s.lastDetail ? "：" + s.lastDetail : ""}。${s.resultSummary ? `当时的结果是：${sentence(s.resultSummary)}` : ""}${WRITE_LIMIT}。${SAY_ONCE}。`;
+    `${s.lastDetail ? "：" + s.lastDetail : ""}。${s.resultSummary ? `当时的结果是：${sentence(s.resultSummary)}` : ""}${told ? TOLD_LIMIT : ONCE_LIMIT}。`;
 }
 export const recoveredLine = (s: FollowState, now = new Date()) => `「${s.checkTitle}」${lastRun(s, now)}已复验通过，之前附的这条依据不再成立。`;
 
@@ -378,10 +391,10 @@ export async function chatFacts(tx: StoreTransaction, chatId: string, carried: u
   const before = ids(carried), seen = ids(known);
   // The main thread keeps what it was told: a failure goes once; when it recovers, that goes once too (review P1-6).
   const digest = told.map(s => s.id).sort();
-  const main = [...told.filter(s => !before.includes(s.id)).map(s => factLine(s, now)),
+  const main = [...told.filter(s => !before.includes(s.id)).map(s => factLine(s, now, seen.includes(s.id))),
     ...states.filter(s => before.includes(s.id) && !digest.includes(s.id) && s.active && s.ok === true).map(s => recoveredLine(s, now))];
   return {
-    planner: told.length ? { 有效依据: told.map(s => ({ ...factOf(s, now), ...(seen.includes(s.id) ? { 提示: ALREADY_TOLD } : {}) })) } : {},
+    planner: told.length ? { 有效依据: told.map(s => seen.includes(s.id) ? { ...factOf(s, now, true), 提示: ALREADY_TOLD } : factOf(s, now)) } : {},
     main, digest, baseline: baselineOf(states),
   };
 }
