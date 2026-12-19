@@ -20,7 +20,7 @@ describe("a plain answer never claims a setting, tool, approval rule or card cha
 
 describe("a failed planning turn surfaces the engine's startFailure text, not a bare retry line (review #7/C)", () => {
   it("prefers the result's startFailure answer, then the run's retryHint, then its detail", () => {
-    expect(startIssueText({ status: "FAILED", answer: "kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。" }))
+    expect(startIssueText({ answer: "kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。" }))
       .toBe("kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。");
     expect(startIssueText({ run: { startIssue: { detail: "quota", retryHint: "额度用完了，过一会儿再说一次，或换个模型。" } } as never }))
       .toBe("额度用完了，过一会儿再说一次，或换个模型。");

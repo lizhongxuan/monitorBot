@@ -683,6 +683,15 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
     await enqueueRefresh(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt }, 30_000);
     await appendAudit(tx, { action: "task.confirmation.answered", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, behavior: body.behavior, revision: task.revision } });
+    // Review #2/E (real base D16): a denied file stays denied for this task, so a later card over the same path
+    // (even through another read tool) is refused without asking again. See nativeRefusal.
+    if (body.behavior === "deny" && pending.kind === "permission") {
+      const { permissionAction } = await import("./authorization.ts");
+      const paths = permissionAction(pending.tool, pending.input).paths?.map(p => p.path) ?? [];
+      if (paths.length) await tx.query(`UPDATE monitor_tasks SET native_run=jsonb_set(native_run,'{deniedPaths}',
+        coalesce(native_run->'deniedPaths','[]'::jsonb) || $5::jsonb) WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+        [user.organizationId, user.projectId, user.userId, taskId, JSON.stringify(paths)]);
+    }
     return { task, decision, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!taken.profile || !origin) reject(409, "无法确认原助手。");

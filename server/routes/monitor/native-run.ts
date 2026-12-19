@@ -25,6 +25,9 @@ export interface NativeRun {
   // Older saved replies contain MonitorBot's per-link annotations.
   linksAsWritten?: boolean;
   startIssue?: { detail: string; retryHint?: string };
+  // Review #2/E (real base D16): absolute file paths the owner denied on a card for this task. A later card over the
+  // same path (even through cat / head / another read tool) is refused without asking again.
+  deniedPaths?: string[];
   pending?:ChatAction;
   // R9: a sub-Bot's question the main Bot is looking at first (task.answer); it becomes pending only if the owner must answer.
   asked?:ChatAction;
