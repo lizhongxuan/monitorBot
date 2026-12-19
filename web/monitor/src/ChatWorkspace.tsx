@@ -1295,7 +1295,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // A legacy result notification may have the old retry-limit text. Use the corrected outcome
   // only for the exact same task revision, never for a newer attempt or a merged batch.
   const placed = isMain && chat ? placeReminders(chat.messages, notes.shown.map(item => {
-    if (item.kind !== "RESULT" || !item.task || item.goal || !/^主 Bot 6 次都没排出能执行的安排/.test(item.body)) return item;
+    if (item.kind !== "RESULT" || !item.task || item.goal || !/^(主 Bot )?6 次都没排出能执行的安排/.test(item.body)) return item;
     const task = data.tasks.find(task => task.id === item.task?.id && task.revision === item.task.revision);
     return task?.status === "FAILED" && task.summary ? { ...item, body: task.summary } : item;
   })) : undefined;

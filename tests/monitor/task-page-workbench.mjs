@@ -78,7 +78,7 @@ try {
     ["acceptance.checks[1]: text 需要 1 到 200 字"], ["subBot.folder 必须包含任务工作区"], ["title 必填"]];
   for (const [i, p] of problems.entries()) await plan(gomoku.id, i + 1, "INVALID", { error: JSON.stringify(p) });
   await run(`UPDATE monitor_tasks SET status='FAILED',title='写一个五子棋小游戏',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
-    [gomoku.id, "主 Bot " + PLAN_FAILED]);
+    [gomoku.id, PLAN_FAILED]);
 
   // 2. Two sub-Bots: 导出助手's trial failed, moni redesigned and 代码助手 ran it twice (rework after a failed check).
   const order = await accept("在订单导出 CSV 里加客户名称列，放在订单号后面，跑通导出测试");
@@ -165,7 +165,9 @@ try {
     assert.equal(m.title, m.text, "the whole line is in its title");
     return m;
   };
-  assert.match((await oneLine("写一个五子棋小游戏")).text, /^moni · 主 Bot /);
+  // AGENTS.md「内部编号和技术术语留在详情」：列表行用白话，不露「主 Bot」「子 Bot」这类内部词。
+  assert.match((await oneLine("写一个五子棋小游戏")).text, /^moni · 6 次都没排出能执行的安排/);
+  assert.doesNotMatch((await oneLine("写一个五子棋小游戏")).text, /主 ?Bot|子 ?Bot/, "the list row uses plain words, not 主 Bot / 子 Bot");
   assert.ok((await oneLine("写一个五子棋小游戏")).cut, "a long result is cut with an ellipsis, not wrapped");
   // Keyboard: the third try opens its own layer (address, refresh), with 看原话; back returns to the list where it was.
   const third = moni.getByRole("button", { name: /第 3 次方案未通过检查/ });

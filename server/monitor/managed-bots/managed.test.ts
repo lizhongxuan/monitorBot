@@ -1836,7 +1836,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(after.messages.at(-1)!.content).toBe("好，我先把要做的事理清楚，做好告诉你。");
       const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
       expect(row!.title).toBe("正在整理任务说明");
-      // While planning, no executor is named: the UI says 正在安排子 Bot (owner is still the main Bot).
+      // While planning, no executor is named: the UI says 正在安排 (owner is still the main Bot).
       expect((await task(row!.id)).owner.kind).toBe("main");
       const [rev] = await q<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1", [row!.id]);
       expect(rev!.spec).toMatch(/^用户在主会话里最后说：「可以」/);
