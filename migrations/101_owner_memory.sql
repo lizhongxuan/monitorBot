@@ -30,21 +30,20 @@ UPDATE monitor_preferences SET
   use = CASE WHEN (topic || ' ' || value) ~ '(吃|喝|饮食|睡|运动|健身|作息)' THEN '生活'
     WHEN (topic || ' ' || value) ~* '(格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板)' THEN '交付'
     ELSE '说话' END,
-  -- D6: the same patterns as preferences.ts PRIVATE_SOURCES (memory-rules.test.ts checks each is here unchanged): health,
-  -- family or money, unless said with work words and of no person (手术室排班表, 失业率报表).
-  sensitive = (topic || ' ' || value) ~ ('癌|肿瘤|化疗|放疗|透析|痛风|哮喘|过敏|糖尿病|高血压|高血脂|心脏病|中风|抑郁|焦虑症|失眠|怀孕|孕期|流产|住院|手术|看病|就医|看医生|复查|确诊|患有|得了.{0,6}(?:病|症|炎)|生病|病了|病情|病史|吃药|服药|处方药|在吃.{0,6}药|体检|胃炎|肠炎|肝炎|肺炎|关节炎|鼻炎'
-    || '|' || '离婚|婚姻|分居|分开住|分手|出轨|家暴|再婚|前妻|前夫|相亲|(?:孩子|儿子|女儿|小孩|宝宝).{0,10}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|补习|考试|高考|中考)|(?:老婆|老公|妻子|丈夫|爱人|父母|爸妈|我爸|我妈|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|岳父|岳母|公公|婆婆).{0,10}(?:生日|工作|单位|吵架|关系|身体|去世|过世)'
-    || '|' || '失业|下岗|被裁|裁员了|丢了工作|没了工作|手头.{0,2}紧|缺钱|没钱|欠钱|欠债|借钱|负债|破产|房贷|车贷|月供|网贷|月入|欠.{0,6}(?:信用卡|网贷|钱|债|万)|信用卡.{0,4}(?:欠|还|账单)|(?:我|我们家|家里)(?:的)?.{0,2}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|借款|余额)')
-    AND NOT ((topic || ' ' || value) ~* '表|报表|模板|格式|文件|字段|sheet|excel|csv|排班|清单|名单|系统|数据'
-      AND (topic || ' ' || value) !~ '我|自己|本人|家里|家人|老婆|老公|妻子|丈夫|爱人|孩子|儿子|女儿|小孩|宝宝|爸|妈|父亲|母亲|爷爷|奶奶|外公|外婆|男朋友|女朋友');
+  -- D6: old rows carry no planner tag, so the backstop decides, by the same patterns as preferences.ts PRIVATE_SOURCES
+  -- (memory-rules.test.ts checks each is here unchanged). No word lets a row off any more (third re-check).
+  sensitive = (topic || ' ' || value) ~ ('癌|肿瘤|白血病|化疗|放疗|透析|痛风|哮喘|过敏|糖尿病|高血压|高血脂|心脏病|搭桥|支架|中风|脑梗|心梗|抑郁|焦虑症|失眠|乙肝|甲亢|新冠|阿尔茨海默|帕金森|住院|住进.{0,4}(?:医院|病房|ICU|重症)|ICU|重症|急诊|抢救|手术|开刀|看病|就医|看医生|心理医生|复查|确诊|患有|生病|病了|病情|病史|吃药|服药|处方药|在吃.{0,6}药|体检|(?:得了|患了|查出了?|染上了?).{0,8}(?:病|症|炎|癌|瘤|新冠|流感|感冒|发烧|结石|结节|梗|疹)|胃炎|肠炎|肝炎|肺炎|关节炎|鼻炎'
+    || '|' || '离婚|婚姻|分居|分开住|分手|出轨|家暴|再婚|前妻|前夫|相亲|备孕|怀孕|孕期|流产|坐月子|月子|试管|生了.{0,2}(?:孩子|二胎|三胎|宝宝|儿子|女儿)|二胎|三胎|产假|(?:孩子|儿子|女儿|小孩|宝宝).{0,10}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|补习|考试|高考|中考|家长会|开学|升学)|(?:老婆|老公|妻子|丈夫|爱人|父母|爸妈|我爸|我妈|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|岳父|岳母|公公|婆婆|表哥|表姐|表弟|表妹|堂哥|堂姐|堂弟|堂妹|舅舅|姑姑|姨妈|叔叔|伯伯|侄子|侄女|外甥|孙子|孙女|哥哥|姐姐|弟弟|妹妹|老人|长辈|亲戚).{0,10}(?:生日|工作|单位|吵架|关系|身体|去世|过世|结婚|离婚|住院|生病)'
+    || '|' || '失业|下岗|被裁|裁员了|丢了工作|没了工作|手头.{0,2}紧|缺钱|没钱|很穷|太穷|穷了|欠钱|欠债|借钱|负债|破产|房贷|车贷|月供|网贷|助学贷款|学贷|年终奖|月入|欠.{0,6}(?:信用卡|网贷|钱|债|万)|信用卡.{0,4}(?:欠|还|账单)|(?:我(?!们)|我们家|家里)(?:的)?.{0,8}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|借款|余额)');
 
--- A name as it was said, by the same patterns as preferences.ts nameOf (NAME_LEAD_SOURCE): 李老板 of 称呼主人为「李老板」
--- or 叫主人李老板, 王总 of 主人叫王总, 周老师 of 希望被称为周老师.
+-- A name as it was said, by the same patterns as preferences.ts nameOf: what follows the last word that brings it in
+-- (叫我, 称我为, 被称为, 叫他…), with a note in brackets and a closing 吧 / 就好 taken off. 李老板 of 称呼主人为「李老板」,
+-- 王总 of 主人希望被称为王总 or 王总（本姓王）.
 CREATE FUNCTION pg_temp.name_of(v text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
   SELECT coalesce(nullif(btrim(coalesce(substring(btrim(v) from '[「“"『]([^」”"』]+)[」”"』]'),
-    regexp_replace(regexp_replace(btrim(v),
-      '^(?:请|以后|今后|往后|希望|想要|想)?(?:你|大家)?(?:都|就|能|被)?(?:(?:称呼|叫|喊)(?:主人|用户|我|您)?(?:为|作|做)?|(?:称|管)(?:主人|用户|我|您)(?:为|作|做|叫)?|(?:主人|用户|我|您)(?:的)?(?:称呼|名字)?(?:就)?(?:是|为|叫)?|(?:称呼|名字)(?:是|为)?|(?:称为|称作|叫做|叫作))[:：\s]*', ''),
-      '(?:吧|就行|就好|就可以)?[。．.!！~～[:space:]]*$', ''))), ''), btrim(v))
+    regexp_replace(regexp_replace(regexp_replace(btrim(v), '[（(][^）)]*[）)]', '', 'g'),
+      '^.*(?:称呼主人为|称呼我为|被称呼为|称呼为|被称为|称我为|称为|称作|叫做|叫作|管我叫|叫主人|叫我|叫他|叫她|喊我|名字是|名字叫|我是|称呼|叫)[:：\s]*', ''),
+      '(?:吧|就行|就好|就可以|啦|呀|哦|啊|嘛)?[。．.!！~～\s]*$', ''))), ''), btrim(v))
 $$;
 -- One name per member (L1a re-check §1, second re-check §1): a name is a row whose topic is the word itself
 -- (NAME_TOPIC_SOURCE; never a work format such as 文件名字). The newest is the name. The older ones are names too,

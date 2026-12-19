@@ -163,7 +163,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: names,
 
   it("fix 5, the known limits: an order number and the owner's own phone on the page are kept; a card, an ID and someone else's phone are not", async () => {
     expect((await tx(t => savePreference(t, { topic: "订单号格式", value: "订单号像 2026121900012345 这样" }))).created).toBe(true);
-    expect((await tx(t => savePreference(t, { topic: "手机", value: "13812345678" }))).created).toBe(true);
+    // Third re-check: a contact is kept only when clearly the owner's; a bare 手机 is not (it was kept after ec9c3ba).
+    await expect(tx(t => savePreference(t, { topic: "手机", value: "13812345678" }))).rejects.toMatchObject({ statusCode: 400 });
+    expect((await tx(t => savePreference(t, { topic: "我的手机", value: "13812345678" }))).created).toBe(true);
     for (const [topic, value] of [["备注", "6222021234567890128"], ["银行卡", "6222021234567890123"], ["证件", "身份证 110101199003071234"], ["小陈的手机", "13812345678"]] as const)
       await expect(tx(t => savePreference(t, { topic, value })), topic + value).rejects.toMatchObject({ statusCode: 400 });
     // Said in chat, a phone still needs 「我的」 (别人的数据 by default).
@@ -309,6 +311,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check:
       .toMatchObject([{ why: "private", line: "这个我不记：健康、家庭和钱这类私事都不存。" }]);
     expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "别的" as "钱" }])).refused.map(r => r.why)).toEqual(["invalid"]);
     expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said }])).saved).toHaveLength(1);
+  });
+
+  it("third re-check: the tag decides; 无 keeps work talk the list would refuse, and only the audit hears of the words", async () => {
+    const said = "手术室排班表周一发";
+    expect((await keep(said, [{ kind: "preference", topic: "排班", value: said, quote: said }])).refused.map(r => r.why)).toEqual(["private"]);
+    const kept = (await keep(said, [{ kind: "preference", topic: "排班", value: said, quote: said, sensitive: "无" }])).saved[0]!;
+    expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [kept.id])).rows[0]).toEqual({ sensitive: false });
+    const hit = (await pool.query<{ details: object }>("SELECT details FROM audit_log WHERE action='memory.private.word_hit' AND object_id=$1", [kept.id])).rows;
+    expect(hit.map(r => r.details)).toEqual([{ kind: "preference", tag: "无" }]);
+    const quiet = "周一的会挪到下午";
+    expect((await keep(quiet, [{ kind: "preference", topic: "周一", value: quiet, quote: quiet, sensitive: "钱" }])).refused.map(r => r.why)).toEqual(["private"]);
   });
 
   it("a 记住 revoked and never put back loses its value from the revocations after 7 days", async () => {
