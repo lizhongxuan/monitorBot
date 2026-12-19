@@ -25,11 +25,11 @@ import { briefPreferences } from "../memory/owner-memory.ts";
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
-import { endWatchIfDue, followLimitLine, watchReminder } from "../follow-links.ts";
+import { WATCH_ENDED, endWatchIfDue, followLimitLine, watchReminder } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
-  DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
+  cancelTask, DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
   TASK_JOB_MAX_ATTEMPTS, TASK_PLAIN, TASK_TITLE, TASK_WATCH, needsName, UNNAMED_TITLE, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
@@ -92,7 +92,7 @@ interface TaskRow {
   id: string; receipt: string; status: string; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; workspace_path: string | null; managed_bot_id: string | null;
   managed_version: number | null; acceptance: string; spec: string; revision_at: Date; chat_id: string | null;
-  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; title: string;
+  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_until:Date|null; watch_state: WatchState | null; title: string;
 }
 /** D2: the capability every triage.run task is planned onto (a 核查助手 is built under it when there is none). */
 export const TRIAGE_CAPABILITY = "triage";
@@ -116,7 +116,7 @@ function payloadOf(job: StoredJob): TaskJobPayload {
 async function loadTask(tx: StoreTransaction, taskId: string, lock = false): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.receipt,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,
       t.workspace_path,t.managed_bot_id,t.managed_version,t.acceptance,t.chat_id,r.spec,r.file_inputs,r.created_at AS revision_at,
-      t.kind,t.watch_every_minutes,t.watch_state,t.title
+      t.kind,t.watch_every_minutes,t.watch_until,t.watch_state,t.title
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4${lock ? " FOR UPDATE OF t" : ""}`, [...owner(tx), taskId])).rows[0];
 }
@@ -848,8 +848,32 @@ async function watchUnisolated(deps: ManagedDeps, user: StoreScope, job: StoredJ
  * for this revision, in the task folder inside the sandbox, records the result
  * and reminds the owner only when it changes (failed, or recovered).
  */
+// A deadline has its own durable job. Do not promise or schedule a later check.
+function nextWatchAt(task:TaskRow,every:number) {
+  const time=Date.now()+every*60_000;
+  return task.watch_until && time>=task.watch_until.getTime() ? null : new Date(time).toISOString();
+}
+
+async function expireWatch(tx:StoreTransaction,id:string,learning:boolean) {
+  const task=(await tx.query<{status:string}>(`SELECT status FROM monitor_tasks
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND kind='monitor'
+      AND watch_until<=clock_timestamp() FOR UPDATE`,[...owner(tx),id])).rows[0];
+  if (!task) return false;
+  if (!["DONE","CANCELLED","FAILED","PAUSING"].includes(task.status))
+    await cancelTask(tx,id,{requestId:"deadline:"+id,reason:WATCH_ENDED,learning});
+  if (task.status!=="FAILED" && task.status!=="CANCELLED") await endWatchIfDue(tx,id);
+  return true;
+}
+
 async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database } = deps;
+  const end=job.payload as {deadline?:boolean;taskId?:string;userId?:string};
+  if (end.deadline && typeof end.taskId==="string" && typeof end.userId==="string") {
+    const user={...scope,userId:end.userId};
+    const id=end.taskId;
+    await database.transaction(user,tx=>expireWatch(tx,id,deps.learning));
+    return finish(deps,scope,job,{deadline:true});
+  }
   const p = payloadOf(job);
   const user = { ...scope, userId: p.userId };
   const live = (t: TaskRow | undefined) => current(t, p, "DONE") && t!.kind === "monitor" && t!.acceptance === "PASSED" && !t!.watch_state?.paused
@@ -879,15 +903,19 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const detail = watchDetail(verdict.checks);
   await database.transaction(user, async tx => {
     const locked = await loadTask(tx, p.taskId, true);
-    if (!live(locked)) {
+    if (!live(locked) || await endWatchIfDue(tx,p.taskId)) {
       if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { stale: true } })) throw new Error("LEASE_LOST");
       return;
     }
-    if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: job.lease_token!, delayMs: every * 60_000 })) throw new Error("LEASE_LOST");
+    const nextAt=nextWatchAt(locked!,every);
+    const lease={jobId:job.id,leaseToken:job.lease_token!};
+    const saved=nextAt ? await rescheduleJob(tx,{...lease,delayMs:every*60_000}) :
+      await completeJob(tx,{...lease,result:{lastBeforeDeadline:true}});
+    if (!saved) throw new Error("LEASE_LOST");
     const prev = locked!.watch_state;
     const runs = (prev?.runs ?? 0) + 1;
     const state: WatchState = { runs, lastRunAt: new Date().toISOString(), lastOk: ok, lastDetail: detail,
-      nextAt: new Date(Date.now() + every * 60_000).toISOString() };
+      ...(nextAt ? {nextAt} : {}) };
     await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
     if (prev?.lastOk === ok) return;
@@ -951,6 +979,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!current(task, p, "QUEUED")) return;
+    if (task!.kind==="monitor" && await expireWatch(tx,p.taskId,deps.learning)) return;
     return { task: task!, main: await mainProfile(tx, origin) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
@@ -1389,6 +1418,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!current(task, p, "CHECKING")) return;
+    if (task!.kind==="monitor" && await expireWatch(tx,p.taskId,deps.learning)) return;
     const criteria = (await tx.query<CriteriaRow & { rework_budget: number; rework_granted: number }>(
       `SELECT * FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     const v = task!.managed_bot_id && task!.managed_version ? await version(tx, task!.managed_bot_id, task!.managed_version) : undefined;
@@ -1462,12 +1492,12 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if (task.kind === "monitor") {
         // R5 line U: from now on the server re-runs the frozen commands; no Bot is involved.
         const every = task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
-        const nextAt = new Date(Date.now() + every * 60_000).toISOString();
+        const nextAt = nextWatchAt(task,every);
         const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7,
             watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail',$8::text,'nextAt',$9::text)
           WHERE ${where} RETURNING holder_seq`, [...key, `首次检查通过，之后每 ${every} 分钟自动检查一次`, watchDetail(recorded.checks), nextAt]);
         // Liveliness v1 (review P2-11): a check that passed only after the owner's deadline is not scheduled at all.
-        if (moved.rows[0] && !await endWatchIfDue(tx, p.taskId)) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision,
+        if (moved.rows[0] && !await endWatchIfDue(tx, p.taskId) && nextAt) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision,
           holderSeq: Number(moved.rows[0].holder_seq), attempt: task.attempt }, every * 60_000);
         return;
       }

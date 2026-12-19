@@ -1,3 +1,4 @@
+import { validDeadline, type Deadline } from "../../monitor/follow-links.ts";
 import { validRepository } from "../../monitor/github-head.ts";
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
@@ -10,7 +11,7 @@ export type WorkItem =
   | { kind:"task"; quote:string; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
-  | { kind:"watch"; quote:string; minutes:number }
+  | { kind:"watch"; quote:string; minutes:number; until?:Deadline|null }
   | { kind:"monitor"; quote:string; object:string; githubRepo?:string; prior?:string; scope?:string; from?:string; to?:string };
 
 const string = (v:unknown, max:number): v is string =>
@@ -18,7 +19,7 @@ const string = (v:unknown, max:number): v is string =>
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,until,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if (kind==="task" && size===2+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
@@ -40,8 +41,8 @@ function workItem(raw:unknown): WorkItem | undefined {
     return {kind,quote,source};
   if (kind==="update" && size===3 && typeof target==="number" && Number.isSafeInteger(target) && target>0)
     return {kind,quote,target};
-  if (kind==="watch" && size===3 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
-    return {kind,quote,minutes};
+  if (kind==="watch" && (until===null || validDeadline(until)) && Object.keys(raw).length===4 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
+    return {kind,quote,minutes,until};
   if (kind!=="monitor" || !string(object,120) || size!==3+Number(githubRepo!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
   if (prior!=null && !string(prior,600)) return;
   if (scope!=null && !string(scope,240)) return;

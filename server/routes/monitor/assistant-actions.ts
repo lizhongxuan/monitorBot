@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { acceptTask, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, scheduleWatchEnd, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { QUOTE_BACKGROUND, tableLines, trimRequest } from "../../monitor/task-handoff.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { effectiveSelection, groupedSelection, selectionForTask, ungroupedSelection } from "../../monitor/managed-bots/selection-input.ts";
@@ -17,7 +17,7 @@ import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requestDigest, requireRoles, SECRET } from "./shared.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
-import { linkHandOver } from "../../monitor/follow-links.ts";
+import { explicitUntil, linkHandOver, untilLabel } from "../../monitor/follow-links.ts";
 import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
 
 export interface Candidate {
@@ -164,6 +164,20 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     ? history.findLast(t=>t.said.includes(prior))?.said
     : last?.clarifying && items.length===1 ? last.said : undefined;
   if (!bindWork(items,row.message,previous)) return;
+  const deadlines=new Map<number,{at:Date;quote:string;label:string}>();
+  if (items.some(item=>item.kind==="watch" && item.until)) {
+    const {organizationId,projectId,userId}=tx.scope;
+    const said=(await tx.query<{created_at:Date}>(`SELECT created_at FROM monitor_chat_turns
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 AND id=$5`,
+      [organizationId,projectId,userId,row.chat_id,row.id])).rows[0]?.created_at;
+    if (!said) return;
+    for (const [index,item] of items.entries()) {
+      if (item.kind!=="watch" || !item.until) continue;
+      const deadline=explicitUntil(row.message,item.until,said);
+      if (!deadline || deadline.at.getTime()<=Date.now()) return;
+      deadlines.set(index,{...deadline,label:untilLabel(deadline.at,said)});
+    }
+  }
   const monitors=items.filter(i=>i.kind==="monitor");
   if (monitors.length && !requireRoles(actor,"operator","admin"))
     return {answer:"当前账号没有登记监控需求的权限，未执行本次请求。",refs:[],ids:[]};
@@ -325,6 +339,8 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       if (SECRET.test(message)) throw new Error("PRIVATE_CONTEXT");
       const {task,replayed}=await acceptTask(tx,{requestId,title:titles[i]!,message,sessionId:row.chat_id,
         ...(item.kind==="watch" ? {kind:"monitor",everyMinutes:item.minutes} : {})},botId,goal,undefined,sources.map(independentInput));
+      const deadline=deadlines.get(i);
+      if (!replayed && deadline) await scheduleWatchEnd(tx,task.id,deadline);
       // P0-01: this item's own words are the owner's requirement; the earlier turns are context; a quoted message is a
       // snapshot the client sent (never evidence). Another item's words are not this task's.
       if (!replayed && selection) await recordSources(tx,task.id,1,selection.pieces);
@@ -338,10 +354,8 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       const sourceNote=sources.map(file=>file.name+" 第 "+file.revision+" 版").join("、");
       const ack=item.kind==="task" && item.ack;
       const natural=ack && !/已|正在|接下|授权|批准|同意|拒绝|暂停|取消|发布|外发|上传|发送到|执行中|完成了|做好了/.test(ack);
-      // Liveliness v1 (C8) on release 3a2f46a's wording: a watch also says its interval; the deadline replaces this
-      // line below only once its link is saved (follow-links.ts linkHandOver).
       const reply=sourceNote ? `我会用 ${sourceNote}的副本来做「${task.title}」，保留原文件。` :
-        item.kind==="watch" ? `我先验证「${task.title}」的检查方式，跑通后每 ${item.minutes} 分钟检查一次，有变化就提醒你。` :
+        item.kind==="watch" ? `我先验证「${task.title}」的检查方式，跑通后${deadline ? "到"+deadline.label+" 为止" : ""}每 ${item.minutes} 分钟检查一次，有变化就提醒你。` :
         natural ? ack : needsName(task.title) ? "我会按刚才说的做，结果放在这里。" :
         /^随机.*(?:图片|插画|图)$/.test(task.title) ? "那我来挑主题和画风，画好后把图放在这里。" :
         `我来做「${task.title}」，做好后把结果放在这里。`;
