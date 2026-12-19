@@ -31,9 +31,11 @@ export async function registerMemoryRoutes(app: FastifyInstance, { database }: D
     routes.get("/api/monitor/memory/preferences", async request => tx(request, listPreferences));
 
     routes.post<{ Body: PreferenceBody }>("/api/monitor/memory/preferences", {
-      preValidation: strictKeys(["topic", "value", "project", "use"]),
+      preValidation: strictKeys(["topic", "value", "project", "use", "kind"]),
       schema: { body: { type: "object", additionalProperties: false, required: ["topic", "value"],
-        properties: { topic: short(100), value: short(500), project: { type: "string", maxLength: 200 }, use } } },
+        properties: { topic: short(100), value: short(500), project: { type: "string", maxLength: 200 }, use,
+          // The page's 称呼 field sends kind "name" (L1a second re-check: the name is said, never guessed from a topic).
+          kind: { type: "string", enum: ["name", "preference"] } } } },
     }, async (request, reply) => {
       const saved = await tx(request, t => savePreference(t, request.body));
       return reply.code(saved.created ? 201 : 200).send(saved);
