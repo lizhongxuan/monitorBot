@@ -10,7 +10,7 @@ import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
-import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { bindings, driverKindOf, engines, gatewayServer, memoryOff, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
 import { versionTools } from "../tools/handlers.ts";
 import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
@@ -21,6 +21,7 @@ import {
   authorizationContext, evaluate, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
+import { briefPreferences } from "../memory/owner-memory.ts";
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
@@ -39,12 +40,12 @@ import {
 import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask, selectionRuleWords, selectionTable } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
-import { PLANNER_SOUL, plannerOf } from "./planner.ts";
+import { PLANNER_SOUL, plannerOf, routerOf } from "./planner.ts";
 import { inputInstructions, type TaskInput } from "../task-inputs.ts";
 import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -565,7 +566,7 @@ export { PLANNER_SOUL, plannerOf };
 
 /** Only retire a scoped planner after its final state is durable. Never delete a shared or repurposed Bot. */
 export async function retirePlanner(origin:string, main:Binding, profile:Binding, thread?:string|null) {
-  if(!thread || profile.id===plannerOf(main).id || profile.id===main.id)return;
+  if(!thread || profile.id===plannerOf(main).id || profile.id===routerOf(main).id || profile.id===main.id)return;
   try {
     const bot=await verifyUpstream(origin,profile,thread,"check");
     if(bot.tasks.some(t=>t.busy || (t.threadId!==thread && t.threadId!==bot.mainThreadId)))return;
@@ -573,18 +574,27 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
   } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
 }
 
-/** Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict. */
-export async function ensurePlanner(origin: string, p: Binding) {
+/**
+ * Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict.
+ * soul: PLANNER_SOUL for dispatch plans (plannerOf), ROUTER_SOUL for routing (routerOf); it must be the profile's own.
+ */
+export async function ensurePlanner(origin: string, p: Binding, soul: string = PLANNER_SOUL) {
+  // A soul the profile does not expect would make a Bot verify refuses on every turn: refuse it before creating anything.
+  if (createHash("sha256").update(soul).digest("hex") !== p.managed?.soulHash)
+    throw Object.assign(new Error("规划助手的设定和登记的不一致"), { statusCode: 400 });
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
-  const settings = { name: p.name, soul: PLANNER_SOUL, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
+  const settings = { name: p.name, soul, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
   try {
+    // Memory line L3: memoryEnabled is not a create setting (OpenMausBot answers 400); it is PATCHed off once made.
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode !== 409) throw e;
     await verifyUpstream(origin, p, null, "check");
+    return;
   }
+  await memoryOff(origin, p.id);
 }
 
 async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
@@ -961,6 +971,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       quotes, subjectProject: subjectProjectOf(quotes),
+      // Memory line L3: the same list the sub-Bot's brief gets (managedBrief), so the brief and the checks agree.
+      preferences: await database.transaction(user, tx => briefPreferences(tx, subjectProjectOf(quotes))),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
@@ -1263,10 +1275,14 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const judged = rows && description ? selectionTable(spec) : undefined;
   const table = judged && !judged.split("\n").every(l => description!.includes(l.trim())) ? `\n\n需求里的表（服务端原样附上，按它选行）：\n${judged}` : "";
   const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
+  // Memory line L3 (design §4): the owner's delivery preferences for this task's business project, picked by the server
+  // as for the plan; no name, focus, life habit or private item (D6).
+  const standing = await briefPreferences(tx, subjectProjectOf(await taskSources(tx, taskId, revision)));
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
     (brief ? `\n\n${brief}\n` : "") + table +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
+    (standing.length ? `\n\n${OWNER_REQUIREMENTS_BRIEF}\n${standing.map(l => "- " + l).join("\n")}` : "") +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
     (description ? amendment : `\n\n需求：\n${requirement}`);
   return { message, manifest: lessons.manifest };

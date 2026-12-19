@@ -1,0 +1,11 @@
+[2026-12-19T03:44:43.524Z] stack up http://127.0.0.1:54964 omb http://127.0.0.1:54739 model deepseek-flash
+[2026-12-19T03:44:43.844Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-19T03:44:43.842Z"}
+[2026-12-19T03:44:43.874Z] main bot 200 {"state":"ok"}
+[2026-12-19T03:44:43.910Z] scenario Pa2 start
+[2026-12-19T03:44:44.264Z] said "帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。" turn ff766f82-23b8-4122-9fc9-fc0fd4ad5cbd READY
+[2026-12-19T03:44:49.777Z] routed ff766f82-23b8-4122-9fc9-fc0fd4ad5cbd work READY
+[2026-12-19T03:44:49.784Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-19T03:45:37.850Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-19T03:45:46.865Z] task T-000001 CHECKING/NONE/r1a1 这台电脑没有可用沙箱：验收要在沙箱外、以你的权限运行子 Bot 写的命令，请在任务卡上同意一次（只对这一版需求有效）
+[2026-12-19T03:45:52.870Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（2 项检查）
+[2026-12-19T03:47:25.426Z] scenario Pa2 done

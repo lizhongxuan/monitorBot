@@ -28,14 +28,14 @@ import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup 
 type Route = Parameters<typeof routeTurn>;
 const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4], root?: string) =>
   routeTurn(tx, actor, origin, id, choice, true, root);
-import { acceptTask, getTask, ensureMainSession, createMainBotSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { acceptTask, commandTask, getTask, ensureMainSession, createMainBotSession, mainBotId, MAX_SPEC, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
 import { childRequestId } from "./dispatch-keys.ts";
-import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
+import { REVISE_TOO_LONG, TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -758,6 +758,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
         "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision", [t.id]));
       expect(specs.rows[1]!.spec).toBe(revisedSpec(specs.rows[0]!.spec, 2, "加客户名称列"));
     } finally { fake.opt.unavailable.delete(old.thread_id); }
+  });
+
+  it("X20 (S4): an overflowing revise needs a consolidation that replaces the spec and loses nothing", async () => {
+    const t = await accept("做一张考勤表");
+    // Pad the stored requirement to just under the cap so the next change would overflow.
+    await database.transaction(user, tx => tx.query(
+      "UPDATE monitor_task_revisions SET spec=$2 WHERE task_id=$1 AND revision=1", [t.id, "甲".repeat(MAX_SPEC - 10)]));
+    // No consolidation: the would-overflow revise is refused with the signal the composer reroutes on — never a demand to rewrite.
+    await expect(database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一列部门" }))).rejects.toThrow(REVISE_TOO_LONG);
+    // With a consolidation: the new revision's spec is exactly the rewrite, and the full pre-consolidation version stays in history.
+    await database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一列部门" }, { consolidated: "考勤表：八行，含工号、部门两列。" }));
+    const specs = await database.transaction(user, tx => tx.query<{ spec: string }>(
+      "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision", [t.id]));
+    expect(specs.rows.length).toBe(2);
+    expect(specs.rows[1]!.spec).toBe("考勤表：八行，含工号、部门两列。");
+    expect(specs.rows[0]!.spec.length).toBe(MAX_SPEC - 10);
+    // A blank or over-cap consolidation is rejected, not stored.
+    await expect(database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 2, message: "x" }, { consolidated: "   " }))).rejects.toThrow("整理后的需求无效");
+    await expect(database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 2, message: "x" }, { consolidated: "甲".repeat(MAX_SPEC + 1) }))).rejects.toThrow("整理后的需求无效");
   });
 
   it("a revise during PAUSING supersedes the pause visibly instead of leaving it ACCEPTED", async () => {
@@ -1712,6 +1735,99 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       await tx.query("ROLLBACK TO SAVEPOINT intent");
     });
   });
+
+  // Merge of release ba912c3 (X20): a consolidated update is still a change the owner said, so its revision records them.
+  it("X20 merge: a consolidated update records the owner's words as the new revision's requirement", async () => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT x20");
+      const chat=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:chat,message:"做一张考勤表"},null);
+      await tx.query("UPDATE monitor_task_revisions SET spec=$2 WHERE task_id=$1 AND revision=1",[task.id,"甲".repeat(MAX_SPEC-10)]);
+      const said="再加一列部门";
+      const {routingId:turn}=await beginRouting(tx,actor,{chat,bot:"dev",message:said,semantic:true,primary:true,
+        targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+      await finishRouting(tx,actor,origin,turn,{action:"update",target:1,delta:said,consolidated:"考勤表：含工号、部门两列。"});
+      expect((await tx.query("SELECT answer FROM monitor_chat_turns WHERE id=$1",[turn])).rows[0]!.answer).toBe("好，加上了。");
+      expect((await tx.query("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=2",[task.id])).rows[0]!.spec).toBe("考勤表：含工号、部门两列。");
+      expect((await tx.query("SELECT source_id,speaker,role,body FROM monitor_task_sources WHERE task_id=$1 AND revision=2",[task.id])).rows)
+        .toContainEqual({source_id:turn,speaker:"user",role:"requirement",body:said});
+      await tx.query("ROLLBACK TO SAVEPOINT x20");
+    });
+  });
+
+  // Probe Pa2 (r24d): the planner answered 「把下面的表按客户去重…输出行标到 result.json」 in chat; the main Bot then did it
+  // itself and stopped at a card the server could not check (15 minutes, no result). It is the one task it asks for.
+  it("probe Pa2: a pasted table to be written to a .json file is a task even when the planner says chat", async () => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT pa2");
+      const chat=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const table="\n客户|行标|序号|更新时间\n甲|V1|12|2026-12-03T02:00Z\n甲|V2|9|2026-12-03T10:00+08:00";
+      const said=async (message:string)=>{
+        const {routingId:turn}=await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        await finishRouting(tx,actor,origin,turn,{action:"chat"});
+        // A chat reply would hold the conversation; the next message is routed on its own.
+        return (await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE id=$1 RETURNING routing->>'action' AS action",[turn])).rows[0]!.action;
+      };
+      expect(await said("帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。"+table)).toBe("work");
+      expect((await activeTargets(tx,chat,true)).map(t=>t.spec)).toEqual([expect.stringContaining("甲|V2|9|")]);
+      // A table to talk about, a .json question without a table, and a table to show here stay in chat.
+      expect(await said("这张表里有几个客户？"+table)).toBe("chat");
+      expect(await said("result.json 一般写成什么格式？")).toBe("chat");
+      expect(await said("把下面的表按客户去重，直接发给我看"+table)).toBe("chat");
+      expect(await activeTargets(tx,chat,true)).toHaveLength(1);
+      await tx.query("ROLLBACK TO SAVEPOINT pa2");
+    });
+  });
+
+  // Probe Pb (r24d, r24f): 「同一张表，改按下单时间取最新…再做一份，输出行标到 result.json」 after a done task whose file is
+  // result.json was planned as an edit of that file, so no new task came and the done one was revised. 再做一份 is another
+  // result (the manual: 会新建一件，原来那份不动).
+  it("probe Pb: an edit item for words that say 再做一份 makes a new task and leaves the done one as it is", () => withRoot(async root => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT pb");
+      const chat=await createMainBotSession(tx,randomUUID());
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:chat,message:"按客户分组取最新，输出行标到 result.json"},null);
+      const keys=[ORG,PROJECT,USER,task.id], child=randomUUID(), folder=join(root,task.id);
+      await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        VALUES ($1,$2,$3,$5,'选行','sub',$4,'test',$6)`,[...keys,child,chat]);
+      await mkdir(folder,{recursive:true});
+      await writeFile(join(folder,"result.json"),'{"keep":["U1"]}');
+      await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+        VALUES ($1,$2,$3,$4,1,$5,1,$6)`,[...keys,JSON.stringify([{kind:"file_exists",path:"result.json"}]),folder]);
+      await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+        VALUES ($1,$2,$3,$4,$5,1,1,'PASSED','[]')`,[...keys,randomUUID()]);
+      await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,workspace_path=$2,owner_kind='sub',chat_id=$3
+        WHERE id=$1`,[task.id,folder,child]);
+      const [file]=await deliveredFiles(tx,chat);
+      const edit=async (message:string,quote?:DeliveredFile)=>{
+        const reply=quote && {author:"moni",text:"文件："+quote.name,file:{deliveryId:quote.deliveryId,index:quote.index}};
+        const {routingId:id}=await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,...(reply ? {reply} : {}),
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        await tx.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{files:await deliveredFiles(tx,chat,quote)}]);
+        await finishRouting(tx,actor,origin,id,{action:"work",items:[{kind:"edit",source:1,quote:message}]});
+        return (await tx.query("SELECT routing->>'action' AS action FROM monitor_chat_turns WHERE id=$1",[id])).rows[0]!.action;
+      };
+      const newTasks=async ()=>(await tx.query<{id:string;spec:string;file_inputs:TaskInput[]}>(`SELECT t.id,r.spec,r.file_inputs FROM monitor_tasks t
+        JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE t.parent_chat_id=$1 AND t.id<>$2 ORDER BY t.created_at`,[chat,task.id])).rows;
+      expect(await edit("同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。")).toBe("work");
+      expect(await getTask(tx,task.id)).toMatchObject({revision:1,status:"DONE"});
+      expect((await newTasks()).map(t=>[t.spec.includes("改按下单时间取最新"),t.file_inputs])).toEqual([[true,[]]]);
+      // 再做一份 on a quoted file card: a new task with that file as its input copy (the delivered file stays).
+      expect(await edit("这个再做一份英文版",file)).toBe("work");
+      expect((await newTasks()).at(-1)!.file_inputs).toMatchObject([{deliveryId:file!.deliveryId,edit:false}]);
+      expect(await getTask(tx,task.id)).toMatchObject({revision:1,status:"DONE"});
+      // Words that change that result (no 再做一份) still edit it.
+      expect(await edit("多一列 city")).toBe("update");
+      expect((await getTask(tx,task.id))?.revision).toBe(2);
+      await tx.query("ROLLBACK TO SAVEPOINT pb");
+    });
+  }));
 
   it("records unexpected tool use once, even after a failed poll or a handover, and skips plain text", async () => {
     const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;

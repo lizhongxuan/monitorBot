@@ -24,6 +24,16 @@ export async function say(ctx, text) {
   return { ...turn, t0 };
 }
 
+/** Probes Pa2/Pb: the route the planner took for a turn, once decided (the planner's own words are in planner.jsonl). */
+export async function routed(ctx, turn) {
+  const r = await until("routing of " + turn.id, async () => (await ctx.sql(`SELECT routing->>'action' AS action,routing->>'taskId' AS "taskId",
+    status,left(coalesce(answer,''),160) AS answer FROM monitor_chat_turns WHERE id=$1 AND (routing->>'state'='done' OR status='FAILED')`, [turn.id]))[0], { timeout: 240_000, every: 500 });
+  await ctx.log("routed", turn.id, r.action, r.status);
+  return r;
+}
+// FLYA_ROUTE_ONLY=1: Pa2 and Pb stop once the route of the turn they probe is known.
+const ROUTE_ONLY = process.env.FLYA_ROUTE_ONLY === "1";
+
 /** The tasks a turn made (direct split or the main Bot's task_dispatch), oldest first. */
 export async function tasksAfter(ctx, turn, n = 1, timeout = 240_000) {
   return until(`${n} task(s) after turn ${turn.id}`, async () => {
@@ -104,7 +114,7 @@ const S1_TABLE = [
 ];
 
 async function handOver(ctx, name, text, rule, rows, opts = {}) {
-  const turn = await say(ctx, text);
+  const turn = opts.turn ?? await say(ctx, text);
   const [t] = await tasksAfter(ctx, turn);
   const done = await settle(ctx, t.id, opts);
   const shot = await resultShot(ctx, t.id, name, { wait: TOLD.includes(done.status) });
@@ -246,19 +256,30 @@ export const scenarios = [
     // R3b N2 (probe Pa2): a dedupe in other words over a table, no 交办：. No row check it can read: the receipt says so.
     const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "V$1"));
     const text = "帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" + rows.join("\n");
-    const r = await handOver(ctx, "Pa2-result", text, RULE, table(rows));
-    return { ...r.row, unreadNote: /这件没有逐行核对/.test(r.answer?.answer ?? "") };
+    const turn = await say(ctx, text);
+    const route = await routed(ctx, turn);
+    // Answered in chat (r24d), or route-only: the route is the evidence; no task to wait 15 minutes for.
+    if (ROUTE_ONLY || route.action !== "work") return { turnId: turn.id, routes: [route] };
+    const r = await handOver(ctx, "Pa2-result", text, RULE, table(rows), { turn });
+    return { ...r.row, routes: [route], unreadNote: /这件没有逐行核对/.test(r.answer?.answer ?? "") };
   } },
   { id: "Pb", async run(ctx) {
     // R3b N1 (probe Pb): a row rule over a table (probe Pa1, no 交办：), then 「同一张表…再做一份」 once it is done.
     const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "U$1"));
-    const first = await handOver(ctx, "Pb-first", POLICY + "\n" + rows.join("\n"), RULE, table(rows));
+    const firstTurn = await say(ctx, POLICY + "\n" + rows.join("\n"));
+    const routes = [await routed(ctx, firstTurn)];
+    if (routes[0].action !== "work") return { turnId: firstTurn.id, routes };
+    const first = await handOver(ctx, "Pb-first", POLICY + "\n" + rows.join("\n"), RULE, table(rows), { turn: firstTurn });
     const text = "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。";
-    const second = await handOver(ctx, "Pb-result", text, ORDER_RULE, table(rows));
+    const turn = await say(ctx, text);
+    routes.push(await routed(ctx, turn));
+    // 再做一份 taken as an edit of the done task (r24d, r24f), or route-only: the route is the evidence.
+    if (ROUTE_ONLY || routes[1].action !== "work") return { turnId: turn.id, routes, first: { status: first.row.status, acceptance: first.row.acceptance } };
+    const second = await handOver(ctx, "Pb-result", text, ORDER_RULE, table(rows), { turn });
     const [spec] = await ctx.sql(`SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1`, [second.task.id]);
     const sources = await ctx.sql(`SELECT source_id,speaker,role,left(body,120) AS body FROM monitor_task_sources WHERE task_id=$1 AND revision=1 ORDER BY seq`, [second.task.id]);
     const titles = await ctx.sql(`SELECT receipt,title FROM monitor_tasks WHERE id=ANY($1::uuid[]) ORDER BY created_at`, [[first.task.id, second.task.id]]);
-    return { ...second.row, first: { status: first.row.status, acceptance: first.row.acceptance, actualDiff: first.row.actualDiff },
+    return { ...second.row, routes, first: { status: first.row.status, acceptance: first.row.acceptance, actualDiff: first.row.actualDiff },
       tableInRequirement: rows.every(r => spec.spec.includes(r)), firstRuleInRequirement: spec.spec.includes("按更新时间取最新"),
       pointedSource: sources.filter(s => s.source_id === first.turn.id), titles, specTail: spec.spec.slice(-600) };
   } },

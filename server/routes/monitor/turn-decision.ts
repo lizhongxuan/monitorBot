@@ -72,7 +72,9 @@ export type Choice =
   | { action:"clarify"; target:number; option?:number }
   | { action:"lookup" | "refine"; order?:TimelineOrder }
   | { action:"new" | "amend" }
-  | { action:"update"; target:number; delta:string }
+  // X20 (S4): when a revise would push the task's accumulated requirement past the cap, the model also returns
+  // `consolidated` — the whole requirement rewritten to fit, losing nothing. The server replaces the spec with it.
+  | { action:"update"; target:number; delta:string; consolidated?:string }
   | { action:"same"; target:number; evidence?:string }
   | { action:"progress"; target:number }
   | { action:"ask" | "answer"; text:string };
@@ -86,7 +88,7 @@ export function readChoice(raw: string): Choice | undefined {
   let value:unknown;
   try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return; }
   if (!value || typeof value!=="object" || Array.isArray(value)) return;
-  const {action,target,text,delta,evidence,order,items,option,tool,view,start,limit,source:fileSource}=value as Record<string,unknown>;
+  const {action,target,text,delta,evidence,order,items,option,tool,view,start,limit,source:fileSource,consolidated}=value as Record<string,unknown>;
   // Some models include unused optional fields as null.
   const size=Object.values(value).filter(v=>v!=null).length;
   if (action==="file") {
@@ -101,6 +103,11 @@ export function readChoice(raw: string): Choice | undefined {
   }
   if (size===1 && (action==="new" || action==="amend" || action==="chat" || action==="inspect" || action==="preference" ||
       action==="revoke" || action==="list" || action==="retry")) return {action};
+  // Memory L0 ① (R0a seg8, 9 of 28 dropped): the planner often sends a preference with its own words in text (sometimes
+  // reply). They are not the owner's words and are never shown; the main Bot saves from the message itself. Drop them,
+  // and (L0 review 7.8, design: extra fields are ignored) its own topic and value too.
+  if (action==="preference" && Object.entries(value).every(([k,v])=>k==="action" || v==null ||
+      (["text","reply","topic","value"].includes(k) && typeof v==="string" && v.length<=4000 && !v.includes("\0")))) return {action};
   if (size===2 && action==="work" && Array.isArray(items) && items.length>0 && items.length<=12) {
     const plan=items.map(workItem);
     if (plan.every((entry):entry is WorkItem=>!!entry)) return {action,items:plan};
@@ -125,6 +132,12 @@ export function readChoice(raw: string): Choice | undefined {
       return {action,target,evidence:evidence.trim()};
     if (size===3 && action==="update" && typeof delta==="string" && delta.trim() && delta.length<=500) {
       return {action,target,delta:delta.trim()};
+    }
+    // X20 (S4): an overflowing revise also carries the rewritten whole requirement (<=40,000, the spec cap). The
+    // server re-checks it is non-empty and within the cap before using it; an invalid one is treated as a model failure.
+    if (size===4 && action==="update" && typeof delta==="string" && delta.trim() && delta.length<=500 &&
+        typeof consolidated==="string" && consolidated.trim() && consolidated.length<=40_000 && !consolidated.includes("\0")) {
+      return {action,target,delta:delta.trim(),consolidated:consolidated.trim()};
     }
   }
   if (size!==2) return;

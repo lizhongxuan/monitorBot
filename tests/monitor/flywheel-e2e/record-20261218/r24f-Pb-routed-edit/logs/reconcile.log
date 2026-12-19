@@ -1,0 +1,6 @@
+$ /opt/homebrew/Cellar/node/26.13.0_2/bin/node --experimental-strip-types tests/monitor/flywheel-reconcile.mjs db /tmp/flya-r24f/reconcile
+wrote /tmp/flya-r24f/reconcile.md and /tmp/flya-r24f/reconcile.json
+
+$ /opt/homebrew/Cellar/node/26.13.0_2/bin/node --experimental-strip-types tests/monitor/flywheel-reconcile.mjs db /tmp/flya-r24f/reconcile-matured 2026-12-26T14:51:39.029Z
+wrote /tmp/flya-r24f/reconcile-matured.md and /tmp/flya-r24f/reconcile-matured.json
+

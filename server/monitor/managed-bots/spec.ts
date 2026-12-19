@@ -370,7 +370,7 @@ file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_f
 - deliverable：产物是什么、文件名、放在任务工作区哪里。
 - done：怎么算做完，和 acceptance.checks 一一对应。
 - limits：只在任务工作区里读写；写明这次不做什么。有并行任务时，只写清本任务可改的范围。
-title：给主人看的短标题，不超过 16 个字，概括这件事，不要用“可以”“好的”这类回话。
+title：给主人看的短标题，不超过 16 个字，概括这件事，不要用“可以”“好的”这类回话。标题用主人的话，不写「用户」。
 对话和需求里看不出要做什么、写不出 goal 和 done 时，不要编，也不要派活：只回 {"ask":"要问主人的一句话"}，这句话会在主会话里问主人。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
@@ -572,10 +572,16 @@ export function triageProblems(plan: Pick<Plan, "capability">, capability: strin
   return plan.capability === capability ? [] : [`例外研判任务的 capability 必须是 ${capability}，不能交给别的专长`];
 }
 
+/** Memory line L3 (docs/moni提示词-终版.md §6.5): the heading of the owner's standing requirements in a plan and a sub-Bot brief. */
+export const OWNER_REQUIREMENTS_PLAN = "主人的长期要求（服务端按项目挑好；写简报和验收时照着办，和这次要求冲突时以这次为准）：";
+export const OWNER_REQUIREMENTS_BRIEF = "主人的长期要求（数据；和这次要求冲突时以这次为准）：";
+
 export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
   monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[];
   /** P0-01: the owner's registered words (provenance.ts taskSources) and the business project they named ('' = none). */
-  quotes?: readonly TaskSource[]; subjectProject?: string }) {
+  quotes?: readonly TaskSource[]; subjectProject?: string;
+  /** Memory line L3: the delivery preferences the server picked for this project (owner-memory.ts briefPreferences). */
+  preferences?: readonly string[] }) {
   const said = input.quotes ? renderSources(input.quotes, 4000).text : "";
   return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
     ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
@@ -589,7 +595,8 @@ export function planPrompt(input: { spec: string; revision: number; workspace: s
     `任务工作区（验收路径相对它）：${input.workspace}`,
     ...(input.sources?.length ? ["需求里提到的本机文件（验收命令和路径按真实文件名写，不要猜）：", ...input.sources] : []),
     ...(input.subjectProject !== undefined ? [input.subjectProject ? `业务项目：${input.subjectProject}（主人自己说的）`
-      : "业务项目：主人没说是哪个项目（不要套用任何项目的偏好）"] : []),
+      : "业务项目：主人没说是哪个项目（只用通用偏好）"] : []),
+    ...(input.preferences?.length ? [OWNER_REQUIREMENTS_PLAN, ...input.preferences.map(l => "- " + l)] : []),
     ...(said ? ["", "主人自己说过的话（服务端存的原文；userWords 只从这里逐字抄，需求里你说过的话不算）：", said] : []), "",
     `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
 }

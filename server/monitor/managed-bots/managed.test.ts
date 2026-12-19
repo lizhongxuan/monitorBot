@@ -25,6 +25,7 @@ import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
 import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, ROW_SELECTION_CAPABILITY, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines, overCap } from "./runner.ts";
 import { disableBot } from "../tools/handlers.ts";
+import { ROUTER_SOUL } from "./planner.ts";
 import { checksDirOf, keepAccepted } from "./acceptance.ts";
 import { generateTaskResultReminders } from "../local-reminders.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
@@ -85,7 +86,8 @@ function fakeUpstream() {
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
   const createdPlanners:object[]=[];
-  const roleOf = (id: string) => id === "main" ? "main" : bots.get(id)?.soul === PLANNER_SOUL ? "planner" : "sub";
+  // Memory line (design §8): a planning Bot has either soul, the dispatch one or the routing one.
+  const roleOf = (id: string) => id === "main" ? "main" : [PLANNER_SOUL, ROUTER_SOUL].includes(bots.get(id)?.soul ?? "") ? "planner" : "sub";
   const mcp = new Map<string, { enabled?: boolean; url?: string; headers?: Record<string, string>; bot?: string; type?: string }>();
   const responses: { requestId: string; behavior: string; always?: boolean }[] = [];
   const server = createServer(async (req, res) => {
@@ -107,6 +109,8 @@ function fakeUpstream() {
       return res.end("time,bot,model,engine,triggered_by,input_tokens,output_tokens,cached_input_tokens,cost_usd,cost_source,thread,department,person\n" + rows.join("\n"));
     }
     if (req.method === "POST" && path === "bots") {
+      // As OpenMausBot (new-bot-defaults.ts .strict()): memoryEnabled is not a create setting (memory line L3).
+      if (input.settings && "memoryEnabled" in input.settings) return json({ error: "Unrecognized key(s) in object: 'memoryEnabled'" }, 400);
       if (hooks.refuseCreate?.(input.settings?.name ?? "")) return json({ error: "model unavailable" }, 400);
       // As OpenMausBot: kiro's models are probed by MonitorBot, so the executor does not "offer" them (audit P0-1).
       if (hooks.kiroUnoffered && input.requireAvailableModel === true && input.modelSelection?.instanceId === "kiro")
@@ -852,6 +856,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     await settle([t.id]);
     const [c] = await q<{ checks: { kind: string; command?: string[] }[] }>("SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1", [t.id]);
     expect(c!.checks.find(x => x.kind === "exit_code")!.command).toEqual(["node", "-e", "0"]);
+  });
+
+  it("memory line L3: the plan and the sub-Bot's first message carry the owner's delivery preferences, nothing private; the sub-Bot runs with memory off", async () => {
+    for (const [topic, value] of [["表头", "表头用中文"], ["饮食", "不吃香菜"], ["健康", "对花生过敏"], ["称呼", "称呼主人为「李老板」"]] as const)
+      await database.transaction(user, tx => savePreference(tx, { topic, value, project: "" }));
+    plans.set("[长期要求]", () => ({ capability: "standing-req", subBot: spec("standing-req"),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    const t = await accept("[长期要求] 导出订单");
+    await settle([t.id]);
+    const plan = fake.messages.find(m => m.bot === "planner" && m.text.includes("任务需求（第 1 版）") && m.text.includes("[长期要求]"))!.text;
+    expect(plan).toContain("主人的长期要求（服务端按项目挑好；写简报和验收时照着办，和这次要求冲突时以这次为准）：\n- 表头：表头用中文");
+    const first = fake.messages.find(m => m.text.startsWith("新任务") && m.text.includes("[长期要求]"))!;
+    expect(first.text).toContain("主人的长期要求（数据；和这次要求冲突时以这次为准）：\n- 表头：表头用中文");
+    for (const text of [plan, first.text]) for (const not of ["不吃香菜", "花生", "李老板"]) expect(text).not.toContain(not);
+    // Created without memoryEnabled (the fake answers 400 like OpenMausBot), then PATCHed off on the check after creation.
+    expect((fake.bots.get(first.bot) as { memoryEnabled?: boolean } | undefined)?.memoryEnabled).toBe(false);
   });
 
   it("R10 (real base T-000035): a plan is read from the raw reply, so the owner-facing link mark never lands in it", async () => {

@@ -41,6 +41,8 @@ export const twinAnswer = (twin: { title: string; status: string }) => twin.stat
 
 /** Flywheel S8 (design D14 "用户明确要求再做一份时允许新建"): the owner asks, in so many words, for the last result again. */
 export const REDO = /^(?:这个|这件|这份|那个|那件|那份|刚才那个|上面那个|刚才的|上面的)?(?:再做|重做|重新做|再来)(?:一份|一遍|一次|一个)?[。！!.]?$/u;
+/** Probe Pb (r24d, r24f): 再做一份 inside a longer sentence, which goes to the planner: still another result, not an edit. */
+export const NEW_COPY = /(?:再|另|另外|重新)(?:做|出|来)一份/u;
 /**
  * The newest task of this session that is done, its latest requirement, and the open task (if any) that already has
  * that same requirement. shortcut: 「这个」 is the newest done task; a request naming another one goes to the main Bot.

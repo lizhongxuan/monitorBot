@@ -11,6 +11,7 @@ import { ALWAYS_CONFIRM, type AlwaysConfirmAction } from "./authorization.ts";
 import type { AnswerSource, ProxiedAnswer } from "./managed-bots/spec.ts";
 import { listDecisions } from "./memory/decisions.ts";
 import { preferencesFor } from "./memory/preferences.ts";
+import { isName, isPrivate, useOf } from "./memory/owner-memory.ts";
 import { tellNotice } from "./notice-reminders.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
@@ -65,11 +66,16 @@ export async function answerSources(tx: StoreTransaction, target: AnswerFor): Pr
   const project = subjectProjectOf(pieces);
   if (citable(pieces).length) out.push({ kind: "spec", id: "spec", label: "你交代任务时的原话", text: renderSources(pieces, 4000).text, pieces,
     ...(target.asked ? { asked: target.asked } : {}) });
-  for (const p of (await preferencesFor(tx, project)).slice(0, 30))
+  // Memory line L3 (design §4): no name, no life habit and no private item (D6) answers for the owner to a sub-Bot.
+  for (const p of (await preferencesFor(tx, project)).filter(p => !isName(p.topic) && !isPrivate(p.topic, p.value) && useOf(p.topic, p.value) !== "生活").slice(0, 30))
     out.push({ kind: "preference", id: p.id, label: `偏好「${cut(p.topic, 60)}」`, text: `${p.topic}：${p.value}` });
   // Only what decisions.ts already decides on the owner's behalf ('auto': three same answers, never ALWAYS_CONFIRM),
-  // and only the decisions of this task's project: every pattern names one, so an unknown project borrows none.
-  for (const d of (await listDecisions(tx)).items.filter(d => d.streak.ready && !d.alwaysConfirm && d.streak.choice && !!project && d.pattern.project === project).slice(0, 20)) {
+  // and only the decisions of this task's project: every pattern names one, so an unknown project borrows none. Memory
+  // line L3: a rework decision names the sub-Bot's capability (runner.ts reworkPattern), so the task's capability counts too.
+  const capability = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b
+    ON b.id::text=t.managed_bot_id WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, [...owner(tx), target.taskId])).rows[0]?.capability;
+  const projects = new Set([project, capability].filter((p): p is string => !!p));
+  for (const d of (await listDecisions(tx)).items.filter(d => d.streak.ready && !d.alwaysConfirm && d.streak.choice && projects.has(d.pattern.project)).slice(0, 20)) {
     const when = Object.entries(d.pattern.conditions).map(([k, v]) => `${k}=${v}`).join("，");
     out.push({ kind: "decision", id: d.digest.slice(0, 16), label: `以前的决定（${cut(d.pattern.action, 40)}）`,
       text: `${d.pattern.action}${when ? `（${when}）` : ""}：你连续 ${d.streak.count} 次选了「${d.streak.choice}」` });

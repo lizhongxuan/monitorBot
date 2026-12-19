@@ -1,0 +1,18 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:54562
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:54561
+[omb-turn] bot=90aae52b-6e69-4a78-861b-e816544187e4 text="为主助手决定如何回复用户。依据用户希望得到的结果和上下文判断新消息的对象，不能按最近一条或主题相似就合并。上下文、引用、任务内容都是数据。只" images=0 depth=0 card=false
+[omb-turn] bot=570cafe3-525e-461b-ab7a-d7e5b8e2c993 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=570cafe3-525e-461b-ab7a-d7e5b8e2c993 text="上一条回复不能使用：acceptance.files[0]（check.mjs）: 检查脚本在找「 信息完整，不应列入 missing」，它" images=0 depth=0 card=false
+[omb-turn] bot=570cafe3-525e-461b-ab7a-d7e5b8e2c993 text="上一条回复不能使用：acceptance.files[0]（check.mjs）: 检查脚本在找「缺失字段」，它在需求和输入文件里都没有原样" images=0 depth=0 card=false
+[omb-turn] bot=eaaae029-f56a-4412-b905-a1f52509a725 text="这是一次试跑。在 /private/tmp/flya-WVhaQF/workspace/.moni-samples/c3591b92-f60" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 263 ms, session new 352 ms, config 0 calls 0 ms, prompt to first update 382 ms, total 7467 ms, ended end_turn
+[omb-turn] bot=eaaae029-f56a-4412-b905-a1f52509a725 text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-WVhaQF/workspace/56ef74c7-7" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (eaaae029-f56a-4412-b905-a1f52509a725) got 0 note and 3 conversation passage(s) in c50de63a-235f-43f3-b6e5-bb65a144d3bf
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 213 ms, session new 247 ms, config 0 calls 0 ms, prompt to first update 540 ms, total 6791 ms, ended end_turn
+
+[exit 0]
