@@ -1,3 +1,4 @@
+import { SaxesParser } from "saxes";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -39,6 +40,7 @@ export function checkName(c: Check): string {
   switch (c.kind) {
     case "row_selection": return selectionName;
     case "file_exists": return `文件存在 ${c.path}`;
+    case "svg_image": return `图片有有效画布和图形（${c.path}）`;
     case "csv_header": return `CSV 表头含 ${c.columns.join("、")}（${c.path}）`;
     case "file_contains": return `${c.path} 含“${c.text}”`;
     case "json_field": return `${c.path} 的 ${c.field} = ${JSON.stringify(c.equals)}`;
@@ -427,6 +429,49 @@ export function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, 
   return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);
 }
 
+// Parse data only. No browser, script execution, external resources or DTDs.
+function svgProblem(text: string): string | undefined {
+  const parser = new SaxesParser({ xmlns: true });
+  const svg = "http://www.w3.org/2000/svg";
+  let depth = 0, hidden = 0, label = 0, root = false, canvas = false, drawn = false;
+  parser.on("doctype", () => { throw new Error("DTD"); });
+  parser.on("opentag", tag => {
+    if (++depth === 1) {
+      root = tag.local === "svg" && tag.uri === svg;
+      const values = tag.attributes.viewBox?.value.trim().split(/(?:\s*,\s*|\s+)/) ?? [];
+      canvas = values.length === 4 && values.every(v => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v) && Number.isFinite(Number(v)))
+        && Number(values[2]) > 0 && Number(values[3]) > 0;
+    }
+    if (hidden || drawn) return;
+    if (tag.uri !== svg || /^(defs|clipPath|mask|pattern|marker|symbol|metadata|title|desc|script|style)$/.test(tag.local)
+      || tag.attributes.display?.value === "none") { hidden = depth; return; }
+    const value = (key:string) => tag.attributes[key]?.value.trim() ?? "";
+    const positive = (key:string) => parseFloat(value(key)) > 0;
+    switch (tag.local) {
+      case "path": drawn = /^[mM].*[0-9]/s.test(value("d")); break;
+      case "rect": drawn = positive("width") && positive("height"); break;
+      case "circle": drawn = positive("r"); break;
+      case "ellipse": drawn = positive("rx") && positive("ry"); break;
+      case "line": drawn = value("x1") !== value("x2") || value("y1") !== value("y2"); break;
+      case "polygon": case "polyline": drawn = value("points").split(/[\s,]+/).length >= 4; break;
+      case "use": case "image": drawn = !!(value("href") || value("xlink:href")); break;
+      case "text": label = depth; break;
+    }
+  });
+  const content = (value:string) => { if (label && !hidden && value.trim()) drawn = true; };
+  parser.on("text", content);
+  parser.on("cdata", content);
+  parser.on("closetag", () => {
+    if (hidden === depth) hidden = 0;
+    if (label === depth) label = 0;
+    depth--;
+  });
+  try { parser.write(text).close(); } catch { return "图片的 XML 结构无效或含有文档类型声明"; }
+  if (!root) return "缺少 SVG 根元素或命名空间";
+  if (!canvas) return "图片缺少有效的 viewBox 画布尺寸";
+  if (!drawn) return "图片里没有图形或文字";
+}
+
 async function one(workspace: string, c: Check, since: number, reply: string | undefined, options: VerifyOptions): Promise<CheckResult> {
   const name = checkName(c);
   if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name, options);
@@ -445,6 +490,10 @@ async function one(workspace: string, c: Check, since: number, reply: string | u
       return problem ? fail(problem) : pass;
     }
     case "file_exists": return pass;
+    case "svg_image": {
+      const problem = svgProblem(file.text);
+      return problem ? fail(problem) : pass;
+    }
     case "csv_header": {
       const header = csvHeader(file.text);
       if (!header.some(Boolean)) return fail("表头为空");

@@ -29,3 +29,16 @@ export function scopedBrief(brief: string | null | undefined) {
   const text = brief?.trim();
   return text && !text.includes(HISTORY_LABEL) && !text.includes(REQUEST_START) ? text : undefined;
 }
+
+/** R9: a reply that only agrees ("可以", "好的，开始吧") names no work of its own; what it agrees to is earlier in the chat. */
+export const BARE_REPLY = /^(?:(?:那|嗯+|好|行|对|是)?[，,\s]*)?(?:可以|好的?|行|嗯+|对|是的?|没问题|ok|okay|yes|sure|开始吧?|去做吧?|做吧|就这样|就这么办|确定|同意|按你说的(?:办|做)?|照你说的(?:办|做)?)(?:[，,\s]*(?:开始吧?|做吧|去做吧?|弄吧|搞吧|来吧|吧|啊|呀))?[。.!！~～\s]*$/i;
+export const CHOICE_REPLY = /^(?:随机(?:选|来一个)?|随便|都行|都可以|你(?:来)?(?:决定|选|定)|看你|选?第[一二三四五六七八九十0-9]+个)(?:吧|就好|就行)?[。.!！~～\s]*$/u;
+
+// A choice is not the goal. Keep the original words separately for provenance and revisions.
+export function taskGoal(title: string, request: string) {
+  const [first, ...changes] = request.split("\n\n【第 ");
+  const short = first!.trim();
+  if (!short || BARE_REPLY.test(short) || CHOICE_REPLY.test(short))
+    return [title, ...changes].join("\n\n【第 ");
+  return request;
+}

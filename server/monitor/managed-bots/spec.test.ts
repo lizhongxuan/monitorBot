@@ -213,6 +213,31 @@ describe("independent verifier (PA-05)", () => {
   afterAll(async () => { await rm(ws, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); });
   const col = (path: string) => [{ kind: "csv_header" as const, path, columns: ["订单号", "客户名称"] }];
 
+  it("treats SVG format markers as one structural check, preserving literal content checks", () => {
+    const path = "random-image.svg";
+    const checks = [{kind:"file_exists",path}, ...["<svg", "viewBox", "海边"].map(text => ({kind:"file_contains",path,text})),
+      {kind:"file_contains",path:"notes.txt",text:"viewBox"}];
+    const parsed = parsePlan(JSON.stringify({title:"随机生成一张图片",capability:"draw",acceptance:{checks}}));
+    if (!("plan" in parsed)) throw new Error(JSON.stringify(parsed));
+    expect(parsed.plan.checks).toEqual([checks[0], {kind:"svg_image",path}, checks[3], checks[4]]);
+    expect(guessedTexts(parsed.plan.checks.slice(0,2),"生成一张图片，随机")).toEqual([]);
+    expect(guessedTexts(parsed.plan.checks,"生成一张图片，随机")).toHaveLength(2);
+    expect(guessedTexts(parsed.plan.checks,"生成一张图片，写上海边")).toHaveLength(1);
+  });
+
+  it("parses SVG data without executing scripts or accepting broken or empty pictures", async () => {
+    const path = "picture.svg";
+    const svg = (body:string) => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30">'+body+'</svg>';
+    const valid = svg('<defs/><g><circle r="4"/></g>');
+    for (const sample of [valid, valid.slice(0,-3), valid.replace("40 30","40 0"), valid.replace("40 30","NaN 30"),
+      '<!DOCTYPE svg>'+valid, svg('<!-- <path/> -->'), svg('<defs><path d="M1 1"/></defs>'), svg('<script/>'),
+      svg('<rect/>'), svg('<path/>'), svg('<text> </text>'), valid.replace("www.w3.org","example.org")]) {
+      await writeFile(join(ws,path), sample);
+      const result = await verify(ws, [{kind:"svg_image",path}], since);
+      expect(result.checks[0]?.ok, sample).toBe(sample === valid);
+    }
+  });
+
   it("R6: lists the real files under the paths a request names, inside the fixed folder only", async () => {
     const list = await sourceListing(ws, `把 ${join(ws, "reports")} 复制过去，参考 ${join(outside, "secret.csv")} 和 ${ws}/nope。`);
     expect(list.sort()).toEqual([join(ws, "reports", "red.json"), join(ws, "reports", "vitest.json")]);

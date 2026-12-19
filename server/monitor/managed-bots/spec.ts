@@ -18,6 +18,7 @@ export type Check =
   // Server only. CHECK_KINDS intentionally excludes row_selection.
   | import("./selection.ts").SelectionCheck
   | { kind: "file_exists"; path: string }
+  | { kind: "svg_image"; path: string }
   | { kind: "csv_header"; path: string; columns: string[] }
   | { kind: "file_contains"; path: string; text: string }
   | { kind: "json_field"; path: string; field: string; equals: string | number | boolean }
@@ -29,7 +30,7 @@ export type Check =
   | { kind: "exit_code"; command: string[]; expected?: number; timeoutMs?: number; path?: string }
   // Trials only: the reply of a trial run. Task acceptance never trusts the reply.
   | { kind: "reply_contains"; text: string };
-export const CHECK_KINDS = ["file_exists", "csv_header", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"] as const;
+export const CHECK_KINDS = ["file_exists", "csv_header", "svg_image", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"] as const;
 
 export interface ModelChoice { instanceId: string; model: string; intensity?: string }
 export interface SubBotLimits { concurrency: number; maxTokensPerTask: number; reworkBudget: number; idleReclaimMinutes: number }
@@ -151,7 +152,7 @@ export function splitCommand(raw: unknown): unknown {
 
 const COMMAND_KINDS = new Set(["test_report", "exit_code"]);
 // P2-1: at least one check must look at what was produced, not only that a file exists.
-const CONTENT_KINDS = new Set(["csv_header", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"]);
+const CONTENT_KINDS = new Set(["csv_header", "svg_image", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"]);
 
 export function validateChecks(raw: unknown, where: string, out: Problems, allowReply: boolean): Check[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 16) { out.push(`${where}: 需要 1 到 16 项检查`); return []; }
@@ -173,6 +174,11 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
     const timeout = c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs as number } : {};
     switch (c.kind) {
       case "file_exists": only(c, ["kind", "path"], at, out); checks.push({ kind: "file_exists", path: path! }); break;
+      case "svg_image":
+        only(c, ["kind", "path"], at, out);
+        if (!/\.svg$/i.test(path!)) out.push(`${at}: svg_image 要检查 .svg 图片`);
+        else checks.push({ kind: "svg_image", path: path! });
+        break;
       case "csv_header": {
         only(c, ["kind", "path", "columns"], at, out);
         const columns = Array.isArray(c.columns) ? c.columns.filter(x => str(x, 1, 80)).map(x => (x as string).trim()) : [];
@@ -210,7 +216,7 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
     }
   });
   if (checks.length && !checks.some(c => CONTENT_KINDS.has(c.kind)))
-    out.push(`${where}: 至少要有一项检查产物内容或运行结果（csv_header、file_contains、json_field、test_report、exit_code），不能只有 file_exists`);
+    out.push(`${where}: 至少要有一项检查产物内容或运行结果（csv_header、svg_image、file_contains、json_field、test_report、exit_code），不能只有 file_exists`);
   return checks;
 }
 
@@ -359,8 +365,9 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
 - trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 只查 prompt 里写明要产出的文件和原样文字，不猜子 Bot 的措辞。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
-file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
+file_exists{path}、svg_image{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
+生成 SVG 图片时用 {"kind":"svg_image","path":"实际文件名.svg"}，服务端会解析图片，核对 SVG 根元素、命名空间、有效 viewBox 和图形。请在简报中要求写好文件后直接交付，不运行检查命令，无需另写检查脚本。不要用 file_contains 检查格式标记（如 <svg、viewBox、HTML 标签），它只用于用户明确指定的文字。
 至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只查交付的产物里本来就该有的文字（需求要写进产物的值、标题、列名），这段文字要在需求或输入文件里原样出现，不要猜（没读到输入就用检查脚本核对结果本身）。不要让子 Bot 把需求、原表或主人的原话抄进别的文件（如 input.csv、核对说明.md），也不要检查这种抄写：它证明不了结果对不对，抄的格式稍有不同还会扣下正确的结果。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
@@ -661,6 +668,16 @@ export function parsePlan(text: string, quotes?: readonly TaskSource[]): { plan:
   if (!isObject(acc)) out.push("acceptance 必填，含 checks");
   else {
     checks = validateChecks(acc.checks, "acceptance.checks", out, false);
+    // Old planners often ask for XML markers as literal user text. Verify their structure
+    // once per SVG. Never convert arbitrary content, values, or checks on other file types.
+    const images = new Set<string>();
+    checks = checks.flatMap((c): Check[] => {
+      if (c.kind !== "svg_image" && !(c.kind === "file_contains" && /\.svg$/i.test(c.path)
+          && ["<svg", "</svg>", "xmlns", "viewBox", "http://www.w3.org/2000/svg"].includes(c.text))) return [c];
+      if (images.has(c.path)) return [];
+      images.add(c.path);
+      return [{ kind: "svg_image", path: c.path }];
+    });
     files = validateCheckFiles(acc.files, checks, out);
     if (!out.length && quotes) out.push(...copiedRequest(checks, quotes));
     if (!out.length) out.push(...scriptProblems(checks, files));

@@ -55,6 +55,7 @@ const LABELS: Record<string, string> = {
   [ITEMS.selectionReview]: "该送去核对的行没送",
   [ITEMS.selectionIgnore]: "该忽略的行没忽略",
   [ITEMS.selectionOutput]: "选行结果文件不对",
+  [item("svg_image")]: "图片缺少有效画布或图形",
   [item("csv_header")]: "CSV 表头和需求不一致",
   [item("file_exists")]: "要求的文件没有生成",
   [item("file_contains")]: "文件里缺少要求的内容",

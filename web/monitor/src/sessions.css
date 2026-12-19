@@ -1,4 +1,4 @@
-/* Main session + sub-session sidebar, header and detail rail. */
+/* Main session + sub-session sidebar, header and detail rail (design/monitorbot-design.html). */
 .mb-workspace {
   --ink: #171e31; --text: #39445a; --muted: #657086; --soft: #f6f8fc; --violet: #4942bb;
   --t-amber: #955509; --t-amber-bg: #fff5e3; --t-green: #08775b; --t-green-bg: #e6f7f1;
@@ -484,7 +484,13 @@
 .card-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); }
 .card-title { font-size: 14px; font-weight: 620; color: var(--ink); line-height: 1.5; }
 .card-said { color: var(--text); }
-.card-after { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.task-confirm .card-effect { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.mb-stream > .task-confirm { min-width: 0; overflow-wrap: anywhere; }
+.mb-stream > .task-confirm .card-title { font-size: 16px; }
+.mb-stream > .task-confirm .card-actions { margin-top: 6px; }
+@media (min-width: 720px) {
+  .mb-stream > :is(.task-confirm, .task-confirm-detail) { margin-left: 36px; }
+}
 .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 :is(.mb-workspace, .task-main) .card-actions .text-link { min-height: 30px; font-weight: 600; }
 .card-raw .task-confirm-detail { color: var(--text); font-size: 13px; }

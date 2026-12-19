@@ -327,7 +327,7 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
   }, [workId, work, task?.id]);
   const back = () => { setPicked(undefined); setWorkId(undefined); history.replaceState(null, "", taskHash()); };
   const batch = row?.goal ? goalBatches(data.taskEntries).find(b => b.id === row.goal?.id) : undefined;
-  const aim = row && (row.request || row.brief?.split("\n")[0]?.replace(/^要做什么：/, "") || "");
+  const aim = row && (task?.objective || row.request || row.brief?.split("\n")[0]?.replace(/^要做什么：/, "") || "");
   const card = task ? confirmCard(task) : null;
   const asking = !!card || !!work?.groups.some(g => g.items.some(i => i.status === "ask"));
   const facts = task && row ? moreFacts(task, row) : [];

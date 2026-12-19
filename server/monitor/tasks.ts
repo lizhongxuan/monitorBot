@@ -1,4 +1,4 @@
-import { HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, tableLines, taskInstruction } from "./task-handoff.ts";
+import { BARE_REPLY, CHOICE_REPLY, taskGoal, HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, tableLines, taskInstruction } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
@@ -130,8 +130,8 @@ interface TaskRow {
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
   created_at: Date; updated_at: Date;
-  confirmation: { id: string; revision: number; expiresAt: string; action: string; request: { target?: string } | null } | null;
-  confirmations: { id: string; revision: number; expiresAt: string; action: string; request: { target?: string } | null }[] | null;
+  confirmation: { id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: { target?: string } | null } | null;
+  confirmations: { id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: { target?: string } | null }[] | null;
   pending: ChatAction | null;
   last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
@@ -207,14 +207,14 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
   (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
      AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=t.revision AND p.purpose='assign' AND p.status='DONE'
     ORDER BY p.round DESC,p.seq DESC LIMIT 1) AS brief,
-  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
+  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'createdAt',c.created_at,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
      FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
       AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
       AND ((t.status='NEEDS_CONFIRM' AND c.request IS NULL AND c.action_digest=t.native_run->'pending'->>'id') OR c.request IS NOT NULL)
     ORDER BY (c.request IS NULL) DESC, c.created_at LIMIT 1) AS confirmation,
   -- Retest N9: every open card for this task (not only the first), so the task page can list and answer each.
-  (SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
+  (SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'revision',c.task_revision,'createdAt',c.created_at,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
        ORDER BY (c.request IS NULL) DESC, c.created_at),'[]'::jsonb)
      FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
@@ -244,12 +244,13 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
 function taskView(row: TaskRow, mainName: string): TaskView {
   const brief = scopedBrief(row.brief);
   const originalBrief = scopedBrief(row.original_brief);
+  const request = taskInstruction(row.request);
   return {
     id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
-    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request: taskInstruction(row.request),
+    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request, objective: taskGoal(row.title, request),
     ...(row.result_chat_id ? { resultSessionId: row.result_chat_id } : {}),
     ...(row.original_request ? { originalRequest: taskInstruction(row.original_request) } : {}),
     ...(originalBrief ? { originalBrief: originalBrief.slice(0, 4000) } : {}),
@@ -279,7 +280,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
 // An executor card carries its own action; a server-side request (扩权,
 // 合并, 发布, 告警) is shown as a permission-like card that names its target.
 function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null): NonNullable<TaskView["confirmation"]> | undefined {
-  const base = { id: c.id, revision: c.revision, expiresAt: new Date(c.expiresAt).toISOString() };
+  const base = { id: c.id, revision: c.revision, createdAt: new Date(c.createdAt).toISOString(), expiresAt: new Date(c.expiresAt).toISOString() };
   if (!c.request) {
     if (!pending) return undefined;
     return { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
@@ -440,7 +441,7 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   if (SECRET.test(message)) reject(400, "请移除任务内容中的密码、密钥或令牌后重试。");
   // 2026-12-17 (T-000001「可以」): a bare reply never becomes a title; moni names the task from its content.
   const draft = body.title?.trim().slice(0, 48) || taskTitle(message);
-  const title = BARE_REPLY.test(draft) ? PENDING_TITLE : draft;
+  const title = BARE_REPLY.test(draft) || CHOICE_REPLY.test(draft) ? PENDING_TITLE : draft;
   if (title.includes("\0")) reject(400, "任务标题无效。");
   let parent: { id: string; bot_id: string | null; sub?: boolean };
   if (body.sessionId) {
@@ -709,14 +710,13 @@ export function taskTitle(message: string): string {
   return title || "新任务";
 }
 
-/** R9: a reply that only agrees ("可以", "好的，开始吧") names no work of its own; what it agrees to is earlier in the chat. */
-export const BARE_REPLY = /^(?:(?:那|嗯+|好|行|对|是)?[，,\s]*)?(?:可以|好的?|行|嗯+|对|是的?|没问题|ok|okay|yes|sure|开始吧?|去做吧?|做吧|就这样|就这么办|确定|同意|按你说的(?:办|做)?|照你说的(?:办|做)?)(?:[，,\s]*(?:开始吧?|做吧|去做吧?|弄吧|搞吧|来吧|吧|啊|呀))?[。.!！~～\s]*$/i;
+export { BARE_REPLY } from "./task-handoff.ts";
 /** R9: the title a task has until the main Bot's plan names it (the main Bot writes the real one). */
 export const PENDING_TITLE = "正在整理任务说明";
 /** The title a task keeps when moni could not name it (the model was down): neutral, never the user's reply. */
 export const UNNAMED_TITLE = "还没起好名字的任务";
 /** A title moni still has to write: the placeholders, or a bare reply left from before R9 (T-000001「可以」). */
-export const needsName = (title: string) => title === PENDING_TITLE || title === UNNAMED_TITLE || BARE_REPLY.test(title.trim());
+export const needsName = (title: string) => title === PENDING_TITLE || title === UNNAMED_TITLE || BARE_REPLY.test(title.trim()) || CHOICE_REPLY.test(title.trim());
 /**
  * R9: the earlier main-session turns that go with a hand-over, oldest first. P0-01: id, version and settled (the
  * answer is final and not replaced) let the task record who said what (provenance.ts handoverPieces); handoverSpec

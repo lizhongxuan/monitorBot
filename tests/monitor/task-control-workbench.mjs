@@ -72,8 +72,8 @@ try {
     base(2, "消息筛选", "RUNNING", { owner: sub("测试看护") }),
     base(3, "合并 feat/export", "NEEDS_CONFIRM", { confirmation: { id: uid(103), revision: 1, expiresAt: iso(30 * 60e3),
       action: perm(3, "shell", '{"command":"git merge feat/export"}'), category: "code_merge", target: "feat/export → release" } }),
-    base(4, "清理临时文件", "NEEDS_CONFIRM", { confirmation: { id: uid(104), revision: 1, expiresAt: iso(30 * 60e3),
-      action: perm(4, "shell", '{"command":"rm -r ./tmp"}'), category: "permission", target: "./tmp" } }),
+    base(4, "随机生成一张图片", "NEEDS_CONFIRM", { confirmation: { id: uid(104), revision: 1, expiresAt: iso(30 * 60e3),
+      action: perm(4, "run_command", JSON.stringify({command:'sandbox-exec -f /test/profile.sb node /test/checks/check.mjs 2>&1; echo "EXIT:$?"',cwd:'/test'})), category: "permission" } }),
     base(5, "周报整理", "DONE", { revision: 2, acceptance: "PASSED", summary: "已完成",
       acceptanceEvidence: { revision: 2, verdict: "PASSED", checks: [{ name: "字段齐全", ok: true }, { name: "金额核对", ok: true, detail: "12 条一致" }], checkedAt: iso(-5e3) },
       archived: [{ revision: 1, attempt: 1, reason: "superseded", summary: "旧版缺客户名称列", at: iso(-7200e3) }] }),
@@ -157,13 +157,32 @@ try {
   const toChat = () => page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
   const field = () => page.locator(".mb-compose textarea");
 
+  // A single live form, also available from the regular chat without opening reviews.
+  const inline = page.locator('#chat-feed [data-confirm="' + uid(3) + '"]');
+  await inline.waitFor();
+  assert.match(await inline.innerText(), /合并代码[\s\S]*feat\/export → release/);
+  assert.equal(await page.locator('[data-confirm="' + uid(3) + '"]').count(), 1);
+  const check = page.locator('#chat-feed [data-confirm="' + uid(4) + '"]');
+  assert.match(await check.innerText(), /随机生成一张图片[\s\S]*运行检查脚本[\s\S]*读写文件[\s\S]*拒绝后/);
+  assert.doesNotMatch(await check.innerText(), /T-000004|sandbox-exec|run_command|\/test\//);
+  await check.getByRole("button", {name:"允许运行一次"}).waitFor();
+  await check.locator(".card-raw > summary").click();
+  assert.match(await check.innerText(), /sandbox-exec.*check.mjs.*EXIT/);
+  await check.locator(".card-raw > summary").click();
+  await page.setViewportSize({width:390,height:844});
+  await page.emulateMedia({colorScheme:"dark",reducedMotion:"reduce"});
+  await check.scrollIntoViewIfNeeded();
+  assert(await check.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (shots) await page.screenshot({ path: shots + "/390-inline-check.png" });
+  await page.setViewportSize({width:1440,height:900});
+  await page.emulateMedia({colorScheme:"light",reducedMotion:"no-preference"});
   // Confirmation cards in the main session: action, target, validity; ALWAYS_CONFIRM is loud.
   await page.getByRole("button", {name:/^审核与提问/}).click();
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
   await merge.waitFor();
   assert.match(await merge.getAttribute("class"), /critical/);
   // Design round 11: one title line and the choices in view; action, target and validity under 看原话.
-  assert.match(await merge.innerText(), /审核 · 合并代码[\s\S]*T-000003 · 合并 feat\/export/);
+  assert.match(await merge.innerText(), /审核 · 合并代码[\s\S]*合并 feat\/export/);
   assert.doesNotMatch(await merge.innerText(), /有效期/);
   await merge.locator(".card-raw > summary").click();
   assert.match(await merge.locator(".card-raw").innerText(), /动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
@@ -199,9 +218,12 @@ try {
   // X25: no main-session line, no executor name, after a card is answered.
   assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
   // Deny: turns into 「你答了：拒绝」 in place, no moni line.
-  await plain.getByRole("button", { name: "拒绝" }).click();
-  await page.locator(".task-confirm-detail").getByText("「清理临时文件」的确认你答了：拒绝。").waitFor();
+  await page.getByRole("button", {name:"对话",exact:true}).click();
+  await page.locator('#chat-feed [data-confirm="' + uid(4) + '"] [data-answer="deny"]').click();
+  await page.locator(".task-confirm-detail").getByText("「随机生成一张图片」的确认你答了：拒绝。").waitFor();
   assert.equal(answers.at(-1).behavior, "deny");
+  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await plain.waitFor({state:"detached"});
   // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
   await cal.getByRole("button", { name: "自己写" }).click();
   const box = cal.getByLabel("自己写回答");

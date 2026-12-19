@@ -1757,6 +1757,16 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     mainChat().messages.push(['me',MODEL_ERR_ASK,null,null,'10:58'],['bot','','modelErr',['kiro',MODEL_ERR_ANSWER,'10:58']]);
     db.modelErrSeed=true;
   }
+  // 一句补充沿用前面的目标。主会话与审核列表指向同一个决定。
+  if(!db.imageSeed){
+    mainChat().messages.push(['me','你帮我生成一张图片',null,null,'11:30'],
+      ['bot','想画什么？也可以让我来选。',null,null,'11:30'],
+      ['me','随机',null,null,'11:31'],
+      ['bot','那我来挑主题和画风，画好后把图放在这里。',null,null,'11:31'],
+      ['bot','','roleCard',['imageCheck'],'11:32']);
+    db.roles.cards.imageCheck={time:'11:32'};
+    db.imageSeed=true;
+  }
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
@@ -2377,6 +2387,7 @@ function roleDecisionList(){
   modal(`待回复 · ${c.total} 件`,`<div class="stack tight">${c.all.map(x=>`<button class="item decision-row" data-do="${x.open}"><span class="sub-dot amber" aria-hidden="true"></span><span class="grow"><strong>${esc(x.title)}</strong><span class="desc" title="${esc(x.place)}">${esc(x.place)}</span></span>${icon('right')}</button>`).join('')||'<small>没有待回复的问题。</small>'}</div>`,btn('完成','close','primary'));
 }
 function roleCardTitle(id){
+  if(id==='imageCheck')return '允许在这台电脑上运行图片检查脚本吗？';
   if(id.startsWith('access'))return toolQuestion(db.roles.cards[id]?.tool);
   if(id==='subask')return '3 条「耗费录入提醒」算不算你要处理的';
   if(ROLE_CHOICES[id])return ROLE_CHOICES[id].title;
@@ -2579,6 +2590,15 @@ function toolQuestion(tool){
   return tool==='api_call'?'允许调用外部网站的接口？':`允许使用「${label}」？`;
 }
 function roleBubble(kind,refs){
+  if(kind==='roleCard'&&refs[0]==='imageCheck'){
+    const c=db.roles.cards.imageCheck;
+    return roleCardShell('imageCheck',c.done?'revoke-card':'blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',
+      c.done?`<p class="picked">${c.done==='yes'?'已允许本次运行':'已拒绝本次运行'}</p>`:
+      `<p class="said">为了核对生成的图片，网页助手想在任务文件夹里运行 check.mjs。脚本可能读写文件。</p>
+       <small>只允许这一次。拒绝后不会运行这条命令，可能无法完成检查。</small>
+       <div class="row tight">${btn('允许运行一次','roleImageCheck:yes','primary compact')}${btn('拒绝运行','roleImageCheck:no','compact')}</div>
+       ${sourceDetails('查看详情','<p>目标为生成一张图片，主题和画风随机。执行命令 <code>node checks/check.mjs</code></p>')}`);
+  }
   if(kind==='roleCard'&&refs[0].startsWith('access')){
     const id=refs[0],c=db.roles.cards[id];
     const [,label,purpose]=MINE_TOOLS.find(([key])=>key===c.tool);
@@ -2667,6 +2687,9 @@ function roleAction(key,id,arg){
   const tell=x=>{const k='t'+(++r.seq);r.tells[k]={time:roleTime(),quiet:true,...x};roleHost.main().messages.push(['bot','','tell',[k]])};
   const done=(sel)=>{save();roleHost.refresh(sel)};
   switch(key){
+    case 'roleImageCheck':
+      if(r.cards.imageCheck.done)return;
+      r.cards.imageCheck.done=id;return done();
     case 'roleDemo':return roleHost.demo?.();
     case 'roleJump':if(dialog.querySelector('.rail'))closeModal();return roleJump(id);
     case 'roleWhy':return roleWhy(id);
@@ -3992,7 +4015,7 @@ function chatRuns(t,messages,start,end,tail){
   for(let i=start;i<end;i++){
     const row=messages[i],[who,,kind,refs]=row,id=refs?.[0];
     if(isMain(t)&&kind==='roleCard'){
-      if(id.startsWith('access')&&roleWaiting().includes(id)){
+      if((id.startsWith('access')||roleHost.cardJob(id)||id==='imageCheck')&&roleWaiting().includes(id)){
         put(`<div class="inline-review">${roleBubble(kind,refs).replace('id="role-','id="inline-')}</div>`,'reply');continue;
       }
       if(id==='toolblk'&&messages.some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;

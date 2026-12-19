@@ -1,4 +1,5 @@
-import { taskInstruction } from "./task-handoff.ts";
+import { describeAction } from "../../web/monitor/src/action-text.ts";
+import { taskGoal, taskInstruction } from "./task-handoff.ts";
 // 2026-12-17 任务页按工作项（参考 Muse：任务 → 工作项 → 工作项详情）。
 // One read model, from records the server already keeps; nothing here is written and nothing is guessed:
 // - moni (the main Bot): taking the task, every planning try (and why one could not be used), naming it, the
@@ -69,7 +70,7 @@ const COMMAND_STATE: Record<string, [string, WorkStatus]> = {
 
 type TaskRow = {
   main_query: boolean; query_result: string | null;
-  id: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
+  id: string; title: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
   owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
   watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string } | null;
   pending: ChatAction | null; steps: unknown[] | null; step_count: number; ended_at: Date | null;
@@ -93,7 +94,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
   const count = (col: string) => `CASE WHEN jsonb_typeof(${col})='array' THEN jsonb_array_length(${col}) ELSE 0 END`;
   const q = <T extends QueryResultRow>(sql: string) => tx.query<T>(sql, keys).then(r => r.rows);
   // One after another: a transaction is one connection (pg warns on queued concurrent queries).
-  const tasks = await q<TaskRow>(`SELECT t.id,t.created_at,t.updated_at,t.status,t.summary,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,t.kind,t.workspace_path,
+  const tasks = await q<TaskRow>(`SELECT t.id,t.title,t.created_at,t.updated_at,t.status,t.summary,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,t.kind,t.workspace_path,
         t.watch_state,t.native_run->'pending' AS pending,${stepsOf("t.native_run->'steps'")} AS steps,${count("t.native_run->'steps'")} AS step_count,
         t.native_run->>'mainTurn' IS NOT NULL AS main_query,
         ${full ? `(SELECT c.answer FROM monitor_chat_turns c WHERE c.organization_id=t.organization_id
@@ -159,7 +160,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     const rev = of(revisions, t.id).map(r => ({ ...r, spec: taskInstruction(r.spec) }));
     // 1. moni takes the task (and every new version of what you asked).
     const first = rev.find(r => r.revision === 1);
-    moni.push({ id: "accept", kind: "accept", at: iso(t.created_at), title: "接下这件事", line: cut(firstLine(first?.spec) || "（没有原话）", 120), status: "done",
+    moni.push({ id: "accept", kind: "accept", at: iso(t.created_at), title: "接下这件事", line: cut(firstLine(first?.spec && taskGoal(t.title, first.spec)) || "（没有原话）", 120), status: "done",
       ...(first?.spec ? { detail: { text: first.spec } } : {}) });
     for (const r of rev.filter(r => r.revision > 1)) moni.push({ id: "revision:" + r.revision, kind: "revise", at: iso(r.created_at),
       title: `按你改的要求重做（第 ${r.revision} 版）`, line: cut(firstLine(r.spec), 120), status: "done", detail: { text: r.spec } });
@@ -279,10 +280,11 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         : c.state === "DENIED" || c.decision?.behavior === "deny" ? "rejected" : "approved";
       const answered = { approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了", open: "待回复" }[state];
       const topic = CARD_TOPIC[c.action];
-      const ask = pending?.kind === "question" ? pending.title : pending?.kind === "permission" ? `要用 ${pending.tool}` : undefined;
-      const title = c.action === "tool.permission" ? (ask ?? "要用一个工具") + "，等你同意" : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
+      const permission = pending?.kind === "permission" ? describeAction(pending.tool, pending.input, botName(t.managed_bot_id)) : undefined;
+      const ask = pending?.kind === "question" ? pending.title : undefined;
+      const title = c.action === "tool.permission" ? (open ? permission?.checkScript ? "等你允许运行检查脚本" : "等你确认这次操作" : "操作授权") : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
       const reason = c.void_reason ?? (c.decision?.message ? "你答：" + c.decision.message : undefined);
-      const about = c.request?.target ?? (pending?.kind === "question" ? pending.plain ?? firstLine(pending.detail) : pending?.kind === "permission" ? pending.input : "");
+      const about = c.request?.target ?? (pending?.kind === "question" ? pending.plain ?? firstLine(pending.detail) : permission?.headline ?? "");
       const item: WorkItem = { id: "card:" + c.id, kind: "card", at: iso(open ? c.created_at : c.consumed_at ?? c.decided_at ?? c.created_at),
         status: open ? "ask" : state === "rejected" ? "failed" : "done",
         title: cut(title, 80), line: open ? cut(about, 120) || "在下面直接答" : answered + (reason ? " · " + cut(reason, 80) : ""),
