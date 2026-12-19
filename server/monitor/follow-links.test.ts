@@ -19,7 +19,7 @@ import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/concurrent-messages.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
-import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder } from "./follow-links.ts";
+import { endWatchIfDue, excerptOf, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -42,6 +42,25 @@ const RESULT = "推荐：退款流程";
 
 // The deadline words, at a fixed time: Thursday 2026-12-17 16:20 (+08).
 const at = (s: string) => new Date(s + "+08:00");
+
+// R2-test F5, found by the round-5 self-check (R5-self/1a2ca65/full-1): the real pick's file has 推荐 in its title, and
+// the excerpt said 「明早十点演示：流程推荐」. The line that states the pick (推荐：…) comes first; a heading only last.
+describe("excerptOf: the line of a delivered text that says what it recommends", () => {
+  const REAL = "# 明早十点演示：流程推荐\n\n## 测试结果（2026-12-19 运行）\n\n| 流程 | 测试命令 | 退出码 | 结果 | 耗时 |\n|---|---|---|---|---|\n" +
+    "| 退款（含主管审批） | `node /tmp/lvt-demo/tests/refund-approval.test.mjs` | 0 | 3/3 通过 | 约 0.12 秒 |\n\n两条测试都通过，没有失败原因需要记录。\n\n" +
+    "## 对比\n\n| 维度 | 退款（含主管审批） | 查单 |\n|---|---|---|\n| 演示效果 | 多角色、有审批环节 | 单人操作 |\n\n## 推荐：退款流程（含主管审批）\n\n" +
+    "理由：测试 3/3 通过，与查单稳定性相同；它覆盖提交、审批、到账的完整链路，演示价值更高。\n\n## 备选：查单流程\n";
+  it.each([
+    [REAL, "推荐：退款流程（含主管审批）"],
+    // Baseline a50fef6 run2 and run3 (R2-prep README §2.1).
+    ["# 报告\n\n推荐流程：refund-approval\n", "推荐流程：refund-approval"],
+    ["# 演示流程推荐\n\n推荐：refund-approval\n", "推荐：refund-approval"],
+    // No 推荐： line: a sentence that recommends, before any heading that only names the topic.
+    ["# 流程推荐\n\n两条都通过，我建议演示退款。\n", "两条都通过，我建议演示退款。"],
+    ["# 流程推荐\n\n两条都通过。\n", "流程推荐"],
+    ["只有一行结果\n", "只有一行结果"],
+  ])("%#", (text, want) => expect(excerptOf(text)).toBe(want));
+});
 
 describe("explicitUntil: only one time the owner wrote counts", () => {
   const thu = at("2026-12-17T16:20:00");

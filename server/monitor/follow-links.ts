@@ -271,12 +271,18 @@ export async function followStates(tx: StoreTransaction, where: { chatId?: strin
 /** Text files a recommendation is written in; a result.json of row ids says nothing a person reads. */
 const TEXT_FILE = /\.(?:md|markdown|txt)$/i;
 const SAYS = /推荐|建议|结论|选用|选择/;
+/** A line that states the pick: 推荐：…, 推荐流程：…, 结论：… (the real pick's title also says 推荐; self-check full-1). */
+const STATES = /^(?:推荐|建议|结论|选用|选择)[^：:，,。]{0,6}[：:]\s*\S/;
 const EXCERPT = 120;
-/** The line of a delivered text that says what it recommends (else its first line), without markdown marks. */
+/**
+ * The line of a delivered text that says what it recommends, without markdown marks: one that states the pick, else a
+ * sentence that recommends (not a heading or a table row), else a heading that does, else the first line.
+ */
 export function excerptOf(text: string): string {
-  const lines = text.slice(0, 64_000).split(/\r?\n/)
-    .map(l => l.replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+|\d+[.)、]\s*)/, "").replace(/\*\*|__|`/g, "").trim()).filter(Boolean);
-  return clip(lines.find(l => SAYS.test(l)) ?? lines[0] ?? "", EXCERPT);
+  const lines = text.slice(0, 64_000).split(/\r?\n/).map(raw => ({ plain: !/^\s*(?:#{1,6}\s|\|)/.test(raw),
+    text: raw.replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+|\d+[.)、]\s*)/, "").replace(/\*\*|__|`/g, "").trim() })).filter(l => l.text);
+  const line = lines.find(l => STATES.test(l.text)) ?? lines.find(l => l.plain && SAYS.test(l.text)) ?? lines.find(l => SAYS.test(l.text)) ?? lines[0];
+  return clip(line?.text ?? "", EXCERPT);
 }
 /** runner.ts assign: a task with no folder yet gets MONITOR_WORKSPACE_ROOT/<task id> (config.ts's default otherwise). */
 const taskFolder = (taskId: string) =>
