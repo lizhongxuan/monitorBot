@@ -52,6 +52,15 @@ export function claimsControl(message: string, answer: string) {
 // shortcut: fixed word lists; widen them when the real base shows another wording.
 const SETTING_CLAIMED = /已(?:经)?(?:开启|打开|启用|关闭|改好|改成|设好|设成|调好|调成|设置好|调整好)|(?:间隔|阈值|上限|标准|时段|频率|接收人|提醒|告警|巡检)[^。\n]{0,10}(?:改|设|调|换)(?:成|为|到|好|了)|以后[^。\n]{0,16}(?:不(?:再)?(?:问|弹|确认)|直接(?:执行|合并|通过|做)|自动(?:合并|同意|通过))|不(?:再|会再)?(?:弹|出)[^。\n]{0,4}(?:确认)?卡|不(?:再|会再)(?:问你|问|确认你|确认)/;
 const EXPLAINING = /一般|通常|建议|推荐|可以(?:设|调|改|开|关|在)|比较|取决于|看你|看情况|默认是|目前是|意思是|是指/;
+// Review #9/D (real base O6、P3c、J2c): a pause / resume / cancel is not bounced just because the task moved on its
+// own between in-progress states (QUEUED → RUNNING → CHECKING) or the stop receipt landed (PAUSING → PAUSED). A real
+// change — finished, cancelled, now waiting for the owner — still asks again. The revision is checked separately.
+const CONTROL_IN_PROGRESS = ["QUEUED", "RUNNING", "CHECKING"];
+export function controlStale(targetStatus: string, taskStatus: string): boolean {
+  if (targetStatus === taskStatus) return false;
+  if (targetStatus === "PAUSING" && taskStatus === "PAUSED") return false;
+  return !(CONTROL_IN_PROGRESS.includes(targetStatus) && CONTROL_IN_PROGRESS.includes(taskStatus));
+}
 /** An answer that claims a setting, tool switch, approval rule or card was changed, which a plain answer cannot do. */
 export function claimsSettingChange(message: string, answer: string) {
   return !DISCUSSION.test(message) && !EXPLAINING.test(answer) && SETTING_CLAIMED.test(answer);
@@ -499,9 +508,9 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
         return finish(name+(task.status==="PAUSED" ? "已经暂停了，做好的都留着。要接着做就说「继续」。" : "正在暂停，停下了告诉你。"),"pause",target.id);
       if (choice.action==="resume" && task.status!=="PAUSED")
         return finish(name+(task.status==="PAUSING" ? "还在暂停中，停下了才能继续。" : "没有暂停，正在照常做。"),"resume",target.id);
-      // Any other change since the snapshot is asked about, except the stop receipt landing (PAUSING → PAUSED,
-      // r14b / r15c): the owner saw 暂停中 and still means it.
-      if (task.status!==target.status && !(target.status==="PAUSING" && task.status==="PAUSED")) return finish(changed);
+      // Review #9/D (r14b / r15c / O6): the task moving on its own between QUEUED/RUNNING/CHECKING, or the stop
+      // receipt landing (PAUSING → PAUSED), is not a reason to bounce the owner's control command; a real change is.
+      if (controlStale(target.status, task.status)) return finish(changed);
       if (choice.action==="cancel") {
         const result=await cancelTask(tx,target.id,{requestId,reason:row.message,learning});
         return finish(name+(result.stopping ? "正在取消。" : "已取消。"),"cancel",target.id);

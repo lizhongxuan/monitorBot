@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
-import { claimsSettingChange, startIssueText } from "./concurrent-messages.ts";
+import { claimsSettingChange, controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
 describe("a plain answer never claims a setting, tool, approval rule or card changed (review #1/A)", () => {
@@ -16,6 +16,15 @@ describe("a plain answer never claims a setting, tool, approval rule or card cha
     ["番茄钟做完了吗", "「番茄钟」已经做完了，网页在 index.html。"],
     ["你是谁", "我是 moni，你的个人助理。"],
   ])("leaves a normal answer alone for %s", (m, a) => expect(claimsSettingChange(m, a)).toBe(false));
+});
+
+describe("a control command rides normal status transitions but stops on a real change (review #9/D)", () => {
+  it("is not stale across QUEUED/RUNNING/CHECKING or the stop receipt, but is on a terminal or waiting change", () => {
+    for (const [target, now] of [["QUEUED", "RUNNING"], ["RUNNING", "CHECKING"], ["CHECKING", "RUNNING"], ["QUEUED", "CHECKING"],
+      ["PAUSING", "PAUSED"], ["RUNNING", "RUNNING"]] as const) expect(controlStale(target, now)).toBe(false);
+    for (const [target, now] of [["RUNNING", "DONE"], ["RUNNING", "FAILED"], ["CHECKING", "CANCELLED"],
+      ["QUEUED", "NEEDS_CONFIRM"], ["RUNNING", "PAUSED"]] as const) expect(controlStale(target, now)).toBe(true);
+  });
 });
 
 describe("a failed planning turn surfaces the engine's startFailure text, not a bare retry line (review #7/C)", () => {
