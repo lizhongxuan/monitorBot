@@ -250,12 +250,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康" }] });
     expect((await turn(cancer)).answer).toBe("这个我不记：健康、家庭和钱这类私事都不存。");
     expect((await memory()).map(m => m.topic)).toEqual(["饮食"]);
-    // An item labelled 无 is kept (L1 before its fourth round does not know 无: the label is left off, the word list decides;
-    // so this sentence has no listed word. 「房贷计算器……」 marked 无 waits for L1's fourth round.)
-    const blue = await say("记住周报的标题用蓝色");
-    await decide(blue, { action: "remember", items: [{ kind: "preference", topic: "周报标题", value: "周报的标题用蓝色", quote: "周报的标题用蓝色", sensitive: "无" }] });
-    expect((await turn(blue)).answer).toMatch(/^记住了：周报的标题用蓝色。/);
-    expect((await memory()).map(m => m.topic)).toEqual(["饮食", "周报标题"]);
+    // Work talk labelled 无 is kept though it has a listed word (房贷); before af34ed2 the word list refused it
+    // (labels probe: 7 of 24 work sentences refused).
+    const calc = await say("记住房贷计算器的结果保留两位小数");
+    await decide(calc, { action: "remember", items: [{ kind: "preference", topic: "房贷计算器结果格式", value: "房贷计算器的结果保留两位小数", quote: "房贷计算器的结果保留两位小数", sensitive: "无" }] });
+    expect((await turn(calc)).answer).toMatch(/^记住了：房贷计算器的结果保留两位小数。/);
+    expect((await memory()).map(m => m.topic)).toEqual(["饮食", "房贷计算器结果格式"]);
   });
 
   it("§5.1: the old preference action is read once more, then goes to the main Bot without a task-list row (L3 check item 2)", async () => {

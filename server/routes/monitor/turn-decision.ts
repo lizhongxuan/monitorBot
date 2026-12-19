@@ -3,7 +3,7 @@ import { UNREAD_FILE } from "./native-run.ts";
 import { redactSecrets } from "./shared.ts";
 import type { TimelineOrder } from "./timeline.ts";
 import type { MemoryItem } from "../../monitor/memory/owner-memory.ts";
-import { SENSITIVE, type Sensitive } from "../../monitor/memory/preferences.ts";
+import { SENSITIVITIES, type Sensitivity } from "../../monitor/memory/preferences.ts";
 
 export type WorkItem =
   | { kind:"task"; quote:string; inputs?:number[] }
@@ -67,13 +67,12 @@ function workOrForget(rawItems:unknown[], extra:unknown[]): Choice | undefined {
 }
 
 /**
- * L1a rechecks (conductor 2026-12-19): the planner labels every item 健康, 家庭, 钱 or 无 (not private). L1's word list
- * missed paraphrases, so the label decides; an item with none falls back to the word list.
+ * L1a rechecks (conductor 2026-12-19): the planner labels every item 健康, 家庭, 钱 or 无 (not private), and the label
+ * decides (L1's word list missed paraphrases); an item with none falls back to the word list.
  */
-export const NOT_PRIVATE = "无";
-const CLASSES: ReadonlySet<unknown> = new Set<string>([...SENSITIVE, NOT_PRIVATE]);
-/** A remember item as the planner names it: L1's item, its label one of L1's classes or 无. */
-export type PlannedItem = Omit<MemoryItem, "sensitive"> & { sensitive?: Sensitive | typeof NOT_PRIVATE };
+const LABELS: ReadonlySet<unknown> = new Set<Sensitivity>(SENSITIVITIES);
+/** A remember item as the planner names it. */
+export type PlannedItem = MemoryItem;
 // Memory L2: one remember item, its kind always named (L1 no longer guesses a name from the topic). The server checks the
 // quote against the owner's message and the do-not-remember list (L1).
 function memoryItem(raw:unknown): PlannedItem | undefined {
@@ -82,10 +81,10 @@ function memoryItem(raw:unknown): PlannedItem | undefined {
   const size=Object.values(raw).filter(v=>v!=null).length;
   if ((kind!=="name" && kind!=="preference" && kind!=="focus") || !string(topic,100) || !string(value,500) || !string(quote,300)) return;
   if (project!=null && (typeof project!=="string" || project.length>200 || project.includes("\0"))) return;
-  if (sensitive!=null && !CLASSES.has(sensitive)) return;
+  if (sensitive!=null && !LABELS.has(sensitive)) return;
   if (size!==4+Number(project!=null)+Number(sensitive!=null)) return;
   return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {}),
-    ...(sensitive!=null ? {sensitive:sensitive as Sensitive | typeof NOT_PRIVATE} : {})};
+    ...(sensitive!=null ? {sensitive:sensitive as Sensitivity} : {})};
 }
 
 // Only an immediately preceding unanswered clarification can provide missing monitor fields.

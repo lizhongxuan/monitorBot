@@ -5,8 +5,7 @@
 // Nothing here says 记住了 unless L1 wrote the row (R0a: 「记下了：你不吃香菜」 with nothing saved).
 import { forget, forgotReceipt, MEMORY_LINES, ownerCard, recall, remember } from "../../monitor/memory/owner-memory.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { NOT_PRIVATE, type PlannedItem } from "./turn-decision.ts";
-import { SENSITIVE, type Sensitive } from "../../monitor/memory/preferences.ts";
+import type { PlannedItem } from "./turn-decision.ts";
 
 export type Shortcut = { kind: "name"; name: string } | { kind: "whoami" } | { kind: "recall"; who: boolean; focus: boolean };
 
@@ -127,12 +126,8 @@ export interface Remembered {
 export async function rememberItems(tx: StoreTransaction, row: { id: string; chat_id: string; message: string }, items: readonly PlannedItem[]): Promise<Remembered> {
   const said: string[] = [], receipts: string[] = [];
   let saved = 0, misquoted = false;
-  for (const planned of items.slice(0, 3)) {
-    // L1a rechecks: the planner's label goes to L1, which refuses 健康 / 家庭 / 钱 while D6 is refuse. 无 goes as is once
-    // L1 knows it (its fourth round); until then it is left off, so the word list decides as before.
-    const { sensitive, ...rest } = planned;
-    const item = sensitive === NOT_PRIVATE && !(SENSITIVE as readonly string[]).includes(NOT_PRIVATE) ? rest
-      : { ...rest, ...(sensitive ? { sensitive: sensitive as Sensitive } : {}) };
+  for (const item of items.slice(0, 3)) {
+    // L1a rechecks: the planner's label goes to L1 as is: 健康 / 家庭 / 钱 refused while D6 is refuse, 无 kept (af34ed2).
     const out = await saving(tx, () => remember(tx, { items: [item], chatId: row.chat_id, turnId: row.id, message: row.message, by: "chat" }));
     if (!out) return { answer: MEMORY_LINES.failed, saved, misquoted, failed: true };
     for (const s of out.saved) {
@@ -187,7 +182,8 @@ export async function memoryShortcut(tx: StoreTransaction, row: { id: string; ch
   if (asked.rowCount) return;
   if (short.kind === "whoami") return { answer: await nameAnswer(tx), action: "recall" };
   if (short.kind === "recall") return { answer: await recallAnswer(tx, short), action: "recall" };
-  const kept = await rememberItems(tx, row, [{ kind: "name", topic: "称呼", value: short.name, quote: row.message.trim() }]);
+  // Every item carries its label (af34ed2): how to be called is never private.
+  const kept = await rememberItems(tx, row, [{ kind: "name", topic: "称呼", value: short.name, quote: row.message.trim(), sensitive: "无" }]);
   // Refused without a line (a guess, a one-off, words not matched): the planner reads it as usual.
   return kept.answer ? { answer: kept.answer, action: "remember" } : undefined;
 }
