@@ -3,7 +3,8 @@ import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { forgetDecisions, listDecisions, recordDecision } from "../../monitor/memory/decisions.ts";
-import { deletePreference, listPreferences, savePreference, updatePreference } from "../../monitor/memory/preferences.ts";
+import { listPreferences, restoreForgotten, savePreference, updatePreference, view } from "../../monitor/memory/preferences.ts";
+import { forgetById, memoryPage } from "../../monitor/memory/owner-memory.ts";
 import type { DecisionBody, PreferenceBody, PreferencePatch } from "../../../web/monitor/src/memory-contract.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { strictKeys } from "./tasks.ts";
@@ -12,6 +13,7 @@ type Deps = { config: AppConfig; database: MonitorDatabase };
 const uuid = { type: "string", format: "uuid" };
 const idParams = { type: "object", required: ["id"], properties: { id: uuid } };
 const short = (max: number) => ({ type: "string", minLength: 1, maxLength: max });
+const use = { type: "string", enum: ["交付", "说话", "生活"] };
 
 // PA-08: the owner's own memory. Delegating a decision is not an HTTP action:
 // the server calls delegationFor() where a choice is made, never the browser.
@@ -29,22 +31,31 @@ export async function registerMemoryRoutes(app: FastifyInstance, { database }: D
     routes.get("/api/monitor/memory/preferences", async request => tx(request, listPreferences));
 
     routes.post<{ Body: PreferenceBody }>("/api/monitor/memory/preferences", {
-      preValidation: strictKeys(["topic", "value", "project"]),
+      preValidation: strictKeys(["topic", "value", "project", "use"]),
       schema: { body: { type: "object", additionalProperties: false, required: ["topic", "value"],
-        properties: { topic: short(100), value: short(500), project: { type: "string", maxLength: 200 } } } },
+        properties: { topic: short(100), value: short(500), project: { type: "string", maxLength: 200 }, use } } },
     }, async (request, reply) => {
       const saved = await tx(request, t => savePreference(t, request.body));
       return reply.code(saved.created ? 201 : 200).send(saved);
     });
 
     routes.patch<{ Params: { id: string }; Body: PreferencePatch }>("/api/monitor/memory/preferences/:id", {
-      preValidation: strictKeys(["topic", "value", "project"]),
+      preValidation: strictKeys(["topic", "value", "project", "use"]),
       schema: { params: idParams, body: { type: "object", additionalProperties: false, minProperties: 1,
-        properties: { topic: short(100), value: short(500), project: { type: "string", maxLength: 200 } } } },
+        properties: { topic: short(100), value: short(500), project: { type: "string", maxLength: 200 }, use } } },
     }, async request => ({ preference: await tx(request, t => updatePreference(t, request.params.id, request.body)) }));
 
+    // Memory line L1 (§5.3): 删除 is a forget, so it can be put back for 7 days and its copies go (§5.2).
     routes.post<{ Params: { id: string } }>("/api/monitor/memory/preferences/:id/delete", { schema: { params: idParams } },
-      async request => tx(request, t => deletePreference(t, request.params.id)));
+      async request => tx(request, async t => { await forgetById(t, request.params.id); return { deleted: true as const }; }));
+
+    // 「设置 · 记住的事」: by kind, the forgotten of the last 7 days, and the counts 「你记得我什么」 uses. 撤回 of a row is
+    // POST /api/monitor/my-settings/revoke with the row's key (the one revoke card).
+    routes.get("/api/monitor/memory/items", async request => tx(request, memoryPage));
+    routes.post<{ Params: { id: string } }>("/api/monitor/memory/items/:id/forget", { schema: { params: idParams } },
+      async request => ({ forgotten: await tx(request, t => forgetById(t, request.params.id)) }));
+    routes.post<{ Params: { id: string } }>("/api/monitor/memory/items/:id/restore", { schema: { params: idParams } },
+      async request => ({ item: view(await tx(request, t => restoreForgotten(t, request.params.id))) }));
 
     routes.get("/api/monitor/memory/decisions", async request => tx(request, listDecisions));
 

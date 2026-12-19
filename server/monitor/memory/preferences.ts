@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { SECRET } from "../../routes/monitor/shared.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
-import type { PreferenceBody, PreferencePatch, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+import type { MemoryKind, MemoryUse, PreferenceBody, PreferencePatch, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 
 // PA-08: what the owner said once ("报表用 CSV") applies at once and stays,
 // across restarts, until they change or delete it. One value per topic and
 // project; saving the same topic again replaces the value (the one before
-// is kept in previous_value for D5 撤回).
+// is kept in previous_value for D5 撤回). Memory line L1 (migration 101): one
+// name per member, a kind, where it applies, and a forgotten state.
 
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -18,12 +20,90 @@ function clean(raw: unknown, max: number, what: string, optional = false): strin
   return value;
 }
 
-interface Row { id: string; topic: string; value: string; subject_project: string; source: "settings" | "chat"; created_at: Date; updated_at: Date }
-const view = (r: Row): PreferenceView => ({ id: r.id, topic: r.topic, value: r.value, project: r.subject_project, source: r.source,
-  createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString() });
+// ----- what an item is (design §2.2, §3) -----
+
+// shortcut: word lists guess the kind, use and privacy of an item at save time (the planner's items name only their
+// kind); the page can change use. A wrong guess of use only keeps an item from a sub-Bot (unsure is 说话).
+const NAME_TOPIC = /称呼|叫法|名字/;
+const PRIVATE = /过敏|病|药|怀孕|孩子.{0,4}学校|工资|收入|存款|欠款|贷款|体检|医院/;
+const LIFE = /吃|喝|饮食|睡|运动|健身|作息/;
+const DELIVERY = /格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板/i;
+const text = (topic: string, value: string) => topic + " " + value;
+export const isName = (topic: string) => NAME_TOPIC.test(topic);
+export const isPrivate = (topic: string, value: string) => PRIVATE.test(text(topic, value));
+const USES: readonly MemoryUse[] = ["交付", "说话", "生活"];
+const useIn = (raw: unknown): MemoryUse | undefined => USES.find(u => u === raw);
+/** Where a preference applies (design §3 `use`): unsure is 说话, which never leaves the conversation. */
+export function useOf(topic: string, value: string): MemoryUse {
+  const t = text(topic, value);
+  return LIFE.test(t) ? "生活" : DELIVERY.test(t) ? "交付" : "说话";
+}
+
+/**
+ * D6 (待主人定): what a private item (health, family, money) is. "main-only" (A): kept, marked sensitive, and only the
+ * main Bot sees it, never a sub-Bot's brief or a proxy answer. "refuse" (B): not kept, with one line why. B until the
+ * owner decides (conductor, L1a); when they do, this is the one line to change.
+ */
+export const PRIVATE_ITEMS: "main-only" | "refuse" = "refuse";
+
+/** Why an item is not kept (design §2.2). secret, contact and private are said to the owner (KEEP_LINES). */
+export type Refusal = "secret" | "contact" | "private" | "guess" | "question" | "once";
+export const KEEP_LINES = {
+  secret: "这个我不记：密码、证件号、卡号和别人的联系方式都不存。",
+  private: "这个我不记：健康、家庭和钱这类私事都不存。",
+} as const;
+// 15–19 digits (an ID or a bank card), a number named as one, a one-time code. shortcut: any long digit run counts,
+// an order number too (the safe side).
+const ID_OR_CARD = /(?<![\dA-Za-z])(?:\d[ -]?){14,18}[\dXx](?![\dA-Za-z])|(?:身份证|证件|护照|银行卡|信用卡|卡号|社保)(?:号码|号)?\s*(?:是|为|[:：])?\s*[A-Za-z0-9]{6,}|验证码\s*(?:是|为|[:：])?\s*\d{4,8}/;
+// A phone, an email or a street address, unless the owner says it is their own (别人的数据, by the server, not the model).
+const CONTACT = /(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|(?<!\d)0\d{2,3}-\d{7,8}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:住址|地址|住在|家住|家在)[^。，,；;\n]{0,20}?(?:路|街|号|区|市|省|县|村|小区|栋|单元|室)/;
+const OWN_CONTACT = /我(?:的|家)?(?:手机|电话|号码|邮箱|地址|住址)|我(?:住在|家住|家在)/;
+// Not a standing wish (the owner's words only): a guess, a question, this one time.
+const GUESS = /假如|假设|如果我是|要是我是|假装|比如说?我是|万一我是/;
+const QUESTION_END = /[?？]\s*$|[吗呢][。!！~\s]*$/;
+const POLITE_END = /(?:好吗|行吗|可以吗|好不好|行不行|可不可以|成吗)[?？。!！~\s]*$/;
+const STANDING = /记住|记得|记下|记着|叫我|称呼我|喊我|称我|以后|今后|往后|从今|开始|每次|一直|一律|总是|永远|别再|不要再|不再|都|我不吃|我叫(?!什么)|我姓|我在?关注/;
+const ASKS = /什么|谁|哪|几[个次条]|多少/;
+const ONCE = /这次|这一次|本次|这回|这一回|今天|今晚|明天|刚才|这份/;
+const LASTING = /以后|今后|往后|每次|一直|一律|从今|开始|总是|永远|都/;
+
+/** The do-not-remember list over one item; the owner's words (quote) also decide a guess, a question and a one-off. */
+export function refusalOf(topic: string, value: string, quote = ""): Refusal | undefined {
+  const all = [topic, value, quote].join("\n");
+  if (SECRET.test(all) || ID_OR_CARD.test(all)) return "secret";
+  if (CONTACT.test(all) && !OWN_CONTACT.test(all)) return "contact";
+  if (PRIVATE_ITEMS === "refuse" && isPrivate(topic, value + " " + quote)) return "private";
+  if (!quote) return undefined;
+  if (GUESS.test(quote)) return "guess";
+  if (QUESTION_END.test(quote) && !POLITE_END.test(quote) && (!STANDING.test(quote) || ASKS.test(quote))) return "question";
+  if (ONCE.test(quote) && !LASTING.test(quote)) return "once";
+  return undefined;
+}
+
+// ----- rows -----
+
+export type Source = PreferenceView["source"];
+export interface Row {
+  id: string; topic: string; value: string; subject_project: string; source: Source; kind: MemoryKind; status: PreferenceView["status"];
+  quote: string | null; chat_id: string | null; turn_id: string | null; previous_value: string | null; previous_quote: string | null;
+  use: MemoryUse; sensitive: boolean; forgotten_at: Date | null; used_at: Date | null; created_at: Date; updated_at: Date;
+}
+export const view = (r: Row): PreferenceView => ({ id: r.id, topic: r.topic, value: r.value, project: r.subject_project, source: r.source,
+  kind: r.kind, use: r.use, sensitive: r.sensitive, status: r.status, ...(r.quote ? { quote: r.quote } : {}), ...(r.chat_id ? { chatId: r.chat_id } : {}),
+  ...(r.turn_id ? { turnId: r.turn_id } : {}), ...(r.previous_value ? { previousValue: r.previous_value } : {}),
+  ...(r.forgotten_at ? { forgottenAt: r.forgotten_at.toISOString() } : {}), createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString() });
+
+/** §5.2: a forgotten item can be put back this long; then the 7-day cleanup deletes the row. */
+export const FORGET_DAYS = 7;
+/** What an item is called where its value must not be said again (a forget's receipt and card): its kind, or its topic. */
+export const labelOf = (r: Pick<Row, "kind" | "topic">) => r.kind === "name" ? "称呼" : r.kind === "focus" ? "关注" : r.topic.slice(0, 20);
+/** The revoke card's key for an item's last change (revoke.ts): its forget while forgotten, else its last save. */
+export const changeKey = (r: Pick<Row, "id" | "status" | "updated_at" | "forgotten_at">) =>
+  r.status === "forgotten" && r.forgotten_at ? `preference:${r.id}:forgot:${r.forgotten_at.getTime()}` : `preference:${r.id}:${r.updated_at.getTime()}`;
 
 export async function listPreferences(tx: StoreTransaction): Promise<{ items: PreferenceView[] }> {
-  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} ORDER BY updated_at DESC,id DESC LIMIT 200`, owner(tx));
+  // Memory line L1 (migration 101): a forgotten row stays 7 days to be put back, and nothing reads it.
+  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 200`, owner(tx));
   return { items: rows.rows.map(view) };
 }
 
@@ -33,50 +113,105 @@ export async function listPreferences(tx: StoreTransaction): Promise<{ items: Pr
  * not sit next to 甲's 「报表：Excel」). project '' (none confirmed) gives the general ones only, never another project's.
  */
 export async function preferencesFor(tx: StoreTransaction, project = ""): Promise<PreferenceView[]> {
-  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND subject_project IN ('',$4)
+  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND p.status='active' AND subject_project IN ('',$4)
       AND NOT (p.subject_project='' AND $4<>'' AND EXISTS (SELECT 1 FROM monitor_preferences o WHERE o.organization_id=p.organization_id
-        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic))
+        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic AND o.status='active'))
     ORDER BY subject_project DESC,topic LIMIT 200`, [...owner(tx), project]);
   return rows.rows.map(view);
 }
 
+/** One item to keep, as the server checked it. */
+export interface Fields {
+  kind: MemoryKind; topic: string; value: string; project: string; use: MemoryUse; sensitive: boolean; source: Source;
+  quote?: string; chatId?: string; turnId?: string;
+}
+
+/**
+ * Write one active item. A name replaces the member's name in place (one per member, any topic); anything else
+ * replaces its topic's value in that project. What it replaced stays in previous_value and previous_quote (D5 撤回).
+ */
+export async function writeItem(tx: StoreTransaction, f: Fields): Promise<{ row: Row; created: boolean; before?: string }> {
+  const project = f.kind === "name" ? "" : f.project;
+  const old = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' AND
+      ${f.kind === "name" ? "kind='name'" : "subject_project=$4 AND topic=$5"} FOR UPDATE`,
+    f.kind === "name" ? owner(tx) : [...owner(tx), project, f.topic])).rows[0];
+  const where = [f.quote ?? null, f.chatId ?? null, f.turnId ?? null];
+  if (old) {
+    const row = (await tx.query<Row>(`UPDATE monitor_preferences SET value=$5,quote=$6,chat_id=$7,turn_id=$8,source=$9,use=$10,sensitive=$11,
+        kind=CASE WHEN kind='name' THEN 'name' ELSE $12 END,updated_at=clock_timestamp(),
+        previous_value=CASE WHEN value IS DISTINCT FROM $5 THEN value ELSE previous_value END,
+        previous_quote=CASE WHEN value IS DISTINCT FROM $5 THEN quote ELSE previous_quote END
+      WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), old.id, f.value, ...where, f.source, f.use, f.sensitive, f.kind])).rows[0]!;
+    return { row, created: false, ...(old.value !== f.value ? { before: old.value } : {}) };
+  }
+  // A save of the same topic racing this one lands on it instead of failing.
+  const row = (await tx.query<Row & { inserted: boolean }>(
+    `INSERT INTO monitor_preferences AS p (organization_id,project_id,user_id,id,subject_project,topic,value,source,kind,use,sensitive,quote,chat_id,turn_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+     ON CONFLICT (organization_id,project_id,user_id,subject_project,topic) WHERE status='active'
+     DO UPDATE SET value=EXCLUDED.value,source=EXCLUDED.source,use=EXCLUDED.use,
+       kind=CASE WHEN p.kind='name' OR EXCLUDED.kind='name' THEN 'name' ELSE EXCLUDED.kind END,sensitive=EXCLUDED.sensitive,quote=EXCLUDED.quote,
+       chat_id=EXCLUDED.chat_id,turn_id=EXCLUDED.turn_id,updated_at=clock_timestamp(),
+       previous_value=CASE WHEN p.value IS DISTINCT FROM EXCLUDED.value THEN p.value ELSE p.previous_value END,
+       previous_quote=CASE WHEN p.value IS DISTINCT FROM EXCLUDED.value THEN p.quote ELSE p.previous_quote END
+     RETURNING p.*,(xmax=0) AS inserted`, [...owner(tx), randomUUID(), project, f.topic, f.value, f.source, f.kind, f.use, f.sensitive, ...where])).rows[0]!;
+  return { row, created: row.inserted };
+}
+
+/** The settings page and the main Bot's user_profile_write: the same do-not-remember list as a remembered item. */
 export async function savePreference(tx: StoreTransaction, body: PreferenceBody, source: "settings" | "chat" = "settings"):
   Promise<{ preference: PreferenceView; created: boolean }> {
   const topic = clean(body.topic, 100, "偏好名称");
   const value = clean(body.value, 500, "偏好内容");
   const project = clean(body.project, 200, "适用项目", true);
-  const row = (await tx.query<Row & { inserted: boolean }>(
-    `INSERT INTO monitor_preferences AS p (organization_id,project_id,user_id,id,subject_project,topic,value,source)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-     ON CONFLICT (organization_id,project_id,user_id,subject_project,topic)
-     DO UPDATE SET value=EXCLUDED.value,source=EXCLUDED.source,updated_at=clock_timestamp(),
-       previous_value=CASE WHEN p.value IS DISTINCT FROM EXCLUDED.value THEN p.value ELSE p.previous_value END
-     RETURNING p.*,(xmax=0) AS inserted`, [...owner(tx), randomUUID(), project, topic, value, source])).rows[0]!;
-  await appendAudit(tx, { action: row.inserted ? "memory.preference.created" : "memory.preference.updated", objectType: "preference",
-    objectId: row.id, outcome: "SUCCEEDED", details: { topic, project } });
-  return { preference: view(row), created: row.inserted };
+  const why = refusalOf(topic, value);
+  if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
+  const kind = isName(topic) ? "name" : "preference";
+  const { row, created } = await writeItem(tx, { kind, topic, value, project, use: useIn(body.use) ?? useOf(topic, value), sensitive: isPrivate(topic, value), source });
+  // §7: the audit trail keeps the item's id and kind, never the owner's words.
+  await appendAudit(tx, { action: created ? "memory.preference.created" : "memory.preference.updated", objectType: "preference",
+    objectId: row.id, outcome: "SUCCEEDED", details: { kind, project: row.subject_project } });
+  return { preference: view(row), created };
 }
 
 export async function updatePreference(tx: StoreTransaction, id: string, patch: PreferencePatch): Promise<PreferenceView> {
-  const current = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id])).rows[0]
+  const current = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND id=$4 AND status='active' FOR UPDATE`, [...owner(tx), id])).rows[0]
     ?? fail(404, "偏好不存在或已删除。");
   const topic = patch.topic === undefined ? current.topic : clean(patch.topic, 100, "偏好名称");
   const value = patch.value === undefined ? current.value : clean(patch.value, 500, "偏好内容");
   const project = patch.project === undefined ? current.subject_project : clean(patch.project, 200, "适用项目", true);
-  const clash = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND subject_project=$4 AND topic=$5 AND id<>$6`,
+  const use = patch.use === undefined ? current.use : useIn(patch.use) ?? fail(400, "适用范围无效。");
+  const why = refusalOf(topic, value);
+  if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
+  const clash = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active' AND subject_project=$4 AND topic=$5 AND id<>$6`,
     [...owner(tx), project, topic, id])).rowCount;
   if (clash) fail(409, "同一项目下已有同名偏好。");
-  // D5: keep the value before this change so "不对" can put it back.
-  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,updated_at=clock_timestamp(),
-      previous_value=CASE WHEN value IS DISTINCT FROM $6 THEN value ELSE previous_value END
-    WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), id, topic, value, project])).rows[0]!;
-  await appendAudit(tx, { action: "memory.preference.updated", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { topic, project } });
+  // D5: keep the value before this change so "不对" can put it back. The page's edit is not the owner's said words.
+  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,use=$8,updated_at=clock_timestamp(),
+      previous_value=CASE WHEN value IS DISTINCT FROM $6 THEN value ELSE previous_value END,
+      previous_quote=CASE WHEN value IS DISTINCT FROM $6 THEN quote ELSE previous_quote END,
+      quote=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE quote END, chat_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE chat_id END,
+      turn_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE turn_id END, source=CASE WHEN value IS DISTINCT FROM $6 THEN 'settings' ELSE source END
+    WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), id, topic, value, project, use])).rows[0]!;
+  await appendAudit(tx, { action: "memory.preference.updated", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { kind: row.kind, project } });
   return view(row);
 }
 
-export async function deletePreference(tx: StoreTransaction, id: string): Promise<{ deleted: true }> {
-  const row = (await tx.query<{ topic: string }>(`DELETE FROM monitor_preferences WHERE ${scoped} AND id=$4 RETURNING topic`, [...owner(tx), id])).rows[0]
-    ?? fail(404, "偏好不存在或已删除。");
-  await appendAudit(tx, { action: "memory.preference.deleted", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { topic: row.topic } });
-  return { deleted: true };
+/**
+ * Put a forgotten item back (the page's 恢复, the revoke card's 撤回 of a forget): within FORGET_DAYS, and not over a
+ * name or the same topic said after it (one active of each).
+ */
+export async function restoreForgotten(tx: StoreTransaction, id: string): Promise<Row> {
+  const r = (await tx.query<Row & { expired: boolean }>(`SELECT *, forgotten_at <= clock_timestamp() - make_interval(days => $5) AS expired
+    FROM monitor_preferences WHERE ${scoped} AND id=$4 AND status='forgotten' FOR UPDATE`, [...owner(tx), id, FORGET_DAYS])).rows[0]
+    ?? fail(404, "没有这条忘掉的事。");
+  if (r.expired) fail(409, `忘掉已超过 ${FORGET_DAYS} 天，不能恢复了。`);
+  const newer = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active' AND id<>$4
+      AND (${r.kind === "name" ? "kind='name'" : "subject_project=$5 AND topic=$6"})`,
+    r.kind === "name" ? [...owner(tx), id] : [...owner(tx), id, r.subject_project, r.topic])).rowCount;
+  if (newer) fail(409, `「${labelOf(r)}」后来又记了新的，要换回原来的就先忘掉新的。`);
+  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET status='active',forgotten_at=NULL WHERE ${scoped} AND id=$4 RETURNING *`,
+    [...owner(tx), id])).rows[0]!;
+  await appendAudit(tx, { action: "memory.preference.restored", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { kind: row.kind } });
+  return row;
 }

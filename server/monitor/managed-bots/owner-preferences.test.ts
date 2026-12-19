@@ -52,7 +52,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L3: which of the own
     await save("结果格式", "甲项目的结果用 Excel", "甲");
     await save("怎么跟你说事", "先说结论，再附证据");
     await save("饮食", "不吃香菜");
-    await save("健康", "对花生过敏，交付的结果别提");
+    // L1, D6 B: a private item is no longer kept; one kept before (sensitive), even marked 交付, still stays out.
+    await tx(t => t.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source,use,sensitive)
+      VALUES ($1,$2,$3,$4,'健康','对花生过敏，交付的结果别提','chat','交付',true)`, [ORG, PROJECT, user.userId, randomUUID()]));
     await save("表头", "表头用中文");
   }, 30_000);
   afterAll(async () => {
@@ -63,8 +65,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L3: which of the own
     expect(await tx(t => briefPreferences(t, ""))).toEqual(["结果格式：结果都用 CSV 文件", "表头：表头用中文"]);
     // The project's own 结果格式 replaces the general one (design 4.3).
     expect(await tx(t => briefPreferences(t, "甲"))).toEqual(["结果格式：甲项目的结果用 Excel", "表头：表头用中文"]);
-    // D6: one switch decides what a private item is; either way it never reaches a sub-Bot.
-    expect(["main-only", "refuse"]).toContain(PRIVATE_ITEMS);
+    // D6: one switch decides what a private item is (B until the owner decides); either way it never reaches a sub-Bot.
+    expect(PRIVATE_ITEMS).toBe("refuse");
   });
 
   it("briefPreferences stays within 10 lines and 600 characters", async () => {

@@ -41,7 +41,7 @@ const MAX_BODY = 20_000;
 
 /** The business project (preferences' and decisions' subject) the owner can name; '' is never one. */
 export async function knownProjects(tx: StoreTransaction): Promise<string[]> {
-  const rows = await tx.query<{ p: string }>(`SELECT DISTINCT subject_project AS p FROM monitor_preferences WHERE ${scoped} AND subject_project<>''
+  const rows = await tx.query<{ p: string }>(`SELECT DISTINCT subject_project AS p FROM monitor_preferences WHERE ${scoped} AND status='active' AND subject_project<>''
     UNION SELECT DISTINCT pattern->>'project' AS p FROM monitor_decisions WHERE ${scoped} AND coalesce(pattern->>'project','')<>''`, owner(tx));
   return rows.rows.map(r => r.p).filter(Boolean).sort();
 }
