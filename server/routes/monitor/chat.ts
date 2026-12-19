@@ -47,7 +47,7 @@ import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
-import { staleChatReply, withReplyFacts } from "../../monitor/reply-facts.ts";
+import { checkedChatReply, withReplyFacts } from "../../monitor/reply-facts.ts";
 import { ownerCard } from "../../monitor/memory/owner-memory.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 import { handoverPieces, knownProjects, projectOf, recordSources, taskSources, withHanded } from "../../monitor/provenance.ts";
@@ -933,7 +933,12 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     // query must not deadlock with applying its replacement.
     await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`,[...owner(tx),out.id]);
     // Liveliness v1 (decision 5): every runTurn that saves a chat reply compares the facts it was written against with now.
-    if (state.status === "READY" && typeof state.answer === "string") state.answer = await staleChatReply(tx, out.turnId, state.answer);
+    if (state.status === "READY" && typeof state.answer === "string") {
+      const checked = await checkedChatReply(tx,out.turnId,state.answer);
+      state.answer = checked.answer;
+      if (checked.blocked) await tx.query(`UPDATE monitor_chat_turns SET routing=routing-'facts'||'{"action":"unavailable"}'::jsonb
+        WHERE ${scoped} AND id=$4 AND version=$5`,[...owner(tx),out.turnId,version]);
+    }
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,native_run=$8,version=version+1,updated_at=clock_timestamp()
       WHERE ${scoped} AND id=$4 AND version=$5
@@ -1093,10 +1098,11 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         message=await database.transaction(scope,async tx=>{
           const carried=await mainBotMessage(tx,revision.turnId,revision.thread,message,!!revision.preference);
           return revision.withFacts ? withReplyFacts(tx,
-            {chatId:revision.id,turnId:revision.turnId,message:revision.message},carried) : carried;
+            {chatId:revision.id,turnId:revision.turnId,message:revision.message,selected:revision.followId ?? null},carried) : carried;
         });
       }
-      await runTurn({database,config,streams}, actor, {...revision,message,profile});
+      // A draft that depends on a changing check is visible only after publication validation.
+      await runTurn({database,config,...(revision.followId ? {} : {streams})}, actor, {...revision,message,profile});
     } catch {
       await database.transaction(scope, async tx=>{
         const failed=await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',

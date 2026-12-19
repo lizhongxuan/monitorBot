@@ -163,7 +163,7 @@ const GOAL_COLUMN = `,(SELECT jsonb_build_object('id',g.id,'title',g.title,'tota
 
 /** What the last watch run of a monitor found (monitor_tasks.watch_state). */
 // Liveliness v1: ended = the time the owner wrote has passed (follow-links.ts endWatchIfDue); the checks stopped for good.
-export interface WatchState { runs: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
+export interface WatchState { runs: number; changeRun?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
 
 function monitorView(row: Pick<TaskRow, "kind" | "watch_every_minutes" | "watch_state" | "status" | "acceptance">): TaskView["monitor"] {
   if (row.kind !== "monitor") return undefined;
@@ -911,12 +911,14 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   if (body.kind !== "revise" && body.message !== undefined) reject(400, "暂停和继续不接受需求内容。");
   // R6 P1-1: a send in flight (its dispatch job is SUBMITTING, or its sender still holds the send lease)
   // counts as dispatched even before thread_id/native_run name the new run.
-  const task = (await tx.query<LockedTask>(`SELECT t.revision,t.holder_seq,t.status,t.thread_id,t.attempt,t.native_run,t.kind,t.acceptance,t.watch_state,
+  const task = (await tx.query<LockedTask & {expired:boolean}>(`SELECT t.revision,t.holder_seq,t.status,t.thread_id,t.attempt,t.native_run,t.kind,t.acceptance,t.watch_state,
+      t.watch_until<=clock_timestamp() AS expired,
       ((t.holder IS NOT NULL AND t.send_lease_until>clock_timestamp()) OR EXISTS (SELECT 1 FROM jobs j WHERE j.organization_id=t.organization_id
         AND j.project_id=t.project_id AND j.kind=$5 AND j.status='SUBMITTING' AND j.payload->>'taskId'=t.id::text)) AS sending
     FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE OF t`, [...keys, taskId, TASK_DISPATCH])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
   if ((task.native_run as { mainTurn?: string } | null)?.mainTurn) reject(409, "请在主对话里补充查询要求。");
+  if (task.expired) reject(409, "这项检查已到截止时间。需要再次检查时，请新建一项检查。");
   if (task.status === "CANCELLED") reject(409, "任务已取消，不能再暂停、继续或修改；要做就新交代一件事。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
   const holderSeq = Number(task.holder_seq) + 1;

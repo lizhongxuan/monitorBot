@@ -154,6 +154,8 @@ export interface TaskView {
 
 /** Liveliness v1: a result that depends on a new local check of the same hand-over, until the owner's deadline. */
 export interface TaskFollowView {
+  existing?: boolean;
+  chosen?: boolean;
   role: "result" | "check";
   /** The deadline (ISO) and the same in words, counted from now (今天 10:00, 明天 10:00). */
   until: string;

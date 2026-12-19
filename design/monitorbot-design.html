@@ -4421,16 +4421,21 @@ function mineAction(key,id){
 // JOB-13: release 的 R3 P2-3（验收后被改过）用了 JOB-12，两段各用各的任务（合 547274f 时改号）。
 const LIVE_JOB='JOB-13',LIVE_TITLE='明早十点演示：挑流程，开场前盯着',LIVE_WATCH='检查退款和查单测试';
 const LIVE_ASK='明早十点演示，帮我挑条流程。开场前每 5 分钟检查一次退款和查单测试，有变化告诉我。';
-const LIVE_ASK_NODL='明天演示，帮我挑条流程。开场前每 5 分钟检查一次退款和查单测试，有变化告诉我。';
+const LIVE_ASK_NODL='帮我挑条演示流程。另外长期每 5 分钟检查一次退款和查单测试，有变化告诉我。';
 // 交办回复是 planWork 逐项拼的那几行（server/routes/monitor/assistant-actions.ts），不是 delegationAnswer。
-// 关联存上了才写截止；没写明几点就只说间隔（C3、C5、C8）。
+// 限时要求有歧义时先问清。长期独立检查不关联演示。
 const LIVE_HAND={
   ok:'已接下「挑演示流程」，做好后告诉你。\n已接下「'+LIVE_WATCH+'」，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。',
   nodl:'已接下「挑演示流程」，做好后告诉你。\n已接下「'+LIVE_WATCH+'」，跑通后每 5 分钟检查一次，有变化就提醒你。'
 };
 const LIVE_RESULT='退款和查单都跑通了。我建议演示退款，能多展示一步审批。';
-// 影响说明只写事实：当时的结果说了什么、它依赖这项检查。不说「你的演示路线」，不推断你现在选了哪条，改选后这句仍然为真。
+// 影响说明只写事实：当时的结果说了什么、它依赖这项检查。不说「你的演示路线」，不推断你现在选了哪条，用户已改选时，原异常照报，个人影响行退出。
 const LIVE_IMPACT='交付于昨天 16:24 的「挑演示流程」结果依赖这项检查，当时的结果是：'+LIVE_RESULT;
+// 复用已有检查时，任务页显示「跟进到明天 10:00，原检查照常运行」。到期或取消只结束关联，显示「已结束：不再跟进这件事，原检查保留自己的设置」。
+// 编写时改选、撤销或新失败时，旧稿不展示，主会话显示系统状态「写作依据已变，旧稿未交付。原消息已保留，请按最新情况重试。」
+// 新建和沿用冲突时显示系统状态「未能核实检查安排，本次没有派发任务。原消息已保留，请重试。」
+// 关联保存失败时显示「本次没有保存结果与检查的关联，定时检查仍按上述安排执行。」
+// 文件任务停在原任务，保留工作区，不计交付或自动返工。
 const LIVE_FRESH='刚有新结果：「'+LIVE_WATCH+'」09:16 已通过，以最新结果为准。';
 // 开场白：第一版末尾说一次为什么没写死路线；「知道了」单独一句（C9），moni 只回「好。」，之后连改三次，三版都不提退款，也不再重复解释。
 // 写开场白时检查刚好复验通过（mid）：回复末尾由服务端补一句最新结果，不重跑、不多调模型。
@@ -4457,7 +4462,7 @@ function liveSeed(){
   db.live??={thu:'ok',fri:'fail',end:'before'};
   // 旧版设计稿存过的状态（partial、two、who、cancel）换成现在的几种。
   if(!['ok','nodl'].includes(db.live.thu))db.live.thu='ok';
-  if(!['fail','late','mid'].includes(db.live.fri))db.live.fri='fail';
+  if(!['fail','late','mid','choice'].includes(db.live.fri))db.live.fri='fail';
   if(!['before','time','stop','off'].includes(db.live.end))db.live.end='before';
   delete db.live.who;
   const at=(time,row)=>{row[4]=time;return row};
@@ -4499,11 +4504,12 @@ function liveBubble(id){
   const me=text=>`<div class="chat-bubble out"><div class="bubble mine">${esc(text)}</div></div>`;
   const bot=(text,extra='')=>`<div class="chat-bubble"><div class="bubble">${demoReply(text)}${extra}</div></div>`;
   if(id==='switch')return `<div class="live-demo-box" role="group" aria-label="演示路线示例切换"><small class="live-demo-head">设计稿示例 · 演示路线（生命感首版）。点下面换情况，主会话和任务详情一起变。</small>
-    ${liveSwitch('周四交代时','thu',[['ok','写明了明早十点'],['nodl','只说明天演示，没说几点']])}
-    ${liveSwitch('周五早上','fri',[['fail','9:12 没通过，一直没恢复'],['mid','写开场白时 9:16 复验通过'],['late','9:22 复验通过，9:30 才看']])}
+    ${liveSwitch('周四交代时','thu',[['ok','写明了明早十点'],['nodl','另外要求长期检查']])}
+    ${liveSwitch('周五早上','fri',[['fail','9:12 没通过，一直没恢复'],['choice','已改选查单，退款异常照报'],['mid','写开场白时 9:16 复验通过'],['late','9:22 复验通过，9:30 才看']])}
     ${L.thu==='ok'?liveSwitch('这条检查','end',[['before','还没到 10:00'],['time','到 10:00 停了'],['stop','09:40 你在任务页停了它'],['off','09:40 你说演示取消了']]):''}</div>`;
   if(id==='thuAsk')return me(L.thu==='nodl'?LIVE_ASK_NODL:LIVE_ASK);
   if(id==='thuHand')return bot(LIVE_HAND[L.thu]);
+  if(id==='thuResult'&&L.thu==='ok'&&L.fri==='choice')return bot(LIVE_RESULT)+me('改演查单。')+bot('好，十点演示查单。');
   if(id==='thuResult')return bot(LIVE_RESULT,`<div class="row tight live-links">${link('看任务 · '+LIVE_TITLE,'roleTaskOpen:'+LIVE_JOB)}</div>`);
   const o=LIVE_OFF[id];
   if(o)return L.thu==='ok'&&L.end==='off'?(o.me?me(o.me):bot(o.bot)):'';
@@ -4511,6 +4517,7 @@ function liveBubble(id){
   // 没连上（没说几点）时没有新事实可用，这段不画；晚看那种情况你 9:30 才回来，也还没让它写开场白。
   // 写开场白时刚好复验通过（mid）只画第一版和服务端补的那一句。
   if(!x||L.thu!=='ok'||L.fri==='late'||(x.more&&L.fri!=='fail'))return '';
+  if(id==='open1'&&L.fri==='choice')return bot('“大家上午好，今天我们从一笔订单出发，看看怎样查到它的处理进度。”');
   if(id==='open1'&&L.fri==='mid')return bot(x.bot,`<span class="live-fresh">${esc(LIVE_FRESH)}</span>`);
   return x.me?me(x.me):bot(x.bot);
 }
@@ -4520,19 +4527,19 @@ function liveBubble(id){
 function liveAlertHtml(){
   const L=db.live;
   if(!L)return '';
-  const impact=liveFollowing()&&L.fri==='fail'?`<span class="live-impact">${esc(LIVE_IMPACT)}</span>`:'';
+  const impact=liveFollowing()&&L.fri==='late'?'<span class="live-impact">今天 09:22 已复验通过。</span>':liveFollowing()&&L.fri==='fail'?`<span class="live-impact">${esc(LIVE_IMPACT)}</span>`:'';
   return `<div class="chat-bubble"><div class="bubble"><small class="live-kind">异常</small><b>${esc(LIVE_WATCH)} · 异常</b><br>退款审批测试：提交审批后 30 秒没等到结果${impact}<span class="live-go">${link('查看任务','roleTaskOpen:'+LIVE_JOB)}</span></div></div>`;
 }
-// 复验通过后照常再写一条「已恢复正常」（原有行为，不为生命感去掉）。9:12 那条不再补字，免得两行说同一件事（C2）。
+// 复验通过后照常再写一条「已恢复正常」（原有行为，不为生命感去掉）。晚看原异常时补上首次恢复时间。
 function liveRecoverHtml(){
   const L=db.live;
-  if(!L||L.fri==='fail')return '';
+  if(!L||!['mid','late'].includes(L.fri))return '';
   return `<div class="chat-bubble"><div class="bubble"><b>${esc(LIVE_WATCH)} · 已恢复正常</b><br>3 项检查通过</div></div>`;
 }
 const liveTellData=id=>{
   const L=db.live;
   if(id==='liveAlert')return {tone:'alert',time:'周五 09:12',head:'异常',title:LIVE_WATCH+' · 异常'};
-  if(id==='liveRecover')return L&&L.fri!=='fail'?{tone:'restored',time:L.fri==='mid'?'周五 09:16':'周五 09:22',head:'恢复',title:LIVE_WATCH+' · 已恢复正常'}:undefined;
+  if(id==='liveRecover')return L&&['mid','late'].includes(L.fri)?{tone:'restored',time:L.fri==='mid'?'周五 09:16':'周五 09:22',head:'恢复',title:LIVE_WATCH+' · 已恢复正常'}:undefined;
 };
 ROLE_KINDS.add('live');
 const _liveBubble=roleBubble;roleBubble=(kind,refs)=>kind==='live'?liveBubble(refs[0]):_liveBubble(kind,refs);
@@ -4546,6 +4553,7 @@ const _liveNowTop=taskNowTop;
 taskNowTop=(r,j)=>{
   if(j?.id!==LIVE_JOB||db.live?.thu!=='ok')return _liveNowTop(r,j);
   const end=db.live.end;
+  if(end==='before'&&db.live?.fri==='choice')return '<b>已改选：</b>以你的新选择为准，原检查仍按设置提醒';
   return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':end==='off'?'检查停了，不再跟进':'到了你说的时间，不再检查'}`;
 };
 Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
@@ -4556,12 +4564,13 @@ Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
     W('moni','12/17 16:24','done','建议演示退款，已告诉你','能多展示一步审批',{text:LIVE_RESULT}),
     W('moni','12/17 16:30','done','「'+LIVE_WATCH+'」跑通了，开始定时检查',linked?'到明天 10:00 为止，每 5 分钟一次':'每 5 分钟一次，没写截止',
       {text:linked?`检查什么：退款、查单测试有变化就告诉你。\n这是这次交办里新建的检查，不是原来就在跑的监控。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n到什么时候：明天（周五）10:00，到点就停。\n挑流程的结果依赖这项检查，它变了会在提醒和下次回复里说。`
-        :`检查什么：退款、查单测试有变化就告诉你。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n原话只说了「明天演示」，没写几点，所以不定截止，也不把挑流程的结果连到这项检查上。`}),
-    W('moni','12/18 09:12','done','检查没通过 · 已提醒你',linked?'你那条多一行影响说明':'原提醒照常发出',
-      {text:linked?'提醒的标题和正文照检查结果写，没改：「'+LIVE_WATCH+' · 异常」。\n你那条下面多一行：'+LIVE_IMPACT+'\n这一行是读的时候现算的，不写进提醒正文。':'提醒的标题和正文照检查结果写：「'+LIVE_WATCH+' · 异常」。没有关联，所以不带影响说明。'})
+        :`检查什么：退款、查单测试有变化就告诉你。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n原话要求长期检查，不随演示结束。`}),
+    W('moni','12/18 09:12','done','检查没通过 · 已提醒你',linked&&L.fri!=='choice'?'你那条多一行影响说明':'原提醒照常发出',
+      {text:linked&&L.fri!=='choice'?'提醒的标题和正文照检查结果写，没改：「'+LIVE_WATCH+' · 异常」。\n你那条下面多一行：'+LIVE_IMPACT+'\n这一行是读的时候现算的，不写进提醒正文。':'提醒的标题和正文照检查结果写：「'+LIVE_WATCH+' · 异常」。没有关联，所以不带影响说明。'})
   ];
-  if(late)items.push(W('moni','12/18 09:22','done','复验通过 · 另发了一条「已恢复正常」','9:12 那条不再带影响说明',
-    {text:'09:22 复验通过，照常另发一条「'+LIVE_WATCH+' · 已恢复正常」。\n你 09:30 回来时两条都在：9:12 那条只剩原文，不再说可能不成立，也不再补「9:22 复验通过」。'}));
+  if(late)items.push(W('moni','12/18 09:22','done','复验通过 · 另发了一条「已恢复正常」','9:12 的原提醒标出 09:22 复验通过',
+    {text:'09:22 复验通过，照常另发一条「'+LIVE_WATCH+' · 已恢复正常」。\n你 09:30 回来时两条都在：9:12 那条保留原文，另标出 09:22 已复验通过。'}));
+  else if(linked&&L.fri==='choice')items.push(W('moni','12/18 09:16','done','按你选的查单写了开场白','退款异常照常提醒，不再沿用旧建议'));
   else if(linked){
     items.push(W('moni','12/18 09:16','done','写了开场白，没写死演示路线','用到了最新检查结果',{text:LIVE_OPEN.open1.bot+(mid?'\n\n'+LIVE_FRESH:'')}));
     if(mid)items.push(W('moni','12/18 09:16','done','写的时候检查复验通过了','回复末尾补了一句最新结果，没重写',

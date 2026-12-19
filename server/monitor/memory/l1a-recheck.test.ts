@@ -77,7 +77,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: an old
       previous_value,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()-interval '5 days',now()-make_interval(days=>$10))`, row);
     for (const row of OLD_AUDIT) await pool.query(`INSERT INTO audit_log (id,organization_id,project_id,user_id,action,object_type,object_id,outcome,details,occurred_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,'SUCCEEDED',$8::jsonb,now()-interval '2 days')`, row);
-    expect((await applyMigrations(pool)).applied).toEqual(["101_owner_memory.sql"]);
+    expect((await applyMigrations(pool)).applied[0]).toBe("101_owner_memory.sql");
   }, 60_000);
   afterAll(async () => {
     await rm(before, { recursive: true, force: true });

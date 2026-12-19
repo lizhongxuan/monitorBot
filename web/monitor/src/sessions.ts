@@ -18,9 +18,12 @@ export const NO_TASKS = "还没有任务";
 
 /** Liveliness v1: the task page's one line about the follow-up this task is part of (TaskView.follow). */
 export function followLine(f: NonNullable<TaskView["follow"]>): string {
+  if (f.existing && f.ended === "stopped") return "已结束：不再跟进这件事，原检查保留自己的设置";
   if (f.ended === "deadline") return "已结束：到了你说的时间，不再跟进";
   if (f.ended === "stopped") return "已结束：检查停了，不再跟进";
   if (f.ended === "changed") return "已结束：你改了要求，原来的跟进不再算数";
+  if (f.chosen) return "已改选：以你的新选择为准，原检查仍按设置提醒";
+  if (f.existing) return `跟进到${f.untilLabel}，原检查照常运行`;
   return f.role === "check" ? `跟进中：到${f.untilLabel} 为止，过了就不再检查` : `跟进中：这件的结果依赖同一次交办的检查，到${f.untilLabel} 为止`;
 }
 /** 2026-12-17: the left column also holds sessions opened with 「+」, so its empty line says 子会话. */
