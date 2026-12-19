@@ -243,6 +243,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await decide(card, { action: "remember", items: [{ kind: "preference", topic: "银行卡", value: "6222020200112233445", quote: "记住我的银行卡号 6222020200112233445" }] });
     expect((await turn(card)).answer).toBe("这个我不记：密码、证件号、卡号和别人的联系方式都不存。");
     expect((await memory()).map(m => m.topic)).toEqual(["饮食"]);
+    // L1a recheck §2: a private item the word list misses is refused by the planner's class (D6 default: not kept).
+    const cancer = await say("记住我爸得了癌症，在做化疗");
+    await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康" }] });
+    expect((await turn(cancer)).answer).toBe("这个我不记：健康、家庭和钱这类私事都不存。");
+    expect((await memory()).map(m => m.topic)).toEqual(["饮食"]);
   });
 
   it("§5.1: the old preference action is read once more, then goes to the main Bot without a task-list row (L3 check item 2)", async () => {

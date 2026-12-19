@@ -3,8 +3,9 @@
 // is asked and answered here with a template, no model call. The planner's remember / forget / recall are done here too:
 // the planner names the action, the server does it through L1 (server/monitor/memory/owner-memory.ts) and writes the reply.
 // Nothing here says 记住了 unless L1 wrote the row (R0a: 「记下了：你不吃香菜」 with nothing saved).
-import { forget, forgotReceipt, MEMORY_LINES, ownerCard, recall, remember, type MemoryItem } from "../../monitor/memory/owner-memory.ts";
+import { forget, forgotReceipt, MEMORY_LINES, ownerCard, PRIVATE_ITEMS, recall, remember } from "../../monitor/memory/owner-memory.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
+import type { PlannedItem } from "./turn-decision.ts";
 
 export type Shortcut = { kind: "name"; name: string } | { kind: "whoami" } | { kind: "recall"; who: boolean; focus: boolean };
 
@@ -122,10 +123,15 @@ export interface Remembered {
  * anything else with the owner's words told back (toYou). The receipt line under it says what changed (撤回 is the
  * revoke card, which lists kept items). Refused items with a line (secret, private, full) are said; the rest are silent.
  */
-export async function rememberItems(tx: StoreTransaction, row: { id: string; chat_id: string; message: string }, items: readonly MemoryItem[]): Promise<Remembered> {
+export async function rememberItems(tx: StoreTransaction, row: { id: string; chat_id: string; message: string }, items: readonly PlannedItem[]): Promise<Remembered> {
   const said: string[] = [], receipts: string[] = [];
   let saved = 0, misquoted = false;
   for (const item of items.slice(0, 3)) {
+    // L1a recheck §2: the planner's private class decides as the word list does (D6 switch, L1's own line); L1 sees it too.
+    if (item.sensitive && PRIVATE_ITEMS === "refuse") {
+      if (!said.includes(MEMORY_LINES.private)) said.push(MEMORY_LINES.private);
+      continue;
+    }
     const out = await saving(tx, () => remember(tx, { items: [item], chatId: row.chat_id, turnId: row.id, message: row.message, by: "chat" }));
     if (!out) return { answer: MEMORY_LINES.failed, saved, misquoted, failed: true };
     for (const s of out.saved) {
