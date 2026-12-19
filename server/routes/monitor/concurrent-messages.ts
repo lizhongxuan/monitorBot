@@ -12,7 +12,7 @@ import { looksLikeRowRule } from "../../monitor/managed-bots/selection-input.ts"
 import { tableLines } from "../../monitor/task-handoff.ts";
 import { taskBudgetLeft } from "../../monitor/model-budget.ts";
 import { readChoice, reviewLookup, type Choice } from "./turn-decision.ts";
-import { quotedFile, viewDelivery, type FileReply } from "./quoted-file.ts";
+import { quotedFile, quotedResult, viewDelivery, type FileReply } from "./quoted-file.ts";
 import type { TimelineOrder } from "./timeline.ts";
 import { ensurePlanner, plannerOf, retirePlanner } from "../../monitor/managed-bots/runner.ts";
 import { bindings, driverKindOf, native, prefix } from "./native-bots.ts";
@@ -304,7 +304,7 @@ export async function restoreLookup(tx:StoreTransaction, replacement:string) {
     [...owner(tx),replacement]);
 }
 
-async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:Row, choice:Choice) {
+async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:Row, choice:Choice, workspaceRoot?:string) {
   const botId=prefix(origin)+row.routing.bot;
   const keys=[...owner(tx),row.chat_id];
   const chat=(await tx.query<{thread_id:string|null}>(`SELECT thread_id FROM monitor_chats h
@@ -341,7 +341,9 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
     if (!previous?.retry || SECRET.test(previous.message)) return complete(tx,actor,row,unclear,"ask");
     message=previous.message;
   }
-  if (row.reply_to) message+=QUOTED+JSON.stringify(row.reply_to);
+  if (row.reply_to) message+=QUOTED+JSON.stringify(row.reply_to)+
+    // R2-test F12: this turn may read no file, so a quoted delivered result comes with the start of its text files.
+    (choice.action==="chat" ? await quotedResult(tx,row.chat_id,workspaceRoot,row.reply_to) : "");
   const lookup=choice.action==="lookup";
   const order=choice.action==="lookup" ? choice.order : undefined;
   const saved=await tx.query<{version:number}>(`UPDATE monitor_chat_turns SET status='SUBMITTING',routing=$6,
@@ -415,14 +417,14 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   }
   if (row.routing.semantic) {
     if (row.routing.primary && choice.action==="answer" && !row.routing.shortAnswer)
-      return startReply(tx,actor,origin,row,{action:"chat"});
+      return startReply(tx,actor,origin,row,{action:"chat"},workspaceRoot);
     // A task can finish while the model is drafting an answer. Reuse the
     // bounded recheck instead of publishing a reply based on stale state.
     if (choice.action==="answer" && row.routing.taskDigest &&
         row.routing.taskDigest!==requestDigest(await conversationTasks(tx,row.chat_id)))
       return reconsider(tx,actor,row,"任务状态刚有变化，我没能核实这条回复。最新进度可以在任务列表查看。");
     if (choice.action==="chat" || choice.action==="retry" || choice.action==="preference" ||
-        (choice.action==="lookup" && row.routing.primary)) return startReply(tx,actor,origin,row,choice);
+        (choice.action==="lookup" && row.routing.primary)) return startReply(tx,actor,origin,row,choice,workspaceRoot);
     if (choice.action==="list") {
       const tasks=await activeTargets(tx,row.chat_id,true,true);
       return finish(tasks.length ? tasks.map(t=>"「"+t.title+"」"+t.summary).join("\n") : "当前没有进行中或暂停的任务。","list");
