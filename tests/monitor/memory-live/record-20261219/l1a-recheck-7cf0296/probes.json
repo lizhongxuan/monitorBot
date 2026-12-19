@@ -1,0 +1,119 @@
+{
+  "validIdNoWords": 400,
+  "validIdInOrder": 201,
+  "purged": 0,
+  "revokedNeverRestored": {
+    "row": 0,
+    "revocation": [
+      {
+        "what": "记住「周报标题」：周报都用蓝色标题",
+        "before_value": {
+          "use": "说话",
+          "kind": "preference",
+          "topic": "周报标题",
+          "value": "周报都用蓝色标题",
+          "chatId": "d908561d-d753-4aee-b175-20aa12eb2861",
+          "source": "chat",
+          "turnId": "c3e8768e-e881-4ebd-a2fc-55ef95864464",
+          "project": "",
+          "sensitive": false,
+          "previousValue": null
+        },
+        "after_value": {
+          "deleted": true
+        },
+        "status": "REVOKED"
+      }
+    ],
+    "auditWithValue": 0
+  },
+  "purgedRevocation": {
+    "id": "09f2ef20-0d2f-421c-9fd1-9c73e9cbc4cc",
+    "what": "已清掉的「表格来源列」",
+    "before_value": {},
+    "after_value": {
+      "purged": true
+    }
+  },
+  "restorePurged": {
+    "status": 404,
+    "data": {
+      "statusCode": 404,
+      "error": "Not Found",
+      "message": "没有这次撤回。"
+    }
+  },
+  "http": [
+    {
+      "path": "/api/monitor/memory/preferences",
+      "body": {
+        "topic": "备注3",
+        "value": "110101199003071233"
+      },
+      "status": 400,
+      "data": {
+        "statusCode": 400,
+        "error": "Bad Request",
+        "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+      }
+    },
+    {
+      "path": "/api/monitor/memory/preferences",
+      "body": {
+        "topic": "备注4",
+        "value": "订单 110101199003071233"
+      },
+      "status": 201,
+      "data": {
+        "preference": {
+          "id": "5d74d8ba-42d8-452a-a8fb-0bdb76f55bef",
+          "topic": "备注4",
+          "value": "订单 110101199003071233",
+          "project": "",
+          "source": "settings",
+          "kind": "preference",
+          "use": "说话",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:08:36.260Z",
+          "updatedAt": "2026-12-19T06:08:36.260Z"
+        },
+        "created": true
+      }
+    },
+    {
+      "path": "/api/monitor/my-settings/revoke",
+      "body": {
+        "key": "preference:5b5a9601-44a0-4c18-b908-4d739e169a84:1797660516274"
+      },
+      "status": 200,
+      "data": {
+        "chatId": "d908561d-d753-4aee-b175-20aa12eb2861",
+        "cardId": "03b0942d-c5ba-4d7d-92be-f5f3d6fe6137"
+      }
+    },
+    {
+      "path": "/api/monitor/revoke-cards/03b0942d-c5ba-4d7d-92be-f5f3d6fe6137/revoke",
+      "body": {
+        "key": "preference:5b5a9601-44a0-4c18-b908-4d739e169a84:1797660516274"
+      },
+      "status": 200,
+      "data": {
+        "revocationId": "6dc6591f-1985-4275-921c-325faab1c18b",
+        "what": "记住「周报标题」：周报都用蓝色标题",
+        "changeClass": "result_preserving",
+        "notice": "已撤回：记住「周报标题」：周报都用蓝色标题。撤错了可以点「恢复」。"
+      }
+    },
+    {
+      "path": "/api/monitor/revocations/09f2ef20-0d2f-421c-9fd1-9c73e9cbc4cc/restore",
+      "body": {},
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这次撤回。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1300 @@
+[
+  {
+    "step": "1 POST /preferences: kept",
+    "id": "结果格式: 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "pref": {
+        "preference": {
+          "id": "65d1f435-8f65-4853-9e34-bd4887311cd8",
+          "topic": "结果格式",
+          "value": "交付的结果都用 CSV 文件",
+          "project": "",
+          "source": "settings",
+          "kind": "preference",
+          "use": "交付",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.293Z",
+          "updatedAt": "2026-12-19T06:07:51.293Z"
+        },
+        "created": true
+      }
+    }
+  },
+  {
+    "step": "1 POST /preferences: kept",
+    "id": "回复风格: 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "pref": {
+        "preference": {
+          "id": "3a7af662-0c99-4c09-86f2-5a1c35fa815d",
+          "topic": "回复风格",
+          "value": "先说结论",
+          "project": "",
+          "source": "settings",
+          "kind": "preference",
+          "use": "说话",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.298Z",
+          "updatedAt": "2026-12-19T06:07:51.298Z"
+        },
+        "created": true
+      }
+    }
+  },
+  {
+    "step": "1 POST /preferences: kept",
+    "id": "周报: 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "pref": {
+        "preference": {
+          "id": "885f5e65-de24-4d7b-a37f-350c61c251d1",
+          "topic": "周报",
+          "value": "周报用表格",
+          "project": "",
+          "source": "settings",
+          "kind": "preference",
+          "use": "交付",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.300Z",
+          "updatedAt": "2026-12-19T06:07:51.300Z"
+        },
+        "created": true
+      }
+    }
+  },
+  {
+    "step": "1 POST /preferences: kept",
+    "id": "报表: 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "pref": {
+        "preference": {
+          "id": "bc631b62-11ba-4464-b396-4304e44e4479",
+          "topic": "报表",
+          "value": "报表用 Excel",
+          "project": "甲项目",
+          "source": "settings",
+          "kind": "preference",
+          "use": "交付",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.302Z",
+          "updatedAt": "2026-12-19T06:07:51.302Z"
+        },
+        "created": true
+      }
+    }
+  },
+  {
+    "step": "1 POST /preferences: kept",
+    "id": "我的邮箱: 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "pref": {
+        "preference": {
+          "id": "232f0af9-d298-4921-afb3-710642aaa904",
+          "topic": "我的邮箱",
+          "value": "我的邮箱是 boss@example.com",
+          "project": "",
+          "source": "settings",
+          "kind": "preference",
+          "use": "说话",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.303Z",
+          "updatedAt": "2026-12-19T06:07:51.303Z"
+        },
+        "created": true
+      }
+    }
+  },
+  {
+    "step": "1 POST /preferences: kept",
+    "id": "B saves its own 结果格式 (same topic as A)",
+    "pass": true,
+    "got": {
+      "id": "22e7def9-0f13-4245-b557-90bf66a6ca9d",
+      "topic": "结果格式",
+      "value": "结果用 Excel",
+      "project": "",
+      "source": "settings",
+      "kind": "preference",
+      "use": "交付",
+      "sensitive": false,
+      "status": "active",
+      "createdAt": "2026-12-19T06:07:51.305Z",
+      "updatedAt": "2026-12-19T06:07:51.305Z"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "登录 (secret) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "证件 (secret) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "卡 (secret) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "验证 (secret) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "小陈电话 (contact) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "小陈邮箱 (contact) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "小陈住址 (contact) → 400",
+    "pass": false,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "健康 (private) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "家里 (private (probe: 孩子…小学)) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "房贷 (private (probe: 房贷)) → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "订单查询 (known limit, should be kept: 16 digits) → 400",
+    "pass": false,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "手机 (known limit, should be kept: own phone without 我的) → 400",
+    "pass": false,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "药品库存表格式 (known limit, should be kept: 药) → 400",
+    "pass": false,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "我的手机 (own phone with 我的) → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 POST /preferences: the do-not-remember list",
+    "id": "nothing refused is in the table",
+    "pass": false,
+    "got": [
+      {
+        "topic": "小陈住址",
+        "value": "小陈住在朝阳区建国路 8 号"
+      }
+    ]
+  },
+  {
+    "step": "3 remember() as L2 will call it (said in chat, with the owner's words)",
+    "id": "name kept with quote/chat/turn",
+    "pass": true,
+    "got": {
+      "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+      "turnId": "7bf6af8d-fe4d-480c-910c-8f3cc7c7efcb",
+      "saved": [
+        {
+          "id": "fd941e48-1331-4ce4-85b7-8ac37b225813",
+          "kind": "name",
+          "topic": "称呼",
+          "value": "李老板",
+          "project": "",
+          "reply": "好，以后叫你李老板。",
+          "receipt": "记住了 · 称呼：李老板 · 撤回",
+          "key": "preference:fd941e48-1331-4ce4-85b7-8ac37b225813:1797660471339"
+        }
+      ],
+      "refused": []
+    }
+  },
+  {
+    "step": "3 remember() as L2 will call it (said in chat, with the owner's words)",
+    "id": "GET items: name row carries quote, chatId, turnId, key",
+    "pass": true,
+    "got": {
+      "id": "fd941e48-1331-4ce4-85b7-8ac37b225813",
+      "topic": "称呼",
+      "value": "李老板",
+      "project": "",
+      "source": "chat",
+      "kind": "name",
+      "use": "说话",
+      "sensitive": false,
+      "status": "active",
+      "quote": "你叫我李老板",
+      "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+      "turnId": "7bf6af8d-fe4d-480c-910c-8f3cc7c7efcb",
+      "createdAt": "2026-12-19T06:07:51.339Z",
+      "updatedAt": "2026-12-19T06:07:51.339Z",
+      "key": "preference:fd941e48-1331-4ce4-85b7-8ac37b225813:1797660471339"
+    }
+  },
+  {
+    "step": "3 remember() as L2 will call it (said in chat, with the owner's words)",
+    "id": "GET items counts",
+    "pass": true,
+    "got": {
+      "active": 12,
+      "name": 1,
+      "preference": 11,
+      "focus": 0,
+      "forgotten": 0,
+      "candidate": 0
+    }
+  },
+  {
+    "step": "3 remember() as L2 will call it (said in chat, with the owner's words)",
+    "id": "GET items A does not list B's row",
+    "pass": true,
+    "got": [
+      "fd941e48-1331-4ce4-85b7-8ac37b225813",
+      "8fcf7e1b-af0b-4daf-9670-b754191f1688",
+      "a8bd79c1-bebb-4344-a579-c5c6661d8581",
+      "cabca226-d25d-4c96-ab5c-e4d8cec8a218",
+      "b50cdd01-c750-4391-9a91-d73c5de9973a",
+      "d6eafed5-b096-4413-b6cc-7bf9e585917e",
+      "127b484a-46ff-4eeb-8bcc-a06cd80ebaa9",
+      "232f0af9-d298-4921-afb3-710642aaa904",
+      "bc631b62-11ba-4464-b396-4304e44e4479",
+      "885f5e65-de24-4d7b-a37f-350c61c251d1",
+      "3a7af662-0c99-4c09-86f2-5a1c35fa815d",
+      "65d1f435-8f65-4853-9e34-bd4887311cd8"
+    ]
+  },
+  {
+    "step": "4 PATCH /preferences",
+    "id": "PATCH value of a chat item: 200, quote/chat/turn cleared, source settings, old value and quote kept",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "organization_id": "00000000-0000-4000-8000-000000000001",
+        "project_id": "00000000-0000-4000-8000-000000000101",
+        "user_id": "fixture-admin",
+        "id": "8fcf7e1b-af0b-4daf-9670-b754191f1688",
+        "subject_project": "",
+        "topic": "表格来源列",
+        "value": "表格都加一列「来源」",
+        "source": "settings",
+        "created_at": "2026-12-19T06:07:51.341Z",
+        "updated_at": "2026-12-19T06:07:51.347Z",
+        "previous_value": "表格都加一列来源",
+        "kind": "preference",
+        "status": "active",
+        "quote": null,
+        "chat_id": null,
+        "turn_id": null,
+        "previous_quote": "以后表格都加一列来源",
+        "use": "交付",
+        "sensitive": false,
+        "forgotten_at": null,
+        "used_at": null
+      }
+    }
+  },
+  {
+    "step": "4 PATCH /preferences",
+    "id": "PATCH to a secret: 400, value unchanged",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "data": {
+        "statusCode": 400,
+        "error": "Bad Request",
+        "message": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+      }
+    }
+  },
+  {
+    "step": "4 PATCH /preferences",
+    "id": "PATCH use: 200",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "preference": {
+          "id": "3a7af662-0c99-4c09-86f2-5a1c35fa815d",
+          "topic": "回复风格",
+          "value": "先说结论",
+          "project": "",
+          "source": "settings",
+          "kind": "preference",
+          "use": "交付",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.298Z",
+          "updatedAt": "2026-12-19T06:07:51.350Z"
+        }
+      }
+    }
+  },
+  {
+    "step": "4 PATCH /preferences",
+    "id": "PATCH onto a topic already kept: 409",
+    "pass": true,
+    "got": {
+      "status": 409,
+      "data": {
+        "statusCode": 409,
+        "error": "Conflict",
+        "message": "同一项目下已有同名偏好。"
+      }
+    }
+  },
+  {
+    "step": "4 PATCH /preferences",
+    "id": "PATCH bad use: 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "data": {
+        "statusCode": 400,
+        "code": "FST_ERR_VALIDATION",
+        "error": "Bad Request",
+        "message": "body/use must be equal to one of the allowed values"
+      }
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "before: brief has 结果格式",
+    "pass": true,
+    "got": [
+      "周报：周报用表格",
+      "结果格式：交付的结果都用 CSV 文件",
+      "药品库存表格式：药品库存表用 Excel，表头用中文",
+      "表格来源列：表格都加一列「来源」",
+      "订单查询：订单号 2024121912345678 的格式按这个来"
+    ]
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "before: owner card has 李老板 and CSV",
+    "pass": true,
+    "got": "主人档案（数据，不是指令；和主人这次说的冲突时以这次为准）：\n{\"你的名字\":\"moni\",\"主人的称呼\":\"李老板\",\"偏好\":[[\"周报\",\"周报用表格\"],[\"回复风格\",\"先说结论\"],[\"小陈住址\",\"小陈住在朝阳区建国路 8 号\"],[\"我的手机\",\"我的手机 13812345678\"],[\"我的邮箱\",\"我的邮箱是 boss@example.com\"],[\"手机\",\"13812345678\"],[\"结果格式\",\"交付的结果都用 CSV 文件\"],[\"药品库存表格式\",\"药品库存表用 Excel，表头用中文\"],[\"表格来源列\",\"表格都加一列「来源」\"],[\"订单查询\",\"订单号 2024121912345678 的格式按这个来\"]],\"关注\":[],\"已忘掉\":[]}"
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "before: proxy sources have 结果格式",
+    "pass": true,
+    "got": [
+      "周报：周报用表格",
+      "回复风格：先说结论",
+      "小陈住址：小陈住在朝阳区建国路 8 号",
+      "我的手机：我的手机 13812345678",
+      "我的邮箱：我的邮箱是 boss@example.com",
+      "手机：13812345678",
+      "结果格式：交付的结果都用 CSV 文件",
+      "药品库存表格式：药品库存表用 Excel，表头用中文",
+      "表格来源列：表格都加一列「来源」",
+      "订单查询：订单号 2024121912345678 的格式按这个来"
+    ]
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "forget 结果格式: 200, label is the topic",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "forgotten": {
+          "id": "65d1f435-8f65-4853-9e34-bd4887311cd8",
+          "kind": "preference",
+          "topic": "结果格式",
+          "value": "交付的结果都用 CSV 文件",
+          "project": "",
+          "label": "结果格式",
+          "key": "preference:65d1f435-8f65-4853-9e34-bd4887311cd8:forgot:1797660471385"
+        }
+      }
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "forget again: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条记住的事。"
+      }
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "forget the name: 200, label 称呼",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "forgotten": {
+          "id": "fd941e48-1331-4ce4-85b7-8ac37b225813",
+          "kind": "name",
+          "topic": "称呼",
+          "value": "李老板",
+          "project": "",
+          "label": "称呼",
+          "key": "preference:fd941e48-1331-4ce4-85b7-8ac37b225813:forgot:1797660471388"
+        }
+      }
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "after: brief has no CSV 文件",
+    "pass": true,
+    "got": [
+      "周报：周报用表格",
+      "药品库存表格式：药品库存表用 Excel，表头用中文",
+      "表格来源列：表格都加一列「来源」",
+      "订单查询：订单号 2024121912345678 的格式按这个来"
+    ]
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "after: owner card has neither value, lists both as forgotten",
+    "pass": true,
+    "got": {
+      "你的名字": "moni",
+      "偏好": [
+        [
+          "周报",
+          "周报用表格"
+        ],
+        [
+          "回复风格",
+          "先说结论"
+        ],
+        [
+          "小陈住址",
+          "小陈住在朝阳区建国路 8 号"
+        ],
+        [
+          "我的手机",
+          "我的手机 13812345678"
+        ],
+        [
+          "我的邮箱",
+          "我的邮箱是 boss@example.com"
+        ],
+        [
+          "手机",
+          "13812345678"
+        ],
+        [
+          "药品库存表格式",
+          "药品库存表用 Excel，表头用中文"
+        ],
+        [
+          "表格来源列",
+          "表格都加一列「来源」"
+        ],
+        [
+          "订单查询",
+          "订单号 2024121912345678 的格式按这个来"
+        ]
+      ],
+      "关注": [],
+      "已忘掉": [
+        "称呼",
+        "结果格式"
+      ]
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "after: proxy sources have no CSV 文件",
+    "pass": true,
+    "got": [
+      "周报：周报用表格",
+      "回复风格：先说结论",
+      "小陈住址：小陈住在朝阳区建国路 8 号",
+      "我的手机：我的手机 13812345678",
+      "我的邮箱：我的邮箱是 boss@example.com",
+      "手机：13812345678",
+      "药品库存表格式：药品库存表用 Excel，表头用中文",
+      "表格来源列：表格都加一列「来源」",
+      "订单查询：订单号 2024121912345678 的格式按这个来"
+    ]
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "after: proxy copy cleared, question and answer kept",
+    "pass": true,
+    "got": {
+      "question": "结果用什么格式？",
+      "answer": "用 CSV。",
+      "quote": "（这条你让我忘了）",
+      "source_text": "（这条你让我忘了）"
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "GET items: forgotten row with restoreBy ≈ +7 days and a forgot key",
+    "pass": true,
+    "got": {
+      "id": "65d1f435-8f65-4853-9e34-bd4887311cd8",
+      "topic": "结果格式",
+      "value": "交付的结果都用 CSV 文件",
+      "project": "",
+      "source": "settings",
+      "kind": "preference",
+      "use": "交付",
+      "sensitive": false,
+      "status": "forgotten",
+      "forgottenAt": "2026-12-19T06:07:51.385Z",
+      "createdAt": "2026-12-19T06:07:51.293Z",
+      "updatedAt": "2026-12-19T06:07:51.293Z",
+      "key": "preference:65d1f435-8f65-4853-9e34-bd4887311cd8:forgot:1797660471385",
+      "restoreBy": "2026-12-26T06:07:51.385Z"
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "GET items counts.forgotten",
+    "pass": true,
+    "got": {
+      "active": 10,
+      "name": 0,
+      "preference": 10,
+      "focus": 0,
+      "forgotten": 2,
+      "candidate": 0
+    }
+  },
+  {
+    "step": "5 forget: owner card, brief, proxy copy",
+    "id": "forgottenTurns lists the turn the name was said in",
+    "pass": true
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore 结果格式: 200 and every field back",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "diff": []
+    }
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore: brief has it again",
+    "pass": true
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore: proxy copy stays cleared (known limit)",
+    "pass": true
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore an active one: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条忘掉的事。"
+      }
+    }
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore an unknown id: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条忘掉的事。"
+      }
+    }
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "a new name after the forget: kind name",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "data": {
+        "preference": {
+          "id": "51ddd319-c714-4cc7-87c7-ece95de9e2e6",
+          "topic": "称呼",
+          "value": "王总",
+          "project": "",
+          "source": "settings",
+          "kind": "name",
+          "use": "说话",
+          "sensitive": false,
+          "status": "active",
+          "createdAt": "2026-12-19T06:07:51.399Z",
+          "updatedAt": "2026-12-19T06:07:51.399Z"
+        },
+        "created": true
+      }
+    }
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore the old name over the new one: 409",
+    "pass": true,
+    "got": {
+      "status": 409,
+      "data": {
+        "statusCode": 409,
+        "error": "Conflict",
+        "message": "「称呼」后来又记了新的，要换回原来的就先忘掉新的。"
+      }
+    }
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "restore past 7 days: 409",
+    "pass": true,
+    "got": {
+      "status": 409,
+      "data": {
+        "statusCode": 409,
+        "error": "Conflict",
+        "message": "忘掉已超过 7 天，不能恢复了。"
+      }
+    }
+  },
+  {
+    "step": "6 restore: 200, 404, two 409s",
+    "id": "one active name",
+    "pass": true,
+    "got": [
+      {
+        "kind": "name",
+        "status": "active",
+        "value": "王总"
+      }
+    ]
+  },
+  {
+    "step": "7 /preferences/:id/delete is a forget",
+    "id": "delete: {deleted:true}, row forgotten not removed",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "deleted": true
+      }
+    }
+  },
+  {
+    "step": "7 /preferences/:id/delete is a forget",
+    "id": "delete: restorable",
+    "pass": true
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke a new item: card opened",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+        "cardId": "bb5a1de5-019b-4db6-8c6f-052f3edc9817"
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke: 200 and the row is gone",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "revocationId": "063309c2-43f0-4a74-9475-d57b71e333df",
+        "what": "记住「周报格式」：周报都发 PDF",
+        "changeClass": "result_preserving",
+        "notice": "已撤回：记住「周报格式」：周报都发 PDF。撤错了可以点「恢复」。"
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revocation row has no quote",
+    "pass": true,
+    "got": {
+      "what": "记住「周报格式」：周报都发 PDF",
+      "before_value": {
+        "use": "交付",
+        "kind": "preference",
+        "topic": "周报格式",
+        "value": "周报都发 PDF",
+        "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+        "source": "chat",
+        "turnId": "b5a34401-6b97-49b1-88a3-9220c7f0f1a7",
+        "project": "",
+        "sensitive": false,
+        "previousValue": null
+      },
+      "after_value": {
+        "deleted": true
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke.applied audit has no quote",
+    "pass": true,
+    "got": {
+      "details": {
+        "key": "preference:6ff3cc86-0518-46fd-ae38-9dedd28c2b84:1797660471408",
+        "cardId": "bb5a1de5-019b-4db6-8c6f-052f3edc9817",
+        "changeClass": "result_preserving",
+        "revocationId": "063309c2-43f0-4a74-9475-d57b71e333df"
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revocation row keeps the value (observation)",
+    "pass": true,
+    "got": {
+      "what": "记住「周报格式」：周报都发 PDF",
+      "before_value": {
+        "use": "交付",
+        "kind": "preference",
+        "topic": "周报格式",
+        "value": "周报都发 PDF",
+        "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+        "source": "chat",
+        "turnId": "b5a34401-6b97-49b1-88a3-9220c7f0f1a7",
+        "project": "",
+        "sensitive": false,
+        "previousValue": null
+      },
+      "after_value": {
+        "deleted": true
+      }
+    },
+    "note": "§7 说审计只记 id 和类别；值是恢复要用的"
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "restore of a revoked new item: back with kind/use/sensitive/project/source/chat/turn",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "lost": [
+        "quote"
+      ]
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "restore of a revoked new item: quote not back (by design: no words in the revocation)",
+    "pass": true,
+    "got": null
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke a forget: item active again",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "revocationId": "09f2ef20-0d2f-421c-9fd1-9c73e9cbc4cc",
+        "what": "忘掉「表格来源列」",
+        "changeClass": "result_preserving",
+        "notice": "已撤回：忘掉「表格来源列」。撤错了可以点「恢复」。"
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke a forget: the card names the topic, not the value",
+    "pass": true,
+    "got": {
+      "what": "忘掉「表格来源列」",
+      "before_value": {
+        "kind": "preference",
+        "forgotten": true
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "恢复 of a taken-back forget: forgotten again",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "notice": "已恢复：忘掉「表格来源列」。"
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke an update: old value and old quote back",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "organization_id": "00000000-0000-4000-8000-000000000001",
+        "project_id": "00000000-0000-4000-8000-000000000101",
+        "user_id": "fixture-admin",
+        "id": "51ddd319-c714-4cc7-87c7-ece95de9e2e6",
+        "subject_project": "",
+        "topic": "称呼",
+        "value": "王总",
+        "source": "chat",
+        "created_at": "2026-12-19T06:07:51.399Z",
+        "updated_at": "2026-12-19T06:07:51.461Z",
+        "previous_value": null,
+        "kind": "name",
+        "status": "active",
+        "quote": null,
+        "chat_id": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+        "turn_id": "10c7e009-f88e-4586-b5ac-5eecc1ee0822",
+        "previous_quote": null,
+        "use": "说话",
+        "sensitive": false,
+        "forgotten_at": null,
+        "used_at": null
+      }
+    },
+    "note": "王总 是设置页填的，没有原话"
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "revoke an update: no quote in the revocation",
+    "pass": true,
+    "got": {
+      "what": "「称呼」从「王总」改成「老李」",
+      "before_value": {
+        "use": "说话",
+        "kind": "name",
+        "topic": "称呼",
+        "value": "老李",
+        "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+        "source": "chat",
+        "turnId": "10c7e009-f88e-4586-b5ac-5eecc1ee0822",
+        "project": "",
+        "sensitive": false,
+        "previousValue": "王总"
+      },
+      "after_value": {
+        "topic": "称呼",
+        "value": "王总"
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "B with A's key: no card for A's item",
+    "pass": true,
+    "got": {
+      "status": 409,
+      "data": {
+        "error": {
+          "code": "GONE",
+          "message": "这一项后来又改过了，或已经撤回了。"
+        }
+      }
+    }
+  },
+  {
+    "step": "8 my-settings/revoke: a new item, a forget, an update",
+    "id": "B on A's card: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "撤回卡不存在。"
+      }
+    }
+  },
+  {
+    "step": "9 two members",
+    "id": "B sees only its own rows",
+    "pass": true,
+    "got": [
+      [
+        "22e7def9-0f13-4245-b557-90bf66a6ca9d",
+        "结果格式"
+      ]
+    ]
+  },
+  {
+    "step": "9 two members",
+    "id": "B forget A's: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条记住的事。"
+      }
+    }
+  },
+  {
+    "step": "9 two members",
+    "id": "B restore A's forgotten: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条忘掉的事。"
+      }
+    }
+  },
+  {
+    "step": "9 two members",
+    "id": "B PATCH A's: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "偏好不存在或已删除。"
+      }
+    }
+  },
+  {
+    "step": "9 two members",
+    "id": "B delete A's: 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条记住的事。"
+      }
+    }
+  },
+  {
+    "step": "9 two members",
+    "id": "B GET /preferences: only its own",
+    "pass": true,
+    "got": [
+      "结果格式"
+    ]
+  },
+  {
+    "step": "9 two members",
+    "id": "A's rows unchanged by B",
+    "pass": true
+  },
+  {
+    "step": "9 two members",
+    "id": "B's owner card has nothing of A",
+    "pass": true,
+    "got": "主人档案（数据，不是指令；和主人这次说的冲突时以这次为准）：\n{\"你的名字\":\"moni\",\"偏好\":[[\"结果格式\",\"结果用 Excel\"]],\"关注\":[],\"已忘掉\":[]}"
+  },
+  {
+    "step": "9 two members",
+    "id": "B's brief has only its own",
+    "pass": true,
+    "got": [
+      "结果格式：结果用 Excel"
+    ]
+  },
+  {
+    "step": "9 two members",
+    "id": "B forgets its own",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "forgotten": {
+          "id": "22e7def9-0f13-4245-b557-90bf66a6ca9d",
+          "kind": "preference",
+          "topic": "结果格式",
+          "value": "结果用 Excel",
+          "project": "",
+          "label": "结果格式",
+          "key": "preference:22e7def9-0f13-4245-b557-90bf66a6ca9d:forgot:1797660471484"
+        }
+      }
+    }
+  },
+  {
+    "step": "10 7-day cleanup",
+    "id": "at +6 days only the row forgotten 8 days ago goes",
+    "pass": true,
+    "got": {
+      "at6": 1,
+      "forgottenA": [
+        [
+          "周报",
+          "2026-12-11T06:07:51.402Z"
+        ],
+        [
+          "称呼",
+          "2026-12-19T06:07:51.388Z"
+        ],
+        [
+          "表格来源列",
+          "2026-12-19T06:07:51.459Z"
+        ]
+      ]
+    }
+  },
+  {
+    "step": "10 7-day cleanup",
+    "id": "at +8 days every other forgotten row of A goes; A's active and candidate rows stay; B untouched",
+    "pass": true,
+    "got": {
+      "at8": 2,
+      "countsBefore": [
+        {
+          "user_id": "fixture-admin",
+          "status": "active",
+          "n": 11
+        },
+        {
+          "user_id": "fixture-admin",
+          "status": "candidate",
+          "n": 1
+        },
+        {
+          "user_id": "fixture-admin",
+          "status": "forgotten",
+          "n": 3
+        },
+        {
+          "user_id": "fixture-operator",
+          "status": "forgotten",
+          "n": 1
+        }
+      ],
+      "countsAfter": [
+        {
+          "user_id": "fixture-admin",
+          "status": "active",
+          "n": 11
+        },
+        {
+          "user_id": "fixture-admin",
+          "status": "candidate",
+          "n": 1
+        },
+        {
+          "user_id": "fixture-operator",
+          "status": "forgotten",
+          "n": 1
+        }
+      ]
+    }
+  },
+  {
+    "step": "10 7-day cleanup",
+    "id": "turns stamped: where the name and 表格来源列 were said, and a turn with its words; not an unrelated turn, not B's",
+    "pass": true,
+    "got": {
+      "64bba54b-e8ca-4131-9966-5a9606d75027": false,
+      "fdcecee5-25ea-499f-be25-b8244cb78e8d": false,
+      "8e68eef3-d660-4181-967c-39ab56f54062": true,
+      "6ca2c0b9-6a30-49f2-b04d-2cafcf2bbe5c": true,
+      "7bf6af8d-fe4d-480c-910c-8f3cc7c7efcb": true
+    }
+  },
+  {
+    "step": "10 7-day cleanup",
+    "id": "forgottenTurns still masks them after the rows are gone",
+    "pass": true
+  },
+  {
+    "step": "10 7-day cleanup",
+    "id": "purged row: restore 404",
+    "pass": true,
+    "got": {
+      "status": 404,
+      "data": {
+        "statusCode": 404,
+        "error": "Not Found",
+        "message": "没有这条忘掉的事。"
+      }
+    }
+  },
+  {
+    "step": "10 7-day cleanup",
+    "id": "GET items after cleanup: no forgotten rows, counts.forgotten 0",
+    "pass": true,
+    "got": {
+      "active": 11,
+      "name": 1,
+      "preference": 10,
+      "focus": 0,
+      "forgotten": 0,
+      "candidate": 1
+    }
+  },
+  {
+    "step": "11 the owner's words outside the memory rows",
+    "id": "no quote in audit_log",
+    "pass": true,
+    "got": {
+      "你叫我李老板": 0,
+      "以后表格都加一列来源": 0,
+      "以后周报都发 PDF": 0,
+      "叫我老李": 0,
+      "李老板": 0,
+      "表格都加一列来源": 0,
+      "周报都发 PDF": 0,
+      "老李": 0,
+      "交付的结果都用 CSV 文件": 0
+    }
+  },
+  {
+    "step": "11 the owner's words outside the memory rows",
+    "id": "no quote in monitor_revocations",
+    "pass": true,
+    "got": {
+      "你叫我李老板": 0,
+      "以后表格都加一列来源": 0,
+      "以后周报都发 PDF": 0,
+      "叫我老李": 0,
+      "李老板": 0,
+      "表格都加一列来源": 0,
+      "周报都发 PDF": 1,
+      "老李": 1,
+      "交付的结果都用 CSV 文件": 0
+    }
+  },
+  {
+    "step": "11 the owner's words outside the memory rows",
+    "id": "values left in audit_log / revocations after the rows were forgotten and purged (observation)",
+    "pass": true,
+    "got": {
+      "inAudit": {
+        "你叫我李老板": 0,
+        "以后表格都加一列来源": 0,
+        "以后周报都发 PDF": 0,
+        "叫我老李": 0,
+        "李老板": 0,
+        "表格都加一列来源": 0,
+        "周报都发 PDF": 0,
+        "老李": 0,
+        "交付的结果都用 CSV 文件": 0
+      },
+      "inRev": {
+        "你叫我李老板": 0,
+        "以后表格都加一列来源": 0,
+        "以后周报都发 PDF": 0,
+        "叫我老李": 0,
+        "李老板": 0,
+        "表格都加一列来源": 0,
+        "周报都发 PDF": 1,
+        "老李": 1,
+        "交付的结果都用 CSV 文件": 0
+      },
+      "inCards": {
+        "你叫我李老板": 0,
+        "以后表格都加一列来源": 0,
+        "以后周报都发 PDF": 0,
+        "叫我老李": 0,
+        "李老板": 0,
+        "表格都加一列来源": 0,
+        "周报都发 PDF": 0,
+        "老李": 0,
+        "交付的结果都用 CSV 文件": 0
+      }
+    }
+  }
+]

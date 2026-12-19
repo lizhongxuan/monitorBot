@@ -9,7 +9,9 @@ import { answerSources } from "../../../../server/monitor/proxy-answer.ts";
 import { acceptTask, ensureMainSession } from "../../../../server/monitor/tasks.ts";
 const { Pool } = createRequire(import.meta.url)("pg");
 const db = new MonitorDatabase(new Pool({ connectionString: process.env.FLYC_APP_URL, max: 2 }));
-const asA = work => db.transaction({ organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", userId: "fixture-admin" }, work);
+// argv[3]: the member to read (default fixture-admin).
+const asA = work => db.transaction({ organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101",
+  userId: process.argv[3] || "fixture-admin" }, work);
 const chat = await asA(ensureMainSession);
 const { task } = await asA(t => acceptTask(t, { requestId: randomUUID(), message: "合并两张表", sessionId: chat, title: "合并两张表" }, null));
 const out = {
