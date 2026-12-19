@@ -313,7 +313,7 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：每个�
 |---|---|---|
 | **L0 急修** | ① 带多余字段的 preference 照收；② answer 说记住了却没存要重判；③「忘掉…」不再取消任务，转去撤回卡。修好后的样子见下表 | **已做**：`607d314`，交接 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/memory-v1/L0-handover.md`。换人复核 `reports/memory-v1/L0-review.md` 第 7 节 10 条已修（L0b `aa50c09`–`80c44ea`，交接 `reports/memory-v1/L0b-handover.md`）。不单独合，随记忆线第一次合并一起合（D7） |
 | L1 记忆库 | 迁移 101、存取函数、原话核对、不记清单、忘掉和 7 天清理（含 §5.2 那几处副本）、撤回卡、设置页接口、MonitorBot 自己的记住和忘掉工具，查旧对话 `chat_search` | D3 已定 A，在 `feat/memory-v1` 上做；交接 `reports/memory-v1/L1-handover.md` |
-| L2 规划器 | 窄句式先判、新动作接线、主人档案进规划器、选路的新 soul、口吻改写、按轮次遮历史、原始输出落库 | L1 接口定下后可并行 |
+| L2 规划器 | 窄句式先判、新动作接线、主人档案进规划器、选路的新 soul、口吻改写、按轮次遮历史、原始输出落库 | **已做**（`feat/memory-planner`）。规划器同时读取主人档案和跟进状态。原始输出按对话清理，未新增迁移 102，查看页面仍待 L4 实现。 |
 | L3 主 Bot 和交办 | soul 尾部、主 Bot 档案按 digest 带并带项目、派工规划和子 Bot 简报带偏好、代答的项目、**三类 Bot 关 OMB 记忆整件**（`ensurePlanner` 建完再 PATCH、`verifyUpstream` 查 `memoryEnabled`、主 Bot 409 重试、子 Bot） | 可并行 |
 | L4 页面 | 「记住的事」页、对话里那一行、忘掉多条的卡 | 设计稿过了以后 |
 | L5 关注候选 | 「我关注什么」时数任务记录、〔记下〕 | D4 已定 B，可开 |

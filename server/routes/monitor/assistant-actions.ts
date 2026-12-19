@@ -15,6 +15,7 @@ import { registerDemand } from "./requests.ts";
 import { redactSecrets, requireRoles, SECRET } from "./shared.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
 import { linkHandOver } from "../../monitor/follow-links.ts";
+import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
 
 export interface Candidate {
   id:string; revision:number; title:string; receipt:string; status:string; summary:string; spec:string;
@@ -215,22 +216,36 @@ const SPLIT_KIND={task:"task",watch:"monitor",monitor:"demand",update:"task",edi
 async function sourceTurns(tx:StoreTransaction,chat:string,id:string,limit:number):Promise<HandoverTurn[]> {
   if (!limit) return [];
   const s=tx.scope;
+  // Memory L2: a task's recorded sources never copy a forgotten item either (same rows, same order as the brief).
+  const hidden=await masked(tx,chat);
   return (await tx.query<HandoverTurn>(`SELECT message AS said,answer,id,version,true AS settled FROM monitor_chat_turns
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
       AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4)
       AND superseded_by IS NULL AND message IS NOT NULL AND status='READY'
       AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT $6`,
-    [s.organizationId,s.projectId,s.userId,chat,id,limit])).rows.reverse();
+    [s.organizationId,s.projectId,s.userId,chat,id,limit])).rows.reverse()
+    .map(t=>t.id && hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
 }
 
 export async function previousMessages(tx:StoreTransaction,chat:string,id:string,onlyMissing=false) {
   return (await recentConversation(tx,chat,id,onlyMissing)).messages;
 }
 
+/** Memory L2 (design §5.2): what a turn that said something now forgotten reads as, wherever a model gets the history. */
+export const FORGOTTEN_TURN = "（这句说的事你让我忘了）";
+/**
+ * The turns of this chat to mask (L1 forgottenTurns). It throws on a database error, and so does the caller: a history
+ * that might still carry a forgotten item is never sent (design §11.3, required).
+ */
+async function masked(tx:StoreTransaction,chat:string) {
+  return new Set(await forgottenTurns(tx,chat));
+}
+
 export async function recentConversation(tx:StoreTransaction,chat:string,id:string,onlyMissing=false) {
   const s=tx.scope;
-  const rows=await tx.query<{said:string;answer:string|null;clarifying:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
-    SELECT message AS said,answer,native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
+  const hidden=await masked(tx,chat);
+  const rows=await tx.query<{id:string;said:string;answer:string|null;clarifying:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
+    SELECT id,message AS said,answer,native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
       (routing->>'action'='clarifying' AND length(message)<=600 AND seq=(
         SELECT max(seq) FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
           AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5))) AS clarifying FROM monitor_chat_turns
@@ -240,7 +255,7 @@ export async function recentConversation(tx:StoreTransaction,chat:string,id:stri
       AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT 6`,
     [s.organizationId,s.projectId,s.userId,chat,id]);
   // Decisions handled locally do not exist in the native model's thread.
-  const history=rows.rows.reverse();
+  const history=rows.rows.reverse().map(t=>hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
   const start=onlyMissing ? history.findLastIndex(t=>t.in_thread)+1 : 0;
   const messages=history.slice(start).map(({said,answer,clarifying})=>({
     ...(clarifying ? {clarifying:true} : {}),
