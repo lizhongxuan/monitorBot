@@ -6,8 +6,9 @@ import type { MemoryKind } from "../../../web/monitor/src/memory-contract.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { assistantName } from "../tasks.ts";
-import { changeKey, isName, isPrivate, KEEP_LINES, labelOf, PRIVATE_ITEMS, preferencesFor, refusalOf, useOf, writeItem, type Refusal, type Row,
-  type Source } from "./preferences.ts";
+import { forgetSources } from "../proxy-answer.ts";
+import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, PRIVATE_ITEMS, preferencesFor, refusalOf, useOf, writeItem, type Refusal,
+  type Row, type Source } from "./preferences.ts";
 
 export { PRIVATE_ITEMS };
 
@@ -120,7 +121,28 @@ async function forgetRows(tx: StoreTransaction, rows: Row[], where: { chatId?: s
     WHERE ${scoped} AND id=ANY($4::uuid[]) AND status='active' RETURNING *`, [...owner(tx), rows.map(r => r.id)])).rows;
   for (const r of done) await appendAudit(tx, { action: "memory.preference.forgotten", objectType: "preference", objectId: r.id, outcome: "SUCCEEDED",
     details: { kind: r.kind, ...(where.chatId ? { chatId: where.chatId } : {}), ...(where.turnId ? { turnId: where.turnId } : {}) } });
+  // §5.2: what moni quoted from it to a sub-Bot goes now (putting the item back does not bring that copy back).
+  await forgetSources(tx, done.map(r => r.id));
   return done.map(itemOf);
+}
+
+/**
+ * §5.2 7-day cleanup (tools/sweeps.ts toolSweep, per member): a forgotten item older than FORGET_DAYS is deleted. The
+ * turns that said it are stamped first (monitor_chat_turns.forgotten_at), so forgottenTurns still masks them after.
+ * L2 hook: routing.planner of those turns is cleared here too once L2 stores it (§9).
+ */
+export async function purgeForgotten(tx: StoreTransaction, now: Date = new Date()): Promise<number> {
+  const gone = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
+    AND forgotten_at <= $4::timestamptz - make_interval(days => $5) FOR UPDATE`, [...owner(tx), now, FORGET_DAYS])).rows;
+  if (!gone.length) return 0;
+  const words = gone.flatMap(wordsOf);
+  await tx.query(`UPDATE monitor_chat_turns t SET forgotten_at=clock_timestamp() WHERE ${scoped} AND forgotten_at IS NULL
+    AND (id=ANY($4::uuid[]) OR EXISTS (SELECT 1 FROM unnest($5::text[]) w WHERE strpos(t.message,w)>0 OR strpos(coalesce(t.answer,''),w)>0))`,
+    [...owner(tx), gone.map(g => g.turn_id).filter(Boolean), words]);
+  await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id=ANY($4::uuid[])`, [...owner(tx), gone.map(g => g.id)]);
+  for (const r of gone) await appendAudit(tx, { action: "memory.preference.purged", objectType: "preference", objectId: r.id, outcome: "SUCCEEDED",
+    details: { kind: r.kind } });
+  return gone.length;
 }
 
 /**
@@ -155,6 +177,9 @@ export async function recall(tx: StoreTransaction): Promise<{ lines: string[]; c
 
 // shortcut: the newest 100 turns of the chat are searched (the planner sees 6); an older turn is not masked.
 const SCANNED_TURNS = 100;
+/** The words a turn would have to say a forgotten item: its quote, its value's core, and the ones it replaced. */
+const wordsOf = (g: Pick<Row, "quote" | "previous_quote" | "value" | "previous_value">) =>
+  [g.quote, g.previous_quote, core(g.value), g.previous_value && core(g.previous_value)].filter((w): w is string => !!w && w.length >= 2);
 /**
  * §5.2: the turns of this chat that said something now forgotten, for L2 to mask as 「（这句说的事你让我忘了）」: the
  * turn it was kept in, and any turn whose message or answer has its words (the quote, the value's core, and the ones it
@@ -166,8 +191,7 @@ export async function forgottenTurns(tx: StoreTransaction, chatId: string): Prom
   const turns = (await tx.query<{ id: string; message: string; answer: string | null; forgotten_at: Date | null }>(`SELECT id,message,answer,forgotten_at
     FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 ORDER BY seq DESC LIMIT ${SCANNED_TURNS}`, [...owner(tx), chatId])).rows;
   const ids = new Set(gone.map(g => g.turn_id).filter((t): t is string => !!t));
-  const words = gone.flatMap(g => [g.quote, g.previous_quote, core(g.value), g.previous_value && core(g.previous_value)])
-    .filter((w): w is string => !!w && w.length >= 2);
+  const words = gone.flatMap(wordsOf);
   return turns.filter(t => t.forgotten_at || ids.has(t.id) || words.some(w => t.message.includes(w) || (t.answer ?? "").includes(w))).map(t => t.id);
 }
 
