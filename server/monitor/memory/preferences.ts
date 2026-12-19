@@ -91,6 +91,14 @@ export const view = (r: Row): PreferenceView => ({ id: r.id, topic: r.topic, val
   ...(r.turn_id ? { turnId: r.turn_id } : {}), ...(r.previous_value ? { previousValue: r.previous_value } : {}),
   ...(r.forgotten_at ? { forgottenAt: r.forgotten_at.toISOString() } : {}), createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString() });
 
+/** §5.2: a forgotten item can be put back this long; then the 7-day cleanup deletes the row. */
+export const FORGET_DAYS = 7;
+/** What an item is called where its value must not be said again (a forget's receipt and card): its kind, or its topic. */
+export const labelOf = (r: Pick<Row, "kind" | "topic">) => r.kind === "name" ? "称呼" : r.kind === "focus" ? "关注" : r.topic.slice(0, 20);
+/** The revoke card's key for an item's last change (revoke.ts): its forget while forgotten, else its last save. */
+export const changeKey = (r: Pick<Row, "id" | "status" | "updated_at" | "forgotten_at">) =>
+  r.status === "forgotten" && r.forgotten_at ? `preference:${r.id}:forgot:${r.forgotten_at.getTime()}` : `preference:${r.id}:${r.updated_at.getTime()}`;
+
 export async function listPreferences(tx: StoreTransaction): Promise<{ items: PreferenceView[] }> {
   // Memory line L1 (migration 101): a forgotten row stays 7 days to be put back, and nothing reads it.
   const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 200`, owner(tx));

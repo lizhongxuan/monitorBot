@@ -48,7 +48,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 memory store (loc
     expect((await tx(listPreferences)).items.map(p => p.value)).toEqual(["乙的结果用 CSV"]);
     expect((await tx(t => preferencesFor(t, "乙"))).map(p => p.value)).toEqual(["乙的结果用 CSV"]);
     expect(await tx(knownProjects)).toEqual(["乙"]);
-    expect((await tx(liveChanges)).filter(c => c.type === "preference").map(c => c.before.value)).toEqual(["乙的结果用 CSV"]);
+    // The revoke card lists a forget as 忘掉「topic」 (L1 block 3), never with the value forgotten.
+    const changes = (await tx(liveChanges)).filter(c => c.type === "preference");
+    expect(changes.map(c => c.before.value).filter(Boolean)).toEqual(["乙的结果用 CSV"]);
+    expect(changes.map(c => c.what).sort()).toEqual(["忘掉「结果格式」", "忘掉「饮食」", "记住「结果格式」：乙的结果用 CSV"].sort());
+    expect(changes.map(c => c.what).join("\n")).not.toMatch(/Excel|香菜/);
     expect((await tx(t => mySettings(t))).preferences.map(p => p.value)).toEqual(["乙的结果用 CSV"]);
   });
 
