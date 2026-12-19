@@ -29,6 +29,8 @@ const CALLED = [
   new RegExp(`^(?:别|不要|不用)(?:再)?(?:叫|称呼|喊)我[^，,。]{1,8}了?[，,\\s]*(?:以后)?(?:就|都)?(?:叫|称呼|喊)我${NAME}${CALL_TAIL}$`),
   // 我叫张三 / 我的名字是张三
   new RegExp(`^(?:我叫|我的名字(?:是|叫))${NAME}$`),
+  // 以后叫我王总，别叫我老王了 (conductor 2026-12-19)
+  new RegExp(`^(?:你)?(?:以后|今后|往后)?(?:就|都)?(?:叫|称呼|喊)我${NAME}[，,\\s]*(?:别|不要|不用)(?:再)?(?:叫|称呼|喊)我[^，,。]{1,8}?了?$`),
   // 希望被称为周老师 / 我想你叫我周老师 (L1a recheck)
   new RegExp(`^(?:我)?(?:希望|想)(?:你)?(?:以后)?(?:被称为|被称呼为|被叫做?|称呼我为?|叫我)${NAME}${CALL_TAIL}$`),
 ];
@@ -183,7 +185,7 @@ export async function memoryShortcut(tx: StoreTransaction, row: { id: string; ch
   if (short.kind === "whoami") return { answer: await nameAnswer(tx), action: "recall" };
   if (short.kind === "recall") return { answer: await recallAnswer(tx, short), action: "recall" };
   // Every item carries its label (af34ed2): how to be called is never private.
-  const kept = await rememberItems(tx, row, [{ kind: "name", topic: "称呼", value: short.name, quote: row.message.trim(), sensitive: "无" }]);
+  const kept = await rememberItems(tx, row, [{ kind: "name", topic: "称呼", value: short.name, quote: row.message.trim(), sensitive: "无", contact: "无" }]);
   // Refused without a line (a guess, a one-off, words not matched): the planner reads it as usual.
   return kept.answer ? { answer: kept.answer, action: "remember" } : undefined;
 }

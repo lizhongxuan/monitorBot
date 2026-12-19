@@ -71,20 +71,27 @@ function workOrForget(rawItems:unknown[], extra:unknown[]): Choice | undefined {
  * decides (L1's word list missed paraphrases); an item with none falls back to the word list.
  */
 const LABELS: ReadonlySet<unknown> = new Set<Sensitivity>(SENSITIVITIES);
-/** A remember item as the planner names it. */
-export type PlannedItem = MemoryItem;
+/**
+ * L1a fourth recheck (conductor 2026-12-19): whose phone, email or address the value has, by meaning (L1's regexes missed
+ * paraphrases). shortcut: defined here until L1's fifth round adds it to MemoryItem; then use L1's type.
+ */
+export type Contact = "自己" | "别人" | "无";
+const CONTACTS: ReadonlySet<unknown> = new Set<Contact>(["自己", "别人", "无"]);
+/** A remember item as the planner names it (passed to L1 as is; L1 reads contact once it knows it). */
+export type PlannedItem = MemoryItem & { contact?: Contact };
 // Memory L2: one remember item, its kind always named (L1 no longer guesses a name from the topic). The server checks the
 // quote against the owner's message and the do-not-remember list (L1).
 function memoryItem(raw:unknown): PlannedItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,topic,value,quote,project,sensitive}=raw as Record<string,unknown>;
+  const {kind,topic,value,quote,project,sensitive,contact}=raw as Record<string,unknown>;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if ((kind!=="name" && kind!=="preference" && kind!=="focus") || !string(topic,100) || !string(value,500) || !string(quote,300)) return;
   if (project!=null && (typeof project!=="string" || project.length>200 || project.includes("\0"))) return;
   if (sensitive!=null && !LABELS.has(sensitive)) return;
-  if (size!==4+Number(project!=null)+Number(sensitive!=null)) return;
+  if (contact!=null && !CONTACTS.has(contact)) return;
+  if (size!==4+Number(project!=null)+Number(sensitive!=null)+Number(contact!=null)) return;
   return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {}),
-    ...(sensitive!=null ? {sensitive:sensitive as Sensitivity} : {})};
+    ...(sensitive!=null ? {sensitive:sensitive as Sensitivity} : {}),...(contact!=null ? {contact:contact as Contact} : {})};
 }
 
 // Only an immediately preceding unanswered clarification can provide missing monitor fields.

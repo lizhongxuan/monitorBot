@@ -27,6 +27,7 @@ describe("L2 narrow sentences the server answers itself (no database)", () => {
       ["记住，以后都叫我李老板", "李老板"], ["称呼我王总就行", "王总"], ["喊我老王吧", "老王"], ["我叫张三", "张三"],
       ["其实我姓王，以后叫我王总", "王总"], ["其实我姓王，叫我王总", "王总"], ["别叫我李老板了，叫我王总", "王总"],
       ["以后叫我王总，好吗？", "王总"], ["你以后就叫我小李。", "小李"], ["希望被称为周老师", "周老师"], ["我想你叫我周老师", "周老师"],
+      ["以后叫我王总，别叫我老王了", "王总"],
     ] as const) expect(shortcutOf(said), said).toEqual({ kind: "name", name });
   });
   it("naming neighbours stay with the planner: a question, a guess, a task, a time, another request, too long", () => {
@@ -110,6 +111,10 @@ describe("L2 new planner actions (no database)", () => {
       .toEqual({ action: "remember", items: [{ kind: "preference", topic: "饮食", value: "父亲得了癌症", quote: "我爸得了癌症", sensitive: "健康" }] });
     for (const s of ["家庭", "钱", "无"]) expect(readChoice(JSON.stringify({ action: "remember", items: [{ kind: "preference", topic: "t", value: "v", quote: "q", sensitive: s }] }))).toBeDefined();
     expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"t","value":"v","quote":"q","sensitive":"工作"}]}')).toBeUndefined();
+    // Conductor 2026-12-19 (L1a fourth recheck): contact 自己 / 别人 / 无, by meaning.
+    expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"联系电话","value":"我的手机 13800001111","quote":"记住我的手机 13800001111","sensitive":"无","contact":"自己"}]}'))
+      .toEqual({ action: "remember", items: [{ kind: "preference", topic: "联系电话", value: "我的手机 13800001111", quote: "记住我的手机 13800001111", sensitive: "无", contact: "自己" }] });
+    expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"t","value":"v","quote":"q","sensitive":"无","contact":"同事"}]}')).toBeUndefined();
     expect(readChoice('{"action":"remember","items":[{"topic":"t","value":"v","quote":"q"}]}')).toBeUndefined();
   });
   it("L1a recheck §1-§3: the planning prompt says when an item is a name and when it is private", async () => {
@@ -117,6 +122,10 @@ describe("L2 new planner actions (no database)", () => {
     // Conductor 2026-12-19 (L1a third recheck): required, four values; 无 says it is not private.
     expect(ROUTE_REMEMBER).toContain('"sensitive":"健康"或"家庭"或"钱"或"无"');
     expect(ROUTE_REMEMBER).toContain("房贷计算器的结果保留两位小数");
+    expect(ROUTE_REMEMBER).toContain('"contact":"自己"或"别人"或"无"');
+    expect(ROUTE_REMEMBER).toContain("以后叫我王总，别叫我老王了");
+    // D6 A: whether a private item is kept is the server's; the planner never refuses it itself.
+    expect(ROUTE_REMEMBER).toContain("存不存由服务端定");
     expect(ROUTE_REMEMBER).toContain("文件名都加上日期");
     expect(ROUTE_REMEMBER).toContain("我爸得了癌症");
   });
@@ -391,6 +400,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await decide(engine, e);
     await decide(engine, e);
     expect((await turn(engine)).answer).toBe("别的我还没记。");
+  });
+
+  it("D6 A (labels probe on af34ed2: the planner answered 「这个我不记」 itself for 39 of 54 private sentences): read once more", async () => {
+    const id = await say("记住我妈搬去养老院了");
+    const self: Choice = { action: "answer", text: "这个我不记：家里的事这类私事都不存。" };
+    await decide(id, self, JSON.stringify(self));
+    expect(await turn(id)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true, planner: [{ verdict: "refuses_itself" }] } });
+    // Said again: nothing was kept, so the answer stands (it promises nothing).
+    await decide(id, self);
+    expect((await turn(id)).answer).toBe("这个我不记：家里的事这类私事都不存。");
+    // Neighbour: an answer to a message that asks to remember nothing is not read again.
+    const q = await say("你会存我的私事吗");
+    await decide(q, { action: "answer", text: "私事我不存。" });
+    expect((await turn(q)).answer).toBe("私事我不存。");
   });
 
   it("L3 check item 3: a message asking for a file, routed as chat, is handed over as a task", async () => {

@@ -74,11 +74,23 @@ export function claimsMemory(message: string, answer: string) {
  * (L1 no longer reads a name from a topic's words) and, for a private item, its class (the server refuses private items;
  * L1's word list only backs it up).
  */
-export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎样做（记住……、以后都……、别再……、我不吃……）用 {"action":"remember","items":[{"kind":"name"或"preference"或"focus","topic":"主题","value":"内容","quote":"逐字摘录新消息","sensitive":"健康"或"家庭"或"钱"或"无"}]}，最多 3 项，不是任务。' +
+export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎样做（记住……、以后都……、别再……、我不吃……）用 {"action":"remember","items":[{"kind":"name"或"preference"或"focus","topic":"主题","value":"内容","quote":"逐字摘录新消息","sensitive":"健康"或"家庭"或"钱"或"无","contact":"自己"或"别人"或"无"}]}，最多 3 项，不是任务。' +
   "每项都写明 kind：name 只用于主人说他自己想被怎么称呼（叫我老王、我叫张三、希望被称为周老师），value 只写称呼；focus 是主人说他在关注的事；其余都是 preference，" +
   "交付格式和做法（文件名都加上日期）带「名字」也是 preference，value 写成不带人称的做法或事实（不吃香菜、文件名都用 qingzhu_ 开头）。" +
+  "name 的 value 只给称呼本身（以后叫我王总，别叫我老王了 → 王总）。" +
   "每项都按意思填 sensitive：说的是主人自己或家人的健康、家庭、钱（我爸得了癌症、我失业了、我跟老婆分开住了）就填那一类；工作上的要求、格式和做法填「无」，" +
-  "哪怕里面有这类字眼（房贷计算器的结果保留两位小数、相亲网站的竞品分析报告写三页、抑郁症用户的访谈纪要要脱敏）。";
+  "哪怕里面有这类字眼（房贷计算器的结果保留两位小数、相亲网站的竞品分析报告写三页、抑郁症用户的访谈纪要要脱敏）。" +
+  "每项都按意思填 contact：值里有电话、邮箱、地址时，是主人自己的填「自己」，是别人的填「别人」，没有填「无」。" +
+  "存不存由服务端定：主人要你记住的，私事也照样用 remember 标好，不要自己用 answer 说不记。";
+const REFUSED = /不记|不存|不保存|不会记|没法记/;
+/**
+ * Memory L2, D6 A (labels probe on af34ed2: 39 of 54 private sentences answered 「这个我不记」 by the planner itself): an
+ * answer that turns down a request to remember. Whether it is kept is the server's (remember with its label).
+ */
+export function refusesItself(message: string, answer: string) {
+  const asked = plainAsk(message);
+  return MEMORY_ASKED.test(asked) && !DISCUSSION.test(asked) && !QUESTION.test(asked) && REFUSED.test(answer);
+}
 /** Codex X17's words (fix/dialog-round7 2afed63): a preference said while the main Bot is busy is not saved yet. chat.ts's
  *  scripted busy path says the same, imported from here, so the two never drift. */
 export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
@@ -605,6 +617,11 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     if (row.routing.semantic && choice.action==="answer" && claimsMemory(row.message,choice.text)) {
       mark("claims_memory");
       return row.routing.rechecked ? startReply(tx,actor,origin,row,{action:"preference"}) : reconsider(tx,actor,row);
+    }
+    // D6 A: turning a remember down is the server's call. Read once more; said again, it stands (nothing was kept).
+    if (row.routing.semantic && choice.action==="answer" && !row.routing.rechecked && refusesItself(row.message,choice.text)) {
+      mark("refuses_itself");
+      return reconsider(tx,actor,row);
     }
     let text=choice.text;
     // Memory L2 (L3 check items 1 and 5): the assistant's own name is never the owner's or the owner's account's, and the
