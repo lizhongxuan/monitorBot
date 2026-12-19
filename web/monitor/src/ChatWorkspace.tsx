@@ -726,7 +726,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
         }
         if (rev === sessionRevision.current) {
           revoke(e);
-          setSendError({ key, requestId: sentId, message: unknown ? "还没收到回执。重试会沿用原请求。" : errorText(e) });
+          setSendError({ key, requestId: sentId, message: unknown ? "还没确认发出去。重试会沿用原请求。" : errorText(e) });
         }
         void refreshAssistantStatus();
       } else if (rev === sessionRevision.current) {
@@ -1440,7 +1440,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {reports.after.map(report)}
           {isMain && <LocalReminders state={notes} items={placed?.after ?? notes.shown} status {...reminderLinks} />}
           {outbound.map(body => <article key={body.requestId} className="mb-mine" role="status"><div>{body.message}
-            <small className="mb-receipt">{sending.current.has(body.requestId) ? "发送中…" : "未收到回执"}</small>
+            <small className="mb-receipt">{sending.current.has(body.requestId) ? "发送中…" : "还没确认发出"}</small>
             {!sending.current.has(body.requestId) && <><button onClick={() => postMessage(body, true)}>重试原消息</button>
               <button onClick={() => { clearOutgoing(inputKey, body.requestId); setSendError(undefined); redrawOutgoing(n => n + 1); }}>不再重试</button></>}
           </div></article>)}

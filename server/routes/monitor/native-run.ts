@@ -8,7 +8,6 @@ import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
 import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
-import { approvalMessage } from "./assistant-profile.ts";
 import { NativeHttpError,native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
 import { isKiro, requireListed } from "./kiro-models.ts";
 import { callable, entry } from "../../monitor/tools/registry.ts";
@@ -776,7 +775,9 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending=action;
-      return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
+      // Review #10/H (round 8 U6, real base J1/E4/P5): the card summary must not name the executor; p.name is the
+      // versioned sub-Bot id (moni·网页小游戏助手·v1) and leaked into the owner's reply. Say it without a Bot name.
+      return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?"要用一个工具，等你决定。":"请补充信息。"};
     }
     const behavior=decision?.behavior??(broken?"deny":"allow");
     const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:action.kind==="question" && action.questions ? answerSet(action.questions,decision.message) : decision.message.trim()}:{}),

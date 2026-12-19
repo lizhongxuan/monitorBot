@@ -87,7 +87,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const locked = busy || expired;
   // Design round 11 (roleCard): one title line, the options, 查看子会话; what exactly runs, the target and how long the
   // card is valid are folded under 看原话. A question keeps its free answer as one more option, 「自己写」.
-  const said = !question ? describeAction(a.tool, a.input, exec) : undefined;
+  // Review #10/H: the card head names no sub-Bot (G9); the owner's assistant (mainName) is the subject, not the executor.
+  const said = !question ? describeAction(a.tool, a.input, mainName) : undefined;
   const headline = question ? a.title : c.explain?.what ?? said!.headline;
   const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ?? said!.target;
   const facts = c.explain ? <dl className="task-confirm-facts" data-explained="">
@@ -101,7 +102,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     </dl> : <dl className="task-confirm-facts">
       <div><dt>{question ? "问题" : "动作"}</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}</>
         : critical || c.category !== "permission" ? <><code>{a.tool}</code>{a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}</>
-        : <ActionSummary tool={a.tool} input={a.input} who={exec} why={`为了完成「${task.title}」`} />}</dd></div>
+        : <ActionSummary tool={a.tool} input={a.input} who={mainName} why={`为了完成「${task.title}」`} />}</dd></div>
       {/* Review P2-A: a question's "target" is the question again; only operations show one. */}
       {!question && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
@@ -112,6 +113,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</small>
     <strong className="card-title">{headline}</strong>
     {sub && sub !== headline && <p className="card-said">{sub}</p>}
+    {/* Review #10/H: show what 允许 / 拒绝 do (e.g. 允许：只读不改) — describeAction computes it but the card did not render it. */}
+    {said && !c.explain && <p className="card-after">{said.after}</p>}
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
       : <div className="mb-options card-actions">
