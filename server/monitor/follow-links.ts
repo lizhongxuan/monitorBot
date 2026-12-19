@@ -62,8 +62,8 @@ const DUE = /^(?:之前|前|为止)/;
  * - or, when that sentence says 前/之前/为止 of an event ("开场前有变化告诉我"), the one time of the rest of the
  *   message, unless that time is itself followed by 前/之前/为止: then it is another item's own due time
  *   ("写周报明天下午三点前给我"), never the watch's.
- * Two times, an hour that could be morning or afternoon ("明天三点"), a morning of 明天/明早 said between 0 and
- * 5 o'clock (it may mean this morning: 明天十点, 明天上午十点, 明早十点 alike), or a time already past: none.
+ * Two times, an hour that could be morning or afternoon ("明天三点"), any time of 明天/明早/明晚 said between 0 and
+ * 5 o'clock (it may mean today), or a time already past: none.
  */
 export function explicitUntil(message: string, quote: string, said: Date): { quote: string; at: Date } | undefined {
   const start = message.indexOf(quote);
@@ -85,9 +85,9 @@ function timeOf([quote, day, part, h, half, minutes]: RegExpMatchArray, said: Da
   // "明天三点" may be 03:00 or 15:00: ask nothing, promise nothing.
   if (!part && day !== "今晚" && day !== "明晚" && day !== "明早" && hour >= 1 && hour <= 6) return;
   const saidLocal = local(said);
-  // Said between 0 and 5 o'clock, a morning of 明天/明早 may mean this morning, however it is worded (明天十点,
-  // 明天上午十点, 明早十点): no deadline. An afternoon or evening is still clear.
-  if (saidLocal.getUTCHours() < 5 && (day === "明早" || day === "明天") && hour < 12) return;
+  // Said between 0 and 5 o'clock, 明天/明早/明晚 may mean today, whatever the hour (明天十点, 明天下午三点,
+  // 明晚八点): no deadline (R3 N1). 今天/今晚/后天 are not affected.
+  if (saidLocal.getUTCHours() < 5 && (day === "明天" || day === "明早" || day === "明晚")) return;
   const offset = day === "今天" || day === "今晚" ? 0 : day === "后天" ? 2 : 1;
   const at = new Date(Date.UTC(saidLocal.getUTCFullYear(), saidLocal.getUTCMonth(), saidLocal.getUTCDate() + offset, hour, min) - OFFSET_MS);
   if (at.getTime() <= said.getTime()) return;
