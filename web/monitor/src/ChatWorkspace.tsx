@@ -26,7 +26,7 @@ import { TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import { ActivityLine, LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
-import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, type PendingView } from "./pending-contract";
+import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, reviewableCount, type PendingView } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
@@ -1240,7 +1240,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // The upstream threads behind this session: the main chat's own, or a task's planning, trial and work threads.
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
     : row?.taskId ? { task: row.taskId } : row?.chatId ? { chat: row.chatId } : undefined;
-  const liveCount = isMain ? waitingCount : taskCardCount + Number(!!chat?.pending);
+  // Review #11/I: the 审核与提问 count reads the one 待回复 split (total − monitors), not the hand-kept waitingCount
+  // that drifts from it; waitingCount is the fallback until the first /pending read returns.
+  const liveCount = isMain ? (pending ? reviewableCount(pending) : waitingCount) : taskCardCount + Number(!!chat?.pending);
   const newestRevoke = revokeCards.find(c => c.status === "OPEN")?.id;
   useEffect(() => {
     if (!isMain || !newestRevoke || chat?.messages.at(-1)?.content !== REVOKE_PROMPT) return;
