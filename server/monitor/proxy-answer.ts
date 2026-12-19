@@ -65,16 +65,29 @@ export async function answerSources(tx: StoreTransaction, target: AnswerFor): Pr
   const project = subjectProjectOf(pieces);
   if (citable(pieces).length) out.push({ kind: "spec", id: "spec", label: "你交代任务时的原话", text: renderSources(pieces, 4000).text, pieces,
     ...(target.asked ? { asked: target.asked } : {}) });
-  for (const p of (await preferencesFor(tx, project)).slice(0, 30))
+  // Memory line L3 (design §4): no name, no focus, no life habit and no private item (D6) answers for the owner to a sub-Bot.
+  for (const p of (await preferencesFor(tx, project)).filter(p => p.kind === "preference" && !p.sensitive && p.use !== "生活").slice(0, 30))
     out.push({ kind: "preference", id: p.id, label: `偏好「${cut(p.topic, 60)}」`, text: `${p.topic}：${p.value}` });
   // Only what decisions.ts already decides on the owner's behalf ('auto': three same answers, never ALWAYS_CONFIRM),
-  // and only the decisions of this task's project: every pattern names one, so an unknown project borrows none.
-  for (const d of (await listDecisions(tx)).items.filter(d => d.streak.ready && !d.alwaysConfirm && d.streak.choice && !!project && d.pattern.project === project).slice(0, 20)) {
+  // and only the decisions of this task's project: every pattern names one, so an unknown project borrows none. Memory
+  // line L3: a rework decision names the sub-Bot's capability (runner.ts reworkPattern), so the task's capability counts too.
+  const capability = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b
+    ON b.id::text=t.managed_bot_id WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, [...owner(tx), target.taskId])).rows[0]?.capability;
+  const projects = new Set([project, capability].filter((p): p is string => !!p));
+  for (const d of (await listDecisions(tx)).items.filter(d => d.streak.ready && !d.alwaysConfirm && d.streak.choice && projects.has(d.pattern.project)).slice(0, 20)) {
     const when = Object.entries(d.pattern.conditions).map(([k, v]) => `${k}=${v}`).join("，");
     out.push({ kind: "decision", id: d.digest.slice(0, 16), label: `以前的决定（${cut(d.pattern.action, 40)}）`,
       text: `${d.pattern.action}${when ? `（${when}）` : ""}：你连续 ${d.streak.count} 次选了「${d.streak.choice}」` });
   }
   return out;
+}
+
+/** Memory line L1 (§5.2): what moni quoted from preferences the owner had it forget; the question and answer stay. */
+export const FORGOTTEN_SOURCE = "（这条你让我忘了）";
+export async function forgetSources(tx: StoreTransaction, preferenceIds: readonly string[]): Promise<number> {
+  if (!preferenceIds.length) return 0;
+  return (await tx.query(`UPDATE monitor_proxy_answers SET quote=$5, source_text=$5 WHERE ${scoped} AND source_kind='preference'
+    AND source_ref=ANY($4::text[]) AND (quote<>$5 OR source_text<>$5)`, [...owner(tx), preferenceIds, FORGOTTEN_SOURCE])).rowCount ?? 0;
 }
 
 export async function proxyCount(tx: StoreTransaction, taskId: string): Promise<number> {
@@ -91,9 +104,10 @@ export async function recordProxyAnswer(tx: StoreTransaction, input: { taskId: s
       source_kind,source_ref,source_label,quote,source_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [...owner(tx), id, input.taskId, input.revision, input.attempt, cut(input.question, 400), cut(answer, 1000), source.kind, cut(source.id, 100),
       cut(source.label, 200), cut(quote, 200), cut(source.text, 4000)]);
-  // Silent (W1): MONI_ANSWERED is in the 不报 tier, so this only writes an audit row — no main-session line.
+  // Silent (W1): MONI_ANSWERED is in the 不报 tier, so this only writes an audit row — no main-session line. Memory line
+  // L1 (§5.2): the source's label only; the quoted words stay in this row, where a forget can clear them (forgetSources).
   await tellNotice(tx, { event: "MONI_ANSWERED", target: { type: "task", id: input.taskId, name: input.title }, version: id,
-    detail: `问：${cut(input.question, 300)}\n答：${cut(answer, 300)}\n出处：${source.label}「${cut(quote, 100)}」` });
+    detail: `问：${cut(input.question, 300)}\n答：${cut(answer, 300)}\n出处：${source.label}` });
   await appendAudit(tx, { action: "task.question.proxied", objectType: "task", objectId: input.taskId, outcome: "SUCCEEDED",
     details: { proxyId: id, revision: input.revision, attempt: input.attempt, sourceKind: source.kind, sourceRef: source.id } });
   return id;

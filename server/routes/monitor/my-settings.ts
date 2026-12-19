@@ -7,7 +7,7 @@ import { mySettings, tryPlugin } from "../../monitor/my-settings.ts";
 import { answerAsk, listAsks, openAsk, requestInstall } from "../../monitor/setting-asks.ts";
 import { disablePlugin, enablePlugin, getPlugin, pluginMonitors, saveCredentials } from "../../monitor/plugins.ts";
 import { turnOff, turnOn } from "../../monitor/tool-prefs.ts";
-import { openRevokeCard, revocableMine } from "../../monitor/revoke.ts";
+import { liveChanges, openRevokeCard, revocableMine } from "../../monitor/revoke.ts";
 import { ensureMainSession } from "../../monitor/tasks.ts";
 import { REVOKE_PROMPT } from "../../../web/monitor/src/revoke-contract.ts";
 import { denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
@@ -120,9 +120,10 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
       preValidation: strictKeys(["key"]),
       schema: { body: { type: "object", additionalProperties: false, required: ["key"], properties: { key: { type: "string", minLength: 1, maxLength: 300 } } } },
     }, async (request, reply) => tx(request, async t => {
-      const mine = (await revocableMine(t)).find(c => c.key === request.body.key);
-      const pref = /^preference:/.test(request.body.key);
-      if (!mine && !pref) return reply.code(409).send(errorBody("GONE", "这一项后来又改过了，或已经撤回了。"));
+      // Memory line L1 (re-check §3): a memory row's key too must be one of this member's live changes; another member's
+      // key, or one changed since, opens no card.
+      const mine = (await (/^preference:/.test(request.body.key) ? liveChanges(t) : revocableMine(t))).find(c => c.key === request.body.key);
+      if (!mine) return reply.code(409).send(errorBody("GONE", "这一项后来又改过了，或已经撤回了。"));
       const chatId = await ensureMainSession(t);
       const turnId = randomUUID(), requestId = "mine-revoke-" + turnId;
       await t.query(`INSERT INTO monitor_chat_turns (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)

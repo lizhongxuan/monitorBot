@@ -6,7 +6,7 @@ import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acce
 import { quotedFile, viewDelivery } from "./quoted-file.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
-import { activeTargets, beginRouting, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
+import { activeTargets, beginRouting, BUSY_PREFERENCE, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
 import { ChatStreams } from "./chat-stream.ts";
 import { localActor } from "../../monitor/personal.ts";
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
@@ -46,6 +46,7 @@ import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.t
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { staleChatReply, withReplyFacts } from "../../monitor/reply-facts.ts";
+import { ownerCard } from "../../monitor/memory/owner-memory.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 import { handoverPieces, knownProjects, projectOf, recordSources, taskSources, withHanded } from "../../monitor/provenance.ts";
 import { childRequestId, fixChildren } from "../../monitor/dispatch-keys.ts";
@@ -591,8 +592,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       await tx.query(`INSERT INTO monitor_chat_turns
           (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-        [...owner(tx), id, randomUUID(), body.requestId, digest, message,
-          "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。"]);
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message, BUSY_PREFERENCE]);
       return id;
     }
     const {task,replayed}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
@@ -726,6 +726,27 @@ export function withPreferences(message: string, preferences: readonly Preferenc
   const lines = preferences.slice(0, 50).map(p => `- ${p.topic}：${p.value}${p.project ? `（适用 ${p.project}）` : ""}`).join("\n");
   const head = changed ? "主人的偏好有更新，从这条起以下面为准，之前附过的作废" : "主人保存的偏好，没有冲突时照此执行";
   return `${message}\n\n（${head}：\n${lines}）`.slice(0, 20_000);
+}
+
+const CARD_CHANGED = "主人档案有更新，从这条起以下面为准，之前附过的作废。\n";
+const FORGOTTEN_NOTE = "已忘掉的别用以前的说法，也别复述。";
+/**
+ * Memory line L3 (design §4, S3): what a turn the planner hands to the main Bot carries after the owner's words. The owner
+ * card is the one of the business project the message names (as the scripted path's preferences, above), as data, and
+ * only when this thread has not had this card yet: its digest is kept on the turn, as the scripted path keeps its own.
+ * R0d: this path carried every general preference on every turn, never a project's. A saving turn keeps its hint.
+ */
+export async function mainBotMessage(tx: StoreTransaction, turnId: string, thread: string | null, message: string, preference: boolean): Promise<string> {
+  const said = (await tx.query<{ message: string; chat_id: string }>(`SELECT message,chat_id FROM monitor_chat_turns WHERE ${scoped} AND id=$4`,
+    [...owner(tx), turnId])).rows[0];
+  const card = await ownerCard(tx, { project: projectOf([said?.message ?? message], await knownProjects(tx)).project });
+  const last = thread && said ? (await tx.query<{ preferences_digest: string }>(`SELECT preferences_digest FROM monitor_chat_turns
+    WHERE ${scoped} AND chat_id=$4 AND id<>$5 AND preferences_digest IS NOT NULL AND status<>'FAILED' ORDER BY seq DESC LIMIT 1`,
+    [...owner(tx), said.chat_id, turnId])).rows[0]?.preferences_digest : undefined;
+  await tx.query(`UPDATE monitor_chat_turns SET preferences_digest=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), turnId, card.digest]);
+  const carried = last === card.digest ? message
+    : `${message}\n\n${last !== undefined ? CARD_CHANGED : ""}${card.text}${card.card.已忘掉.length ? "\n" + FORGOTTEN_NOTE : ""}`;
+  return preference ? carried + "\n\n" + PREFERENCE_HINT : carried;
 }
 
 /** The set of preferences a turn carried: topic, value and project of each, in a fixed order. */
@@ -1033,13 +1054,11 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       if (!profile) throw new Error("MAIN_BOT_CHANGED");
       let message=revision.message;
       if (!revision.original && !revision.publicLookup) {
-        const prefs=await database.transaction(scope,tx=>preferencesFor(tx));
-        if (prefs.length) message=withPreferences(message,prefs,false);
-        // Liveliness v1 + memory line (reply-facts.ts): only a chat reply gets deliberate facts, only what changed for
-        // this thread; the turn keeps each provider's digest and the baseline its reply is checked against.
-        if (revision.withFacts) message=await database.transaction(scope,tx=>withReplyFacts(tx,
-          {chatId:revision.id,turnId:revision.turnId,message:revision.message},message));
-        if (revision.preference) message+="\n\n"+PREFERENCE_HINT;
+        message=await database.transaction(scope,async tx=>{
+          const carried=await mainBotMessage(tx,revision.turnId,revision.thread,message,!!revision.preference);
+          return revision.withFacts ? withReplyFacts(tx,
+            {chatId:revision.id,turnId:revision.turnId,message:revision.message},carried) : carried;
+        });
       }
       await runTurn({database,config,streams}, actor, {...revision,message,profile});
     } catch {

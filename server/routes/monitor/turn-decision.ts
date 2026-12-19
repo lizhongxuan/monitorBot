@@ -106,11 +106,15 @@ export function readChoice(raw: string): Choice | undefined {
     return {action,view,...selection,...(start ? {start} : {}),...(limit ? {limit} : {})};
   }
   // Review #5/B (real base, DeepSeek adds a reason/explanation field): a parameterless action carries no binding, so
-  // extra irrelevant fields are ignored, not failed. preference stays strict (feat/memory-v1 owns its loosening);
+  // extra irrelevant fields are ignored, not failed. preference accepts only the extra fields below;
   // work/update/pause/cancel/clarify/access keep exact-size 逐字绑定 (信任关口 below), unchanged.
   if (action==="new" || action==="amend" || action==="chat" || action==="inspect" ||
       action==="revoke" || action==="list" || action==="retry") return {action};
-  if (size===1 && action==="preference") return {action};
+  // Memory L0 ① (R0a seg8, 9 of 28 dropped): the planner often sends a preference with its own words in text (sometimes
+  // reply). They are not the owner's words and are never shown; the main Bot saves from the message itself. Drop them,
+  // and (L0 review 7.8, design: extra fields are ignored) its own topic and value too.
+  if (action==="preference" && Object.entries(value).every(([k,v])=>k==="action" || v==null ||
+      (["text","reply","topic","value"].includes(k) && typeof v==="string" && v.length<=4000 && !v.includes("\0")))) return {action};
   if (size===2 && action==="work" && Array.isArray(items) && items.length>0 && items.length<=12) {
     const plan=items.map(workItem);
     if (plan.every((entry):entry is WorkItem=>!!entry)) return {action,items:plan};
