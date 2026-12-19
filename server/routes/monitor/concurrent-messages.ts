@@ -69,6 +69,15 @@ export function claimsMemory(message: string, answer: string) {
   const asked = plainAsk(message);
   return MEMORY_ASKED.test(asked) && !DISCUSSION.test(asked) && !QUESTION.test(asked) && MEMORY_CLAIMED.test(answer);
 }
+/**
+ * Memory L2 (prompt doc §6.2 cm:216; L1a recheck §1-§3): how the planner names what to remember. Every item says its kind
+ * (L1 no longer reads a name from a topic's words) and, for a private item, its class (the server refuses private items;
+ * L1's word list only backs it up).
+ */
+export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎样做（记住……、以后都……、别再……、我不吃……）用 {"action":"remember","items":[{"kind":"name"或"preference"或"focus","topic":"主题","value":"内容","quote":"逐字摘录新消息","sensitive":"健康"或"家庭"或"钱"}]}，最多 3 项，不是任务。' +
+  "每项都写明 kind：name 只用于主人说他自己想被怎么称呼（叫我老王、我叫张三、希望被称为周老师），value 只写称呼；focus 是主人说他在关注的事；其余都是 preference，" +
+  "交付格式和做法（文件名都加上日期）带「名字」也是 preference，value 写成不带人称的做法或事实（不吃香菜、文件名都用 qingzhu_ 开头）。" +
+  "说的是健康、家庭、钱这类私事（我爸得了癌症、我失业了、我跟老婆分开住了）就加 sensitive 写是哪一类，不是就不加。";
 /** Codex X17's words (fix/dialog-round7 2afed63): a preference said while the main Bot is busy is not saved yet. chat.ts's
  *  scripted busy path says the same, imported from here, so the two never drift. */
 export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
@@ -262,7 +271,7 @@ ${row.routing.files?.length ? `如涉及已有文件，结合上下文判断用�
 {"kind":"watch","quote":"原文","minutes":整数} 明确要求按固定间隔重复执行本机检查，间隔不明先问；
 {"kind":"monitor","quote":"原文","object":"监控对象"} 持续监测业务数据或条件触发提醒。object、可选 scope 须逐字来自该项。若用户正在回答上一条澄清，prior 字段逐字摘录上一条用户要求，缺失的字段可以取自该原话。只有明确起止日期时附 from 和 to 原文（YYYY-MM-DD 或含 HH:mm），不推断范围。条件或对象不清先问。
 对编号任务的明确控制请求用 {"action":"pause"或"resume"或"cancel","target":序号,"evidence":"新消息中逐字操作要求"}。“先停一下”“暂停”“先别做”是 pause；“继续”“接着做”是 resume；“我来办”“我自己来”“你别管了”“不用你做了”“不要了”是主人接手或放弃这件，选 cancel。只是暂时停下不选 cancel。“忘掉我的称呼”“别记我的偏好”说的是你记住的事，用 forget，不是 cancel，也不是新任务。控制编号任务只能用这三个动作，不能用 chat 或 answer 回复。
-回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(TOOL_LABELS)}。撤回设置用 {"action":"revoke"}。主人要你记住、改称呼、说以后都怎样做（记住……、以后都……、别再……、我不吃……）用 {"action":"remember","items":[{"kind":"name"或"preference"或"focus","topic":"主题","value":"内容","quote":"逐字摘录新消息"}]}，最多 3 项，不是任务：name 是主人让你怎么称呼他，value 只写称呼；focus 是主人说他在关注的事；其余是 preference，value 写成不带人称的做法或事实（不吃香菜、文件名都用 qingzhu_ 开头）。按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。要你忘掉记住的事用 {"action":"forget","topic":"主题","quote":"逐字摘录"}。问你记得他什么、知道他是谁用 {"action":"recall"}。重发上次未成功发送的消息用 {"action":"retry"}。
+回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(TOOL_LABELS)}。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。要你忘掉记住的事用 {"action":"forget","topic":"主题","quote":"逐字摘录"}。问你记得他什么、知道他是谁用 {"action":"recall"}。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 remember。" : ""}不得虚构操作和进度。
 ${row.routing.rechecked ? "上次未通过校验。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。记住用 remember（quote 逐字摘录），忘掉用 forget。":""}

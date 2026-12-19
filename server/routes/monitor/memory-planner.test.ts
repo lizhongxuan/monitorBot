@@ -26,7 +26,7 @@ describe("L2 narrow sentences the server answers itself (no database)", () => {
       ["你叫我李老板", "李老板"], ["叫我李老板", "李老板"], ["以后叫我李老板", "李老板"], ["以后都叫我李老板，记住", "李老板"],
       ["记住，以后都叫我李老板", "李老板"], ["称呼我王总就行", "王总"], ["喊我老王吧", "老王"], ["我叫张三", "张三"],
       ["其实我姓王，以后叫我王总", "王总"], ["其实我姓王，叫我王总", "王总"], ["别叫我李老板了，叫我王总", "王总"],
-      ["以后叫我王总，好吗？", "王总"], ["你以后就叫我小李。", "小李"],
+      ["以后叫我王总，好吗？", "王总"], ["你以后就叫我小李。", "小李"], ["希望被称为周老师", "周老师"], ["我想你叫我周老师", "周老师"],
     ] as const) expect(shortcutOf(said), said).toEqual({ kind: "name", name });
   });
   it("naming neighbours stay with the planner: a question, a guess, a task, a time, another request, too long", () => {
@@ -104,6 +104,19 @@ describe("L2 new planner actions (no database)", () => {
     // Only forget items: a forget.
     expect(readChoice('{"action":"work","items":[{"kind":"forget","quote":"忘掉我的称呼"}]}')).toEqual({ action: "forget", quote: "忘掉我的称呼" });
     expect(readChoice('{"action":"work","items":[{"kind":"forget","topic":"称呼"}]}')).toBeUndefined();
+  });
+  it("L1a recheck §1-§3: each remember item names its kind, and a private one its sensitive class (健康 / 家庭 / 钱)", () => {
+    expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"饮食","value":"父亲得了癌症","quote":"我爸得了癌症","sensitive":"健康"}]}'))
+      .toEqual({ action: "remember", items: [{ kind: "preference", topic: "饮食", value: "父亲得了癌症", quote: "我爸得了癌症", sensitive: "健康" }] });
+    for (const s of ["家庭", "钱"]) expect(readChoice(JSON.stringify({ action: "remember", items: [{ kind: "preference", topic: "t", value: "v", quote: "q", sensitive: s }] }))).toBeDefined();
+    expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"t","value":"v","quote":"q","sensitive":"工作"}]}')).toBeUndefined();
+    expect(readChoice('{"action":"remember","items":[{"topic":"t","value":"v","quote":"q"}]}')).toBeUndefined();
+  });
+  it("L1a recheck §1-§3: the planning prompt says when an item is a name and when it is private", async () => {
+    const { ROUTE_REMEMBER } = await import("./concurrent-messages.ts");
+    expect(ROUTE_REMEMBER).toContain('"sensitive":"健康"或"家庭"或"钱"');
+    expect(ROUTE_REMEMBER).toContain("文件名都加上日期");
+    expect(ROUTE_REMEMBER).toContain("我爸得了癌症");
   });
   it("§9: verdictOf says why an output was not taken", () => {
     const v = (raw: string) => verdictOf(raw, readChoice(raw));

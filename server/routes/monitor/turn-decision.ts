@@ -65,15 +65,23 @@ function workOrForget(rawItems:unknown[], extra:unknown[]): Choice | undefined {
   return {action:"work",items,...(forget.length ? {forget} : {})};
 }
 
-// Memory L2: one remember item. The server checks the quote against the owner's message and the do-not-remember list (L1).
-function memoryItem(raw:unknown): MemoryItem | undefined {
+/** L1a recheck §1-§3 (conductor 2026-12-19): the planner names a private item's class; the server refuses private items. */
+export type SensitiveClass = "健康" | "家庭" | "钱";
+const SENSITIVE: ReadonlySet<unknown> = new Set<SensitiveClass>(["健康", "家庭", "钱"]);
+/** A remember item as the planner names it: L1's item plus the private class (passed on to L1 as is). */
+export type PlannedItem = MemoryItem & { sensitive?: SensitiveClass };
+// Memory L2: one remember item, its kind always named (L1 no longer guesses a name from the topic). The server checks the
+// quote against the owner's message and the do-not-remember list (L1).
+function memoryItem(raw:unknown): PlannedItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,topic,value,quote,project}=raw as Record<string,unknown>;
+  const {kind,topic,value,quote,project,sensitive}=raw as Record<string,unknown>;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if ((kind!=="name" && kind!=="preference" && kind!=="focus") || !string(topic,100) || !string(value,500) || !string(quote,300)) return;
   if (project!=null && (typeof project!=="string" || project.length>200 || project.includes("\0"))) return;
-  if (size!==4+Number(project!=null)) return;
-  return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {})};
+  if (sensitive!=null && !SENSITIVE.has(sensitive)) return;
+  if (size!==4+Number(project!=null)+Number(sensitive!=null)) return;
+  return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {}),
+    ...(sensitive!=null ? {sensitive:sensitive as SensitiveClass} : {})};
 }
 
 // Only an immediately preceding unanswered clarification can provide missing monitor fields.
@@ -107,7 +115,7 @@ export type Choice =
   | { action:"work"; items:WorkItem[]; forget?:ForgetPart[] }
   | { action:"chat" | "inspect" | "preference" | "revoke" | "list" | "retry" | "recall" }
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
-  | { action:"remember"; items:MemoryItem[] }
+  | { action:"remember"; items:PlannedItem[] }
   | { action:"forget"; topic?:string; quote:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string }
@@ -147,7 +155,7 @@ export function readChoice(raw: string): Choice | undefined {
       action==="revoke" || action==="list" || action==="retry" || action==="recall")) return {action};
   if (size===2 && action==="remember" && Array.isArray(items) && items.length>0 && items.length<=3) {
     const kept=items.map(memoryItem);
-    if (kept.every((entry):entry is MemoryItem=>!!entry)) return {action,items:kept};
+    if (kept.every((entry):entry is PlannedItem=>!!entry)) return {action,items:kept};
     return;
   }
   if (action==="forget") {

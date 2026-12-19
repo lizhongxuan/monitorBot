@@ -28,6 +28,8 @@ const CALLED = [
   new RegExp(`^(?:别|不要|不用)(?:再)?(?:叫|称呼|喊)我[^，,。]{1,8}了?[，,\\s]*(?:以后)?(?:就|都)?(?:叫|称呼|喊)我${NAME}${CALL_TAIL}$`),
   // 我叫张三 / 我的名字是张三
   new RegExp(`^(?:我叫|我的名字(?:是|叫))${NAME}$`),
+  // 希望被称为周老师 / 我想你叫我周老师 (L1a recheck)
+  new RegExp(`^(?:我)?(?:希望|想)(?:你)?(?:以后)?(?:被称为|被称呼为|被叫做?|称呼我为?|叫我)${NAME}${CALL_TAIL}$`),
 ];
 // shortcut: words that make 「叫我 X」 something else (a wake-up call, a question, a task); widen when the real chain shows one.
 const NOT_A_NAME = /什么|啥|谁|哪|怎么|吗|呢|起床|起来|吃饭|开会|睡觉|过来|回来|下班|上班|一声|一下|去|来|看|做|帮|给|把|的|时候|点钟|提醒|你|您|他|她|我|好听/;
