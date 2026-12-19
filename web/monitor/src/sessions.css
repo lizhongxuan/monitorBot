@@ -484,6 +484,13 @@
 .card-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); }
 .card-title { font-size: 14px; font-weight: 620; color: var(--ink); line-height: 1.5; }
 .card-said { color: var(--text); }
+.task-confirm .card-effect { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.mb-stream > .task-confirm { min-width: 0; overflow-wrap: anywhere; }
+.mb-stream > .task-confirm .card-title { font-size: 16px; }
+.mb-stream > .task-confirm .card-actions { margin-top: 6px; }
+@media (min-width: 720px) {
+  .mb-stream > :is(.task-confirm, .task-confirm-detail) { margin-left: 36px; }
+}
 .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 :is(.mb-workspace, .task-main) .card-actions .text-link { min-height: 30px; font-weight: 600; }
 .card-raw .task-confirm-detail { color: var(--text); font-size: 13px; }

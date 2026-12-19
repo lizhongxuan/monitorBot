@@ -1005,6 +1005,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     const timer = window.setTimeout(() => setNow(Date.now()), Math.max(50, Math.min(soon + 50, 30_000)));
     return () => window.clearTimeout(timer);
   }, [now, liveCards.map(m => m.confirmation.id).join()]);
+  const liveIds = liveCards.map(cardKey).join();
+  useLayoutEffect(() => {
+    const root = transcript.current;
+    if (root && visible && isMain && !reviewing && atBottom && !anchor && priorBottom.current === null)
+      root.scrollTop = root.scrollHeight;
+  }, [liveIds, reviewing]);
   // D5: revoke cards hang under the reply of the "不对" turn that opened them.
   const [revokeTick, setRevokeTick] = useState(0);
   const revokeChat = isMain ? chat?.id : undefined;
@@ -1107,7 +1113,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     if (!visible || !chat || (!autoWaiting && !hydrate) || busy || problem) return;
     const rev = sessionRevision.current;
     let cancelled = false;
-    let delay = readOnly ? 5000 : chat.nativeBot ? 450 : 3000;
+    let delay = readOnly ? 5000 : chat.routing?.length ? 180 : chat.nativeBot ? 450 : 3000;
     async function poll(current: ChatDetail) {
       if (cancelled || rev !== sessionRevision.current) return;
       try {
@@ -1292,6 +1298,23 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     if (!t.resultSessionId && result && workerReportId) feedMessages.push({ id: workerReportId, role: "ASSISTANT", content: result, createdAt: t.report?.at || t.updatedAt });
   }
   if (chat) feedMessages.push(...chat.messages);
+  // Place a decision at the time it was asked. A refresh or an answer must
+  // neither move it below unrelated turns nor create a second active form.
+  const renderConfirmation = (m: CardModel) => {
+    const id = m.kind === "live" ? m.task.id : m.taskId;
+    const t = taskOf(id);
+    return <TaskConfirmCard key={cardKey(m)} model={m} exec={t?.owner.kind === "main" ? name : t?.owner.name ?? "子 Bot"} mainName={name}
+      busy={!!cardBusy[id]} {...(cardError[id] ? { error: cardError[id] } : {})}
+      answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
+      dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
+  };
+  const decisions = placeReminders(feedMessages, isMain && !reviewing ? cards.flatMap(m => {
+    if (m.kind === "ended" && m.unseen) return [];
+    const createdAt = m.kind === "live" ? m.confirmation.createdAt ?? m.task.updatedAt
+      : seen.get(m.taskId)?.confirmation.createdAt ?? taskOf(m.taskId)?.updatedAt;
+    return createdAt ? [{createdAt, model:m}] : [];
+  }) : []);
+  const inlineDecision = ({model}: {model:CardModel}) => renderConfirmation(model);
   const reports = placeReminders(feedMessages, stopped);
   const report = (item: typeof stopped[number]) => <article className="mb-reply" key={item.id} data-stopped={item.id}>
     <span className="mb-bot"><Icon name="bot" /></span>
@@ -1387,6 +1410,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {chat?.nextCursor && <button className="history-load" disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {feedMessages.map((m, i, all) => <Fragment key={m.id}>
             {/* 2026-12-17: a reminder made before this message sits here, in time order, and scrolls with the chat. */}
+            {decisions.at[i]!.map(inlineDecision)}
             {reports.at[i]!.map(report)}
             {placed && <LocalReminders state={notes} items={placed.at[i]!} {...reminderLinks} />}
             {m.role === "NOTICE" ?
@@ -1431,7 +1455,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
                 {m.receipts?.map((receipt, i) => <small className="mb-receipt" key={i}>{receipt}</small>)}
               </div>
               {messageTools(m.content, m.createdAt, authorOf(m), m.role === "USER" && m.id !== activeTask?.id, undefined, m.startIssue ? m.id : undefined)}
-            </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !reports.at[i]?.length)}
+            </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !decisions.at[i]?.length && !reports.at[i]?.length)}
             {m.files?.map((file, index) => <DeliveredFile key={index} id={m.id} index={index} name={file}
               at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m), false, {file:{deliveryId:m.id,index}})} />)}
             {chat && (activeStreams.has(m.id)||m.id===streaming) && (activeStreams.get(m.id)?.uncertain
@@ -1443,6 +1467,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             {chat?.routing?.includes(m.id) && <p className="mb-progress" role="status">{name} 正在回复…</p>}
           </Fragment>)}
           {/* Reminders newer than every message come after the conversation (UI P2-6), and only until a newer message arrives. */}
+          {decisions.after.map(inlineDecision)}
           {reports.after.map(report)}
           {isMain && <LocalReminders state={notes} items={placed?.after ?? notes.shown} status {...reminderLinks} />}
           {outbound.map(body => <article key={body.requestId} className="mb-mine" role="status"><div>{body.message}
@@ -1473,14 +1498,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             {/* D8-D10: moni's own asks (raise a limit, install a plugin, add 飞书, a tool you turned off). */}
             {askCards(settings.filter(a => a.kind !== "tool.blocked" || (reviewing && a.status === "OPEN")))}
           </>}
-          {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
-            const id = m.kind === "live" ? m.task.id : m.taskId;
-            const t = taskOf(id);
-            return <TaskConfirmCard key={cardKey(m)} model={m} exec={t?.owner.kind === "main" ? name : t?.owner.name ?? "子 Bot"} mainName={name}
-              busy={!!cardBusy[id]} {...(cardError[id] ? { error: cardError[id] } : {})}
-              answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
-              dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
-          })}</div>}
+          {reviewing && cards.length > 0 && <div className="task-confirms">{cards.map(renderConfirmation)}</div>}
           <p className="review-empty">暂时没有需要回复的事项</p>
         </div>
       </div>}

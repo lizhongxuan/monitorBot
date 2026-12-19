@@ -11,7 +11,7 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { acceptTask, commandTask, ensureMainSession, getTask } from "../../monitor/tasks.ts";
+import { acceptTask, commandTask, ensureMainSession, getTask, taskWork } from "../../monitor/tasks.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { issueTaskKey } from "../../monitor/tools/gateway.ts";
 import { activeTargets, beginRouting, finishRouting } from "./concurrent-messages.ts";
@@ -67,6 +67,27 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     "SELECT status,revision,cancel_reason FROM monitor_tasks WHERE id=$1", [id])).rows[0]!);
   const commands = (id: string) => tx(async t => (await t.query<{ kind: string; status: string }>(
     "SELECT kind,status FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at", [id])).rows);
+
+  it("names the queued task from the conversation, with the choice kept as evidence and never a cross-task duplicate", async () => {
+    const ack = "那我来选主题和画风，画好后把图放在这里。";
+    const created = new Set<string>();
+    for (const [request, title] of [["你帮我生成一张图片","随机生成一张图片"], ["你帮我写一首诗","随机写一首诗"]] as const) {
+      await decide(await say(request), {action:"ask",text:"想要什么主题？"});
+      const id = await say("随机");
+      const presentation = created.size ? {} : { title, ack };
+      await decide(id,readChoice(JSON.stringify({action:"work",items:[{kind:"task",quote:"随机",...presentation}]})));
+      const result = await turn(id);
+      expect(result.routing.action).toBe("work");
+      const taskId = result.routing.taskId!;
+      expect((await tx(t=>getTask(t,taskId)))).toMatchObject({title,objective:title,request:"随机",status:"QUEUED"});
+      const first = (await tx(t=>taskWork(t,taskId)))?.groups[0]?.items[0];
+      expect(first).toMatchObject({line:title,detail:{text:"随机"}});
+      expect(result.answer).toBe(created.size ? "我来做「随机写一首诗」，做好后把结果放在这里。" : ack);
+      created.add(taskId);
+    }
+    expect(created.size).toBe(2);
+    for (const id of created) await setStatus(id,"DONE");
+  });
 
   it("item 1: 「X」先停一下 pauses X; an answer that only says so is read again and never shown as done", async () => {
     const a = await task("甲表选最新行", handOver("P")), b = await task("乙表选最新行", handOver("Q"));
@@ -231,7 +252,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect(new Set(names.map(n => n.title)).size).toBe(2);
     expect(names[0]!.goal).toBe(names.map(n => n.title).join("、"));
     expect(names[0]!.goal).not.toMatch(/帮我同时做两件事|\|/);
-    expect((await turn(both)).answer!.split("\n")).toEqual(names.map((n, i) => `${i + 1}. 已接下「${n.title}」，做好后告诉你。`));
+    expect((await turn(both)).answer!.split("\n")).toEqual(names.map((n, i) => `${i + 1}. 我来做「${n.title}」，做好后把结果放在这里。`));
   });
 
   it("R3 P1-3 (design P0-02): a later hand-over names the earlier one in one line and carries none of its rows", async () => {
@@ -309,12 +330,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const odd = `按客户分组，按更新时间取最新，但东区相反。输出行标到 result.json\n${table("G").join("\n")}`;
     const third = await say(odd);
     await decide(third, { action: "work", items: [{ kind: "task", quote: odd }] });
-    expect((await turn(third)).answer).toMatch(/^已接下「.+」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂/);
+    expect((await turn(third)).answer).toMatch(/^我来做「.+」，做好后把结果放在这里。这件没有逐行核对：选行规则那句没读懂/);
     // R3b N2 (probe Pa2): 去重 instead of 分组 is said too.
     const pa2 = `帮我把下面的表按客户去重：按更新时间取最新，时间相同取序号小的，缺的单独核对。输出行标到 result.json。\n${table("H").join("\n")}`;
     const fourth = await say(pa2);
     await decide(fourth, { action: "work", items: [{ kind: "task", quote: pa2 }] });
-    expect((await turn(fourth)).answer).toMatch(/^已接下「.+」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂/);
+    expect((await turn(fourth)).answer).toMatch(/^我来做「.+」，做好后把结果放在这里。这件没有逐行核对：选行规则那句没读懂/);
     for (const id of [...made.map(m => m.id), (await turn(third)).routing.taskId!, (await turn(fourth)).routing.taskId!]) await setStatus(id, "DONE");
   });
 

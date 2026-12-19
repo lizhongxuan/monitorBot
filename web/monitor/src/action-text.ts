@@ -11,6 +11,7 @@ export interface ActionText {
   facts: string[];
   /** What happens on 允许 and on 拒绝. */
   after: string;
+  checkScript?: string;
 }
 
 const PREVIEW_CUT = "\n[… preview shortened]";
@@ -77,6 +78,14 @@ export function describeAction(tool: string, input: string, who: string): Action
   if (SHELL.test(t)) {
     const command = str(a.command) || (input.startsWith("{") ? "" : input);
     const where = str(a.cwd) || str(a.workdir) || str(a.working_directory);
+    // Describe only this complete invocation. An arbitrary suffix, substitution,
+    // redirection or another command must remain visible for the owner to judge.
+    const check = /^(?:sandbox-exec -f [\p{L}\d./_-]+\.sb )?node (?:[\p{L}\d./_-]+\/)?(check\.[cm]?js)(?: 2>&1; echo "EXIT:\$\?")?$/u.exec(command);
+    if (check) return {
+      headline: "允许在这台电脑上运行检查脚本吗？", target: check[1]!, checkScript: check[1]!,
+      facts: where ? ["运行位置：" + where] : [],
+      after: "只允许这一次。拒绝后不会运行这条命令，可能无法完成检查。",
+    };
     // Retest I P1-17: a long command was cut at 200 characters with no mark, so what it does at the end was never
     // seen. It shows its start and its end, and says how much is left out.
     const first = command.split("\n")[0]!;
