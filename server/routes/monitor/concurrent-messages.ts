@@ -60,6 +60,12 @@ export function claimsSettingChange(message: string, answer: string) {
 // capability, reached through chat, not an access card — listing it made the planner ask to "open the setting权限" first.
 const ACCESS_LABELS = Object.fromEntries(Object.entries(TOOL_LABELS).filter(([k]) => k !== "setting_change"));
 
+// Review #7/C (real base K1、K2、C3、T3、K6): when a planning turn could not start, the engine-specific startFailure
+// message (login / key / service, with the one next step) is on the result; surface it instead of a bare retry line.
+export function startIssueText(result: { answer?: string | null; run?: NativeRun | null }): string | undefined {
+  return result.answer?.trim() || result.run?.startIssue?.retryHint || result.run?.startIssue?.detail;
+}
+
 /**
  * Flywheel R2e (real base r05b, r12c, r14b, r15c): nativeTurn adds the unread-file note when the first line of the
  * thread asks about a file and no tool ran. For a routing turn that line is the planning prompt, which always names
@@ -347,10 +353,12 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
 }
 
 async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, row: Row, choice: Choice | undefined, learning: boolean,
-    workspaceRoot?:string):Promise<Dispatch|void> {
+    workspaceRoot?:string, fallback?:string):Promise<Dispatch|void> {
   const keys=owner(tx);
   const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text,action,id);
-  if (!choice) return finish(row.routing.semantic ? "我没能核对这条消息，未执行操作。请重新发送。" : unclear);
+  // Review #7/C: when the planning turn itself could not start (login / key / service), say what broke for this engine
+  // and what to do next (startFailure already ends with "再说一次"), not a bare "请重新发送".
+  if (!choice) return finish(row.routing.semantic ? (fallback?.trim() || "我没能核对这条消息，未执行操作。请重新发送。") : unclear);
   // Probe Pa2 (r24d): a pasted table to be written to a file, answered in chat, had the main Bot do it itself and stop
   // at a card the server could not check. It is the one task the message asks for.
   if (row.routing.semantic && !row.reply_to && choice.action==="chat" && writesTable(row.message))
@@ -665,12 +673,12 @@ export async function readPending(tx:StoreTransaction,id:string,lock=false){
 // Serialize just the final mutation, never the upstream calls. A completed turn cannot apply twice.
 // learning: AppConfig.learning (飞轮 P1-06), for a spoken cancel (it may retire the capability's lessons).
 export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:string, id:string, choice:Choice|undefined, learning:boolean,
-    workspaceRoot?:string) {
+    workspaceRoot?:string, fallback?:string) {
   const before=await readPending(tx,id);
   if (!before) return;
   await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`,[...owner(tx),before.chat_id]);
   const row=await readPending(tx,id,true);
-  if (row) return applyChoice(tx,actor,origin,row,choice,learning,workspaceRoot);
+  if (row) return applyChoice(tx,actor,origin,row,choice,learning,workspaceRoot,fallback);
 }
 
 // A distinct, tool-restricted planning thread per message. Reopening a conversation only resumes inspection.
@@ -701,8 +709,8 @@ export class ConcurrentMessages {
   }
   async close() { this.closing=true; await Promise.all(this.active.values()); }
 
-  private async finish(actor:Actor,id:string,choice:Choice|undefined) {
-    const revision = await this.database.transaction(storeScope(actor),tx=>finishRouting(tx,actor,this.origin,id,choice,this.learning,this.workspaceRoot));
+  private async finish(actor:Actor,id:string,choice:Choice|undefined,fallback?:string) {
+    const revision = await this.database.transaction(storeScope(actor),tx=>finishRouting(tx,actor,this.origin,id,choice,this.learning,this.workspaceRoot,fallback));
     if (revision) await this.revise(actor, revision);
   }
 
@@ -730,7 +738,7 @@ export class ConcurrentMessages {
     if (input.message !== undefined) {
       await ensurePlanner(origin,profile);
       const result=await nativeSubmit(origin,{profile,thread:null,turnId,message:input.message,refuseAll:true,task:null});
-      if (result.status!=="WORKING" || !result.thread || !result.run) return this.finish(actor,id,undefined);
+      if (result.status!=="WORKING" || !result.thread || !result.run) return this.finish(actor,id,undefined,startIssueText(result));
       await this.database.transaction(scope,tx=>tx.query(`UPDATE monitor_chat_turns SET routing=$5,updated_at=clock_timestamp()
         WHERE ${scoped} AND id=$4 AND routing->>'state'='sending'`,
         [...owner(tx),id,{...route,state:"watch",thread:result.thread,run:{...result.run,plannerId:profile.id}}]));
@@ -739,6 +747,7 @@ export class ConcurrentMessages {
     if (!route.thread || !route.run) return this.finish(actor,id,undefined);
     const result=await nativeTurn(origin,{profile,thread:route.thread,turnId,run:route.run,refuseAll:true,task:null,
       userMessage:input.userMessage});
+    if (result.status==="FAILED") return this.finish(actor,id,undefined,startIssueText(result));
     if (result.status==="WORKING") {
       if(result.run && JSON.stringify(result.run)!==JSON.stringify(route.run))
         await this.database.transaction(scope,tx=>tx.query(`UPDATE monitor_chat_turns

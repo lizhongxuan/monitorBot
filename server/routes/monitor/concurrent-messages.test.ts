@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
-import { claimsSettingChange } from "./concurrent-messages.ts";
+import { claimsSettingChange, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
 describe("a plain answer never claims a setting, tool, approval rule or card changed (review #1/A)", () => {
@@ -16,6 +16,18 @@ describe("a plain answer never claims a setting, tool, approval rule or card cha
     ["番茄钟做完了吗", "「番茄钟」已经做完了，网页在 index.html。"],
     ["你是谁", "我是 moni，你的个人助理。"],
   ])("leaves a normal answer alone for %s", (m, a) => expect(claimsSettingChange(m, a)).toBe(false));
+});
+
+describe("a failed planning turn surfaces the engine's startFailure text, not a bare retry line (review #7/C)", () => {
+  it("prefers the result's startFailure answer, then the run's retryHint, then its detail", () => {
+    expect(startIssueText({ status: "FAILED", answer: "kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。" }))
+      .toBe("kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。");
+    expect(startIssueText({ run: { startIssue: { detail: "quota", retryHint: "额度用完了，过一会儿再说一次，或换个模型。" } } as never }))
+      .toBe("额度用完了，过一会儿再说一次，或换个模型。");
+    expect(startIssueText({ run: { startIssue: { detail: "模型服务 · 未登录或登录已过期" } } as never })).toBe("模型服务 · 未登录或登录已过期");
+    expect(startIssueText({ answer: null, run: null })).toBeUndefined();
+    expect(startIssueText({ answer: "   " })).toBeUndefined();
+  });
 });
 
 describe("concurrent main Bot decisions", () => {
