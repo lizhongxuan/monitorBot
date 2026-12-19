@@ -29,8 +29,11 @@ export interface PreferenceView {
   createdAt: string;
   updatedAt: string;
 }
-/** use: where it applies; unsaid, the server guesses (unsure is 说话). */
-export interface PreferenceBody { topic: string; value: string; project?: string; use?: MemoryUse }
+/**
+ * use: where it applies; unsaid, the server guesses (unsure is 说话). kind "name": the page's 称呼 field (the one name,
+ * replaced in place); unsaid, only a topic that is the word itself (称呼, 名字, 叫法) is the name.
+ */
+export interface PreferenceBody { topic: string; value: string; project?: string; use?: MemoryUse; kind?: "name" | "preference" }
 export type PreferencePatch = Partial<PreferenceBody>;
 
 /** Memory line L1 (design §4.1, §11.1): one count for 「你记得我什么」 and the settings page. */
