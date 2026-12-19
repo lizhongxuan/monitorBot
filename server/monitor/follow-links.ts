@@ -20,12 +20,12 @@ import type { TaskFollowView } from "../../web/monitor/src/task-contract.ts";
 export const FOLLOW_TIME_ZONE = "Asia/Shanghai";
 // shortcut: deadlines are read and shown at +08:00, like assistant-actions.ts localTime; use the member's zone once there is one.
 const OFFSET_MS = 8 * 3_600_000;
-/** What a sub-Bot or the planner must not do while the check a result depends on is not passing. */
+/** What a sub-Bot must not do while the check a result depends on is not passing (its brief line). */
 export const FOLLOW_LIMIT = "未经用户确认，不要沿用这条结果，也不要说已经重新验证过";
 /**
- * The main thread's one limit instead (round 6; design §1.1 :34-38, §4.1 :162, §5.3 :213), worded so it can be
- * written by as it stands: with it the main Bot asked which flow to use before writing anything (self-checks 1a2ca65,
- * 4d7cb22). The owner's own later choice (改演查单) stands.
+ * The one limit of the main thread's and the planner's fact instead (round 6; design §1.1 :34-38, §4.1 :162, §5.3
+ * :213), worded so it can be written by as it stands: with FOLLOW_LIMIT the main Bot (self-checks 1a2ca65, 4d7cb22)
+ * and the planner (8d2467d) asked which flow to use before writing anything. The owner's own later choice stands.
  */
 export const WRITE_LIMIT = "这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选；" +
   "用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过";
@@ -335,7 +335,8 @@ export function factOf(s: FollowState, now = new Date()) {
     ...(s.resultSummary ? { 当时结果: s.resultSummary } : {}),
     依赖的检查: `「${s.checkTitle}」`,
     最新结果: `${lastRun(s, now)}没通过${s.lastDetail ? "：" + s.lastDetail : ""}`,
-    限制: FOLLOW_LIMIT,
+    // Round 6 (self-check 8d2467d full-3): the planner itself asked which flow to write for, so it gets the same limit.
+    限制: WRITE_LIMIT,
   };
 }
 // A summary that already ends a sentence gets no second 。.

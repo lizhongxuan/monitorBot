@@ -2744,7 +2744,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // R2-test F5: what the pick recommended, read from its delivered file (never 没有摘要).
     expect(told).toContain('"当时结果":"推荐：退款流程"');
     expect(told).not.toContain("没有摘要");
-    expect(told).toContain(FOLLOW_LIMIT);
+    // Round 6: the planner's one limit is the one it can write by (it asked which flow first with FOLLOW_LIMIT).
+    const { WRITE_LIMIT } = await import("../follow-links.ts");
+    expect(told).toContain(WRITE_LIMIT);
+    expect(told).not.toContain(FOLLOW_LIMIT);
     // R2-test F7, through the router: the watching check is a numbered task the planner sees as WATCHING and not over,
     // and 「演示取消了。」 stops it though the planner only answers.
     const data = JSON.parse(told.split("\n").at(-1)!) as { 任务: { title: string; status: string }[]; 任务近况: { 未结束: { title: string; status: string }[] } };
@@ -2834,7 +2837,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const { ALREADY_TOLD } = await import("../follow-links.ts");
       const plannerSaw = fake.messages.filter(m => m.text.includes('"新消息":"[lv1接线] 再写短一点"')).at(-1)!.text;
       expect(plannerSaw).toContain(`"提示":"${ALREADY_TOLD}"`);
-      expect(plannerSaw).toContain(FOLLOW_LIMIT);
+      expect(plannerSaw).toContain(WRITE_LIMIT);
       // The check's result changes right after a baseline is kept: by the revise callback ([lv1翻转], the check passes)
       // or by inspect() before the planner is asked ([lv1答], it fails again).
       await pool.query(`CREATE FUNCTION ${schema}.lv1_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN

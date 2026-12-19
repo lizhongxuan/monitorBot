@@ -466,7 +466,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await run(watch!.id, false);
     const planner = (await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "m" }))).planner;
     expect(planner.answer).toBe(true);
-    expect(planner.facts).toEqual({ 有效依据: [expect.objectContaining({ 当时结果: RESULT, 依赖的检查: `「${watch!.title}」`, 限制: FOLLOW_LIMIT })] });
+    // Round 6, self-check 8d2467d full-3: the planner itself asked which flow to write for (clarifying) before the main
+    // Bot was told anything, so its fact carries the same one limit to write by, not 「未经用户确认，不要沿用」.
+    expect(planner.facts).toEqual({ 有效依据: [expect.objectContaining({ 当时结果: RESULT, 依赖的检查: `「${watch!.title}」`,
+      限制: "这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选；用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过" })] });
+    expect(JSON.stringify(planner.facts)).not.toContain("不要沿用这条结果");
     id = await turn();
     const told = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
     expect(told).toContain("没通过");
@@ -514,13 +518,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await run(watch!.id, false);
     // 1. First told: the whole fact, no mark. The round's answer reached the owner: it is recorded per provider.
     let r = await round("帮我写一下十点的开场白。", answer("开场白……退款审批测试没通过，我先没写死路线。"));
-    expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: FOLLOW_LIMIT });
+    expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: WRITE_LIMIT });
     expect(r.fact).not.toHaveProperty("提示");
     expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [link] });
     // 2. The next versions: the same fact, marked as told (the limit still holds), so it is not explained again.
     for (const said of ["再短一点。", "开头加一句谢谢大家来。"]) {
       r = await round(said, answer("好的，改好了。"));
-      expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: FOLLOW_LIMIT, 提示: TOLD });
+      expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: WRITE_LIMIT, 提示: TOLD });
     }
     // 3. Recovered: no fact at all; failing again is a new failure, told in full.
     await run(watch!.id, true);
