@@ -2745,6 +2745,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(told).toContain('"当时结果":"推荐：退款流程"');
     expect(told).not.toContain("没有摘要");
     expect(told).toContain(FOLLOW_LIMIT);
+    // R2-test F7, through the router: the watching check is a numbered task the planner sees as WATCHING and not over,
+    // and 「演示取消了。」 stops it though the planner only answers.
+    const data = JSON.parse(told.split("\n").at(-1)!) as { 任务: { title: string; status: string }[]; 任务近况: { 未结束: { title: string; status: string }[] } };
+    const [check] = await q<{ title: string }>("SELECT title FROM monitor_tasks WHERE id=$1", [link.c]);
+    expect(data.任务).toContainEqual(expect.objectContaining({ title: check!.title, status: "WATCHING" }));
+    expect(data.任务近况.未结束).toContainEqual({ title: check!.title, status: "WATCHING" });
+    await promptOf("演示取消了。");
+    const [off] = await q<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE chat_id=$1 AND message='演示取消了。'", [chat]);
+    expect(off!.answer).toBe(`好的。为它设的检查「${check!.title}」已经停了，不再定时检查。要恢复就说「继续检查」。`);
+    expect(await q("SELECT status FROM monitor_tasks WHERE id=$1", [link.c])).toEqual([{ status: "PAUSED" }]);
   });
 
   // Review P1-5 / P1-7: the personal chat route end to end (semantic router, chat.ts's revise callback, runTurn).
@@ -2854,7 +2864,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   // Review P1-7: the worker's own entries. check() with the deadline already past schedules no re-run; managedMessage
   // gives a sub-Bot of the same chat the limit line while a linked check fails.
   it("liveliness v1 through the worker: a check passing after the deadline is never scheduled, and a brief of the same chat carries the limit line", async () => {
-    const { finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { activeTargets, finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
     const { FOLLOW_LIMIT } = await import("../follow-links.ts");
     const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR", "MONITOR_TASK_DAILY_LIMIT"] as const;
     const savedEnv = env.map(k => process.env[k]);
@@ -2873,8 +2883,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         return id;
       });
       // One routed message of this chat, dated so that 明早 is tomorrow; returns the tasks it made, in item order.
+      // The candidates are this chat's open tasks, as the router snapshots them (R2-test F7: a watching check is one).
       const hand = (message: string, items: object[]) => database.transaction(user, async tx => {
-        const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+        const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
         await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
           THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
           ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);

@@ -345,6 +345,57 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(false);
   });
 
+  // R2-test F7 (full-1..3): a watch whose first run passed is DONE, so it was no routing candidate: 「停掉吧」 found no task
+  // and 「演示取消了」 only asked back. A watching check is a candidate now, and calling off the event a linked check was
+  // set up for stops that check at once, whatever the planner made of it. Nothing else in the chat stops.
+  it("R2-test F7: a watching check is a candidate, 「停掉吧」 stops it, and 「演示取消了」 stops the check set up for the demo and nothing else", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    // An independent check of the same chat (no link) and an open task.
+    const [own] = await tasksOf((await say("每 10 分钟跑一下 npm test", { action: "work", items: [{ kind: "watch", quote: "每 10 分钟跑一下 npm test", minutes: 10 }] })).id);
+    await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,
+      watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','通过') WHERE id=$1`, [own!.id]);
+    const [write] = await tasksOf((await say("帮我写一下十点的开场白，存成 f7.md。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成 f7.md。" }] })).id);
+    const writing = (await tx(t => getTask(t, write!.id)))!.status;
+    const failed = await run(watch!.id, false);
+    const number = async (id: string) => (await tx(t => activeTargets(t, chat, true))).findIndex(t => t.id === id) + 1;
+    const status = async (id: string) => (await tx(t => getTask(t, id)))!;
+    // Both watching checks are numbered tasks the planner can name (189f51f: neither was).
+    expect(await number(watch!.id)).toBeGreaterThan(0);
+    expect(await number(own!.id)).toBeGreaterThan(0);
+    // 1. 「停掉吧」: the planner's pause of that check is carried out; 「继续检查」 brings it back.
+    const stop = await say("停掉吧。", { action: "pause", target: await number(watch!.id), evidence: "停掉吧" } as Choice);
+    expect(stop.answer).toBe(`「${watch!.title}」已暂停。`);
+    expect(await status(watch!.id)).toMatchObject({ status: "PAUSED", monitor: { paused: true }, follow: { ended: "stopped" } });
+    await say("继续检查", { action: "resume", target: await number(watch!.id), evidence: "继续检查" } as Choice);
+    expect(await status(watch!.id)).toMatchObject({ status: "DONE", monitor: { watching: true } });
+    expect((await status(watch!.id)).follow!.ended).toBeUndefined();
+    // Not a calling-off: a question, another event.
+    for (const said of ["如果演示取消了怎么办？", "会议取消了。"]) {
+      await say(said, { action: "ask", text: "你是说哪件事？" });
+      expect((await status(watch!.id)).monitor).toMatchObject({ watching: true });
+    }
+    await run(watch!.id, false);
+    expect(await tx(t => followLimitLine(t, write!.id))).toContain(FOLLOW_LIMIT);
+    // 2. 「演示取消了。」, answered by the planner as on the real chain: the check set up for the demo stops, and the reply
+    // says what stopped and how to bring it back.
+    const off = await say("演示取消了。", { action: "answer", text: "好的，演示取消了。之前设的每 5 分钟检查可能还在跑，要我停掉吗？" });
+    expect(off.answer).toBe(`好的。为它设的检查「${watch!.title}」已经停了，不再定时检查。要恢复就说「继续检查」。`);
+    expect(await status(watch!.id)).toMatchObject({ status: "PAUSED", monitor: { paused: true }, follow: { ended: "stopped" } });
+    // The link pushes nothing any more: no line, no fact, no limit in a brief.
+    expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
+    expect((await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts).toEqual({});
+    expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
+    // The independent check, the open task and the delivered result are untouched.
+    expect(await status(own!.id)).toMatchObject({ status: "DONE", monitor: { watching: true } });
+    expect((await status(write!.id)).status).toBe(writing);
+    expect((await status(pick!.id)).status).toBe("DONE");
+    // Said again, nothing is running for it: the planner's own answer stands (no second stop, no claim).
+    await say("演示取消了。", { action: "ask", text: "已经停了，还要我做什么吗？" });
+    expect((await q("SELECT 1 FROM monitor_task_commands WHERE task_id=$1 AND kind='pause'", [watch!.id]))).toHaveLength(2);
+  });
+
   it("review P1-6 / 变了才附: the main thread is told a failure once and its recovery once; the planner gets the fact while it fails", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);

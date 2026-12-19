@@ -3841,6 +3841,8 @@ const LIVE_OPEN={
   open4:{bot:'“谢谢大家来！咱们就从一位客户的订单说起，看看服务人员怎么一步步跟进。”',more:true}
 };
 const LIVE_OPEN_AT={askOpen:'09:15',open1:'09:16',ack:'09:17',ackOk:'09:17',ask2:'09:17',open2:'09:17',ask3:'09:18',open3:'09:18',ask4:'09:20',open4:'09:20'};
+// R2-test F7：09:40 你说「演示取消了。」，为这次演示设的检查直接停下（不反问），回复说停了哪项、怎么恢复。别的监控和任务照常。
+const LIVE_OFF={offAsk:{me:'演示取消了。'},offOk:{bot:'好的。为它设的检查「'+LIVE_WATCH+'」已经停了，不再定时检查。要恢复就说「继续检查」。'}};
 function liveJob(){
   return {id:LIVE_JOB,agent:true,bot:'B1',state:'已完成',title:LIVE_TITLE,goal:LIVE_ASK,config:{condition:LIVE_ASK},results:[],seen:true,origin:MAIN_CHAT,
     updatedAt:Date.now()-30*60000,log:[['12/17 16:20','收到你的请求'],['12/18 10:00','到了你说的时间，不再检查']]};
@@ -3850,10 +3852,13 @@ function liveSeed(){
   // 旧版设计稿存过的状态（partial、two、who、cancel）换成现在的几种。
   if(!['ok','nodl'].includes(db.live.thu))db.live.thu='ok';
   if(!['fail','late','mid'].includes(db.live.fri))db.live.fri='fail';
-  if(!['before','time','stop'].includes(db.live.end))db.live.end='before';
+  if(!['before','time','stop','off'].includes(db.live.end))db.live.end='before';
   delete db.live.who;
-  if(db.liveSeed3)return;
-  db.liveSeed3=true;
+  const at=(time,row)=>{row[4]=time;return row};
+  const off=()=>Object.keys(LIVE_OFF).map(id=>at('周五 09:40',[LIVE_OFF[id].me?'me':'bot',LIVE_OFF[id].me||'','live',[id]]));
+  // 之前存过状态的浏览器：「演示取消了」那两行补在主会话末尾。
+  if(db.liveSeed3){if(!db.liveSeed4){db.liveSeed4=true;mainChat().messages.push(...off())}return}
+  db.liveSeed3=db.liveSeed4=true;
   // 旧版设计稿留下的演示行、示例异常和那条「演示环境测试」监控都拿掉（C1、C4）。
   for(const t of db.chats)t.messages=t.messages.filter(r=>r[2]!=='live'&&!(r[2]==='tell'&&String(r[3]?.[0]).startsWith('live')));
   db.events=db.events.filter(e=>e.id!=='EVT-2412');
@@ -3861,11 +3866,10 @@ function liveSeed(){
   // 存过旧状态的浏览器里，演示任务还挂在 JOB-12 上：按标题拿掉，JOB-12 留给「验收后被改过」。
   db.jobs=db.jobs.filter(j=>j.id!==LIVE_JOB&&!(j.id==='JOB-12'&&j.title===LIVE_TITLE));
   db.jobs.push(liveJob());
-  const at=(time,row)=>{row[4]=time;return row};
   mainChat().messages.push(['demo','','live',['switch']],
     at('周四 16:20',['me',LIVE_ASK,'live',['thuAsk']]),at('周四 16:20',['bot','','live',['thuHand']]),at('周四 16:24',['bot','','live',['thuResult']]),
     ['bot','','tell',['liveAlert']],['bot','','tell',['liveRecover']],
-    ...Object.keys(LIVE_OPEN).map(id=>at('周五 '+LIVE_OPEN_AT[id],[LIVE_OPEN[id].me?'me':'bot',LIVE_OPEN[id].me||'','live',[id]])));
+    ...Object.keys(LIVE_OPEN).map(id=>at('周五 '+LIVE_OPEN_AT[id],[LIVE_OPEN[id].me?'me':'bot',LIVE_OPEN[id].me||'','live',[id]])),...off());
 }
 // 切换后各处读同一份状态：主会话的回复和提醒、任务详情一起变。
 function liveApply(){
@@ -3891,10 +3895,12 @@ function liveBubble(id){
   if(id==='switch')return `<div class="live-demo-box" role="group" aria-label="演示路线示例切换"><small class="live-demo-head">设计稿示例 · 演示路线（生命感首版）。点下面换情况，主会话和任务详情一起变。</small>
     ${liveSwitch('周四交代时','thu',[['ok','写明了明早十点'],['nodl','只说明天演示，没说几点']])}
     ${liveSwitch('周五早上','fri',[['fail','9:12 没通过，一直没恢复'],['mid','写开场白时 9:16 复验通过'],['late','9:22 复验通过，9:30 才看']])}
-    ${L.thu==='ok'?liveSwitch('这条检查','end',[['before','还没到 10:00'],['time','到 10:00 停了'],['stop','09:40 你在任务页停了它']]):''}</div>`;
+    ${L.thu==='ok'?liveSwitch('这条检查','end',[['before','还没到 10:00'],['time','到 10:00 停了'],['stop','09:40 你在任务页停了它'],['off','09:40 你说演示取消了']]):''}</div>`;
   if(id==='thuAsk')return me(L.thu==='nodl'?LIVE_ASK_NODL:LIVE_ASK);
   if(id==='thuHand')return bot(LIVE_HAND[L.thu]);
   if(id==='thuResult')return bot(LIVE_RESULT,`<div class="row tight live-links">${link('看任务 · '+LIVE_TITLE,'roleTaskOpen:'+LIVE_JOB)}</div>`);
+  const o=LIVE_OFF[id];
+  if(o)return L.thu==='ok'&&L.end==='off'?(o.me?me(o.me):bot(o.bot)):'';
   const x=LIVE_OPEN[id];
   // 没连上（没说几点）时没有新事实可用，这段不画；晚看那种情况你 9:30 才回来，也还没让它写开场白。
   // 写开场白时刚好复验通过（mid）只画第一版和服务端补的那一句。
@@ -3934,7 +3940,7 @@ const _liveNowTop=taskNowTop;
 taskNowTop=(r,j)=>{
   if(j?.id!==LIVE_JOB||db.live?.thu!=='ok')return _liveNowTop(r,j);
   const end=db.live.end;
-  return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':'到了你说的时间，不再检查'}`;
+  return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':end==='off'?'检查停了，不再跟进':'到了你说的时间，不再检查'}`;
 };
 Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
   const L=db.live||{},late=L.fri==='late',mid=L.fri==='mid',linked=L.thu==='ok',ask=linked?LIVE_ASK:LIVE_ASK_NODL;
@@ -3958,6 +3964,7 @@ Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
   }
   if(linked&&L.end==='time')items.push(W('moni','12/18 10:00','done','到了你说的时间，不再检查','这条检查停了',{result:true,text:'周五 10:00 到了，「'+LIVE_WATCH+'」停了，摘要写「到了你说的时间，不再检查」，之后不再提醒。\n只停了这次交办里新建的这条，别的任务和监控不受影响。\n10:00 以后再打开 9:12 那条提醒，不再带影响说明。'}));
   if(linked&&L.end==='stop')items.push(W('moni','12/18 09:40','done','你停了检查，这条跟进已结束','不再检查、不再提醒',{result:true,text:'你在任务页 09:40 停了「'+LIVE_WATCH+'」。\n挑流程的结果不再连到它上面，之后的提醒和回复都不再带影响说明和最新事实。'}));
+  if(linked&&L.end==='off')items.push(W('moni','12/18 09:40','done','你说演示取消了，检查已停','不再检查、不再提醒',{result:true,text:'你在主会话 09:40 说「演示取消了。」，为这次演示设的「'+LIVE_WATCH+'」停了，没有再问你。\n挑流程的结果不再连到它上面，之后的提醒和回复都不再带影响说明和最新事实。\n只停了这一条，别的任务和监控照常。说「继续检查」就恢复。'}));
   return items;
 }});
 // ===== 生命感首版 · 演示路线结束 =====

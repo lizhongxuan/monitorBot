@@ -372,6 +372,49 @@ export function followLimitLine(tx: StoreTransaction, taskId: string, now = new 
   });
 }
 
+// ----- the owner calls the event off (R2-test F7) -----
+
+/**
+ * The event a link's check runs until: the words right after the written time in the hand-over (明早十点演示 → 演示,
+ * 明天上午十点开会 → 开会). None when the time is a due time (前、之前、为止) or nothing follows it.
+ */
+export function eventOf(said: string, untilQuote: string): string | undefined {
+  const at = said.indexOf(untilQuote);
+  if (at < 0) return;
+  const words = /^的?([^\s，,。.！!？?；;、：:]{2,12})/u.exec(said.slice(at + untilQuote.length))?.[1];
+  return words && !/^(?:前|之前|以前|为止)/u.test(words) ? words : undefined;
+}
+// shortcut: fixed words for calling a thing off (取消、不办了…); 改期/推迟 move the time and are not here. Widen them when
+// the real chain shows another wording.
+const CALLED_OFF = /^(?:(.{2,16}?)(?:也|已经|已|被)?(?:取消|不办|不开|不搞|不演|不做|黄)了?|取消了?(.{2,16}?)了?)(?:吧|啦)?$/u;
+const SUPPOSED = /如果|假如|要是|万一|是不是|会不会|吗|么|？|\?/u;
+/** What the whole message calls off (演示取消了 → 演示), never a question or a supposition. */
+export function calledOff(message: string): string | undefined {
+  const text = message.trim().replace(/[。！!.~～\s]+$/u, "");
+  if (SUPPOSED.test(text)) return;
+  const m = CALLED_OFF.exec(text);
+  return m?.[1] ?? m?.[2];
+}
+// 明早的演示 and 演示, 再演示 and 演示 are the same event; 演示的开场白 is not.
+const sameEvent = (subject: string, event: string) => subject.endsWith(event) || event.endsWith(subject);
+
+/** This chat's links whose check still runs for the event the message calls off; none when it calls nothing off. */
+export async function calledOffLinks(tx: StoreTransaction, chatId: string, message: string): Promise<FollowState[]> {
+  const subject = calledOff(message);
+  if (!subject) return [];
+  return orNoLink(tx, "called-off", [], async () => {
+    const events = new Map((await tx.query<{ id: string; message: string; until_quote: string }>(`SELECT l.id,t.message,l.until_quote
+      FROM monitor_follow_links l JOIN monitor_chat_turns t ON t.organization_id=l.organization_id AND t.project_id=l.project_id
+        AND t.user_id=l.user_id AND t.id=l.source_turn_id
+      WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3 AND l.chat_id=$4`, [...owner(tx), chatId])).rows
+      .map(r => [r.id, eventOf(r.message, r.until_quote)] as const));
+    return (await followStates(tx, { chatId })).filter(s => {
+      const event = events.get(s.id);
+      return !s.ended && !!event && sameEvent(subject, event);
+    });
+  });
+}
+
 // ----- the owner's reminders -----
 
 // What monitoring finds is called 异常 everywhere (AGENTS.md; review P2-10). Before this a failure said 发现问题.

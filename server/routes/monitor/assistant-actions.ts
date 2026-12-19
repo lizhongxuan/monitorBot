@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { acceptTask, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { handoverPieces, recordSources, withHanded } from "../../monitor/provenance.ts";
@@ -19,6 +19,8 @@ import { linkHandOver } from "../../monitor/follow-links.ts";
 export interface Candidate {
   id:string; revision:number; title:string; receipt:string; status:string; summary:string; spec:string;
   linked?:boolean;
+  /** R2-test F7: a check still re-running though DONE (concurrent-messages.ts activeTargets); the planner sees WATCHING. */
+  watching?:boolean|null;
   confirmation?:string;
   question?:{ title:string; options:string[] };
 }
@@ -238,14 +240,17 @@ export async function conversationTasks(tx:StoreTransaction,chat:string) {
   const s=tx.scope;
   const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null}>(`
     WITH scoped AS (
-      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,t.status IN ('DONE','FAILED','CANCELLED') AS ended
+      -- R2-test F7: a check still re-running is not over though DONE (the planner read it as ended and found nothing to stop).
+      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,
+        t.status IN ('DONE','FAILED','CANCELLED') AND NOT ${watchingSql("t")} AS ended,
+        CASE WHEN ${watchingSql("t")} THEN 'WATCHING' ELSE t.status END AS shown
       FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
         AND (t.parent_chat_id=$4 OR (t.chat_id=$4 AND t.owner_kind='sub'))
     ), ranked AS (
       SELECT *,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
     )
-    SELECT t.title,t.status,t.ended,files.checks FROM ranked t
+    SELECT t.title,t.shown AS status,t.ended,files.checks FROM ranked t
     JOIN monitor_task_revisions v ON v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=t.id AND v.revision=t.revision
     LEFT JOIN LATERAL (${verifiedFiles}) files ON t.status='DONE'

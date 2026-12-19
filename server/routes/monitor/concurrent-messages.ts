@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { BARE_REPLY, personalChatSql, acceptTask, assistantName, cancelTask, commandTask, getTask, HAND_OVER_STARTER, taskTitle, revisedSpec, MAX_SPEC } from "../../monitor/tasks.ts";
+import { BARE_REPLY, personalChatSql, acceptTask, assistantName, cancelTask, commandTask, getTask, HAND_OVER_STARTER, taskTitle, revisedSpec, MAX_SPEC, watchingSql } from "../../monitor/tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { NEW_COPY, openTwin, twinAnswer } from "./repeats.ts";
 import { splitDelegation } from "./demo/delegation.ts";
@@ -26,6 +26,7 @@ import { recordSources } from "../../monitor/provenance.ts";
 import { childRequestId } from "../../monitor/dispatch-keys.ts";
 import type { MessageQuote } from "../../../web/monitor/src/chat-contract.ts";
 import { replyFacts, staleNotes, withNotes, type TurnFacts } from "../../monitor/reply-facts.ts";
+import { calledOffLinks } from "../../monitor/follow-links.ts";
 
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -105,13 +106,16 @@ export interface Row {
   expired: boolean; lost: boolean;
 }
 
+// R2-test F7: a check whose first run passed is DONE but still re-runs, so it is a candidate (pause, cancel, progress);
+// before this 「停掉吧」 found no task to stop. `watching` is null for any other task.
 export async function activeTargets(tx: StoreTransaction, chat: string, all=false, includeMain=false) {
-  return (await tx.query<Target>(`SELECT t.id,t.revision,t.title,t.receipt,t.status,t.summary,t.chat_id=$4 AS linked,CASE WHEN length(r.spec)>1600 THEN left(r.spec,500)||'…（中间省略）…'||right(r.spec,1100) ELSE r.spec END AS spec
+  return (await tx.query<Target>(`SELECT t.id,t.revision,t.title,t.receipt,t.status,t.summary,t.chat_id=$4 AS linked,CASE WHEN length(r.spec)>1600 THEN left(r.spec,500)||'…（中间省略）…'||right(r.spec,1100) ELSE r.spec END AS spec,
+      CASE WHEN ${watchingSql("t")} THEN true END AS watching
     FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND (t.parent_chat_id=$4 OR (t.chat_id=$4 AND t.owner_kind='sub')) AND (t.kind='task' OR $5)
       AND ($6 OR t.native_run->>'mainTurn' IS NULL)
       AND (t.status IN ('RUNNING','CHECKING','QUEUED','NEEDS_CONFIRM','PAUSING') OR ($5 AND t.status='PAUSED') OR ($6 AND t.status='UNKNOWN')
-        OR ($5 AND NOT $6 AND t.chat_id=$4 AND t.status IN ('FAILED','DONE')))
+        OR ($5 AND NOT $6 AND t.chat_id=$4 AND t.status IN ('FAILED','DONE')) OR ($5 AND ${watchingSql("t")}))
     ORDER BY linked DESC NULLS LAST,t.updated_at DESC,t.id LIMIT 32`,[...owner(tx),chat,all,includeMain])).rows;
 }
 
@@ -196,7 +200,7 @@ ${row.routing.files?.length ? `如涉及已有文件，结合上下文判断用�
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务。" : ""}不得虚构操作和进度。
 ${row.routing.rechecked ? "上次未通过校验。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。":""}
-${JSON.stringify({答复资料:reply,...facts,近期对话:history,任务:targets.map(({title,spec,receipt,status,question,linked},i)=>({序号:i+1,title,receipt,status,question,...(linked?{当前会话关联任务:true}:{}),现有要求:redactSecrets(spec)})),
+${JSON.stringify({答复资料:reply,...facts,近期对话:history,任务:targets.map(({title,spec,receipt,status,question,linked,watching},i)=>({序号:i+1,title,receipt,status:watching?"WATCHING":status,question,...(linked?{当前会话关联任务:true}:{}),现有要求:redactSecrets(spec)})),
     ...(consolidate ? {待整理的完整要求:overflowFull.map(({i,spec})=>({序号:i+1,完整要求:redactSecrets(spec)}))} : {}),
     任务近况:tasks,正在回复:original && redactSecrets(original.slice(0,2000)),
     已交付文件:row.routing.files?.map((file,i)=>({文件序号:i+1,文件名:redactSecrets(file.name),成果:redactSecrets(file.title),
@@ -354,6 +358,23 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   const keys=owner(tx);
   const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text,action,id);
   if (!choice) return finish(row.routing.semantic ? "我没能核对这条消息，未执行操作。请重新发送。" : unclear);
+  // R2-test F7: 「演示取消了」 of the event a linked check was set up for stops that check, whatever the planner made of it
+  // (on the real chain it only asked back, 3/3). Two such checks are the planner's to tell apart; a pause or cancel it
+  // chose itself goes its own way below.
+  if (row.routing.semantic && !row.routing.review && !row.reply_to && !("target" in choice && (choice.action==="pause" || choice.action==="cancel"))) {
+    const [off,...more]=await calledOffLinks(tx,row.chat_id,row.message);
+    if (off && !more.length) {
+      await tx.query("SAVEPOINT called_off");
+      try {
+        const {command}=await commandTask(tx,off.checkTaskId,{requestId:"follow:"+row.id,kind:"pause",expectedRevision:off.checkRevision});
+        await tx.query("RELEASE SAVEPOINT called_off");
+        return finish(`好的。为它设的检查「${off.checkTitle}」${command.status==="ACCEPTED" ? "正在停下" : "已经停了"}，不再定时检查。要恢复就说「继续检查」。`,"pause",off.checkTaskId);
+      } catch (e) {
+        if ((e as {statusCode?:number}).statusCode!==409) throw e;
+        await tx.query("ROLLBACK TO SAVEPOINT called_off");
+      }
+    }
+  }
   // Probe Pa2 (r24d): a pasted table to be written to a file, answered in chat, had the main Bot do it itself and stop
   // at a card the server could not check. It is the one task the message asks for.
   if (row.routing.semantic && !row.reply_to && choice.action==="chat" && writesTable(row.message))

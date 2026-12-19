@@ -680,6 +680,9 @@ interface LockedTask { revision: number; holder_seq: string; status: TaskStatus;
 /** A monitor whose first run passed and whose checks the server keeps re-running. */
 const watching = (t: Pick<LockedTask, "kind" | "status" | "acceptance" | "watch_state">) =>
   t.kind === "monitor" && t.status === "DONE" && t.acceptance === "PASSED" && !t.watch_state?.paused && !t.watch_state?.ended;
+/** watching() in SQL over the monitor_tasks alias `t` (R2-test F7: such a task is still at work, though DONE). */
+export const watchingSql = (t: string) => `(${t}.kind='monitor' AND ${t}.status='DONE' AND ${t}.acceptance='PASSED'
+  AND coalesce(${t}.watch_state->>'paused','false')='false' AND coalesce(${t}.watch_state->>'ended','')='')`;
 
 /** The next watch run of a monitor (one job per task revision and holder). */
 export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
