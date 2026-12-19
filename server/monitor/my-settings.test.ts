@@ -1322,7 +1322,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       for (const [index,event] of events.entries()) {
         const evaluated = await evaluateSourceEvent(database, worker, {
           payload:{sourceEventId:event.id,objectType:"github_default_head",objectRef:repo}
-        } as StoredJob);
+        } as unknown as StoredJob);
         expect(evaluated).toMatchObject({status:"DONE",results:[{outcome:index ? "RISK" : "PASS"}]});
       }
     } finally { reply=prior; }
