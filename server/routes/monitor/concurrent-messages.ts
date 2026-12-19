@@ -84,7 +84,7 @@ export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎�
   "存不存由服务端定：主人要你记住的，私事也照样用 remember 标好，不要自己用 answer 说不记。";
 const REFUSED = /不记|不存|不保存|不会记|没法记/;
 /**
- * Memory L2, D6 A (labels probe on af34ed2: 39 of 54 private sentences answered 「这个我不记」 by the planner itself): an
+ * Memory L2, D6 A (labels probe on af34ed2: 41 of 54 private sentences answered 「这个我不记」 by the planner itself): an
  * answer that turns down a request to remember. Whether it is kept is the server's (remember with its label).
  */
 export function refusesItself(message: string, answer: string) {

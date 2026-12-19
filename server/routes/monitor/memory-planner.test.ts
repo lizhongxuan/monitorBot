@@ -402,7 +402,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     expect((await turn(engine)).answer).toBe("别的我还没记。");
   });
 
-  it("D6 A (labels probe on af34ed2: the planner answered 「这个我不记」 itself for 39 of 54 private sentences): read once more", async () => {
+  it("D6 A (labels probe on af34ed2: the planner answered 「这个我不记」 itself for 41 of 54 private sentences): read once more", async () => {
     const id = await say("记住我妈搬去养老院了");
     const self: Choice = { action: "answer", text: "这个我不记：家里的事这类私事都不存。" };
     await decide(id, self, JSON.stringify(self));
