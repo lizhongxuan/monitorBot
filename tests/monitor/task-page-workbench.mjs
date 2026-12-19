@@ -474,6 +474,33 @@ try {
   await open(merge, "合并订单导出改动");
   await reader.locator('[data-open="card:' + secondCard.id + '"]').click();
   await layer.locator('[data-reviewed="' + secondCard.id + '"]').getByText("已拒绝").waitFor();
+
+  // The originating session and main feed share one pending record, including after a reload.
+  const shared = await database.transaction(scope, tx =>
+    requestActionConfirmation(tx, { taskId: order.id, action: "code.merge", target: "合并 feat/orders 到 main" }));
+  const child = await context.newPage();
+  child.on("pageerror", error => errors.push(error.message));
+  await child.setViewportSize({width:360,height:800});
+  await child.emulateMedia({colorScheme:"dark",reducedMotion:"reduce"});
+  await child.goto(url + "/#chat/" + workerChat);
+  const cardIn = tab => tab.locator('#chat-feed [data-confirm="' + order.id + '"]');
+  await cardIn(child).waitFor();
+  await child.reload();
+  await cardIn(child).waitFor();
+  assert.equal(await child.locator("#chat-feed [data-confirm]").count(),1);
+  assert(await cardIn(child).evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.bringToFront();
+  await page.goto(url + "/#chat/main");
+  await page.reload();
+  await cardIn(page).waitFor();
+  assert.equal(await cardIn(page).locator(".card-title").innerText(),await cardIn(child).locator(".card-title").innerText());
+  await cardIn(page).getByRole("button",{name:"拒绝",exact:true}).click();
+  const receiptIn = tab => tab.locator('#chat-feed [data-reviewed="' + shared.id + '"]');
+  await receiptIn(page).getByText("已拒绝").waitFor();
+  await child.bringToFront();
+  await receiptIn(child).getByText("已拒绝").waitFor({timeout:15000});
+  assert.equal(await cardIn(child).count(),0);
+  await child.close();
   assert.deepEqual(errors, []);
   console.log("PASS: task page never shows the chat page under it (and 异常/监控/系统健康/我的设置 neither), moni's six plan tries with plain reasons, two sub-Bots with attempts counted as the sub-session, card in the asking item, keyboard, 360/760/1024 light and dark, reduced motion");
 } finally {

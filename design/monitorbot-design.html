@@ -4803,6 +4803,11 @@ function chatRuns(t,messages,start,end,tail){
     // 'demo'：设计稿里的示例切换条，不归在 moni 的回复下面。
     put(bubble(t,row,i),who==='me'||who==='demo'||kind==='modelErr'?'':activity?'activity':'reply');
   }
+  // 主会话和发起请求的子会话共用同一条审核，任一处答复后同时收起。
+  if(!isMain(t)&&t.ref)for(const id of reviewIds()){
+    if(messages.some(m=>m[2]==='roleCard'&&m[3]?.[0]===id))continue;
+    put(`<div class="inline-review">${roleBubble('roleCard',[id]).replace('id="role-','id="inline-')}</div>`,'reply');
+  }
   if(tail)put(tail,'reply');
   close();return out;
 }

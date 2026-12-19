@@ -360,7 +360,9 @@ export function ChatWorkspace({ scope, personal, linkedChat, clearLinkedChat, ci
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openTaskId, taskDone]);
   const cardKey = (m: CardModel) => m.kind === "reviewed" ? m.review.id : m.kind === "live" ? m.confirmation.id : m.confirmation?.id ?? m.taskId + "@ended";
-  const reviewTasks = isMain ? data.tasks : data.tasks.filter(t => t.id === row?.taskId || t.parentSessionId === row?.chatId);
+  // Both tabs share the same scope. A missing session ID never links two unrelated tasks.
+  const reviewTasks = isMain ? data.tasks : data.tasks.filter(t =>
+    t.id === row?.taskId || (!!row?.chatId && t.parentSessionId === row.chatId));
   const cards = !readOnly ? confirmCards(reviewTasks, seen, now).filter(m => m.kind === "reviewed" || !hidden.has(cardKey(m))) : [];
   const stopped = isMain ? data.tasks.flatMap(t => {
     const reason = t.status === "NEEDS_CONFIRM" && stoppedReason(t.confirmation);
@@ -1033,7 +1035,7 @@ export function ChatWorkspace({ scope, personal, linkedChat, clearLinkedChat, ci
   const liveIds = liveCards.map(cardKey).join();
   useLayoutEffect(() => {
     const root = transcript.current;
-    if (root && visible && isMain && !reviewing && atBottom && !anchor && priorBottom.current === null)
+    if (root && visible && !reviewing && atBottom && !anchor && priorBottom.current === null)
       root.scrollTop = root.scrollHeight;
   }, [liveIds, reviewing]);
   // D5: revoke cards hang under the reply of the "不对" turn that opened them.
@@ -1424,11 +1426,11 @@ export function ChatWorkspace({ scope, personal, linkedChat, clearLinkedChat, ci
     return <TaskConfirmCard key={cardKey(m)} inList={reviewing} drafts={cardDrafts} model={m} exec={t?.owner.kind === "main" ? name : t?.owner.name ?? "子 Bot"} mainName={name}
       busy={!!cardBusy[id]} {...(cardError[id] ? { error: cardError[id] } : {})}
       answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
-      dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
+      dismiss={() => dismissCard(m)} {...(id === row?.taskId ? {} : {openTask: () => openTaskSession(id)})} />;
   };
   const requestedAt = (m: CardModel) => m.kind === "reviewed" ? m.review.createdAt : m.kind === "live" ? m.confirmation.createdAt ?? m.task.updatedAt
     : m.confirmation?.createdAt ?? taskOf(m.taskId)?.updatedAt;
-  const decisions = placeReminders(feedMessages, isMain && !reviewing ? cards.flatMap(m => {
+  const decisions = placeReminders(feedMessages, !reviewing ? cards.flatMap(m => {
     if (m.kind === "ended" && m.unseen) return [];
     // Routine one-off tool approvals remain in 审核与提问. Keep questions,
     // denials, scope changes and unacknowledged decisions in the conversation.
@@ -1571,7 +1573,7 @@ export function ChatWorkspace({ scope, personal, linkedChat, clearLinkedChat, ci
         </> : <div className="mb-stream">
           {/* D2 定法 8: the standing 核查助手 · 细查记录, one section per triage. */}
           {!isMain && row?.triage && <TriageLog openEvent={viewEvent} openSession={id => openChat(id)} />}
-          {/* D3: what moni answered the sub-Bot here, with its source and 「不对」; unanswered questions live in the shared review tab. */}
+          {/* Proxy answers keep their source. Pending requests use the same inline cards as the main feed. */}
           {!isMain && row?.taskId && <ProxyAnswers taskId={row.taskId} name={name} exec={row.exec} revision={row.revision ?? 0} />}
           {chat?.nextCursor && <button className="history-load" disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {feedMessages.map((m, i, all) => <Fragment key={m.id}>

@@ -565,6 +565,13 @@ export interface ConfirmationTarget {
   targetDigest: string;
 }
 
+// Standalone approvals don't transition the task. Publish both opening and
+// answering through the same per-member change cursor as executor decisions.
+async function publishConfirmationChange(tx: StoreTransaction, taskId: string, revision: number) {
+  await tx.query(`UPDATE monitor_tasks SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND revision=$5`,
+    [...owner(tx), taskId, revision]);
+}
+
 /**
  * Open (or return the already open) confirmation for one action on one task
  * revision. An open one that has expired is closed as EXPIRED first, so the
@@ -585,11 +592,7 @@ export async function requestConfirmation(tx: StoreTransaction, input: Confirmat
     [...owner(tx), randomUUID(), input.taskId, input.revision, input.action, input.actionDigest, input.targetDigest, ttl,
       input.request ? JSON.stringify(input.request) : null, input.contentDigest ?? null]);
   if (inserted.rows[0]) {
-    // Standalone scope and action requests don't transition the task. Publish this
-    // change through the task cursor even if another request is already open.
-    if (input.request) await tx.query(
-      `UPDATE monitor_tasks SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND revision=$5`,
-      [...owner(tx), input.taskId, input.revision]);
+    if (input.request) await publishConfirmationChange(tx, input.taskId, input.revision);
     return inserted.rows[0].id;
   }
   const open = await tx.query<{ id: string }>(
@@ -786,6 +789,7 @@ export async function answerTaskConfirmation(tx: StoreTransaction, taskId: strin
       decision=$6::jsonb || jsonb_build_object('answeredAt',statement_timestamp()) WHERE ${scoped} AND id=$4`,
       [...owner(tx), id, allow ? "APPROVED" : "DENIED", JSON.stringify(body)]);
   }
+  await publishConfirmationChange(tx, taskId, task.revision);
   await appendAudit(tx, { action: grantId ? "grant.created" : "confirmation.answered", objectType: "task", objectId: taskId,
     outcome: allow ? "ALLOWED" : "DENIED", authorizationRef: id,
     details: { confirmationId: id, action: c.action, revision: task.revision, behavior: body.behavior, ...(grantId ? { grantId } : {}) } });

@@ -250,7 +250,25 @@ try {
   assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
   // A decision in the conversation keeps its place in the review list.
   await page.getByRole("button", {name:"对话",exact:true}).click();
-  await page.locator('#chat-feed [data-confirm="' + uid(4) + '"] [data-answer="deny"]').click();
+  // The same decision belongs to the main feed, its originating sub-session and the task.
+  // Opening a sibling or switching to the review tab must not duplicate it.
+  await check.getByRole("button", { name:"查看子会话" }).click();
+  await page.locator(".mb-side .mb-sub-row[aria-current]").filter({hasText:"随机生成一张图片"}).waitFor();
+  await check.waitFor();
+  assert.equal(await page.locator("#chat-feed [data-confirm]").count(),1);
+  assert.equal(await check.getByRole("button",{name:"查看子会话"}).count(),0);
+  await reviewsTab.click();
+  await reviewPane.locator('[data-confirm="' + uid(4) + '"]').waitFor();
+  assert.equal(await page.locator("[data-confirm]").count(),1);
+  await page.getByRole("button",{name:"对话",exact:true}).click();
+  await row("消息筛选").click();
+  await check.waitFor({state:"detached"});
+  await row("随机生成一张图片").click();
+  await check.locator('[data-answer="deny"]').click();
+  await record(104).getByText("已拒绝").waitFor();
+  await side.locator(".mb-main-entry").click();
+  await check.waitFor({state:"detached"});
+  assert.equal(answers.filter(a=>a.cid===uid(104)).length,1);
   await record(104).getByText("已拒绝").waitFor();
   assert.match(await record(104).innerText(), /随机生成一张图片[\s\S]*运行检查脚本/);
   assert.equal(answers.at(-1).behavior, "deny");

@@ -1386,6 +1386,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await task(moved.t.id)).lastConfirmation).toMatchObject({ state: "voided", reason: "任务已改派给其他执行者" });
   }));
 
+  it.each(["allow","deny"])("publishes standalone %s to the other task and chat views", async behavior => {
+    const { t } = await running("核对授权回执");
+    const grant = await api("POST", "/grants", { taskId:t.id, kind:"action", scope:{action:"test"} });
+    const id = grant.json().confirmation.id;
+    const before = (await api("GET","/tasks")).json<TaskChanges>();
+    const prior = before.items.find(item=>item.id===t.id)!;
+    expect(prior.confirmation?.id).toBe(id);
+    expect((await answerCard(t.id,id,behavior)).statusCode).toBe(200);
+    const delta = (await api("GET","/tasks?since="+before.cursor)).json<TaskChanges>();
+    const changed = delta.items.find(item=>item.id===t.id);
+    expect(changed).toMatchObject({status:prior.status,revision:prior.revision});
+    expect(changed?.confirmation).toBeFalsy();
+    expect(changed?.reviews?.find(review=>review.id===id)?.behavior).toBe(behavior);
+    expect((await answerCard(t.id,id,behavior)).statusCode).toBe(409);
+  });
+
   it("PA-02b: code merge asks every time, even after three approvals in a row", async () => {
     const { t } = await running("合并分支");
     const merge = { taskId: t.id, action: "code.merge" as const, target: "feat/x → release", branch: "feat/x" };
