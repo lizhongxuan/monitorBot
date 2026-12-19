@@ -1,0 +1,98 @@
+import { HEAD_OBJECT, validRepository, validSha } from "./github-head.ts";
+import type { StoreTransaction } from "./store/types.ts";
+
+// A successful check is still addressable by ID. Keep real recoveries, including
+// manually handled tickets, and never hide a problem on a late PASS.
+export function incidentSql(event: "event_row" | "e", verdict: "verdict" | "v") {
+  const same = `organization_id=${event}.organization_id AND project_id=${event}.project_id AND event_id=${event}.id`;
+  return `(${event}.status<>'RESOLVED' OR ${verdict}.outcome IS DISTINCT FROM 'PASS'
+    OR EXISTS (SELECT 1 FROM verdicts WHERE ${same} AND outcome IN ('RISK','UNKNOWN'))
+    OR EXISTS (SELECT 1 FROM tickets WHERE ${same}))`;
+}
+
+export function eventTitleSql(event:"event_row"|"e") {
+  return `CASE WHEN ${event}.object_type='${HEAD_OBJECT}' THEN ${event}.object_ref||' · 默认分支提交'
+    ELSE ${event}.title END`;
+}
+
+export const viewed = `EXISTS (SELECT 1 FROM monitor_event_views r WHERE r.organization_id=event_row.organization_id
+  AND r.project_id=event_row.project_id AND r.user_id=$4 AND r.event_id=event_row.id
+  AND r.occurrence_count>=event_row.occurrence_count) AS viewed`;
+
+// Join the observation used by this verdict, never today's collector cursor.
+// A later sample, another rule, or a repository URL in the payload is not evidence.
+const eventFactsSql = `
+  SELECT event_row.id, ${viewed}, ${eventTitleSql("event_row")} AS title, event_row.object_type AS "objectType",
+    CASE WHEN rule_version.definition->>'origin'='github-head' THEN event_row.object_ref END AS "objectRef", event_row.status, event_row.version, event_row.severity,
+    event_row.last_seen_at AS "observedAt", COALESCE(verdict.outcome,'UNKNOWN') AS verdict,
+    verdict.reason, verdict.evidence_ids AS "evidenceIds", rule_version.version AS "ruleVersion",
+    rule_version.rule_id AS "ruleId", NOT ${incidentSql("event_row","verdict")} AS "checkOnly",
+    ticket.silenced_until AS "silencedUntil", snapshot.sha, snapshot.previous, snapshot.initial
+  FROM monitor_events event_row
+  JOIN rule_versions rule_version ON rule_version.organization_id=$1 AND rule_version.project_id=$2
+    AND rule_version.id=event_row.rule_version_id
+  LEFT JOIN LATERAL (
+    SELECT id,outcome,reason,evidence_ids FROM verdicts WHERE organization_id=$1 AND project_id=$2
+      AND event_id=event_row.id ORDER BY created_at DESC,id DESC LIMIT 1
+  ) verdict ON true
+  LEFT JOIN LATERAL (
+    SELECT silenced_until FROM tickets WHERE organization_id=$1 AND project_id=$2
+      AND event_id=event_row.id ORDER BY created_at DESC,id DESC LIMIT 1
+  ) ticket ON true
+  LEFT JOIN LATERAL (
+    SELECT s.payload->>'sha' AS sha, s.payload#>>'{transition,previous,sha}' AS previous,
+      (s.payload#>'{transition,hasPrevious}'='false'::jsonb) AS initial
+    FROM evidence ev
+    JOIN source_events s ON s.organization_id=$1 AND s.project_id=$2
+      AND s.source_id=ev.source_id AND s.source_event_id=ev.source_ref
+    JOIN monitor_event_sources link ON link.organization_id=$1 AND link.project_id=$2
+      AND link.source_event_id=s.id AND link.event_id=event_row.id AND link.rule_version_id=rule_version.id
+    WHERE ev.organization_id=$1 AND ev.project_id=$2 AND ev.event_id=event_row.id
+      AND ev.id=ANY(verdict.evidence_ids) AND s.snapshot_sequence IS NOT NULL
+      AND rule_version.definition->>'origin'='github-head'
+      AND s.source_id=rule_version.definition->>'capabilityId'
+      AND rule_version.definition->>'objectType'=event_row.object_type AND s.object_ref=event_row.object_ref
+      AND s.payload->>'repository'=event_row.object_ref
+    ORDER BY s.snapshot_sequence DESC LIMIT 1
+  ) snapshot ON event_row.object_type='${HEAD_OBJECT}'
+  WHERE event_row.organization_id=$1 AND event_row.project_id=$2 AND event_row.id=$3`;
+
+interface FactRow {
+  id:string; viewed:boolean; title:string; objectType:string; objectRef:string|null; status:string; version:number;
+  severity:string; observedAt:Date; verdict:string; reason:string|null; evidenceIds:string[]|null;
+  ruleVersion:number; ruleId:string; checkOnly:boolean; silencedUntil:Date|null;
+  sha:string|null; previous:string|null; initial:boolean|null;
+}
+
+export async function eventFacts(tx:StoreTransaction, id:string) {
+  const row=(await tx.query<FactRow>(eventFactsSql,[tx.scope.organizationId,tx.scope.projectId,id,tx.scope.userId])).rows[0];
+  if (!row) return;
+  const {objectRef,sha,previous,initial,reason,evidenceIds,...event}=row;
+  const github=event.objectType===HEAD_OBJECT && validRepository(objectRef) ? {
+    repo:objectRef, sha:validSha(sha), previous:validSha(previous), baseline:event.checkOnly && initial===true,
+  } : undefined;
+  return {event:{...event,...(github ? {github} : {})},reason,evidenceIds:evidenceIds ?? []};
+}
+
+export async function quotedCheck(tx:StoreTransaction,id:string) {
+  const facts=await eventFacts(tx,id);
+  if (!facts) return;
+  const {event,reason,evidenceIds}=facts;
+  const {organizationId,projectId}=tx.scope;
+  const observations=event.github ? undefined : await tx.query<{observed:Date; summary:string|null; result:string|null}>(
+    `SELECT observed_at AS observed, left(content->>'summary',300) AS summary, content#>>'{attempt,result}' AS result
+     FROM evidence WHERE organization_id=$1 AND project_id=$2 AND event_id=$3 AND id=ANY($4::uuid[])
+     ORDER BY observed_at DESC,id DESC LIMIT 5`,[organizationId,projectId,id,evidenceIds]);
+  const record={
+    标题:event.title, 检查时间:event.observedAt, 正常检查:event.checkOnly, 状态:event.checkOnly ? "正常" : event.status,
+    结论:event.github && event.verdict==="RISK" ? "提交变化提醒" :
+      event.verdict==="PASS" ? "检查通过" : event.verdict==="UNKNOWN" ? "尚不能判断" : "发现异常",
+    原因:reason?.slice(0,500), 静默至:event.silencedUntil,
+    提交:event.github && {仓库:event.github.repo,首次检查:event.github.baseline,
+      当时提交:event.github.sha?.slice(0,10),上次提交:event.github.previous?.slice(0,10)}, 依据数量:evidenceIds.length,
+    最近依据:observations?.rows,
+  };
+  return {record,version:event.version,
+    content:[event.title,reason,event.github?.sha?.slice(0,10),event.observedAt.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})].filter(Boolean).join("\n"),
+    references:[{kind:"event" as const,id:event.id,title:event.title}]};
+}

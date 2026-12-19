@@ -208,6 +208,10 @@ export interface RulePreviewResult {
 }
 
 export interface MonitorEvent {
+  checkOnly?: boolean;
+  repository?: string|null;
+  ruleId?: string;
+  github?: { repo:string; sha:string|null; previous:string|null; baseline:boolean };
   viewed: boolean;
   version: number;
   ticketStatus?:string|null;

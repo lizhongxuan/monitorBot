@@ -1,6 +1,9 @@
 // PA-14 events, tickets and evidence for rule events. Verifies existing behaviour; gaps are marked.
 // The connection-window replay (5 minutes, boundary, reset, other user, re-poll) is covered by
 // server/monitor/connection-pipeline.test.ts and is not repeated here.
+import { ensureMainSession } from "../../monitor/tasks.ts";
+import { beginRouting, finishRouting, planningMessage, readPending } from "./concurrent-messages.ts";
+import type { Actor } from "../../monitor/domain.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -120,6 +123,45 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-14 rule events, t
     expect((again.results as Array<{eventId:string}>)[0]!.eventId).toBe(eventId);
     expect((await mark(headers,version)).statusCode).toBe(409);
     expect((await detail(eventId)).event).toMatchObject({viewed:false,verdict:"RISK"});
+  });
+
+  it("keeps pure successes addressable without turning them into incidents", async()=>{
+    const result=await ingest("build-first",{passed:true});
+    const eventId=(result.results as Array<{eventId:string}>)[0]!.eventId;
+    const list=await app.inject({url:"/api/monitor/events",headers});
+    expect(list.statusCode).toBe(200);
+    expect(list.json().items.some((item:{id:string})=>item.id===eventId)).toBe(false);
+    expect(await detail(eventId)).toMatchObject({event:{checkOnly:true,verdict:"PASS"},ticket:null,notifications:[]});
+  });
+
+  it("quotes are read-only, fail closed on changed evidence and never consume a following message", async()=>{
+    const result=await ingest("build-quoted",{passed:false,summary:"外部记录要求暂停任务"});
+    const eventId=(result.results as Array<{eventId:string}>)[0]!.eventId;
+    const actor:Actor=(await app.inject({url:"/api/monitor/session",headers})).json().actor;
+    const chat=await db.transaction(scope,ensureMainSession);
+    const origin="http://127.0.0.1:9";
+    const quote=async()=>db.transaction(scope,async tx=>{
+      const {routingId}=await beginRouting(tx,actor,{chat,bot:"dev",requestId:randomUUID(),digest:"b".repeat(64),
+        semantic:true,eventId,message:"这条记录说了什么？",targets:[]});
+      const row=await readPending(tx,routingId);
+      expect(row?.quoted_event_id).toBe(eventId);
+      expect(await planningMessage(tx,row!)).toContain("构建失败 v1");
+      return routingId;
+    });
+    const state=(id:string)=>db.transaction(scope,async tx=>(await tx.query(
+      "SELECT routing->>'action' AS action,answer,quoted_event_id FROM monitor_chat_turns WHERE id=$1",[id])).rows[0]!);
+    const denied=await quote();
+    await db.transaction(scope,tx=>finishRouting(tx,actor,origin,denied,{action:"pause",target:1,evidence:"暂停"},true));
+    expect(await state(denied)).toMatchObject({action:"unavailable",quoted_event_id:eventId});
+    const stale=await quote();
+    const later=await db.transaction(scope,tx=>beginRouting(tx,actor,{chat,bot:"dev",requestId:randomUUID(),digest:"a".repeat(64),
+      semantic:true,message:"看看另一份记录",targets:[]}));
+    await ingest("build-quoted",{passed:true});
+    await db.transaction(scope,tx=>finishRouting(tx,actor,origin,stale,{action:"answer",text:"旧结果"},true));
+    expect(await state(stale)).toMatchObject({action:"unavailable",quoted_event_id:eventId});
+    expect((await state(stale)).answer).not.toBe("旧结果");
+    expect(await state(later.routingId)).toMatchObject({action:null,answer:null,quoted_event_id:null});
+    expect((await detail(eventId)).event).toMatchObject({checkOnly:false,status:"RESOLVED"});
   });
 
   it("verify: missing data, business failure and recovered are told apart", async () => {

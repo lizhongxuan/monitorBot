@@ -1,3 +1,4 @@
+import { eventTitleSql, incidentSql } from "../../monitor/incident.ts";
 import type { ChatPage, ChatReference, ChatTask, ChatGoal } from "../../../web/monitor/src/chat-contract.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 
@@ -274,7 +275,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
     historical: boolean; failures: string[] | null; sources: string[] | null; captured: Date | null; expired: boolean; disabled: boolean;
   }>(
     `WITH page AS (
-     SELECT e.id,e.title,e.status,e.object_type,v.outcome,v.reason,v.evidence_ids,e.last_seen_at AS observed,count(*) OVER()::int AS total
+     SELECT e.id,${eventTitleSql("e")} AS title,e.status,e.object_type,v.outcome,v.reason,v.evidence_ids,e.last_seen_at AS observed,count(*) OVER()::int AS total
      FROM monitor_events e
      LEFT JOIN LATERAL (
        SELECT outcome,reason,evidence_ids FROM verdicts
@@ -288,11 +289,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
          AND (NOT $8 OR e.last_seen_at>=date_trunc('day',now(),'Asia/Shanghai'))
          AND ($9::text IS NULL OR ($9='HIGH' AND e.severity IN ('HIGH','CRITICAL')) OR ($9='UNKNOWN' AND COALESCE(v.outcome,'UNKNOWN')='UNKNOWN'))
          AND (NOT $10 OR e.object_type LIKE '%connection%' OR e.title LIKE '%连接%')
-         AND (NOT $11 OR v.outcome IS DISTINCT FROM 'PASS' OR
-           (e.status='RESOLVED' AND EXISTS (
-             SELECT 1 FROM verdicts prior WHERE prior.organization_id=$1 AND prior.project_id=$2
-               AND prior.event_id=e.id AND prior.outcome IN ('RISK','UNKNOWN')
-           )))
+         AND ${incidentSql("e","v")}
        END)
      ORDER BY e.last_seen_at DESC,e.id DESC LIMIT 5
      )
@@ -313,7 +310,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
          ON c.organization_id=$1 AND c.project_id=$2 AND c.id::text=ev.source_id
        WHERE ev.organization_id=$1 AND ev.project_id=$2 AND ev.event_id=p.id AND ev.id=ANY(COALESCE(triggering.evidence_ids,p.evidence_ids))
      ) proof ON true ORDER BY p.observed DESC,p.id DESC`,
-    [organizationId, projectId, id, open, resolved, user, issue, /今天|今日/.test(message), group, connection, /告警|报警/.test(message)],
+    [organizationId, projectId, id, open, resolved, user, issue, /今天|今日/.test(message), group, connection],
   );
   const rows = result.rows;
   if (!rows.length) return id ? answer(unavailable) : emptyEvents(tx, connection, user);

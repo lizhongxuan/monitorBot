@@ -2344,12 +2344,13 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         verdict.outcome = "UNKNOWN";
         verdict.reason = "发版记录或关联用户故事编号缺失。";
       }
+      const head = definition.origin==="github-head";
       const event = await createOrMergeMonitorEvent(tx, {
         eventKey: `${source.id}:${ruleVersionId}`,
         sourceEventId: String(source.id),
         collectorVersionId: safeText(source.collectorVersionId ?? config.runningCollectorVersionId, 80) || null,
         correlationKey: monitorEventCorrelationKey(objectType, objectRef),
-        title: `${objectType} · ${objectRef}`,
+        title: head ? `${objectRef} · 默认分支提交` : `${objectType} · ${objectRef}`,
         objectType,
         objectRef,
         severity: safeText(version.severity, 20) || "MEDIUM",
@@ -2423,8 +2424,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
           adapter: "fixture-source",
           schemaVersion: 1,
           ruleVersionId,
-          // R8: real local sources use this path too, so the text names the source event instead of saying "synthetic".
-          summary: safeText(eventPayload.summary) || `来源异常 ${safeText(source.sourceEventId, 80)}：${verdict.reason}`,
+          // The source reference is stored separately. Keep it out of the user-facing excerpt.
+          summary: safeText(eventPayload.summary) || verdict.reason,
           fields: verdict.fields ?? {},
         },
         authorizationRef: `project:${scope.projectId}`,
@@ -2434,7 +2435,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         await enqueueInAppNotification(tx, {
           ticketId: String(ticketResult.ticket.id),
           notificationKey: `event:${event.event.id}:initial`,
-          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "等你决定"}：${subject}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
+          summary: { summary: head && verdict.outcome==="RISK" ? verdict.reason : `${verdict.outcome === "RISK" ? "确认风险" : "等你决定"}：${subject}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
         });
       }
       results.push({ eventId: String(event.event.id), outcome: verdict.outcome });

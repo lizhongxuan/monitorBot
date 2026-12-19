@@ -7,7 +7,7 @@ import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, u
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply, QuotePreview } from "./MarkdownReply";
 import { readDraft, saveDraft, beginMessage, finishMessage, clearOutgoing, readOutgoing, readOutbox, saveOutgoing } from "./draft-storage";
-import { chatApi, MonitorApiError } from "./api";
+import { chatApi, monitorApi, MonitorApiError } from "./api";
 import type { Entry } from "./WorkViews";
 import type { MonitorEvent } from "./types";
 import type { ChatAttachment, ChatDetail, ChatMessage, ChatReference, ChatTask, MessageQuote, SendChatBody } from "./chat-contract";
@@ -73,6 +73,7 @@ type Drawer = "Bot 设置" | "对话工具" | "任务详情" | "会话" | "详�
 interface Props {
   linkedChat: string | undefined;
   clearLinkedChat: () => void;
+  personal: boolean;
   citation: Pick<MonitorEvent, "id" | "title"> | undefined;
   clearCitation: () => void;
   /** D10 「改」: a sentence put in the main session's box for the owner to finish (not sent). */
@@ -235,7 +236,7 @@ function DeliveredFile({ id, index, name, version, onOpen, ...actions }: ActionP
   </article>;
 }
 
-export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, clearCitation, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
+export function ChatWorkspace({ scope, personal, linkedChat, clearLinkedChat, citation, clearCitation, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
   visible, page = "chat", sayFromSettings, simulator, events, unread, eventProblem, refresh, openEvent, openRequest, openGap, navigate, publishFinder }: Props) {
   const [mainId, setMainId] = useState<string | null>(null);
   const [mainResolved, setMainResolved] = useState(false);
@@ -258,7 +259,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const [busy, setBusy] = useState("");
   const [drawer, setDrawer] = useState<Drawer>();
   const [foldSide, setFoldSide] = useState(() => readDraft(scope + "foldSide") === "1");
-  const [foldRail, setFoldRail] = useState(() => readDraft(scope + "foldRail") === "1");
+  const [foldRail, setFoldRail] = useState(() => {
+    const saved=readDraft(scope+"foldRail");
+    return saved ? saved==="1" : personal;
+  });
   const [replies, setReplies] = useState<Record<string, DraftReply | null>>({});
   const [task, setTask] = useState<ChatTask>();
   const [drawerProblem, setDrawerProblem] = useState("");
@@ -449,7 +453,17 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const quoteKey = scope + "input:main:event";
   const [eventId, setEventId] = useState(() => readDraft(quoteKey));
   const currentQuote = useRef(eventId);
-  const quoted = isMain && !revising && eventId ? events.find(e=>e.id===eventId) : undefined;
+  const [savedQuote,setSavedQuote]=useState<Pick<MonitorEvent,"id"|"title">>();
+  const listed=isMain && !revising && eventId ? events.find(e=>e.id===eventId) : undefined;
+  const quoted=listed ?? (savedQuote?.id===eventId ? savedQuote : undefined);
+  useEffect(()=>{
+    if (!isMain || revising || !eventId || listed || quoted) return;
+    const controller=new AbortController();
+    void monitorApi.eventDetails(eventId,{signal:controller.signal}).then(({event})=>{
+      if (!controller.signal.aborted) setSavedQuote({id:event.id,title:event.title});
+    }).catch(()=>{ /* The draft keeps its link and can be inspected or removed. */ });
+    return ()=>controller.abort();
+  },[isMain,revising,eventId,listed,quoted]);
   function quoteEvent(id: string) {
     if (id) saveReply(scope + "input:main", null);
     if (id !== eventId) saveDraft(scope + "input:main:pending");
@@ -1078,6 +1092,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     if (!isMain) { void toMain(); return; }
     if (revising) stopRevise();
     setReviewOpen(false);
+    setSavedQuote(citation);
     quoteEvent(citation.id);
     clearCitation();
     requestAnimationFrame(focusEnd);
@@ -1206,7 +1221,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const toggleRail = () => {
     if (phone) { open("详情"); return; }
     setFoldRail(!foldRail);
-    saveDraft(scope + "foldRail", foldRail ? "" : "1");
+    saveDraft(scope + "foldRail", foldRail ? "0" : "1");
   };
   // PA-21: one hand-over of several things in the left list, and pausing all of it.
   function showGoal(goalId: string) {
@@ -1415,6 +1430,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     : m.confirmation?.createdAt ?? taskOf(m.taskId)?.updatedAt;
   const decisions = placeReminders(feedMessages, isMain && !reviewing ? cards.flatMap(m => {
     if (m.kind === "ended" && m.unseen) return [];
+    // Routine one-off tool approvals remain in 审核与提问. Keep questions,
+    // denials, scope changes and unacknowledged decisions in the conversation.
+    if (m.kind==="reviewed" && m.review.behavior==="allow" && m.review.tool &&
+        !m.review.scopeGrant && !m.review.deliveryIssue && !m.review.note) return [];
     const createdAt = requestedAt(m);
     return createdAt ? [{createdAt, model:m}] : [];
   }) : []);
@@ -1565,6 +1584,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               {!!m.responseFailure.length && !text && !readOnly && !reply && !revising && !eventId && !tool?.attachment && !tool?.goal &&
                 m.responseFailure.every(id=>all.some(input=>input.role==="USER" && input.id===id)) &&
                 <button className="text-link" type="button" onClick={()=>{
+                  const source=all.find(input=>input.id===m.responseFailure![0])?.quotedEvent;
+                  if (source) { setSavedQuote(source); quoteEvent(source.id); }
                   setText(m.responseFailure!.map(id=>all.find(input=>input.id===id)!.content).join("\n"));
                   field.current?.focus({preventScroll:true});
                 }}>放回输入框</button>}{" "}
@@ -1582,7 +1603,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               {m.role === "ASSISTANT" && !run && <span className="mb-bot"><Icon name="bot" /></span>}
               <div>{m.role === "ASSISTANT" && !run && <b className="mb-who">{authorOf(m)}</b>}
                 {m.replyTo && <span className="sent-quote">{m.replyTo.author} · <QuotePreview {...m.replyTo} /></span>}
-                {m.quotedEvent && <button className="text-link event-quote-link" onClick={() => viewEvent(m.quotedEvent!.id)}>引用异常 · {m.quotedEvent.title}</button>}
+                {m.quotedEvent && <button className="text-link event-quote-link" onClick={() => viewEvent(m.quotedEvent!.id)}>引用记录 · {m.quotedEvent.title}</button>}
                 {handoff && activeTask && m.id === activeTask.id ? <div className="handoff">
                   <div className="handoff-source">
                     {activeTask.parentSessionId && <>来自 <button type="button" className="text-link"
@@ -1613,11 +1634,14 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
                   {!/工具没连上|查不到.{0,8}进度/.test(m.content) && "暂时查不到最新进度，可以先"}
                   <button className="text-link" onClick={() => showList()}>打开任务列表</button>
                 </small>}
-                {m.receipts?.map((receipt, i) => !m.reviews?.some(r => r.receiptIndex === i) && <small className="mb-receipt" key={i}>{receipt}</small>)}
+                {m.receipts?.some((_,i)=>!m.reviews?.some(r=>r.receiptIndex===i)) &&
+                  <details className="mb-receipt"><summary>工具记录</summary>
+                    {m.receipts.map((receipt,i)=>!m.reviews?.some(r=>r.receiptIndex===i) && <div key={i}>{receipt}</div>)}
+                  </details>}
               </div>
               {messageTools(m.content, m.createdAt, authorOf(m), m.role === "USER" && m.id !== activeTask?.id, undefined, m.startIssue ? m.id : undefined)}
             </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !decisions.at[i]?.length && !reports.at[i]?.length)}
-            {!reviewing && m.reviews?.map(chatReview)}
+            {!reviewing && m.reviews?.filter(r=>r.behavior!=="allow" || !r.tool || r.deliveryIssue || r.note).map(chatReview)}
             {m.files?.slice(0,expandedFiles[m.id]?undefined:3).map((file,index)=><DeliveredFile key={index} id={m.id} index={index}
               name={file} version={m.fileRevision} at={m.createdAt} disabled={locked}
               onOpen={()=>openFile({deliveryId:m.id,index,name:file})}
@@ -1695,7 +1719,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             if (file) void attach(file);
           }} />
           {isMain && !revising && eventId && <div className="composer-choice event-quote">
-            <Icon name="quote" /><span>引用异常 · {quoted?.title ?? "查看引用记录"}</span>
+            <Icon name="quote" /><span>引用记录 · {quoted?.title ?? "查看引用记录"}</span>
             <button aria-label="查看引用的异常" onClick={()=>viewEvent(eventId)}><Icon name="doc" /></button>
             <button disabled={locked} aria-label="移除异常引用" onClick={()=>{quoteEvent("");focusEnd();}}><Icon name="close" /></button>
           </div>}
@@ -1714,7 +1738,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           <form onSubmit={(e) => { e.preventDefault(); send(); }}>
             <button type="button" ref={toolsButton} aria-haspopup="dialog" aria-label="对话工具" title="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
             <textarea ref={field} aria-label={"给 " + name + " 发消息"} rows={1}
-              placeholder={reply ? "输入回复…" : isMain && eventId && !revising ? "想问这条异常的什么问题？" : isMain && revising ? "写下要怎么改，例如：加一列客户名称" : isMain && liveCount > 0 && !tool?.goal && !tool?.attachment ? "输入消息…" : tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : empty ? "交代一件事，或问我任何问题…" : "输入消息…"}
+              placeholder={reply ? "输入回复…" : isMain && eventId && !revising ? "想了解这次检查的什么情况？" : isMain && revising ? "写下要怎么改，例如：加一列客户名称" : isMain && liveCount > 0 && !tool?.goal && !tool?.attachment ? "输入消息…" : tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : empty ? "交代一件事，或问我任何问题…" : "输入消息…"}
               value={text} onChange={(e) => {
                 setText(e.target.value);
                 // A rejection belongs to the old draft. Missing receipts still need reconciliation.

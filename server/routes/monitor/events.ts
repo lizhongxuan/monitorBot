@@ -1,3 +1,4 @@
+import { eventFacts, eventTitleSql, incidentSql, viewed } from "../../monitor/incident.ts";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
@@ -34,10 +35,6 @@ interface EventActionBody {
   reason: string;
   silenceMinutes?: number;
 }
-
-const viewed = `EXISTS (SELECT 1 FROM monitor_event_views r WHERE r.organization_id=event_row.organization_id
-  AND r.project_id=event_row.project_id AND r.user_id=$4 AND r.event_id=event_row.id
-  AND r.occurrence_count>=event_row.occurrence_count) AS viewed`;
 
 function exposeVerdict(value: unknown): "PASS" | "RISK" | "UNKNOWN" {
   return value === "PASS" || value === "RISK" ? value : "UNKNOWN";
@@ -98,7 +95,7 @@ function bearerMatches(value: string | undefined, expected: string): boolean {
 export async function registerEventRoutes(app: FastifyInstance, deps: { config: AppConfig; database: MonitorDatabase }): Promise<void> {
   app.post<{ Params: { id: string }; Body: SourceEventBody }>("/api/monitor/sources/:id/events", {
     schema: {
-      params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", format:"uuid" } } },
       body: {
         type: "object", additionalProperties: false, required: ["requestId", "sourceEventId", "objectType", "objectRef", "payload"],
         properties: {
@@ -229,7 +226,8 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
     const actor = requestActor(request);
     const items = await deps.database.transaction(storeScope(actor), async (tx) => {
       const result = await tx.query<Record<string, unknown>>(
-        `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
+        `SELECT event_row.id, ${eventTitleSql("event_row")} AS title, event_row.object_type AS "objectType",
+                CASE WHEN rule_version.definition->>'origin'='github-head' THEN event_row.object_ref END AS repository,
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
                 event_row.status, event_row.version, event_row.last_seen_at AS "observedAt", ${viewed},
                 rule_version.version AS "ruleVersion", CASE WHEN $3::boolean THEN ticket.status END AS "ticketStatus", ticket.silenced_until AS "silencedUntil",
@@ -241,7 +239,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
            LEFT JOIN LATERAL (
              SELECT outcome FROM verdicts v WHERE v.organization_id = event_row.organization_id
                AND v.project_id = event_row.project_id AND v.event_id = event_row.id
-             ORDER BY v.created_at DESC LIMIT 1
+             ORDER BY v.created_at DESC, v.id DESC LIMIT 1
            ) verdict ON true
            LEFT JOIN evidence evidence_row ON evidence_row.organization_id = event_row.organization_id
              AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id
@@ -251,7 +249,8 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
              ORDER BY t.created_at DESC LIMIT 1
            ) ticket ON true
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2
-          GROUP BY event_row.id, rule_version.version, verdict.outcome, ticket.status, ticket.silenced_until, ticket.recovery_reported_at
+            AND ${incidentSql("event_row","verdict")}
+          GROUP BY event_row.id, rule_version.id, verdict.outcome, ticket.status, ticket.silenced_until, ticket.recovery_reported_at
           ORDER BY event_row.last_seen_at DESC, event_row.id DESC LIMIT 200`,
         [actor.organizationId, actor.projectId, requireRoles(actor,"admin","operator","reviewer"), actor.userId],
       );
@@ -267,39 +266,21 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
   }, async (request, reply) => {
     const actor = requestActor(request);
     const data = await deps.database.transaction(storeScope(actor), async (tx) => {
-      const found = await tx.query<Record<string, unknown>>(
-        `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
-                event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
-                event_row.status, event_row.version, event_row.last_seen_at AS "observedAt", ${viewed},
-                ticket.silenced_until AS "silencedUntil",
-                rule_version.version AS "ruleVersion"
-           FROM monitor_events event_row
-           JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
-             AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
-           LEFT JOIN LATERAL (SELECT outcome FROM verdicts v WHERE v.organization_id = event_row.organization_id
-             AND v.project_id = event_row.project_id AND v.event_id = event_row.id ORDER BY v.created_at DESC LIMIT 1) verdict ON true
-           LEFT JOIN LATERAL (
-             SELECT silenced_until FROM tickets t WHERE t.organization_id = event_row.organization_id
-               AND t.project_id = event_row.project_id AND t.event_id = event_row.id
-             ORDER BY t.created_at DESC LIMIT 1
-           ) ticket ON true
-          WHERE event_row.organization_id = $1 AND event_row.project_id = $2 AND event_row.id = $3`,
-        [actor.organizationId, actor.projectId, request.params.id, actor.userId],
-      );
-      const event = found.rows[0];
-      if (!event) return null;
+      const facts=await eventFacts(tx,request.params.id);
+      if (!facts) return null;
+      const {event}=facts;
       const verdictRows = await tx.query<Record<string, unknown>>(
           `SELECT v.outcome AS status, v.reason, rule_version.version AS "ruleVersion",
                   v.evidence_ids AS "evidenceIds", v.created_at AS "createdAt"
              FROM verdicts v LEFT JOIN rule_versions rule_version ON rule_version.organization_id = v.organization_id
                AND rule_version.project_id = v.project_id AND rule_version.id = v.rule_version_id
             WHERE v.organization_id = $1 AND v.project_id = $2 AND v.event_id = $3
-            ORDER BY v.created_at DESC`, [actor.organizationId, actor.projectId, request.params.id]);
+            ORDER BY v.created_at DESC, v.id DESC`, [actor.organizationId, actor.projectId, request.params.id]);
       const evidenceRows = await tx.query<Record<string, unknown>>(
           `SELECT id, source_id AS source, source_ref AS "sourceRef", observed_at AS "observedAt",
                   captured_at AS "capturedAt", content, content_sha256 AS "contentHash"
              FROM evidence WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
-            ORDER BY observed_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, request.params.id]);
+            ORDER BY (id=ANY($4::uuid[])) DESC,observed_at DESC,id DESC LIMIT 100`, [actor.organizationId, actor.projectId, request.params.id,facts.evidenceIds]);
       // Viewers can inspect the event and evidence, but the ticket, follow-up
       // notes, internal actors and delivery history belong to the handling team.
       const ticketRows = requireRoles(actor, "admin", "operator", "reviewer")

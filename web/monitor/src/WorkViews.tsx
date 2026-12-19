@@ -47,7 +47,7 @@ export function DeskItem({row,selected,open,rail}:{row:Entry;rail?:boolean;selec
 
 export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
   unread:Entry[];events:Entry[];mode:"todo"|"events";navigate:Nav;
-  refresh:ReactNode;detail:(row:Entry)=>ReactNode;problem:ReactNode;
+  refresh:ReactNode;detail:(id:string)=>ReactNode;problem:ReactNode;
 }) {
   const [search,setSearch]=useState(false);
   const [filter,setFilter]=useState("");
@@ -62,6 +62,8 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
   const visible = list.filter(r=>matchesEntry(r,query) && (!filter || filter===r.kind));
   // Keep the detail open when the receipt removes its row from the unread list.
   const current=events.find(row=>row.id===picked);
+  // An older check or an event beyond the current page still has a real URL.
+  const canOpen=!!current || /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(picked);
   const selectedIndex=visible.findIndex(row=>row.id===picked);
   const index=selectedIndex>=0 ? Math.floor(selectedIndex/5) : Math.min(page,Math.max(0,Math.ceil(visible.length/5)-1));
   const rows=visible.slice(index*5,index*5+5);
@@ -73,7 +75,7 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
   useEffect(()=>{
     if (selectedIndex>=0) setPage(index);
   },[index,selectedIndex]);
-  return <div className={"desk-split"+(current?" picked":"")}>
+  return <div className={"desk-split"+(canOpen || (picked && !problem)?" picked":"")}>
     <aside className="desk-list" aria-label="异常列表">
       <div className="desk-tabs">
         <h2>异常</h2>
@@ -99,9 +101,11 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
           <button disabled={(index+1)*5>=visible.length} aria-label="下一页" onClick={()=>{choose("");setPage(index+1);}}>›</button></div>}
       </footer>}
     </aside>
-    <article className="desk-reader" aria-label="当前详情" key={current?.id}>
-      <button className="text-button desk-back" onClick={()=>choose("")}>‹ 返回列表</button>
-      {current ? detail(current) : <div className="desk-empty">{rows.length?"选择一条记录查看详情":"暂无可显示的详情"}</div>}
+    <article className="desk-reader" aria-label="当前详情" key={picked}>
+      {canOpen && <button className={"text-button desk-back"+(!current?" history-back":"")} onClick={()=>choose("")}>‹ 返回列表</button>}
+      {canOpen ? detail(picked) : !problem && (rows.length>0 || picked) && <div className="desk-empty">
+        {picked ? <div role="status">列表中找不到这条异常。<button className="text-link" onClick={()=>choose("")}>返回列表</button></div>
+          : "选择一条异常查看详情"}</div>}
     </article>
   </div>;
 }

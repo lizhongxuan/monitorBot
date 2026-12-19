@@ -6,6 +6,7 @@ import type { Manifest } from "./plugins.ts";
 
 export const HEAD_OBJECT = "github_default_head";
 export const HEAD_INTERVAL = 300;
+export const validSha = (value:string|null) => value && /^[0-9a-f]{40}$/i.test(value) ? value : null;
 
 export function validRepository(value: unknown): value is string {
   return typeof value === "string" && /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(value)

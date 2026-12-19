@@ -17,7 +17,7 @@ import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { MonitorApiError, monitorApi } from "./api";
-import { describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
+import { activityRows, describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
 import { ReuseEvidence } from "./ReuseEvidence";
 import { SourceDeliveryCell } from "./SourceDeliveryCell";
 import type { CapabilityFilters } from "./api";
@@ -605,6 +605,7 @@ export function App() {
   useEffect(() => {
     if (isDesk(destination)) setIncoming(undefined);
   }, [destination]);
+  const [readChecks,setReadChecks]=useState<Map<string,number>>(()=>new Map());
   const seenEvents = useRef<Set<string> | undefined>(undefined);
   const actorScope = actor && draftKey(actor);
   useEffect(() => {
@@ -754,14 +755,29 @@ export function App() {
   function citeEvent(event: MonitorEvent) {
     if (mutation.current || !canChat) return;
     setSelectedEventId(null);
+    // Persist before navigating. The main chat may still be loading when the
+    // owner refreshes, before ChatWorkspace can consume the in-memory quote.
+    if (actorScope) {
+      const key=actorScope+"input:main";
+      if (saveDraft(key+":event",event.id)) {
+        saveDraft(key+":reply");
+        saveDraft(key+":pending");
+      }
+    }
     setCitation({id:event.id,title:event.title});
     navigate("chat");
   }
 
   function viewed(event: MonitorEvent) {
-    setData(old=>old.session.state!=="ready" || draftKey(old.session.value.actor)!==actorScope || old.events.state!=="ready" ? old : {
-      ...old, events:{state:"ready",value:old.events.value.map(row=>
-        row.id===event.id && row.version===event.version ? {...row,viewed:true} : row)},
+    // A refresh may have read the list just before the viewing receipt
+    // committed. It must not resurrect an unread dot for that same version.
+    if (sessionKey.current!==actorScope) return;
+    setReadChecks(previous=>{
+      if ((previous.get(event.id) ?? 0)>=event.version) return previous;
+      const next=new Map(previous);
+      next.set(event.id,event.version);
+      if (next.size>200) next.delete(next.keys().next().value!);
+      return next;
     });
   }
 
@@ -798,6 +814,7 @@ export function App() {
   }
 
   function clearSession() {
+      setReadChecks(new Map());
       sessionKey.current = "";
       if (currentActor.current) clearDrafts(currentActor.current);
       currentActor.current = undefined;
@@ -828,7 +845,8 @@ export function App() {
 
   const requestList = data.requests.state === "ready" ? data.requests.value : [];
   const gapList = data.gaps.state === "ready" ? data.gaps.value : [];
-  const eventList = data.events.state === "ready" ? data.events.value : [];
+  const eventList = data.events.state === "ready" ? data.events.value.map(event=>
+    !event.viewed && readChecks.get(event.id)===event.version ? {...event,viewed:true} : event) : [];
   const noticeList = data.notifications.state === "ready" ? data.notifications.value : [];
   const allConfigurations = reviewItemsFromSnapshot(data);
   const canManagePairs = isAdmin && (actor.authMode==="fixture" || (data.session.state==="ready" && data.session.value.localSamples===true));
@@ -1360,7 +1378,7 @@ export function App() {
             !eventList.length ? <EmptyState title="暂无告警" detail="" /> :
             eventList.slice(0,5).map(event=><button className="mini-alert" key={event.id} onClick={()=>openEventDetails(event.id)}>
               <span><strong>{event.title}</strong><small>{formatDate(event.observedAt)}</small></span>
-              <StatusPill status={activeEvent(event)?event.verdict:event.status}/>
+              <StatusPill status={activeEvent(event)?event.verdict:event.status}>{event.repository && activeEvent(event) && event.verdict==="RISK" ? "提交变化" : undefined}</StatusPill>
             </button>)}
         </Panel>
         {data.health.state==="ready" ? <HealthBrief health={data.health.value} revision={generation} onOpen={()=>navigate("health")} />
@@ -1369,10 +1387,18 @@ export function App() {
     </>;
   }
 
+  function relatedMonitor(event:MonitorEvent) {
+    const item=allConfigurations.find(r=>r.kind==="rules" && r.id===event.ruleId);
+    if (!item) return null;
+    return <button type="button" className="text-button" onClick={()=>{
+      setSelectedEventId(null);
+      focusReview(item);
+    }}>查看监控</button>;
+  }
   const eventRows: Entry[] = eventList.map(e=>({
-    id:e.id,title:e.title,compactTitle:queueTitle(e.title),
-    detail:e.viewed?"已查看":"未查看", unread:!e.viewed,
-    time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"判不了":"风险",
+    id:e.id,title:e.title,compactTitle:e.repository ?? queueTitle(e.title),
+    detail:(e.repository && e.verdict==="RISK" ? "默认分支有变化 · " : "")+(e.viewed?"已查看":"未查看"), unread:!e.viewed,
+    time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"判不了":e.repository?"提交变化":"风险",
     target:()=>openEventDetails(e.id),
   }));
   function focusReview(r:ReviewItem) {
@@ -1493,7 +1519,7 @@ export function App() {
   } else if (view==="todo" || view==="events") {
     pageContent=<Desk unread={unreadRows} events={eventRows} mode={view} navigate={navigate}
       refresh={refreshButton} problem={eventProblem}
-      detail={row=><EventDetailDrawer inline key={row.id} eventId={row.id} onViewed={viewed}
+      detail={id=><EventDetailDrawer inline key={id} eventId={id} relatedMonitor={relatedMonitor} onViewed={viewed}
         cite={canChat?citeEvent:undefined} onClose={()=>{}}/>}/>;
   }
   else if (view==="audit") pageContent=<Audit revision={generation}/>;
@@ -1528,7 +1554,7 @@ export function App() {
 
   return (
     <div className="work-shell">
-      <Header view={chatOpen?"chat":tasksOpen?"tasks":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
+      <Header unreadEvents={unreadRows.length} view={chatOpen?"chat":tasksOpen?"tasks":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} pair={()=>setOverlay("pair")} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {/* Design (quickFind): things first (异常, 监控, 需求), then settings, then pages. */}
@@ -1565,6 +1591,7 @@ export function App() {
         </div>}
       {canChat && actor && <div hidden={!chatOpen && !tasksOpen && !settingsOpen}>
         <ChatWorkspace
+          personal={actor.authMode==="local"}
           page={tasksOpen ? "tasks" : settingsOpen ? "settings" : "chat"}
           sayFromSettings={text=>{ setPrefill(text); navigate("chat"); }}
           key={draftKey(actor)}
@@ -1618,7 +1645,7 @@ export function App() {
           {selectedEventId && (
             <EventDetailDrawer
               key={selectedEventId}
-              eventId={selectedEventId}
+              eventId={selectedEventId} relatedMonitor={relatedMonitor}
               onViewed={viewed}
               cite={canChat?citeEvent:undefined}
               onClose={() => setSelectedEventId(null)}
@@ -1755,7 +1782,8 @@ function SimulatedUserCollectorForm({
   );
 }
 
-function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose}: {
+function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose, relatedMonitor}: {
+  relatedMonitor:(event:MonitorEvent)=>ReactNode;
   inline?:boolean;
   cite?:((event:MonitorEvent)=>void)|undefined;
   eventId:string;
@@ -1796,7 +1824,8 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose}: {
   const receipt = useRef(onViewed);
   receipt.current = onViewed;
   useEffect(()=>{
-    if (!event || event.viewed || readVersion===event.version) return;
+    if (!event || event.checkOnly || readVersion===event.version) return;
+    if (event.viewed) {receipt.current(event);return;}
     let current=true;
     setViewError("");
     void monitorApi.viewEvent(event.id,event.version).then(()=>{
@@ -1808,11 +1837,14 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose}: {
   const body = <div className="incident">
     <header className="incident-header">
       {detail && <div className="desk-meta">
-        <StatusPill status={activeEvent(detail.event) ? detail.event.verdict : detail.event.status}>
+        {detail.event.checkOnly ? <StatusPill status="PASS">正常检查</StatusPill> :
+          detail.event.github && activeEvent(detail.event) && detail.event.verdict==="RISK" ?
+          <span className="check-change">提交变化</span> :
+          <StatusPill status={activeEvent(detail.event) ? detail.event.verdict : detail.event.status}>
           {activeEvent(detail.event) && detail.event.verdict==="RISK" && ["HIGH","MEDIUM","LOW"].includes(detail.event.severity)
             ? display(detail.event.severity)+"风险" : undefined}
-        </StatusPill>
-        <span>{detail.event.viewed || readVersion===detail.event.version ? "已查看" : viewError ? "未查看" : "正在记录查看…"}</span>
+        </StatusPill>}
+        {!detail.event.checkOnly && <span>{detail.event.viewed || readVersion===detail.event.version ? "已查看" : viewError ? "未查看" : "正在记录查看…"}</span>}
       </div>}
       {cite && event && <button className="button button-primary ask-event" onClick={()=>cite(event)}><Glyph name="chat"/>引用到对话</button>}
       {inline ? <button className="refresh-button" aria-label="刷新详情" onClick={onRetry}><Glyph name="refresh"/></button>
@@ -1824,10 +1856,36 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose}: {
     {detail && <>
       <h2>{detail.event.title}</h2>
       <EvidenceSummary detail={detail}/>
-      <EvidenceDetails detail={detail}/>
+      <div className="check-actions">{relatedMonitor(detail.event)}</div>
+      <details className="check-history">
+        <summary>查看检查记录</summary>
+        <EvidenceDetails detail={detail}/>
+      </details>
     </>}
   </div>;
-  return inline ? body : <Dialog side title="异常证据详情" busy={false} close={onClose}>{body}</Dialog>;
+  return inline ? body : <Dialog side title={event?.checkOnly ? "检查详情" : "异常详情"} busy={false} close={onClose}>{body}</Dialog>;
+}
+
+function CommitEvidence({event,reason}:{event:MonitorEvent;reason:string|undefined}) {
+  const head=event.github!;
+  const base="https://github.com/"+head.repo;
+  const commit=(sha:string,label:string)=><div>
+    <dt>{label}</dt>
+    <dd><a href={base+"/commit/"+sha} target="_blank" rel="noopener noreferrer"
+      aria-label={"在 GitHub 查看"+label+" "+sha.slice(0,10)} title={sha}>{sha.slice(0,10)} ↗</a></dd>
+  </div>;
+  const changed=head.previous && head.sha && head.previous!==head.sha;
+  return <section className="check-commits" aria-label="提交记录">
+    <p>{head.baseline ? "这是第一次检查，已记下当时的提交，供下次比较。无需处理。"
+      : changed && event.verdict==="RISK" ? "默认分支的最新提交变了。可以对比两次提交，看看改了什么。"
+      : reason || "这次检查没有留下说明。"}</p>
+    {head.sha ? <dl>
+      {changed && head.previous && commit(head.previous,"上次提交")}
+      {commit(head.sha,head.baseline ? "首次提交记录" : "本次提交")}
+      {changed && <div><dt>GitHub</dt><dd><a target="_blank" rel="noopener noreferrer"
+        href={base+"/compare/"+head.previous+"..."+head.sha}>对比变化 ↗</a></dd></div>}
+    </dl> : <p>这次检查没有可核对的提交编号。</p>}
+  </section>;
 }
 
 function EvidenceSummary({ detail }: { detail: EventDetail }) {
@@ -1843,12 +1901,13 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
   const when = (at:string) => formatDate(at).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(at).slice(-5) : formatDate(at);
   return <>
     <div className="incident-meta">
-      <span>{latest ? "最近研判 " + when(latest.createdAt) : "最近发现 " + when(event.observedAt)}</span>
+      <span>{event.github ? "检查于 " + formatDate(event.observedAt,true) : latest ? "最近检查 " + when(latest.createdAt) : "最近发现 " + when(event.observedAt)}</span>
       {notice && <span>站内通知 · {deliveryLabel(notice.status)}</span>}
       {silenced && <span>静默至 {formatDate(silenced)}</span>}
     </div>
+    {event.github ? <CommitEvidence event={event} reason={reason}/> : <>
     {reason && <p>{reason}</p>}
-    {first && <section className="incident-proof" aria-label="判断依据">
+    {first && (rows.length>1 || first.text!==reason) && <section className="incident-proof" aria-label="判断依据">
       <h3>{repeated ? timingLabel+"时间" : latest ? "本次依据" : "近期证据"}
         <small>{total > rows.length && "显示 "+rows.length+" / "+total+" 条 · "}{sameDay && formatDate(first.at).slice(0,10)}</small>
       </h3>
@@ -1862,6 +1921,7 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
     </section>}
     {missing>0 ? <p>当前列表未包含其中 {missing} 条证据。</p> : !total && <p>
       {ticket?.recoveryReportedAt && detail.evidence.length ? "本次复评没有新证据。可在原始证据中查看历史记录。" : "本次暂无可见证据。"}</p>}
+    </>}
   </>;
 }
 
@@ -1872,7 +1932,7 @@ function EvidenceDetails({detail}: {detail: EventDetail}) {
   const count = view==="evidence" ? evidence.length : 0;
   return <section className="incident-log">
     <div className="log-nav" role="group" aria-label="异常记录">
-      {([["evidence","原始证据"],["info","异常信息"]] as const).map(([key,name])=>
+      {([["evidence","原始证据"],["info","处理过程"]] as const).map(([key,name])=>
         <button key={key} aria-pressed={view===key} onClick={()=>{setView(key);setLimit(5);}}>
           {name}{key==="evidence" && <small>{evidence.length}</small>}
         </button>)}
@@ -1880,7 +1940,7 @@ function EvidenceDetails({detail}: {detail: EventDetail}) {
     {view==="evidence" && evidence.slice(0,limit).map(item=>{
       const row=describeEvidence(item,event.objectType==="connection_attempt");
       return <details className="log-entry raw" key={item.id}>
-        <summary><time dateTime={row.at}>{formatDate(row.at,true).slice(5)}</time><strong>{row.text}</strong></summary>
+        <summary><time dateTime={row.at}>{formatDate(row.at,true).slice(5)}</time><strong>{event.github ? "默认分支提交记录" : row.text}</strong></summary>
         <div>{item.title}
           {item.excerpt && <p>{item.excerpt}</p>}
           <small>记录于 {formatDate(item.observedAt,true)}{item.version!=null && " · 版本 "+item.version}</small>
@@ -1890,8 +1950,13 @@ function EvidenceDetails({detail}: {detail: EventDetail}) {
       </details>;
     })}
     {view==="info" ? <div className="incident-info">
+      <ol className="check-trail">{activityRows(detail,true).map(row=>
+        <li key={row.key}><time dateTime={row.at}>{formatDate(row.at,true)}</time>
+          <span>{row.kind==="action" ? [row.item.actorName,display(row.item.action),row.item.reason].filter(Boolean).join(" · ") :
+            row.kind==="notice" ? "站内通知 · "+deliveryLabel(row.item.status) :
+            row.item.reason+(row.repeats.length ? "（共 "+(1+row.repeats.length)+" 次）" : "")}</span></li>)}</ol>
       <dl>
-        <dt>异常编号</dt><dd>{event.id}</dd>
+        <dt>记录编号</dt><dd>{event.id}</dd>
         <dt>监控对象</dt><dd>{display(event.objectType)}{event.ruleVersion!=null && " · 规则 v"+event.ruleVersion}</dd>
       </dl>
     </div> : count===0 && <p>暂无记录</p>}

@@ -1842,7 +1842,7 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     }
     db.simpleHome=true;
   }
-  if(!db.taskRailOnly){db.foldRail=false;db.taskRailOnly=true}
+  if(!db.taskRailOnly){db.foldRail=true;db.taskRailOnly=true}
   db.bots??=[
     {id:'B1',name:mainName(),engine:'OpenAI 兼容服务',model:'deepseek-flash',role:'回答问题、查询记录、跟进任务和设置监控。',main:'main',last:'main'},
     {id:'B2',sub:true,name:'发版核对助手',engine:'Kiro',model:'claude-sonnet-5.5',effort:'高',role:'对照发布范围与候选制品，区分遗漏和证据不足。'},
@@ -3169,7 +3169,6 @@ function roleBubble(kind,refs){
     const status=c.outcome==='unavailable'?'请求已失效':c.outcome==='unconfirmed'?'未收到回执':c.done==='yes'?'已允许一次':'已拒绝';
     if(c.done)return `<section class="review-record" id="role-imageCheck">
       <div class="card-meta"><span class="pill ${status==='已允许一次'?'green':'gray'}">${status}</span>随机生成一张图片 <time>${esc(c.time)}</time></div>
-      <strong class="card-title">操作授权</strong>
       ${c.outcome==='unavailable'||c.outcome==='unconfirmed'?`<small>你选择了${c.done==='yes'?'允许一次':'拒绝'}。</small>`:''}
       ${sourceDetails('查看详情',`<strong>${roleCardTitle('imageCheck')}</strong><p>${esc(c.time)} 提出 · ${esc(c.doneAt||'处理时间未知')} · 网页助手</p><p>核对刚生成的图片。脚本运行时可能读写文件。</p><code>node checks/check.mjs</code>`,'收起详情')}
     </section>`;
@@ -5115,7 +5114,7 @@ function render(keep=false){
   document.title=`${pages[view]} · MonitorBot`;
   $('#shell').innerHTML=`<header><div class="frame bar">
     <button class="brand" aria-label="MonitorBot，返回对话" data-do="nav:chat"><span class="logo">${icon('logo')}</span></button><div class="divider"></div>
-    <nav aria-label="主导航" class="nav">${Object.keys(pages).filter(k=>k!=='settings').map(k=>`<button data-do="nav:${k}" ${current(view===k)}>${icon({chat:'chat',tasks:'clock',desk:'risk',monitors:'layers',health:'health'}[k])}${pages[k]}${k==='health'&&(db.stale||db.offline||db.botDown||db.badCredential||db.throttle||db.unknownJob||db.failedJob)?'<span class="signal" aria-label="有异常"></span>':''}</button>`).join('')}</nav>
+    <nav aria-label="主导航" class="nav">${Object.keys(pages).filter(k=>k!=='settings').map(k=>`<button data-do="nav:${k}" ${current(view===k)}>${icon({chat:'chat',tasks:'clock',desk:'risk',monitors:'layers',health:'health'}[k])}${pages[k]}${k==='desk'&&unreadEvents().length?'<span class="signal" aria-label="有未查看的异常"></span>':''}${k==='health'&&(db.stale||db.offline||db.botDown||db.badCredential||db.throttle||db.unknownJob||db.failedJob)?'<span class="signal" aria-label="有异常"></span>':''}</button>`).join('')}</nav>
     <span class="grow"></span>${`<button class="btn compact ghost find-quick" aria-label="搜索事项与操作" data-do="quick">${icon('search')}搜索 <kbd>${navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd></button>`}<div class="divider"></div>
     <button class="btn compact ghost find-quick" data-do="nav:settings" aria-label="设置" ${current(view==='settings')}>${icon('settings')}设置</button>
     <button class="btn compact ghost" data-do="account" aria-label="这台电脑">这台电脑</button>
@@ -5243,6 +5242,9 @@ function expireSilence(time){
   if(expired.length&&view!=='chat'&&!dialog.open)render(true);
   return expired.length>0;
 }
+// 正常的首次检查只在监控记录中保留，旧链接可查看当时的提交。
+// 变化时在正文展示上次和本次提交，并提供 GitHub 对比。编号和投递过程折叠。
+// 引用后携带这次检查的证据，已处理的工具请求只在审核历史展示细节。
 function eventDetail(e,inChat=false){
   const c=e.version,s=specs[c.type],id=e.id;
   const cite=btn('引用到对话',`citeEvent:${id}`,'primary compact','chat');
@@ -5253,10 +5255,15 @@ function eventDetail(e,inChat=false){
     <div class="between"><div class="row meta">${badge(risk)}<small>已查看</small></div>${cite}</div>
     <h2>${esc(e.title)}</h2><small>${esc(e.time)} · ${esc(s.name)}${e.deliveries.length?' · 站内通知 '+esc(e.deliveries.at(-1).state):''}</small>
     ${times.length?`<h4>连接失败时间</h4><div class="attempt-line">${times.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:`<p>${esc(e.summary)}</p>${evidenceFor(e)}`}
+    <div class="row incident-next">
+      ${e.kind==='github' ? '<span>上次提交 → 本次提交 · 对比变化 ↗</span>' : ''}
+      ${link('查看监控',`open:${e.mid}`)}
+    </div>
+    <details><summary>查看检查记录</summary>
     <div class="case-tabs" role="group" aria-label="异常记录">${['原始证据','异常信息'].map((label,i)=>`<button aria-pressed="${i===0}" data-do="caseTab:${id}:${i}">${label}</button>`).join('')}</div>
     <div class="case-section">${rawEvidenceContent(e)}</div>
     <div class="case-section" hidden>${facts([['异常编号',id],['规则',s.name+' · v'+c.v],['重复投递',`${e.duplicates} 次`]])}
-    ${link('查看监控',`open:${e.mid}`)}</div>
+    </div></details>
   </div>`,dock:''};
 }
 function rawEvidenceContent(e){
