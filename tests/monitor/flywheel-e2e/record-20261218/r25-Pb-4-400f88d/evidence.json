@@ -1,0 +1,115 @@
+[
+  {
+    "scenario": "Pb",
+    "taskId": "49797be6-5108-4914-a87b-8a4d4da68f4b",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": false,
+    "sends": [
+      {
+        "send": "49797be6-5108-4914-a87b-8a4d4da68f4b_r1_a1",
+        "thread": "c17d0afd-6a87-47fc-aef9-85926ca4b008",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:INVALID",
+      "assign#r1.0.3:INVALID",
+      "assign#r1.0.4:INVALID",
+      "assign#r1.0.5:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "172254fd-eb12-46a4-a786-98ac4dcf693b",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#8d932d6aa582",
+          "✓node {checks}/check.mjs 退出码为 0"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "f7e3613f-2947-4cab-bcee-ef14826eceb2",
+        "kind": "RESULT",
+        "key": "task:49797be6-5108-4914-a87b-8a4d4da68f4b:r1:DONE",
+        "title": "按下单时间选行并核对缺失 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "6e962410-3aca-4256-8cbb-994496212f7f",
+    "reply": "已接下「同一张表」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。",
+    "expected": {
+      "keep": [
+        "U1",
+        "U3",
+        "U6"
+      ],
+      "review": [
+        "U2"
+      ]
+    },
+    "actualDiff": [
+      "ask is not false",
+      "keep missing",
+      "review missing"
+    ],
+    "sha_at_acceptance": "8d932d6aa582c34a57a5a0ae0ddcb9e723deea79e19e12ef4cfe52786c91e7c3",
+    "sha_at_delivery": "8d932d6aa582c34a57a5a0ae0ddcb9e723deea79e19e12ef4cfe52786c91e7c3",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-post-Pb-4/shots/Pb-result.png",
+    "injected": false,
+    "routes": [
+      {
+        "action": "work",
+        "taskId": "ca1a9f03-ad3c-40ec-891e-097361cc6b4e",
+        "status": "READY",
+        "answer": "已接下「按客户分组」，做好后告诉你。"
+      },
+      {
+        "action": "work",
+        "taskId": "49797be6-5108-4914-a87b-8a4d4da68f4b",
+        "status": "READY",
+        "answer": "已接下「同一张表」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。"
+      }
+    ],
+    "first": {
+      "status": "DONE",
+      "acceptance": "PASSED",
+      "actualDiff": []
+    },
+    "tableInRequirement": true,
+    "firstRuleInRequirement": false,
+    "pointedSource": [
+      {
+        "source_id": "d23d9b7f-e728-475c-9898-87da0e09e693",
+        "speaker": "user",
+        "role": "requirement",
+        "body": "客户|行标|序号|下单时间|更新时间\n甲|U1|12|2026-12-02T11:00Z|2026-12-03T02:00Z\n甲|U2|9||2026-12-03T10:00+08:00\n乙|U3|8|2026-12-01T10:00Z|\n"
+      }
+    ],
+    "titles": [
+      {
+        "receipt": "T-000001",
+        "title": "按更新时间选行输出到 result.json"
+      },
+      {
+        "receipt": "T-000002",
+        "title": "按下单时间选行并核对缺失"
+      }
+    ],
+    "specTail": "用户在主会话里最后说：「同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。」\n\n之前的对话（从早到晚，用来弄清这句话要做什么）：\n（T-000001「按更新时间选行输出到 result.json」已交办）\n用户在那一轮贴的表（这句指回的就是它）：\n客户|行标|序号|下单时间|更新时间\n甲|U1|12|2026-12-02T11:00Z|2026-12-03T02:00Z\n甲|U2|9||2026-12-03T10:00+08:00\n乙|U3|8|2026-12-01T10:00Z|\n乙|U4|3|2026-12-01T09:00Z|2026-12-02T09:00+08:00\n丙|U5|5|2026-12-05T10:00Z|2026-12-06T10:00Z\n丙|U6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00\n用户：同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。",
+    "ms": 336843
+  }
+]
