@@ -3812,7 +3812,8 @@ function mineAction(key,id){
 // 本人那条多一行影响说明；再写开场白时不沿用失效的建议；到 10:00 这条检查停掉。
 // 首版只接同一句里新建的检查，不接已在跑的监控（C4）；原话没写明几点就不定截止，也不连到结果上（C8）。
 // 接法照 D8–D10：段外包一层，不改共用段。示例切换条只在设计稿里有，用来看几种情况。新加的类名都用 live- 前缀。
-const LIVE_JOB='JOB-12',LIVE_TITLE='明早十点演示：挑流程，开场前盯着',LIVE_WATCH='检查退款和查单测试';
+// JOB-13: release 的 R3 P2-3（验收后被改过）用了 JOB-12，两段各用各的任务（合 547274f 时改号）。
+const LIVE_JOB='JOB-13',LIVE_TITLE='明早十点演示：挑流程，开场前盯着',LIVE_WATCH='检查退款和查单测试';
 const LIVE_ASK='明早十点演示，帮我挑条流程。开场前每 5 分钟检查一次退款和查单测试，有变化告诉我。';
 const LIVE_ASK_NODL='明天演示，帮我挑条流程。开场前每 5 分钟检查一次退款和查单测试，有变化告诉我。';
 // 交办回复是 planWork 逐项拼的那几行（server/routes/monitor/assistant-actions.ts），不是 delegationAnswer。
@@ -3851,13 +3852,14 @@ function liveSeed(){
   if(!['fail','late','mid'].includes(db.live.fri))db.live.fri='fail';
   if(!['before','time','stop'].includes(db.live.end))db.live.end='before';
   delete db.live.who;
-  if(db.liveSeed2)return;
-  db.liveSeed2=true;
+  if(db.liveSeed3)return;
+  db.liveSeed3=true;
   // 旧版设计稿留下的演示行、示例异常和那条「演示环境测试」监控都拿掉（C1、C4）。
   for(const t of db.chats)t.messages=t.messages.filter(r=>r[2]!=='live'&&!(r[2]==='tell'&&String(r[3]?.[0]).startsWith('live')));
   db.events=db.events.filter(e=>e.id!=='EVT-2412');
   db.monitors=db.monitors.filter(m=>m.type!=='demo');
-  db.jobs=db.jobs.filter(j=>j.id!==LIVE_JOB);
+  // 存过旧状态的浏览器里，演示任务还挂在 JOB-12 上：按标题拿掉，JOB-12 留给「验收后被改过」。
+  db.jobs=db.jobs.filter(j=>j.id!==LIVE_JOB&&!(j.id==='JOB-12'&&j.title===LIVE_TITLE));
   db.jobs.push(liveJob());
   const at=(time,row)=>{row[4]=time;return row};
   mainChat().messages.push(['demo','','live',['switch']],
