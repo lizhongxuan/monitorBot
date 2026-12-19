@@ -268,9 +268,9 @@ export const monitorApi = {
     { ...options, method: "POST", body: JSON.stringify({ requestId, answer }) },
   ),
 
-  recheckGap: (id: string, requestId: string, options?: MonitorRequestOptions) => request<Operation>(
+  recheckGap: (id: string, requestId: string, expectedVersion: number, options?: MonitorRequestOptions) => request<Operation>(
     "/api/monitor/gaps/" + encodeURIComponent(id) + "/rechecks",
-    { ...options, method: "POST", body: JSON.stringify({ requestId }) },
+    { ...options, method: "POST", body: JSON.stringify({ requestId, expectedVersion }) },
   ),
 
   review: (

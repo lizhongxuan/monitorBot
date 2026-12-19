@@ -1,3 +1,4 @@
+import { validRepository } from "../../monitor/github-head.ts";
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 import { redactSecrets, SECRET } from "./shared.ts";
@@ -10,14 +11,14 @@ export type WorkItem =
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
   | { kind:"watch"; quote:string; minutes:number }
-  | { kind:"monitor"; quote:string; object:string; prior?:string; scope?:string; from?:string; to?:string };
+  | { kind:"monitor"; quote:string; object:string; githubRepo?:string; prior?:string; scope?:string; from?:string; to?:string };
 
 const string = (v:unknown, max:number): v is string =>
   typeof v==="string" && !!v.trim() && v.length<=max && !v.includes("\0");
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,object,scope,from,to,prior,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if (kind==="task" && size===2+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
@@ -41,9 +42,13 @@ function workItem(raw:unknown): WorkItem | undefined {
     return {kind,quote,target};
   if (kind==="watch" && size===3 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
     return {kind,quote,minutes};
-  if (kind!=="monitor" || !string(object,120) || size!==3+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
+  if (kind!=="monitor" || !string(object,120) || size!==3+Number(githubRepo!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
   if (prior!=null && !string(prior,600)) return;
   if (scope!=null && !string(scope,240)) return;
+  if (githubRepo!=null) {
+    if (!validRepository(githubRepo) || from!=null || to!=null || (scope!=null && scope!==githubRepo)) return;
+    return { kind,quote,object,githubRepo,...(prior ? {prior} : {}) };
+  }
   if (from!=null || to!=null) {
     if (!string(from,16) || !string(to,16)) return;
     return {kind,quote,object,...(prior ? {prior} : {}),...(scope ? {scope} : {}),from,to};
@@ -98,7 +103,7 @@ function memoryItem(raw:unknown): PlannedItem | undefined {
 
 // Only an immediately preceding unanswered clarification can provide missing monitor fields.
 export function monitorContext(item:Extract<WorkItem,{kind:"monitor"}>, previous?:string) {
-  const missing=[item.object,item.scope,item.from,item.to].filter((v):v is string=>!!v && !item.quote.includes(v));
+  const missing=[item.object,item.scope,item.githubRepo,item.from,item.to].filter((v):v is string=>!!v && !item.quote.includes(v));
   if (!item.prior && !missing.length) return "";
   if (!previous || (item.prior && !previous.includes(item.prior)) || missing.some(v=>!previous.includes(v))) return;
   return previous;

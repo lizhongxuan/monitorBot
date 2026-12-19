@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { validateConnectorParameters, validateInputContract } from "./connector-parameters.ts";
+import { HEAD_INTERVAL, HEAD_OBJECT, headTarget } from "./github-head.ts";
 import { hasReadAdapter } from "./source-profile.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import {
@@ -35,6 +36,9 @@ export function matchingRequestCapabilities(
   if (!Object.keys(requestScope).length) return [];
   return capabilities.filter((capability) => capability.status === "ACTIVE"
     && capability.objectType === request.objectType
+    && (request.objectType !== HEAD_OBJECT || (capability.createdBy === request.createdBy
+      && headTarget(request.objectType, requestScope) && capability.sourceRef === "plugin://" + requestScope.plugin
+      && capability.credentialRef === "plugin:" + requestScope.plugin))
     && Object.keys(record(capability.scope)).length > 0
     && isDeepStrictEqual(record(capability.scope), requestScope));
 }
@@ -66,6 +70,11 @@ export function assessCapabilityReadiness(matching: Record<string, unknown>[], r
 }
 
 export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], request?:Record<string,unknown>): { reason: string; recommendation: string } {
+  const repo = headTarget(request?.objectType, record(request?.scope));
+  if (repo) return {
+    reason: `还没有可读取 ${repo} 默认分支最新提交的 GitHub 数据源。`,
+    recommendation: "请确认只读接入并完成试读，再审核采集方式和提醒规则。",
+  };
   if (releaseStories(request) && (blocker === "MISSING_FIELDS" || blocker === "MISSING_SOURCE")) {
     return {
       reason: blocker === "MISSING_SOURCE" ? "没有可用的数据源核对发版记录、关联的用户故事及完成状态。" : "现有来源无法完整提供发版编号、关联用户故事编号和完成状态。",
@@ -95,6 +104,7 @@ export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], r
 export async function prepareRequest(tx:StoreTransaction, requestId:string, botDraftEnabled=false) {
     const request = await getMonitorRequest(tx, requestId);
     if (!request) return { status: "FAILED" as const, reason: "需求记录不存在。" };
+    const repository = headTarget(request.objectType, record(request.scope));
     const groupKey = requestGroupKey(request);
     if (groupKey) await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["request:"+groupKey]);
     const related = groupKey
@@ -116,7 +126,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       const gap = await upsertGap(tx, {
         gapKey,
         kind: readiness.blocker === "MISSING_FIELDS" ? "FIELD" : "DATA",
-        title: `缺少 ${String(request.objectType)} 数据能力`,
+        title: repository ? `GitHub · ${repository} 提交监控` : `缺少 ${String(request.objectType)} 数据能力`,
         reason: blockerText.reason,
         impact: "无法验证需求中的监控目标；不能把缺少数据解释为没有风险。",
         recommendation: blockerText.recommendation,
@@ -124,7 +134,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
         evidence: [{ kind: "capability_lookup", objectType: request.objectType, scope: request.scope,
           blocker: readiness.blocker,
           matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
-          supportedSourceRefSchemes: ["fixture://", "local-file://", "local-git://"] }],
+          supportedSourceRefSchemes: ["fixture://", "local-file://", "local-git://", "plugin://"] }],
       });
       gaps.push(String(gap.id));
       const finalStatus = "NEEDS_CLARIFICATION";
@@ -148,19 +158,26 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
     if (existingGap && existingGap.status !== "RESOLVED") {
       await upsertGap(tx, {
         id: String(existingGap.id), gapKey, kind: String(existingGap.kind), title: String(existingGap.title),
-        reason: String(existingGap.reason), impact: String(existingGap.impact ?? ""), recommendation: String(existingGap.recommendation ?? ""),
+        reason: "数据源已匹配，请在监控列表核对草稿并审核启用。", impact: "", recommendation: "",
         relatedRequestIds: requestIds, evidence: Array.isArray(existingGap.evidence) ? existingGap.evidence : [], status: "RESOLVED",
       });
     }
 
-    const ruleName = `自动草稿 · ${String(request.title).slice(0, 140)}`;
+    const ruleName = repository ? `GitHub · ${repository} 提交变化` : `自动草稿 · ${String(request.title).slice(0, 140)}`;
+    const origin = repository ? "github-head" : "local_synthetic_trial";
+    const cadenceSeconds = repository ? HEAD_INTERVAL : 60;
     const ruleDefinition = {
-      origin: "local_synthetic_trial",
+      origin,
       requestIds,
       objectType: request.objectType,
       capabilityId: available.id,
       ...(releaseStories(request) ? {scenario:"release-stories"} : {}),
-      checks: releaseStories(request) ? [
+      // Snapshot storage emits the baseline and actual changes only. Missing
+      // transition evidence is UNKNOWN and can never establish a clean baseline.
+      checks: repository ? [
+        { id: "head-changed", field: "transition.hasPrevious", operator: "equals", value: true, outcome: "RISK", reason: `${repository} 默认分支最新提交发生变化。` },
+        { id: "first-head", field: "transition.hasPrevious", operator: "equals", value: false, outcome: "PASS", reason: "首次采集，记下当前提交作为基准。" },
+      ] : releaseStories(request) ? [
         { id: "story-incomplete", field: "completed", operator: "equals", value: false, outcome: "RISK", reason: "发版时用户故事尚未完成。" },
         { id: "story-complete", field: "completed", operator: "equals", value: true, outcome: "PASS", reason: "用户故事已完成。" },
       ] : [
@@ -171,7 +188,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
     const rulePolicy = { channel: "in-app", mode: "manual-review" };
     let rule: Record<string, unknown> | undefined;
     let newRule = false;
-    if (!botDraftEnabled) {
+    if (!botDraftEnabled || repository) {
       rule = (await listRules(tx, { summary: `request-group:${groupId}` }))[0];
       if (!rule) {
         newRule = true;
@@ -180,8 +197,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
           summary: `request-group:${groupId}`,
           content: {
             version: 1,
-            severity: "HIGH",
-            skillRef: "fixture://release-risk-review",
+            ...(repository ? { severity: "INFO" } : { severity: "HIGH", skillRef: "fixture://release-risk-review" }),
             definition: ruleDefinition,
             notificationPolicy: rulePolicy,
           },
@@ -193,7 +209,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
         if (currentDefinition.capabilityId !== available.id) {
           const next = await createRuleVersion(tx, {
             ruleId: String(rule.id), expectedCurrentVersion: currentVersion,
-            content: { version: currentVersion + 1, severity: "HIGH", skillRef: "fixture://release-risk-review", definition: ruleDefinition, notificationPolicy: rulePolicy },
+            content: { version: currentVersion + 1, ...(repository ? { severity: "INFO" } : { severity: "HIGH", skillRef: "fixture://release-risk-review" }), definition: ruleDefinition, notificationPolicy: rulePolicy },
           });
           if (!next) throw new Error("RULE_VERSION_CONFLICT");
           rule = { ...rule, currentVersion: currentVersion + 1, versions: [...versions, next] };
@@ -201,7 +217,11 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       }
     }
 
-    const collectorName = `自动采集器 · ${groupId.slice(0, 12)}`;
+    const collectorName = repository ? `GitHub · ${repository} 默认分支 · ${groupId.slice(0, 12)}` : `自动采集器 · ${groupId.slice(0, 12)}`;
+    // Omit an absent time window. An explicit {} is an invalid bounded
+    // window and would make activation reject an otherwise valid draft.
+    const definition = { origin, requestIds, objectType: request.objectType, capabilityId: available.id,
+      ...(Object.keys(record(request.timeWindow)).length ? { timeWindow: request.timeWindow } : {}), sampleEvents: [] };
     let collector = (await listCollectors(tx, { name: collectorName }))[0];
     const newCollector = !collector;
     if (!collector) {
@@ -210,15 +230,8 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
         sourceType: "DATA_SOURCE",
         content: {
           version: 1,
-          cadenceSeconds: 60,
-          definition: {
-            origin: "local_synthetic_trial",
-            requestIds,
-            objectType: request.objectType,
-            ...(available ? { capabilityId: available.id } : {}),
-            timeWindow: request.timeWindow,
-            sampleEvents: [],
-          },
+          cadenceSeconds,
+          definition,
         },
       });
     } else if (available) {
@@ -230,8 +243,8 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
           collectorId: String(collector.id), expectedCurrentVersion: currentVersion,
           content: {
             version: currentVersion + 1,
-            cadenceSeconds: 60,
-            definition: { origin: "local_synthetic_trial", requestIds, objectType: request.objectType, capabilityId: available.id, timeWindow: request.timeWindow, sampleEvents: [] },
+            cadenceSeconds,
+            definition,
           },
         });
         if (!next) throw new Error("COLLECTOR_VERSION_CONFLICT");

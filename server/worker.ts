@@ -1530,11 +1530,12 @@ async function processRequestDraftInspect(
   }))) throw new Error("BOT_DRAFT_OPERATION_CHANGED");
 }
 
-async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
-  const gapId = safeText(record(job.payload).gapId, 80);
-  return database.transaction(scope, async (tx) => {
+async function recheckGap(tx: StoreTransaction, job: StoredJob): Promise<Record<string, unknown>> {
+    const { gapId: rawId, version } = record(job.payload);
+    const gapId = safeText(rawId, 80);
     const gap = (await listGaps(tx, { id: gapId }))[0];
     if (!gap) return { status: "FAILED", reason: "缺口记录不存在。" };
+    if (gap.status !== "RECHECKING" || (version !== undefined && version !== gap.version)) return { status: gap.status, superseded: true };
     const requestIds = Array.isArray(gap.requestIds) ? gap.requestIds.filter((id): id is string => typeof id === "string") : [];
     const requests = await listMonitorRequests(tx, { ids: requestIds });
     // Retest ⑧: assess EVERY related request on its own object/scope. The gap resolves only when they all have a
@@ -1545,7 +1546,13 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
       const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, r), r);
       assessed.push({ r, readiness, available: readiness.capability !== null });
     }
-    const allAvailable = assessed.length > 0 && assessed.every((a) => a.available);
+    // prepareRequest locks its group before touching gaps. Keep that lock order on recheck.
+    for (const group of [...new Set(requests.map(r => r.groupKey).filter(Boolean))].sort())
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["request:" + group]);
+    const locked = await tx.query("SELECT id FROM gaps WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND version=$4 AND status='RECHECKING' FOR UPDATE",
+      [tx.scope.organizationId, tx.scope.projectId, gapId, gap.version]);
+    if (!locked.rowCount) return { status: "SUPERSEDED", superseded: true };
+    const allAvailable = assessed.length > 0 && assessed.length === requestIds.length && assessed.every((a) => a.available);
     for (const a of assessed) {
       // Rechecking a conversational request must also prepare the missing drafts (which sets its own status).
       const prepareDrafts = a.available && a.r.source === "chat" && gap.gapKey === `request-capability:${a.r.groupKey}`;
@@ -1567,7 +1574,6 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
     });
     await appendAudit(tx, { action: "gap.recheck.complete", objectType: "gap", objectId: gapId, outcome: "SUCCEEDED", details: { available: allAvailable, status: updated.status } });
     return { status: updated.status, available: allAvailable };
-  });
 }
 
 // A retry may span a cutover. Never feed an old sample to a newly activated
@@ -4318,9 +4324,10 @@ export async function processJob(
     return;
   }
   if (job.kind === "gap.recheck") {
-    const result = await recheckGap(database, scope, job);
-    const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
-    if (!done) throw new Error("LEASE_LOST");
+    await database.transaction(scope, async tx => {
+      const result = await recheckGap(tx, job);
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result })) throw new Error("LEASE_LOST");
+    });
     return;
   }
   if (job.kind === "source.event.inspect") {

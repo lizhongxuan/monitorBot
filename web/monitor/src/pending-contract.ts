@@ -63,10 +63,5 @@ export function reviewCount(input: {
     + input.revocations.filter(item => item.status === "OPEN").length;
 }
 
-/**
- * Review #11/I (real base G3): the 审核与提问 count comes from the one 待回复 split (GET /pending), not a second
- * hand-kept tally that drifts from it. It is the things answered in the main conversation — everything but the monitor
- * drafts and missing sources, which are reviewed on the monitor page — so it equals total − monitors (main + tasks +
- * anomalies). The 待回复 total (left rail, main entry) stays p.total; both now read the same source.
- */
+/** Outstanding decisions outside the monitor page. Reading one only affects the local unread badge. */
 export const reviewableCount = (p: PendingSplit) => p.main + p.tasks + p.anomalies;

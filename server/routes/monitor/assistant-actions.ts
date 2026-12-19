@@ -8,6 +8,8 @@ import { FOLLOW_PROTOCOL, fixChildren, type SplitItem } from "../../monitor/disp
 import { checkedPaths, type FileCheck } from "../../monitor/task-files.ts";
 import { independentInput, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
+import { HEAD_OBJECT, headManifest, headScope } from "../../monitor/github-head.ts";
+import { requestInstall } from "../../monitor/setting-asks.ts";
 import { prepareRequest } from "../../monitor/request-analysis.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import type { Actor } from "../../monitor/domain.ts";
@@ -156,7 +158,11 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     items:WorkItem[], botId:string) {
   const history=await previousMessages(tx,row.chat_id,row.id);
   const last=history.at(-1);
-  const previous=last?.clarifying && items.length===1 ? last.said : undefined;
+  const only = items.length===1 ? items[0] : undefined;
+  const prior = only?.kind==="monitor" && only.githubRepo && only.prior;
+  const previous = prior && only?.kind==="monitor" && prior.includes(only.githubRepo!)
+    ? history.findLast(t=>t.said.includes(prior))?.said
+    : last?.clarifying && items.length===1 ? last.said : undefined;
   if (!bindWork(items,row.message,previous)) return;
   const monitors=items.filter(i=>i.kind==="monitor");
   if (monitors.length && !requireRoles(actor,"operator","admin"))
@@ -273,8 +279,17 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       const context=monitorContext(item,previous);
       const description=context ? context+"\n"+words[i]! : words[i]!;
       const title=description.length<=100 ? description.replace(/\s+/g," ") : item.object.slice(0,100);
-      const saved=await registerDemand(tx,actor,{requestId,title,description,
-        objectType:item.object,scope:item.scope ?? {},
+      const source = item.githubRepo ? headManifest(item.githubRepo) : undefined;
+      const scope = item.githubRepo ? headScope(item.githubRepo) : undefined;
+      // A follow-up addresses the same member's exact source. Neither a generic
+      // task nor a similarly named repository is evidence of a running monitor.
+      if (source) await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [s.userId+":"+source.id]);
+      const existing = scope && (await tx.query<{id:string;title:string;task_id:string|null}>(`
+        SELECT id,title,task_id FROM monitor_requests WHERE organization_id=$1 AND project_id=$2 AND submitted_by=$3
+          AND source='chat' AND object_type=$4 AND scope=$5::jsonb ORDER BY created_at LIMIT 1`,
+        [s.organizationId,s.projectId,s.userId,HEAD_OBJECT,scope])).rows[0];
+      const saved=existing ?? await registerDemand(tx,actor,{requestId,title,description,
+        objectType:source ? HEAD_OBJECT : item.object,scope:scope ?? item.scope ?? {},
         timeWindow:item.from && item.to ? {from:localTime(item.from)!,to:localTime(item.to)!} : {}},"chat");
       if (!saved) throw new Error("REQUEST_NOT_REGISTERED");
       const id=String(saved.id);
@@ -284,13 +299,22 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       // Registration is the completed operation. The monitor itself still
       // requires the existing data-source and approval checks before activation.
       const at=new Date();
-      const {task}=await acceptTask(tx,{requestId,sessionId:row.chat_id,title:"登记监控需求 · "+title,message:description},null,undefined,
-        {run:{mainTurn:row.id,steps:[{at:at.getTime(),label:"登记监控需求",result:"成功"}]},
-          status:"DONE",summary:"需求已登记，监控尚未启用",createdAt:at,updatedAt:at});
-      ids.push(task.id);
+      if (existing?.task_id) ids.push(existing.task_id);
+      else {
+        const {task}=await acceptTask(tx,{requestId,sessionId:row.chat_id,title:"登记监控需求 · "+title,message:description},null,undefined,
+          {run:{mainTurn:row.id,steps:[{at:at.getTime(),label:"登记监控需求",result:"成功"}]},
+            status:"DONE",summary:"需求已登记，监控尚未启用",createdAt:at,updatedAt:at});
+        ids.push(task.id);
+        if (source) await tx.query("UPDATE monitor_requests SET task_id=$5 WHERE organization_id=$1 AND project_id=$2 AND submitted_by=$3 AND id=$4",
+          [s.organizationId,s.projectId,s.userId,id,task.id]);
+      }
       if (plan.status==="GAPS") {
         if (plan.gapIds[0]) refs.push({kind:"gap",id:plan.gapIds[0],title:"AI 述求"});
-        lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到 AI 述求箱，监控尚未启用。");
+        if (source && plan.gapIds[0]) {
+          const install = await requestInstall(tx,source,{words:description,gapId:plan.gapIds[0],gapTitle:item.githubRepo+" 提交监控"});
+          lines.push(no(i)+plan.reason+(install.kind==="card" ? "请确认只读接入。试读通过后还需审核启用，当前未监控。" :
+            install.kind==="refused" ? install.reason : install.notice));
+        } else lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到 AI 述求箱，监控尚未启用。");
       } else lines.push(no(i)+"已登记「"+saved.title+"」。请在监控页核对来源和规则，审核后启用。");
     } else {
       const sources=item.kind==="task" ? item.inputs?.map(n=>files.get(n)!) ?? [] : [];

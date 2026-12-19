@@ -169,14 +169,14 @@ export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]>
         UNION ALL SELECT 'monitors', 'collector', k.id::text, k.name, NULL, k.updated_at FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
            AND v.collector_id=k.id AND v.version=k.current_version
           WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")}
-        UNION ALL SELECT 'monitors', 'gap', g.id::text, g.title, NULL, g.updated_at FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN'
+        UNION ALL SELECT 'monitors', 'gap', g.id::text, g.title, NULL, g.updated_at FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status IN ('OPEN','RECHECKING')
         -- 定法 20: installing a plugin is the missing source's one thing; only an install with no gap counts on its own.
         -- At stage 3b (draft) the gap is closed and the ask is that same thing until its draft is reviewed; the draft's
         -- own versions are not counted again above.
         UNION ALL SELECT 'monitors', 'plugin', a.id::text, a.title, NULL, a.created_at FROM monitor_setting_asks a
           WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
             AND a.kind='plugin.install' AND (a.gap_id IS NULL OR NOT EXISTS (SELECT 1 FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2
-              AND g.id=a.gap_id AND g.status='OPEN'))
+              AND g.id=a.gap_id AND g.status IN ('OPEN','RECHECKING')))
         -- D9: a monitor whose source plugin was stopped shows 数据中断 (its rule is kept) and waits on the owner.
         UNION ALL SELECT 'monitors', 'source-off', c.id::text, c.name, NULL, c.updated_at FROM collectors c JOIN collector_versions v ON v.organization_id=c.organization_id AND v.project_id=c.project_id
              AND v.collector_id=c.id AND v.version=c.running_version

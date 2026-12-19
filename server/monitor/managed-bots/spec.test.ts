@@ -21,9 +21,10 @@ describe("sub-Bot spec (PA-05)", () => {
 
   it("a redesign takes only an executor, preserving the exact file, address, access and check scripts", () => {
     const fixed = { title: "核对只读配置", capability: "old-config", subBot: good, brief: "要做什么：核对目标地址，严禁扩权",
-      reworkBudget: 1, files: [{ name: "check.mjs", content: "process.exit(0)" }], checks: [
+      reworkBudget: 1, files: [{ name: "check.mjs", content: "import assert from 'node:assert/strict'; assert.ok(process.argv[2])" }], checks: [
         { kind: "json_field", path: "target.json", field: "repo", equals: "https://example.org/target" },
         { kind: "json_field", path: "target.json", field: "access", equals: "public_read_only" },
+        { kind: "exit_code", command: ["node", "{checks}/check.mjs", "target.json"], expected: 0 },
       ] as Check[] };
     const expected = { plan: { ...fixed, capability: "new-config", subBot: null } };
     expect(parsePlan('{"capability":"new-config","subBot":null}', [], fixed)).toEqual(expected);

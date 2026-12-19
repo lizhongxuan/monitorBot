@@ -5,7 +5,9 @@
 // route); no Bot can answer, and a sub-Bot cannot open one either.
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
-import { appendAudit } from "./store/repositories.ts";
+import { headRepository, headScope, HEAD_OBJECT, headTarget } from "./github-head.ts";
+import { prepareRequest } from "./request-analysis.ts";
+import { appendAudit, listGaps, listMonitorRequests } from "./store/repositories.ts";
 import { changeSetting, SETTINGS, showSeconds, type SettingKey } from "./settings.ts";
 import { disablePlugin, enablePlugin, fieldsReadOnSource, getPlugin, manifestHash, pluginFacts, pluginMonitors, upgradeCategories, validateManifest, writeApproved, type Manifest } from "./plugins.ts";
 import { canSwitch, TOOL_LABELS, toolLabel, turnOn } from "./tool-prefs.ts";
@@ -75,6 +77,10 @@ function view(r: AskRow): SettingAskView {
     case "plugin.install": case "plugin.upgrade": case "channel.add": case "channel.enable": {
       const m = p.manifest as Manifest;
       facts = pluginFacts(m);
+      if (r.kind === "plugin.install" && headRepository(m)) {
+        said = "只读取公开提交编号，无需令牌。接入后会生成草稿，监控仍需单独审核并启用。";
+        break;
+      }
       said = r.kind === "channel.add" ? `以后要告诉你的事，也发一份到${m.provides.to ?? m.name}。只发要告诉你的事：告警、等你决定的卡、任务结果、自动改动的一行告知。只记在活动记录里的不发。`
         : r.kind === "channel.enable" ? `重新发到${m.name}：以后要告诉你的事又会发一份过去。`
         : r.kind === "plugin.upgrade" ? `${m.name} 插件从 v${p.fromVersion} 升到 v${m.version}。`
@@ -186,7 +192,7 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
             AND o.current_version=v.version AND v.organization_id=$1 AND v.project_id=$2 AND v.review_status='PENDING' AND v.definition->>'capabilityId'=$3`,
           [tx.scope.organizationId, tx.scope.projectId, cap, tx.scope.userId]);
       }
-      if (r.gap_id && r.kind === "plugin.install") await tx.query(`UPDATE gaps SET status='REJECTED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status='OPEN'`,
+      if (r.gap_id && r.kind === "plugin.install") await tx.query(`UPDATE gaps SET status='REJECTED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status IN ('OPEN','RECHECKING')`,
         [tx.scope.organizationId, tx.scope.projectId, r.gap_id]);
       await close(tx, id, "DECLINED");
       notice = r.kind === "plugin.install" && r.stage === "draft" ? `先不建：${p.gapTitle ? `${p.gapTitle}的监控` : "监控"}没建。${(p.manifest as Manifest).name} 插件还装着，要建再跟我说。`
@@ -323,7 +329,30 @@ export async function settleAskTrial(tx: StoreTransaction, pluginId: string, ok:
   } else if (r.gap_id && r.kind === "plugin.install") {
     // 定法 20 stage 3b: the owner wanted a monitor (the ask came from a missing source). The source is filled (its gap
     // closes in the same transaction), and the same ask stays open, now titled for the draft, until the draft is reviewed.
-    const name = ((await getPlugin(tx, pluginId))?.name ?? pluginId).slice(0, 40);
+    const plugin = await getPlugin(tx, pluginId);
+    const name = (plugin?.name ?? pluginId).slice(0, 40);
+    const repository = plugin && headRepository(plugin.manifest);
+    if (repository) {
+      // Bind only the exact, approved, member-owned request. A file produced
+      // by an assistant cannot bind a source or pass this verification.
+      const gap = (await listGaps(tx, { id: r.gap_id }))[0];
+      const ids = gap?.requestIds;
+      const requests = Array.isArray(ids) ? await listMonitorRequests(tx, { ids }) : [];
+      if (!gap || !Array.isArray(ids) || !requests.length || requests.length !== ids.length ||
+          requests.some(req => req.createdBy !== tx.scope.userId || req.source !== "chat"
+            || gap.gapKey !== "request-capability:" + req.groupKey || !String(req.description).includes(repository)
+            || (headTarget(req.objectType, record(req.scope)) !== repository && Object.keys(record(req.scope)).length)))
+        fail(409, "关联的需求或范围已变化，请重新核对。");
+      // Older chat requests recorded only the owner's free text and empty scope.
+      for (const req of requests) if (!headTarget(req.objectType, record(req.scope))) {
+        const updated = await tx.query(`UPDATE monitor_requests SET object_type=$5,scope=$6,version=version+1,updated_at=now()
+          WHERE organization_id=$1 AND project_id=$2 AND submitted_by=$3 AND id=$4 AND version=$7 AND scope='{}'::jsonb`,
+          [...owner(tx), req.id, HEAD_OBJECT, headScope(repository), req.version]);
+        if (!updated.rowCount) fail(409, "需求已更新，请重新核对。");
+      }
+      const prepared = await prepareRequest(tx, String(requests[0]!.id));
+      if (prepared.status !== "READY" || !prepared.rule || !prepared.collector) fail(409, "尚未准备好监控草稿。");
+    }
     const gapTitle = (await reread(tx, r.id))?.payload.gapTitle;
     await tx.query(`UPDATE monitor_setting_asks SET stage='draft', reason=NULL, title=$5 WHERE ${scoped} AND id=$4`,
       [...owner(tx), r.id, draftTitle(name, typeof gapTitle === "string" ? gapTitle : null).slice(0, 120)]);

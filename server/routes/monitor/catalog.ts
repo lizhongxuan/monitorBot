@@ -50,6 +50,7 @@ function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolea
 }
 
 function publicGap(row: Record<string, unknown>): Record<string, unknown> {
+  const last = Array.isArray(row.evidence) && row.evidence.find(e => e?.kind === "capability_recheck");
   return {
     id: row.id,
     title: row.title,
@@ -58,6 +59,9 @@ function publicGap(row: Record<string, unknown>): Record<string, unknown> {
     recommendation: row.recommendation,
     status: row.status,
     requestIds: row.requestIds,
+    ...(last && typeof last.checkedAt === "string" &&
+        ((row.status === "OPEN" && last.available === false) || (row.status === "RESOLVED" && last.available === true))
+      ? { recheck: { at: last.checkedAt, passed: last.available === true } } : {}),
     version: row.version,
     updatedAt: row.updatedAt,
   };
@@ -233,6 +237,9 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
       operationType: "monitor.gap.recheck", requestId: body.requestId,
       body: { ...body, gapId: request.params.id },
     }, async () => {
+      // Serialize different request ids for the same gap before testing its version.
+      await tx.query("SELECT id FROM gaps WHERE organization_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE",
+        [tx.scope.organizationId, tx.scope.projectId, request.params.id]);
       const gap = (await listGaps(tx, { id: request.params.id }))[0];
       if (!gap) return { status: 404, body: errorBody("NOT_FOUND", "缺口不存在或不可见") };
       if (body.expectedVersion !== undefined && Number(gap.version) !== body.expectedVersion) {
@@ -241,9 +248,9 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
       // Retest F P2: a gap already being rechecked or closed is not rechecked again (two clicks made two jobs,
       // and a closed gap went back to RECHECKING).
       if (gap.status === "RECHECKING") return { status: 409, body: errorBody("RECHECK_RUNNING", "这个缺口正在复检，请稍后刷新查看结果") };
-      if (gap.status === "RESOLVED" || gap.status === "CLOSED") return { status: 409, body: errorBody("GAP_CLOSED", "这个缺口已经关闭，不用再复检") };
+      if (gap.status !== "OPEN") return { status: 409, body: errorBody("GAP_CLOSED", "这个缺口已经关闭，不用再复检") };
       const requestIds = Array.isArray(gap.requestIds) ? gap.requestIds.filter((value): value is string => typeof value === "string") : [];
-      await upsertGap(tx, {
+      const running = await upsertGap(tx, {
         id: String(gap.id), gapKey: String(gap.gapKey), kind: String(gap.kind), title: String(gap.title),
         reason: String(gap.reason), impact: String(gap.impact ?? ""), recommendation: String(gap.recommendation ?? ""),
         relatedRequestIds: requestIds, evidence: Array.isArray(gap.evidence) ? gap.evidence : [], status: "RECHECKING",
@@ -257,7 +264,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
       await enqueueJob(tx, {
         id: randomUUID(), operationId, kind: "gap.recheck", aggregateType: "gap", aggregateId: request.params.id,
         dedupeKey: `gap.recheck:${request.params.id}:${Number(gap.version)}`,
-        payload: { gapId: request.params.id }, priority: 8,
+        payload: { gapId: request.params.id, version: running.version }, priority: 8,
       });
       await appendAudit(tx, actor, { action: "gap.recheck", objectType: "gap", objectId: request.params.id, outcome: "SUCCEEDED", details: { operationId } });
       return { status: 202, body: { operationId: operation.id, status: operation.status } };

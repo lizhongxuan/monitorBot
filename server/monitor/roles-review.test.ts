@@ -165,7 +165,7 @@ describe("P1-5: review view counts only answerable questions", () => {
   });
 });
 
-describe("§4 #11/I: the 审核与提问 count reads the one 待回复 split", () => {
+describe("§4 #11/I: outstanding decisions use the 待回复 split regardless of read status", () => {
   it("counts main + tasks + anomalies (total − monitors), the things answered in the main conversation", () => {
     const split = pendingSplit({ main: 2, tasks: 1, anomalies: 3, monitors: 4 });
     expect(split.total).toBe(10);

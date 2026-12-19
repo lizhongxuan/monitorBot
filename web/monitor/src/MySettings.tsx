@@ -20,6 +20,8 @@ export const mineApi = {
     { method: "POST", body: JSON.stringify({ yes }) }),
   keys: (plugin: string, keys: Record<string, string>) => request<{ ok: boolean; status: string; read: number; reason: string | null }>(
     `/api/monitor/plugins/${encodeURIComponent(plugin)}/credentials`, { method: "POST", body: JSON.stringify({ keys }) }),
+  trial: (plugin: string) => request<{ ok: boolean; read: number; reason: string | null }>(
+    `/api/monitor/plugins/${encodeURIComponent(plugin)}/trial`, { method: "POST", body: "{}" }),
   install: (manifest: unknown) => request<{ kind: string; notice: string }>("/api/monitor/plugins", { method: "POST", body: JSON.stringify({ manifest }) }),
   disable: (plugin: string, confirm: boolean) => request<{ what: string }>(`/api/monitor/plugins/${encodeURIComponent(plugin)}/disable`,
     { method: "POST", body: JSON.stringify(confirm ? { confirm } : {}) }),
@@ -346,7 +348,7 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
       {a.lines.map((l, i) => <p key={i} className="mine-line">{l.head && <b>{l.head}</b>}{l.text.replaceAll("moni", name)}</p>)}
       {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}插件留在试用（TRIAL），这件还在等你。</div>}
       {/* 定法 20 stage 3b: still this one thing; the card to answer is the monitor draft's own review card. */}
-      {a.stage === "draft" && <p className="mine-line">插件装好了。监控草稿审过，这件就完成。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
+      {a.stage === "draft" && <p className="mine-line">已接入数据源。审核并启用采集方式和提醒规则后，监控才会运行。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
       {/* 定法 20 (roles review P1-4): 先不装 / 先不建 ends this one thing at any stage. */}
       {(keying || a.stage === "draft") && <div className="mb-options">
         <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button></div>}
@@ -358,11 +360,11 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
         e.preventDefault();
         const filled = Object.fromEntries(a.needs.map(n => [n, (keys[a.id + n] ?? "").trim()]));
         if (Object.values(filled).some(v => !v)) { setError(x => ({ ...x, [a.id]: `请先填上 ${a.needs.join("、")}。` })); return; }
-        void act(a, () => mineApi.keys(a.objectKey, filled)).then(() => setKeys({}));
+        void act(a, () => a.needs.length ? mineApi.keys(a.objectKey, filled) : mineApi.trial(a.objectKey)).then(() => setKeys({}));
       }}>{a.needs.map(n => <label key={n}>{n}<input type="password" autoComplete="off" spellCheck={false} value={keys[a.id + n] ?? ""}
         onChange={e => setKeys(k => ({ ...k, [a.id + n]: e.target.value }))} /></label>)}
-        <button className="mb-primary compact" disabled={!!busy}>{a.stage === "fail" ? "换这把钥匙再试" : "保存并试读一次"}</button>
-        <small>试读只读一次，不建监控、不发提醒。读到了才算装好（ACTIVE）。钥匙只存在这台电脑，{name} 看不到原文。</small></form>}
+        <button className="mb-primary compact" disabled={!!busy}>{!a.needs.length ? "重新试读" : a.stage === "fail" ? "换这把钥匙再试" : "保存并试读一次"}</button>
+        <small>试读成功后仍需审核才能启用监控。{a.needs.length>0 && <>钥匙只存在这台电脑，{name} 看不到原文。</>}</small></form>}
       {told[a.id] && <p className="task-picked" role="status">{told[a.id]}</p>}
       {a.facts.length > 0 && <SourceDetails label="看详情"><dl className="mine-facts">{a.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v.replaceAll("moni", name)}</dd></div>)}</dl>
         {a.manifest != null && <SourceDetails label="看原始 manifest"><pre className="mine-manifest" tabIndex={0} aria-label="原始 manifest">{JSON.stringify(a.manifest, null, 2)}</pre></SourceDetails>}

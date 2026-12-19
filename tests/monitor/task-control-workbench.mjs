@@ -179,10 +179,27 @@ try {
   await check.scrollIntoViewIfNeeded();
   assert(await check.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   if (shots) await page.screenshot({ path: shots + "/390-inline-check.png" });
+  // Only the first heading fits. An off-screen request remains unread until scrolled into view.
+  await page.setViewportSize({width:390,height:390});
+  const reviewsTab = page.getByRole("button", {name:/^审核与提问/});
+  await reviewsTab.getByTitle("5 条未读").waitFor();
+  await reviewsTab.click();
+  await reviewsTab.getByTitle("4 条未读").waitFor();
+  const reviewPane = page.locator("#chat-reviews");
+  assert.equal(await reviewPane.locator("[data-confirm]").count(), 5);
+  assert.equal(answers.length, 0);
+  assert.equal(await reviewPane.locator(".task-confirm.critical").evaluate(el => getComputedStyle(el).backgroundImage), "none");
+  if (shots) await page.screenshot({ path: shots + "/unread-first.png" });
+  await page.getByRole("button", {name:"对话",exact:true}).click();
   await page.setViewportSize({width:1440,height:900});
   await page.emulateMedia({colorScheme:"light",reducedMotion:"no-preference"});
+  await reviewsTab.getByTitle("4 条未读").waitFor();
+  await reviewsTab.click();
+  for (const heading of await reviewPane.locator(".card-meta").all()) await heading.scrollIntoViewIfNeeded();
+  await reviewsTab.locator(".count").waitFor({state:"detached"});
+  assert.equal(answers.length, 0);
+  await reviewPane.evaluate(el => { el.scrollTop = 0; });
   // Confirmation cards in the main session: action, target, validity; ALWAYS_CONFIRM is loud.
-  await page.getByRole("button", {name:/^审核与提问/}).click();
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
   await merge.waitFor();
   const reviewOrder = () => page.locator("#chat-reviews .review-list > li").evaluateAll(rows => rows.map(r => r.dataset.requestedAt));

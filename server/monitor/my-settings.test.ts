@@ -1252,6 +1252,82 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     }
   });
 
+  it("rechecks without a false close and takes an empty-scope GitHub request through owner review to real polling", async () => {
+    const { registerDemand } = await import("../routes/monitor/requests.ts");
+    const { prepareRequest } = await import("./request-analysis.ts");
+    const { requestInstall } = await import("./setting-asks.ts");
+    const { claimJobs, listRules, listCollectors } = await import("./store/repositories.ts");
+    const { headManifest, validRepository } = await import("./github-head.ts");
+    const { pollCollector, processJob, evaluateSourceEvent } = await import("../worker.ts");
+    const repo = "example/mon-test";
+    const words = "帮我盯 GitHub " + repo + " 的提交";
+    expect(validRepository("evil.org/../bad")).toBe(false);
+    const gapId = await tx(async t => {
+      const saved = await registerDemand(t, { ...user, displayName: "owner", roles: ["super_admin"], authMode: "fixture", csrfToken: "" },
+        { requestId: randomUUID(), title: words, description: words, objectType: repo, scope: {}, timeWindow: {} }, "chat");
+      const prepared = await prepareRequest(t, String(saved!.id));
+      if (prepared.status !== "GAPS") throw Error("expected missing source");
+      return prepared.gapIds[0]!;
+    });
+    const gap = async () => (await api("GET", "/gaps")).json().items.find((g: {id:string}) => g.id===gapId);
+    const recheck = (version: number) => api("POST", `/gaps/${gapId}/rechecks`, {requestId: randomUUID(), expectedVersion:version});
+    const before = await gap();
+    const clicks = await Promise.all([recheck(before.version),recheck(before.version)]);
+    expect(clicks.map(c=>c.statusCode).sort()).toEqual([202,409]);
+    expect(await gap()).toMatchObject({status:"RECHECKING"});
+    const run = async () => {
+      const jobs = await database.transaction(worker, t=>claimJobs(t,{workerId:"gap-test",limit:10,leaseMs:30000,kinds:["gap.recheck"]}));
+      expect(jobs).toHaveLength(1);
+      await processJob(database, worker, jobs[0]!, pool, config(), undefined);
+    };
+    await run();
+    expect(await gap()).toMatchObject({status:"OPEN",recheck:{passed:false,at:expect.any(String)}});
+    const offer = await tx(t => requestInstall(t, headManifest(repo), { gapId, gapTitle: repo+" 提交监控", words }));
+    if (offer.kind !== "card") throw Error("expected install approval");
+    const prior = reply;
+    try {
+      reply = { status: 200, body: [] };
+      const decision = await api("POST", `/setting-asks/${offer.askId}/answer`, {yes:true});
+      expect(decision.statusCode,decision.body).toBe(200);
+      expect(decision.json().ask.stage).toBe("fail");
+      expect((await gap()).status).toBe("OPEN");
+      const first = "a".repeat(40);
+      reply = { status:200, body:[{sha:first, author:"not stored"}] };
+      const retry = await api("POST", `/plugins/${headManifest(repo).id}/trial`, {});
+      expect(retry.statusCode,retry.body).toBe(200);
+      expect(retry.json().ok).toBe(true);
+      expect(reads.at(-1)).toEqual({url:"https://api.github.com/repos/"+repo+"/commits?per_page=1",auth:""});
+      expect((await gap()).status).toBe("RESOLVED");
+      expect((await gap()).recheck).toBeUndefined();
+      expect((await asks()).find(a=>a.id===offer.askId)?.stage).toBe("draft");
+      const c = (await tx(t=>listCollectors(t))).find(row=>String(row.name).includes(repo))!;
+      const r = (await tx(t=>listRules(t))).find(row=>String(row.name).includes(repo))!;
+      expect(c.runningVersion).toBeNull();
+      expect(r.runningVersion).toBeNull();
+      for (const url of ["/collectors/"+c.id,"/rules/"+r.id]) {
+        const review = await api("POST",url+"/versions/1/reviews",{requestId:randomUUID(),expectedVersion:1,decision:"approve"});
+        expect(review.statusCode,review.body).toBe(200);
+        const start = await api("POST",url+"/actions",{requestId:randomUUID(),expectedVersion:1,action:"activate"});
+        expect(start.statusCode,start.body).toBe(200);
+      }
+      const poll = (sha:string)=>pollCollector(database,worker,{id:randomUUID(),payload:{collectorId:c.id}} as unknown as StoredJob,
+        {secret:config().sessionSecret,pluginFetch:async()=>({status:200,headers:{get:()=>'page=2; rel="next"'},
+          text:async()=>JSON.stringify([{sha,author:"not stored"}])})});
+      expect(await poll(first)).toMatchObject({status:"DONE",emitted:1});
+      expect(await poll(first)).toMatchObject({status:"DONE",emitted:0});
+      expect(await poll("b".repeat(40))).toMatchObject({status:"DONE",emitted:1});
+      const events = await q<{id:string;payload:Record<string,unknown>}>(`select id,payload from source_events where object_ref=$1 order by snapshot_sequence`,[repo]);
+      expect(events).toHaveLength(2);
+      expect(JSON.stringify(events)).not.toContain("not stored");
+      for (const [index,event] of events.entries()) {
+        const evaluated = await evaluateSourceEvent(database, worker, {
+          payload:{sourceEventId:event.id,objectType:"github_default_head",objectRef:repo}
+        } as StoredJob);
+        expect(evaluated).toMatchObject({status:"DONE",results:[{outcome:index ? "RISK" : "PASS"}]});
+      }
+    } finally { reply=prior; }
+  });
+
   it("P2-3: the per-rule day is this computer's own day, and the count is taken under the rule's lock", async () => {
     const { localDay } = await import("./investigations.ts");
     const at = new Date(2026, 11, 17, 0, 30);

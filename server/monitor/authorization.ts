@@ -584,7 +584,14 @@ export async function requestConfirmation(tx: StoreTransaction, input: Confirmat
      RETURNING id`,
     [...owner(tx), randomUUID(), input.taskId, input.revision, input.action, input.actionDigest, input.targetDigest, ttl,
       input.request ? JSON.stringify(input.request) : null, input.contentDigest ?? null]);
-  if (inserted.rows[0]) return inserted.rows[0].id;
+  if (inserted.rows[0]) {
+    // Standalone scope and action requests don't transition the task. Publish this
+    // change through the task cursor even if another request is already open.
+    if (input.request) await tx.query(
+      `UPDATE monitor_tasks SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND revision=$5`,
+      [...owner(tx), input.taskId, input.revision]);
+    return inserted.rows[0].id;
+  }
   const open = await tx.query<{ id: string }>(
     `SELECT id FROM monitor_confirmations WHERE ${scoped}
        AND task_id=$4 AND task_revision=$5 AND action_digest=$6 AND target_digest=$7 AND state IN ('PENDING','APPROVED')`,

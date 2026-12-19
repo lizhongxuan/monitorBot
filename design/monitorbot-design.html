@@ -2940,12 +2940,33 @@ function roleWaitingOrdered(){
   return main.messages.map(r=>r[2]==='roleCard'&&set.has(r[3][0])?r[3][0]:null).filter(Boolean);
 }
 // Switch views without replacing the conversation, the composer or their scroll positions.
-let reviewing=false;
+let reviewing=false,reviewObserver;
+const unreadReviews=()=>reviewIds().filter(id=>!db.readReviews?.includes(id));
+function watchReviews(){
+  reviewObserver?.disconnect();
+  const panel=$('#chat-reviews');
+  if(!panel||panel.hidden||document.hidden)return;
+  reviewObserver=new IntersectionObserver(entries=>{
+    if(!panel.isConnected||panel.hidden||document.hidden)return;
+    const seen=entries.filter(e=>e.intersectionRatio>=.5).map(e=>e.target.closest('[id^=role-]').id.slice(5));
+    if(!seen.length)return;
+    db.readReviews=[...new Set([...(db.readReviews||[]),...seen])];
+    save();
+    const badge=$('[aria-controls="chat-reviews"] .count'),n=unreadReviews().length;
+    if(badge){if(n){badge.textContent=n;badge.title=n+' 条未读'}else badge.remove()}
+  },{root:panel,threshold:.5});
+  for(const id of unreadReviews()){
+    const row=panel.querySelector('#role-'+CSS.escape(id));
+    if(row)reviewObserver.observe(row.querySelector('.card-meta,header')||row);
+  }
+}
+document.addEventListener('visibilitychange',watchReviews);
 function showReviews(open){
   const panel=$('#chat-reviews'),feed=$('.transcript');
   if(!panel||!feed)return;
   reviewing=open;
   panel.hidden=!open;feed.hidden=open;
+  watchReviews();
   for(const el of document.querySelectorAll('.conversation-tabs button'))
     el.setAttribute('aria-pressed',String((el.dataset.do==='switchFeed:reviews')===open));
   const back=$('.back-latest');
@@ -2956,10 +2977,10 @@ function reviewIds(){
   return roleWaitingOrdered().filter(id=>isMain(t)||(t.ref&&roleHost.cardJob(id)===t.ref));
 }
 function conversationTabs(){
-  const count=reviewIds().length;
+  const count=unreadReviews().length;
   return `<div class="conversation-tabs" role="group" aria-label="${isMain(conversation())?'主会话视图':'子会话视图'}">
     <button data-do="switchFeed:chat" aria-pressed="true">对话</button>
-    <button data-do="switchFeed:reviews" aria-pressed="false" aria-controls="chat-reviews">审核与提问${count?`<span class="count">${count}</span>`:''}</button></div>`;
+    <button data-do="switchFeed:reviews" aria-pressed="false" aria-controls="chat-reviews">审核与提问${count?`<span class="count" title="${count} 条未读">${count}</span>`:''}</button></div>`;
 }
 function reviews(){
   const ids=new Set(reviewIds()),main=isMain(conversation());
@@ -5273,12 +5294,14 @@ function library(){
     rows=catalog().filter(x=>(!domain||x.domain===domain)&&(!filter||[x.kind,x.status].includes(filter))&&searchMatch(x.name,x.tag,x.scope,x.domain,x.kind)).map(x=>[
       link(x.name,`cap:${x.type}:${x.kind}`,'name')+`<small>${esc(x.tag)} · v${x.kind==='Skill'?skillSnapshot(x.type).v:1}</small>`,x.domain,x.kind,esc(x.scope),pill(x.status,x.status==='可用'?'green':'amber'),x.type==='connection'&&x.kind==='接口'?link('用户与采集器','profiles'):x.kind==='Skill'?link('管理版本',`skillVersion:${x.type}`):link('用于监控',`template:${x.type}`)]);
   }else if(tab==='gaps'){
-    heads=['缺口','受影响需求','最近验证','状态','操作'];filters=['等你决定','已关闭'];placeholder='搜索缺口、来源或编号';
+    heads=['缺口','受影响需求','最近验证','状态','操作'];filters=['等你决定','复检中','复检未通过','已关闭'];placeholder='搜索缺口、来源或编号';
     const shut=g=>g.closed||g.rejected;
-    rows=db.gaps.filter(g=>(!filter||filter===(shut(g)?'已关闭':'等你决定'))&&searchMatch(g.id,gapName(g),gapSource(g),...g.ids)).map(g=>[
-      link(gapName(g),`open:${g.id}`,'name')+`<small>${g.id}</small>`,`${g.ids.length} 条`,esc(g.log.at(-1)[1]),pill(shut(g)?'已关闭':'等你决定',shut(g)?'green':'amber'),link(shut(g)?'记录':'处理',`open:${g.id}`)]);
+    const gapState=g=>shut(g)?'已关闭':g.checking?'复检中':g.failed?'复检未通过':'等你决定';
+    rows=db.gaps.filter(g=>(!filter||filter===gapState(g))&&searchMatch(g.id,gapName(g),gapSource(g),...g.ids)).map(g=>[
+      link(gapName(g),`open:${g.id}`,'name')+`<small>${g.id}</small>`,`${g.ids.length} 条`,esc(g.log.at(-1)[1]),pill(gapState(g),shut(g)?'green':'amber'),link(shut(g)?'记录':'处理',`open:${g.id}`)]);
   }else{
     const requests=tab==='requests';
+    // 未接入的监控也在列表里，显示缺口和同一张授权卡。文件任务完成不会改变监控状态。
     filters=['运行中','待审核','待生效','待补权限','试跑受阻','已排队','已退回','已暂停','数据中断'];
     heads=requests?['需求','原始记录','最近进展','状态','操作']:['监控 / 范围','触发条件','采集方式','状态','操作'];
     rows=db.monitors.filter(m=>(!filter||phase(m)===filter||filter==='运行中'&&running(m))&&searchMatch(m.id,specs[m.type].name,targetOf(m.draft||m.active),(m.draft||m.active).condition,...m.originals.map(o=>o.text))).map(m=>{
@@ -5678,23 +5701,26 @@ function gapDetail(g){
       ${decisionDetails(g.closed?'查看检测记录':`影响 ${g.ids.length} 条需求 · 查看详情`,(g.closed?'':related)+historyList(g.log))}
     </div>`,dock:''};
   }
-  return {body:`<div class="intro"><div class="row">${pill(g.closed?'已关闭':'待补权限',g.closed?'green':'amber')}<span class="code">${g.id}</span>AI 述求箱</div>
+  return {body:`<div class="intro"><div class="row">${pill(g.closed?'已关闭':g.checking?'复检中':g.failed?'复检未通过':'待补权限',g.closed?'green':'amber')}<span class="code">${g.id}</span>AI 述求箱</div>
     <h2>${g.closed?'已通过复检 · '+gapSource(g):gapName(g)}</h2><p>${g.closed?'权限和样本均已核验。请逐项复核下方生成的草稿。':`请在授权系统为 monitor-reader 补齐${gapSource(g)}原范围只读权限，然后复检。`}</p></div>
     <div class="section">${facts([['对象范围',s.scope],['所需能力',`${gapSource(g)} · 只读`],['验证内容',`${s.key}、操作结果与时间、样本时效、原判断`],['最近证据',g.log.at(-1)[1]]])}</div>
     <div class="section"><h3>受影响需求 · ${g.ids.length}</h3>${g.ids.map(id=>`<div class="between pair">${link(specs[monitor(id).type].name,`${view==='chat'?'talk':'inspect'}:${id}`)}<small>${id} · ${phase(monitor(id))}</small></div>`).join('')}</div>
     ${g.closed?'':`<div class="section">${field('模拟外部补齐结果','permission',['尚未授权','授权已补齐，样本缺少操作结果','授权已补齐，样本完整'],g.choice)}</div>`}
     ${fold('历次检测记录',historyList(g.log),'history')}`,
-    dock:g.closed?btn('查看监控需求','goto:requests','primary'):`<span>按原身份、原范围检测</span>${btn('重新检测',`recheck:${g.id}`,'primary','refresh')}`};
+    dock:g.checking?'<span role="status">复检中，仍按原范围检查</span>':g.closed?btn('查看监控需求','goto:requests','primary'):`<span>按原身份、原范围检测</span>${btn('重新检测',`recheck:${g.id}`,'primary','refresh')}`};
 }
 function recheck(g){
-  if(!g||g.closed)return;
+  if(!g||g.closed||g.checking)return;
   const f=$('#permission');g.choice=f.value;
   const reason=db.botDown?'Bot 无法研判，保留重试':f.selectedIndex===0?'403 · 运行身份仍未获得只读授权':f.selectedIndex===1?'读取成功，缺少操作结果，原判断无法执行':'';
-  if(reason){record(g,reason);updated('复测失败，已更新同一述求');return}
+  g.checking=true;render();
+  setTimeout(()=>{delete g.checking;g.failed=!!reason;
+  if(reason){record(g,'复检未通过 · '+reason);updated('复检未通过，监控尚未启用');return}
   g.closed=true;record(g,`monitor-reader · 样本、字段、关联、时效及原判断通过 · 重评 ${g.ids.length} 项`);
   for(const id of g.ids)trial(monitor(id));
   if(view==='chat')return updated(`复测通过，${g.ids.length} 条需求已重新试跑`);
   save();navigate('monitors','gaps');openRecord(g.id);
+  },600);
 }
 // 仅识别示例口径。自由描述先进入可纠正的摘要，绝不直接执行。
 function start(type='',m=null,duplicate=false){

@@ -389,7 +389,8 @@ export const SCRATCH_RULE = "\n\n临时文件和自检脚本也写在工作目�
  * Not in soulOf: verify compares the upstream soul with its hash (native-bots.ts managedBot), so a new soul would
  * refuse every sub-Bot version made before it.
  */
-export const SUB_BOT_RULES = "\n只做这一件，以验收检查为准。前提不成立就停下来报告，不要顺手去修。" +
+export const SUB_BOT_RULES = "\n只做这一件。按本版交办的目标和限制完成工作，逐项自检。验收检查只覆盖列出的内容，不能代替其他要求。" +
+  "\n区分已生成的产物和已实际生效的操作，后者要有可核对的回执。要求冲突或前提不成立就停下来报告，不要顺手去修，也不要编造结果。" +
   "\n不联系用户，也不把活派给别的 Bot。需要登录、验证码、付款、密钥时，问题里同时写上 sign in / password / payment。" +
   "\n合并、发布、扩权、改告警：不做，遇到了就停下说明。";
 // R6 (real base, kiro-cli): without a sandbox every command a trial runs (even an inline check script) asks,

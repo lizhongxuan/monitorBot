@@ -98,6 +98,11 @@
 .review-list .card-dot { display: none; }
 .review-list :is(.task-confirm,.mb-action):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .review-list > li .card-title, .review-list .task-confirm header strong { font-size: 14px; font-weight: 620; color: var(--ink); }
+.mb-workspace .review-list .task-confirm.critical {
+  background: none;
+  --t-red: var(--red);
+  --t-red-bg: color-mix(in srgb, var(--red) 12%, var(--sheet));
+}
 .review-list .task-confirm.critical header strong { color: var(--t-red); }
 .review-list .card-actions { gap: 5px 8px; }
 .mb-workspace .review-list :is(.task-confirm,.mb-action) :is(.mb-options,footer) button {

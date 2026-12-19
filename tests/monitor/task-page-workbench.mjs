@@ -396,13 +396,38 @@ try {
   // The test app itself is the only loopback origin. These per-use fixture
   // requests are never consumed and no executor or repository is involved.
   config.localTaskOrigin = url;
-  const secondCard = await confirmMerge("合并 feat/customer 到 main");
   await page.goto(url + "/#chat/main");
   await page.reload();
   const reviewTab = page.getByRole("button", { name: /^审核与提问/ });
-  await reviewTab.click();
+  const badge = reviewTab.locator(".count");
   const review = page.locator("#chat-reviews");
   const live = target => review.locator("[data-confirm]").filter({hasText: target});
+  // Seeing the first request clears its unread badge without submitting an answer.
+  await reviewTab.getByTitle("1 条未读").waitFor();
+  const sibling = await context.newPage();
+  await sibling.goto(url + "/#chat/main");
+  const siblingBadge = sibling.locator('[aria-controls="chat-reviews"] .count');
+  await siblingBadge.waitFor();
+  await page.bringToFront();
+  await reviewTab.click();
+  await live("feat/export").waitFor();
+  await badge.waitFor({ state: "detached" });
+  await siblingBadge.waitFor({ state: "detached" });
+  await sibling.close();
+  await page.reload();
+  await page.locator("#chat-feed [data-confirm]").filter({hasText:"feat/export"}).waitFor();
+  assert.equal(await badge.count(), 0);
+  const stillWaiting = () => run("SELECT state FROM monitor_confirmations WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4", [firstCard.id]);
+  assert.equal((await stillWaiting()).rows[0].state, "PENDING");
+
+  // A second confirmation for the same task is a new unread item, even if the task count stays one.
+  const secondCard = await confirmMerge("合并 feat/customer 到 main");
+  await reviewTab.getByTitle("1 条未读").waitFor();
+  await reviewTab.click();
+  await live("feat/customer").waitFor();
+  await badge.waitFor({ state: "detached" });
+  assert.equal((await stillWaiting()).rows[0].state, "PENDING");
+  console.log("PASS: review reads sync across tabs and reload, new request for same task counts again, original still pending");
   const record = id => review.locator('[data-reviewed="' + id + '"]');
   const reviewOrder = () => review.locator(".review-list > li").evaluateAll(rows => rows.map(r => r.dataset.requestedAt));
   await live("feat/customer").waitFor();

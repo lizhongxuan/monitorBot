@@ -29,7 +29,8 @@ import { ReviewRecord, TaskConfirmCard, TaskControlBar, type CardDraft } from ".
 import { ActivityLine, LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
-import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, reviewableCount, type PendingView } from "./pending-contract";
+import { useUnreadReviews } from "./review-reads";
+import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, type PendingView } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
@@ -416,7 +417,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [visible, waitingCount, pendingTick, pendingTasks]);
   const cardIds = (kind: PendingView["items"][number]["kind"]) => pending?.items?.filter(i => i.kind === kind).map(i => i.id).join();
-  const taskCards = cardIds("task");
+  const taskCards = pending?.items?.filter(i => i.kind === "task").map(i => i.id + "@" + i.updatedAt).join();
   useEffect(() => { if (taskCards !== undefined) data.poke(); }, [taskCards]);
   const askCardIds = cardIds("ask");
   useEffect(() => { if (askCardIds !== undefined) void loadSettings(); }, [askCardIds, loadSettings]);
@@ -1264,10 +1265,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
     : row?.taskId ? { task: row.taskId } : row?.chatId ? { chat: row.chatId } : undefined;
   const liveCount = isMain ? waitingCount : taskCardCount + Number(!!chat?.pending);
-  // Review #11/I: the 审核与提问 badge number reads the one 待回复 split (total − monitors), not the hand-kept
-  // waitingCount that drifts from it; waitingCount is the fallback until the first /pending read returns. Only the
-  // badge count changes source — the composer's empty-home placeholder still turns on liveCount as before.
-  const reviewBadge = isMain ? (pending ? reviewableCount(pending) : waitingCount) : liveCount;
   const newestRevoke = revokeCards.find(c => c.status === "OPEN")?.id;
   useEffect(() => {
     if (!isMain || !newestRevoke || chat?.messages.at(-1)?.content !== REVOKE_PROMPT) return;
@@ -1474,31 +1471,36 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             }} />;
   // Use the original request and a stable key, even when the form becomes a receipt.
   // Keep open settings, triage and revoke forms mounted while switching to the conversation.
-  const reviews: { key: string; at: string; card: ReactNode }[] = [];
+  const reviews: { key: string; at: string; card: ReactNode; pending?: boolean }[] = [];
   if (isMain) {
     reviews.push(...triageCards);
-    for (const c of revokeCards) reviews.push({ key: "revoke:" + c.id, at: c.createdAt,
+    for (const c of revokeCards) reviews.push({ key: "revoke:" + c.id, at: c.createdAt, pending: c.status === "OPEN",
       card: <RevokeCard card={c} name={name} changed={() => setRevokeTick(t => t + 1)} /> });
     for (const a of settings) {
-      const open = a.status === "OPEN" && (reviewing || a.kind !== "tool.blocked");
+      const open = a.status === "OPEN";
       if (open || (reviewing && (a.status === "APPROVED" || a.status === "DECLINED"))) {
-        reviews.push({ key: "setting:" + a.id, at: a.createdAt, card: open ? askCards([a]) : settingReview(a) });
+        reviews.push({ key: "setting:" + a.id, at: a.createdAt, pending: open,
+          card: !open ? settingReview(a) : reviewing || a.kind !== "tool.blocked" ? askCards([a]) : null });
       }
     }
   }
+  if (chat?.pending && !readOnly) {
+    const at = chat.pending.createdAt ?? chat.updatedAt;
+    reviews.push({ key: "chat:" + chat.pending.id, at, pending: true, card: reviewing && <>
+      <time dateTime={at} className="review-time">{clock(at)}</time>{pendingAction}</> });
+  }
+  for (const m of cards) {
+    const pending = m.kind === "live" && !m.expired;
+    if (reviewing || pending) reviews.push({ key: "task:" + cardKey(m), at: requestedAt(m) ?? "", pending,
+      card: reviewing && <div className="task-confirms">{renderConfirmation(m)}</div> });
+  }
   if (reviewing) {
-    if (chat?.pending) {
-      const at = chat.pending.createdAt ?? chat.updatedAt;
-      reviews.push({ key: "chat:" + chat.pending.id, at, card: <>
-        <time dateTime={at} className="review-time">{clock(at)}</time>{pendingAction}</> });
-    }
     for (const m of feedMessages) for (const r of m.reviews ?? []) {
       reviews.push({ key: "chat:" + r.id, at: r.createdAt, card: chatReview(r) });
     }
-    for (const m of cards) reviews.push({ key: "task:" + cardKey(m), at: requestedAt(m) ?? "",
-      card: <div className="task-confirms">{renderConfirmation(m)}</div> });
+    reviews.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.key.localeCompare(b.key));
   }
-  reviews.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.key.localeCompare(b.key));
+  const unreadReviews = useUnreadReviews(scope, reviewPane, reviewing && visible && page === "chat" && !drawer, reviews);
   // A direct settings link may have a session summary but no open conversation.
   const botSettings = <BotSettings name={name} save={saveAssistantName} subs={subs} pickBot={pickBot}
     nativeBot={(isMain ? chat?.nativeBot : undefined) ?? data.mainNativeBot} />;
@@ -1520,7 +1522,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {!readOnly ? <span className="conversation-tabs" role="group" aria-label={isMain ? "主会话视图" : "子会话视图"}>
             <button aria-pressed={!reviewing} aria-controls="chat-feed" onClick={() => setReviewOpen(false)}>对话</button>
             <button aria-pressed={reviewing} aria-controls="chat-reviews" onClick={() => setReviewOpen(true)}>
-              审核与提问{reviewBadge > 0 && <span className="count" aria-live="polite">{reviewBadge}</span>}
+              审核与提问{unreadReviews.size > 0 && <span className="count" aria-live="polite" title={unreadReviews.size + " 条未读"}>
+                {unreadReviews.size}<span className="sr-only"> 条未读</span></span>}
             </button>
           </span>
             : <>
@@ -1655,7 +1658,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       </div>
       {!readOnly && <div className="review-pane" id="chat-reviews" hidden={!reviewing} ref={reviewPane} tabIndex={0} aria-label="审核与提问">
         {reviews.length ? <ol className="review-list" aria-label="按提出时间从新到旧">
-          {reviews.map(item => <li key={item.key} data-requested-at={item.at}>{item.card}</li>)}
+          {reviews.map(item => item.card && <li key={item.key} data-requested-at={item.at}
+            data-unread-review={unreadReviews.has(item.key) ? item.key : undefined}>{item.card}</li>)}
         </ol> : <p className="review-empty">暂时没有需要回复的事项</p>}
       </div>}
       <div className="mb-compose">

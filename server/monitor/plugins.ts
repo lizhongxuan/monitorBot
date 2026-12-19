@@ -8,6 +8,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
+import { headRepository, headScope } from "./github-head.ts";
 import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
 
@@ -154,6 +155,13 @@ export function pluginFacts(m: Manifest): [string, string][] {
     ["安静时段", "告警和等你决定的卡照样当场发。一行告知（自动修好、改了设置）不发，事后也不补发：它已经当场出现在 MonitorBot 里"],
     ["用哪把钥匙", m.needs.length ? `${m.needs.join("、")}：同意后在浏览器里填，moni 看不到原文` : "不用钥匙"],
   ];
+  const repo = headRepository(m);
+  if (repo) return [
+    ["数据范围", `GitHub 公开仓库 ${repo} 默认分支的最新提交编号`],
+    ["读取方式", "先匿名试读一次。另行审核并启用后每 5 分钟检查一次。"],
+    ["提醒条件", "首次采集建立基准，最新提交变化时提醒。两次检查之间的多次提交合并成一次提醒。"],
+    ["请求地址", m.endpoints[0]!.url + "?per_page=1"],
+  ];
   const get = m.endpoints.filter(e => e.method === "GET");
   return [
     ["要读哪些数据", `${m.name} 的 ${(m.provides.objects ?? []).join("、")}${m.provides.fields?.length ? `：${m.provides.fields.join("、")}` : ""}`],
@@ -262,6 +270,8 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
     res = await f(url.href, { method: "GET", headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
       signal: AbortSignal.timeout(10_000) });
   } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
+  if (headRepository(m) && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
+  if (headRepository(m) && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: "GitHub 限制了本次公开读取，请稍后重试或核对仓库访问权限。", sample: [] };
   if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
   if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
   let body: unknown;
@@ -270,6 +280,15 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
     if (raw.length > 2_000_000) return { ok: false, count: 0, reason: "响应过大，未能查全。", sample: [] };
     body = JSON.parse(raw);
   } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
+  const repository = headRepository(m);
+  if (repository) {
+    // The first item IS the complete snapshot of HEAD. Older history (Link: next)
+    // is outside this source's scope. Drop all metadata, including author details.
+    const sha = Array.isArray(body) && body.length === 1 && isObj(body[0]) ? body[0].sha : null;
+    if (res.status !== 200 || typeof sha !== "string" || !/^[a-f0-9]{40}$/i.test(sha))
+      return { ok: false, count: 0, reason: "没有读到默认分支的有效提交编号，请核对仓库和访问权限。", sample: [] };
+    return { ok: true, count: 1, reason: "", sample: [{ repository, sha }] };
+  }
   const list = pick(body, m.provides.records);
   if (!Array.isArray(list)) return { ok: false, count: 0, reason: `${m.name} 返回的数据里没有记录列表${m.provides.records ? `（${m.provides.records}）` : ""}。`, sample: [] };
   if (!pollLimit) return { ok: true, count: list.length, reason: "", sample: list.filter(isObj).slice(0, 100) };
@@ -305,14 +324,15 @@ export async function settleTrial(tx: StoreTransaction, id: string, trial: Trial
   let capabilityId = p.capabilityId;
   if (p.kind === "source") {
     capabilityId ??= uuidFrom(`${tx.scope.organizationId}:${tx.scope.projectId}:${tx.scope.userId}:plugin:${id}`);
-    await upsertCapability(tx, { id: capabilityId, name: `${p.name}（插件）`, objectType: p.manifest.provides.objects![0]!, sourceType: "DATA_SOURCE",
-      sourceRef: `plugin://${id}`, scope: { plugin: id }, credentialRef: `plugin:${id}`, outputContract: { fields: p.manifest.provides.fields ?? [] },
+    const repository = headRepository(p.manifest);
+    await upsertCapability(tx, { id: capabilityId, name: repository ? "GitHub · "+repository : `${p.name}（插件）`, objectType: p.manifest.provides.objects![0]!, sourceType: "DATA_SOURCE",
+      sourceRef: `plugin://${id}`, scope: repository ? headScope(repository) : { plugin: id }, credentialRef: `plugin:${id}`, outputContract: { fields: p.manifest.provides.fields ?? [] },
       freshnessSeconds: p.manifest.provides.freshnessSeconds ?? null, status: "ACTIVE", tags: ["plugin"], businessDomain: "插件",
       // http_poll: read on a cadence. webhook: the other side pushes (to /api/monitor/sources/<capability>/events with the
       // plugin's first key as its bearer); with a GET endpoint missed pushes can be read again.
       sourceProfile: { push: p.manifest.adapter === "webhook" ? (p.manifest.endpoints.some(e => e.method === "GET") ? "RELIABLE" : "BEST_EFFORT") : "NONE",
         incrementalQuery: p.manifest.endpoints.some(e => e.method === "GET"), historyRetentionSeconds: null,
-        rateLimitPerHour: p.manifest.endpoints[0]?.rateLimitPerMinute ? p.manifest.endpoints[0].rateLimitPerMinute * 60 : null, identityScope: "你填的钥匙（只读）" } } as never);
+        rateLimitPerHour: p.manifest.endpoints[0]?.rateLimitPerMinute ? p.manifest.endpoints[0].rateLimitPerMinute * 60 : null, identityScope: repository ? "公开仓库（匿名只读）" : "你填的钥匙（只读）" } } as never);
   }
   await tx.query(`UPDATE monitor_plugins SET status='ACTIVE', status_reason=NULL, last_read_at=clock_timestamp(), capability_id=$5, updated_at=clock_timestamp()
     WHERE ${scoped} AND id=$4`, [...owner(tx), id, capabilityId]);

@@ -106,8 +106,10 @@ export interface Gap {
   reason: string;
   impact: string;
   recommendation: string;
-  status: "OPEN" | "RESOLVED";
+  status: "OPEN" | "RECHECKING" | "RESOLVED" | "REJECTED";
   requestIds: string[];
+  version: number;
+  recheck?: { at: string; passed: boolean };
 }
 
 export interface VersionSummary {

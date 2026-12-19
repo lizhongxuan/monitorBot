@@ -1,3 +1,4 @@
+import { getPlugin } from "../../monitor/plugins.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
@@ -802,8 +803,15 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         if (Object.keys(isPlainRecord(binding.definition.parameters) ? binding.definition.parameters : {}).length > 0) {
           return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_UNSUPPORTED", "当前读取适配器不消费连接器参数") };
         }
+        // Validate the actor's approved binding, without fetching keys or
+        // performing a network read inside the activation transaction.
+        const plugin = binding.sourceRef.startsWith("plugin://") ? await getPlugin(tx, binding.sourceRef.slice(9)) : undefined;
+        if (binding.sourceRef.startsWith("plugin://") && (!plugin || plugin.status !== "ACTIVE"
+            || plugin.capabilityId !== binding.capabilityId || plugin.kind !== "source" || plugin.manifest.provides.objects?.[0] !== binding.objectType))
+          return { status: 409, body: errorBody("SOURCE_NOT_READY", "请先试读并启用这个采集器绑定的数据来源。") };
         try {
           createRegisteredSourceAdapter({
+            ...(plugin ? { plugin: { manifest: plugin.manifest, keys: {} } } : {}),
             sourceId: binding.capabilityId,
             sourceRef: binding.sourceRef,
             objectType: String(binding.definition.objectType),

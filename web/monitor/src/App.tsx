@@ -10,6 +10,7 @@ import { Audit, Desk, Finder, type Entry } from "./WorkViews";
 import { assistantApi } from "./assistant";
 import { useAssistantStatus } from "./assistant-status";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
+import { SettingAskCards, useSettingAsks } from "./MySettings";
 import { mineHash } from "./my-settings-contract";
 import { OPEN_MAIN, OPEN_SESSION, type FinderSessions } from "./sessions";
 import { ConnectionReviewPanel } from "./Reminder";
@@ -382,6 +383,18 @@ function useSubmissionId() {
   };
 }
 
+const gapLabels = { OPEN: "待补充", RECHECKING: "复检中", RESOLVED: "已解决", REJECTED: "已拒绝" };
+const unresolved = (g: Gap) => g.status === "OPEN" || g.status === "RECHECKING";
+
+function SourceApprovals({ ids, name, reload, notify }: {
+  ids: string[]; name: string; reload: () => void; notify: (text: string) => void;
+}) {
+  const { items, load } = useSettingAsks(true, ids.join(","));
+  const pending = items.filter(a => a.kind === "plugin.install" && a.gapId && ids.includes(a.gapId) && a.stage !== "draft");
+  return <SettingAskCards name={name} items={pending} openTask={() => { location.hash = "#chat/main"; }}
+    notify={notify} load={async () => { reload(); await load(); }}/>;
+}
+
 export function App() {
   const [destination, setDestination] = useState<Destination>(locationView);
   const [editor, setEditor] = useState<"capability" | "sample">();
@@ -652,6 +665,14 @@ export function App() {
   // UI P1-3: the navigation marks 系统健康 when the local assistant service is offline.
   const assistantStatus = useAssistantStatus(canChat);
   // UI P2-10: the window title names the page, as in the design ("页名 · MonitorBot").
+  // A reload or a second operation loses the in-memory operation id. Poll until
+  // the shared gap record has the worker's outcome in either monitor tab.
+  useEffect(() => {
+    if (!["gaps","requests","reviews"].includes(destination) || refreshing || data.gaps.state !== "ready"
+        || !data.gaps.value.some(g=>g.status==="RECHECKING")) return;
+    const timer = window.setTimeout(()=>void refresh(), 1800);
+    return ()=>window.clearTimeout(timer);
+  }, [data.gaps, destination, refreshing]);
   useEffect(() => { document.title = (chatOpen ? "Bot 对话" : tasksOpen ? "任务" : settingsOpen ? "设置" : sections[view]) + " · MonitorBot"; }, [chatOpen, tasksOpen, settingsOpen, view]);
 
   if (data.session.state === "loading" || (!actor && authOptions===undefined)) return <LoadState state="loading" onRetry={() => void refresh()} />;
@@ -811,7 +832,16 @@ export function App() {
   const activeReviewKey = waitingReviewItems[0] ? reviewItemKey(waitingReviewItems[0]) : null;
   const activeEvents = eventList.filter(activeEvent);
   const deliveryProblems = noticeList.filter(n=>["FAILED","UNKNOWN"].includes(n.status));
-  const openGaps = gapList.filter(g=>g.status==="OPEN");
+  const openGaps = gapList.filter(unresolved);
+  const configured = new Set(allConfigurations.flatMap(item => reviewAssociation(item, []).requestIds));
+  const pendingMonitors = requestList.filter(r => !configured.has(r.id) && ["GAPS","RECEIVED","TRIALING"].includes(r.status));
+  const visiblePending = pendingMonitors.filter(r => !focusConfig && (!statusFilter || statusFilter === "未启用")
+    && [r.title, r.id, r.scope, r.objectType].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase()));
+  function sourceApprovals(gaps: Gap[]) {
+    if (!canChat || !gaps.length || chatOpen || tasksOpen || settingsOpen) return null;
+    return <SourceApprovals key={actorScope} ids={gaps.map(g=>g.id)} name={assistantName}
+      reload={()=>void refresh()} notify={text=>setNotice({kind:"success", text})}/>;
+  }
   const reload = () => { setNotice(null); void refresh(); };
   const listMatch=(...values:string[])=>values.join(" ").toLowerCase().includes(requestSearch.trim().toLowerCase());
   function listTools(name:string,hint:string,choices:Record<string,string>,buttons?:ReactNode) {
@@ -880,24 +910,32 @@ export function App() {
     if(!open.length && inTab && (requestSearch || listStatus)) return <EmptyState title="没有匹配的缺口" detail="请更换筛选条件。" />;
     if (open.length === 0) return <EmptyState title="暂无缺口" detail="当能力、权限、字段或数据时效不满足需求时，缺口会在这里列出。" />;
     return (
+      <>{sourceApprovals(open.filter(unresolved))}
       <Records items={open} key={listKey}>{items=><div className="record-table gaps-table">
         {inTab && <div className="record-head"><span>缺口</span><span>受影响需求</span><span>原因与建议</span><span>状态</span><span>操作</span></div>}
         {items.map(gap=>(
           <article className="record-entry gap-row" key={gap.id}>
             <strong>{gap.title}</strong>
             <span>{gap.requestIds.length} 条</span>
-            <div>{gap.reason}{gap.impact && <small>影响 · {gap.impact}</small>}{gap.recommendation && <small>建议 · {gap.recommendation}</small>}</div>
-            <StatusPill status={gap.status}>{gap.status==="OPEN"?"待回复":"已关闭"}</StatusPill>
+            <div aria-live="polite">
+              {gap.recheck && <strong>{gap.recheck.passed ? "复检通过" : "复检未通过"} · {formatDate(gap.recheck.at,true)}<br/></strong>}
+              {gap.status==="RECHECKING" ? "正在核对原范围内可用的数据源…" : gap.reason}
+              {gap.status==="OPEN" && gap.impact && <small>影响 · {gap.impact}</small>}
+              {gap.status==="OPEN" && gap.recommendation && <small>建议 · {gap.recommendation}</small>}
+            </div>
+            <StatusPill status={gap.status==="RECHECKING"?"TRIALING":gap.status}>
+              {gapLabels[gap.status] ?? "状态未知"}
+            </StatusPill>
             {canOperate && gap.status==="OPEN" && <div className="row-actions">
               <button className="button button-secondary" disabled={busyId !== null}
                 title={!canOperate ? "当前会话没有复检权限" : undefined}
-                onClick={() => void perform(gap.id, () => monitorApi.recheckGap(gap.id, crypto.randomUUID()), "复检任务已提交")}>
+                onClick={() => void perform(gap.id, () => monitorApi.recheckGap(gap.id, crypto.randomUUID(), gap.version), "复检任务已提交")}>
                 复检
               </button>
             </div>}
           </article>
         ))}
-      </div>}</Records>
+      </div>}</Records></>
     );
   }
 
@@ -948,6 +986,7 @@ export function App() {
     if (configsFailed) {
       return <LoadState state="error" error="规则或采集器接口读取失败，请分别检查服务状态。" onRetry={() => void refresh()} />;
     }
+    if (!reviewItems.length && pendingMonitors.length) return visiblePending.length ? null : <p>没有匹配的监控</p>;
     if (reviewItems.length === 0) return <EmptyState title="还没有规则或采集器" detail="需求试跑通过后可生成草稿。规则与采集器需要分别审核并保留版本。" />;
     return (
       <>
@@ -976,7 +1015,7 @@ export function App() {
         </div>}
         <div className="review-grid">
         <div className="config-head" aria-hidden="true"><span>监控 / 范围</span><span>触发条件</span><span>采集方式</span><span>状态</span><span>操作</span></div>
-        {!reviewItems.some(matchesConfig) && <p>没有匹配的配置</p>}
+        {!visiblePending.length && !reviewItems.some(matchesConfig) && <p>没有匹配的配置</p>}
         {reviewItems.filter(matchesConfig).map((item) => {
           const version = currentReviewVersion(item);
           const reviewKey = reviewItemKey(item);
@@ -1347,7 +1386,7 @@ export function App() {
         (!listStatus || r.status===listStatus) && listMatch(r.id,r.title,r.objectType,r.scope,r.description))} : data.requests)}</section>
     </>;
   } else if (view==="gaps") {
-    pageContent=<>{listTools("缺口","搜索缺口、来源或编号",{OPEN:"待回复",RESOLVED:"已关闭"})}
+    pageContent=<>{listTools("缺口","搜索缺口、来源或编号",gapLabels)}
       <section className="panel">{renderGapList(data.gaps)}</section></>;
   } else if (view === "capabilities") {
     pageActions = <>
@@ -1394,10 +1433,25 @@ export function App() {
           <input type="search" autoFocus={showFilters} aria-label="搜索监控" placeholder="搜索名称、条件或编号" value={reviewQuery}
             onChange={e=>{ setShowFilters(true);setReviewQuery(e.target.value);setFocusConfig(""); }}/>
           <select aria-label="监控状态" value={statusFilter} onChange={e=>{setShowFilters(true);setStatusFilter(e.target.value);setFocusConfig("");}}>
-            {["","运行中","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部"}</option>)}
+            {["","运行中","未启用","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部"}</option>)}
           </select>
           {focusConfig && <button className="text-button" onClick={()=>{setFocusConfig("");setPanelTarget(undefined);}}>全部监控</button>}
         </div>}
+        {data.requests.state==="error" && <LoadState state="error" error={data.requests.error} onRetry={reload}/>}
+        {visiblePending.length>0 && <section className="panel">
+          {visiblePending.map(r=>{
+            const gap = openGaps.find(g=>g.requestIds.includes(r.id));
+            return <article className="event-row" key={r.id}>
+              <div className="record-main"><h3>{r.title}</h3>
+                <div className="meta-line">{gap?.status==="RECHECKING" ? "复检中，尚未开始采集" : gap?.reason ?? labelForStatus(r.status)}</div>
+              </div>
+              <StatusPill status="GAPS">未启用</StatusPill>
+              <button className="text-button" onClick={()=>{ navigate(gap?"gaps":"requests"); setRequestSearch(r.id); }}>
+                {gap?"查看缺口":"查看需求"}</button>
+            </article>;
+          })}
+          {sourceApprovals(openGaps.filter(g=>visiblePending.some(r=>g.requestIds.includes(r.id))))}
+        </section>}
         {actor && canManagePairs && <ConnectionReviewPanel key={draftKey(actor)} scope={draftKey(actor)}
           query={reviewQuery} statusFilter={statusFilter} focus={focusConfig} visible={!chatOpen} target={panelTarget} revision={generation} refresh={() => void refresh()}
           openChat={target => { setReviewTarget(target); navigate("chat"); }}
@@ -1410,7 +1464,7 @@ export function App() {
             </div><StatusPill status={item.status}/>
           </article>)}
         </Panel>}
-        {(reviewItems.length > 0 || allConfigurations.length === 0 ||
+        {(reviewItems.length > 0 || (allConfigurations.length === 0 && !visiblePending.length) ||
           data.rules.state !== "ready" || data.collectors.state !== "ready") &&
           <section className="panel">{renderReviewList()}</section>}
       </>
