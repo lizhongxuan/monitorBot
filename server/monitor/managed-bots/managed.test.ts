@@ -2673,6 +2673,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await offered("帮我同时想两个名字：1) 猫 2) 狗")).toBe(true);
   });
 
+  // R2-test F5: the pick as the real chain delivers it (882c0a7 full-1..3; local case 1-real): the verifier's line as
+  // its summary, no done report (none/missing), the recommendation only in recommendation.md in its folder.
+  const REAL_RECOMMENDATION = "# 演示流程\n\n推荐：退款流程\n两条测试都通过；退款流程多一步主管审批，演示更完整。\n";
+  async function deliverReal(scope: typeof user, id: string, text = REAL_RECOMMENDATION) {
+    const ws = join(root, "lv1-delivered", id);
+    await mkdir(ws, { recursive: true });
+    await writeFile(join(ws, "recommendation.md"), text);
+    await database.transaction(scope, async tx => {
+      await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary='独立验收通过（2 项检查）',workspace_path=$2 WHERE id=$1", [id, ws]);
+      await tx.query(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
+        VALUES ($1,$2,$3,$4,1,1,'none','missing','')`, [scope.organizationId, scope.projectId, scope.userId, id]);
+      await tx.query("UPDATE monitor_task_revisions SET result_attempt=1,result_summary='独立验收通过（2 项检查）' WHERE task_id=$1 AND revision=1", [id]);
+    });
+  }
+
   // Liveliness v1 (R2-prep §2.4): the planner input itself, as the planner Bot receives it. Imports stay inside the
   // test so this file's import lines are untouched (they belong to the flywheel line).
   it("liveliness v1: the planner's watch sentence builds a watch from a hand-over plus 「有变化告诉我，每 N 分钟」, and its facts come only while a linked check fails", async () => {
@@ -2712,20 +2727,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(plain).not.toContain("有效依据");
     // A hand-over with a written time, its result delivered, then the check fails: the planner gets the fact.
     const said = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
-    await database.transaction(user, async tx => {
+    const link = await database.transaction(user, async tx => {
       const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message:said,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
       await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
         THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
         ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
       await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5}]},true);
       const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
-      await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary='建议演示退款，能多展示一步审批。' WHERE id=$1",[link!.r]);
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
         'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
+      return link!;
     });
+    await deliverReal(user, link.r);
     const told = await promptOf("lv1 快照：帮我写一下十点的开场白。");
     expect(told).toContain('"有效依据":[{');
-    expect(told).toContain("建议演示退款，能多展示一步审批。");
+    // R2-test F5: what the pick recommended, read from its delivered file (never 没有摘要).
+    expect(told).toContain('"当时结果":"推荐：退款流程"');
+    expect(told).not.toContain("没有摘要");
     expect(told).toContain(FOLLOW_LIMIT);
   });
 
@@ -2765,11 +2783,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
           ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
         await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5}]},true);
         const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
-        await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary='建议演示退款，能多展示一步审批。' WHERE id=$1",[link!.r]);
         await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
           'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
-        return link!.c;
-      });
+        return link!;
+      }).then(async link => { await deliverReal(me, link.r); return link.c; });
       const toMain = () => fake.messages.filter(m => m.bot === "lv1main").map(m => m.text);
       const send = async (message: string, extra: object = {}, action = "chat") => {
         await new Promise(r => setTimeout(r, 15));
@@ -2792,7 +2809,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       };
       // P1-5: a quoted message still gets the facts on the main thread.
       const quoted = await send("[lv1接线] 按这个写开场白", { replyTo: { author: "moni", text: "我建议演示退款。" } });
-      expect(quoted.sent).toContain("建议演示退款，能多展示一步审批。");
+      // R2-test F5: what the pick said then, from its delivered file (the real chain leaves no done report).
+      expect(quoted.sent).toContain("当时的结果是：推荐：退款流程");
+      expect(quoted.sent).not.toContain("没有摘要");
       expect(quoted.sent).toContain(FOLLOW_LIMIT);
       // The revise callback tells the thread only what changed: the same facts are not sent twice.
       const again = await send("[lv1接线] 再写短一点");
@@ -2862,10 +2881,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         await finishRouting(tx,actor,origin,routingId,{action:"work",items} as never,true);
         return (await tx.query<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", ["follow:" + routingId + "%"])).rows.map(r => r.id);
       });
-      // The pick is never run here: it is delivered by hand.
+      // The pick is never run here: it is delivered by hand, in the real chain's shape (R2-test F5).
       const deliverPick = async (id: string) => {
         await pool.query(`DELETE FROM ${schema}.jobs WHERE aggregate_id=$1 AND status='QUEUED'`, [id]);
-        await q("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary='建议演示退款，能多展示一步审批。' WHERE id=$1", [id]);
+        await deliverReal(user, id);
       };
       // 1. The watch's first check passes only after the owner's time: it is ended, and no re-run is queued.
       plans.clear();

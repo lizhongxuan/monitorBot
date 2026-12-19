@@ -2,6 +2,9 @@
 // watch handed over with it, until the time the owner wrote. Database tests through the real routing, the real task
 // commands and the real reminder reads. No model, no OpenMausBot: the planner's choices are given.
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Actor } from "./domain.ts";
@@ -31,7 +34,11 @@ const origin = "http://127.0.0.1:9";
 const SAID = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
 const PICK = "明早十点演示，帮我挑条流程。";
 const WATCH = "开场前有变化告诉我，每 5 分钟看一次。";
-const RESULT = "退款和查单都跑通了。我建议演示退款，能多展示一步审批。";
+// R2-test F5: what the real chain leaves (882c0a7 full-1..3, local case 1-real). The pick's summary is the verifier's
+// line, the sub-Bot leaves no done report (none/missing), and the recommendation is only in the delivered file.
+const VERIFIER = "独立验收通过（2 项检查）";
+const RECOMMENDATION = "# 演示流程\n\n推荐：退款流程\n两条测试都通过；退款流程多一步主管审批，演示更完整。\n";
+const RESULT = "推荐：退款流程";
 
 // The deadline words, at a fixed time: Thursday 2026-12-17 16:20 (+08).
 const at = (s: string) => new Date(s + "+08:00");
@@ -106,15 +113,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
   const tx = <T>(work: (t: StoreTransaction) => Promise<T>, scope = user) => database.transaction(scope, work);
   const q = async <T extends object>(sql: string, args: unknown[] = []) => (await tx(t => t.query<T>(sql, args))).rows;
   let chat = "";
+  // The delivered tasks' folders (each task's workspace_path is a folder under it, as runner.ts assign sets it).
+  let workspaces = "";
 
   beforeAll(async () => {
     await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
     await seedLocalFixture(pool);
+    workspaces = await mkdtemp(join(tmpdir(), "lv1-follow-ws-"));
   }, 60_000);
   afterAll(async () => {
     await pool.query("DROP SCHEMA " + schema + " CASCADE");
     await database.close();
+    await rm(workspaces, { recursive: true, force: true });
   });
 
   // One routed main-session message, decided by the given planner choice. The turn is dated so that "明早" is tomorrow.
@@ -136,9 +147,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     return q<{ id: string; kind: string; title: string; revision: number }>(
       "SELECT id,kind,title,revision FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", ["follow:" + turn + "%"]);
   }
-  // The result delivered; the watch's first run passed (runner.ts check), as the worker would leave them.
-  async function deliver(result: string, check: string) {
-    await q("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary=$2 WHERE id=$1", [result, RESULT]);
+  // The result delivered as the real chain leaves it (R2-test F5, local case 1-real): the verifier's line as its summary
+  // (runner.ts check; 085 copies it into result_summary), no done report (none/missing), the recommendation only in
+  // recommendation.md in its folder. The watch's first run passed (runner.ts check), as the worker would leave them.
+  async function deliver(result: string, check: string, file = RECOMMENDATION) {
+    const ws = join(workspaces, result);
+    await mkdir(ws, { recursive: true });
+    await writeFile(join(ws, "recommendation.md"), file);
+    await q("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary=$2,workspace_path=$3 WHERE id=$1", [result, VERIFIER, ws]);
+    await q(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
+      VALUES ($1,$2,$3,$4,1,1,'none','missing','')`, [ORG, PROJECT, USER, result]);
+    await q("UPDATE monitor_task_revisions SET result_attempt=1,result_summary=$2 WHERE task_id=$1 AND revision=1", [result, VERIFIER]);
     await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary='首次检查通过，之后每 5 分钟自动检查一次',
       watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','2 项检查通过') WHERE id=$1`, [check]);
   }
@@ -230,6 +249,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const mine = (await reminders()).find(r => r.id === failed)!;
     expect(mine).toMatchObject({ kind: "RESULT", problem: true, title: `${watch!.title} · 异常`, body: "node refund-approval.test.mjs：退出码 1" });
     // Review P2-11: the time at the start is when the result was delivered, and it says so.
+    // R2-test F5: with the real chain's data, what the result said then comes from the delivered recommendation.md.
     expect(mine.impact).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d的「${pick!.title}」结果依赖这项检查，当时的结果是：${RESULT}$`));
     // Facts only (review P0-4): nothing about which way the owner chose since.
     expect(mine.impact).not.toMatch(/演示路线|你选|改选|你现在|改回/);
@@ -444,21 +464,62 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(PROVIDERS.map(p => [p.name, !!p.strict])).toEqual([["live", false]]);
   });
 
-  it("what the result said then: the sub-Bot's done report first (the ledger is on by default); an acceptance line alone says nothing, so no line", async () => {
+  // R2-test F5 (replaces the old "an acceptance line alone says nothing, so no line", the opposite of what is wanted):
+  // with a link and a failing check there is always a line; what the result said then is the first of the done report,
+  // a summary that is not the verifier's line, an excerpt of the delivered file; with none of them, no 当时的结果是.
+  it("R2-test F5: what the result said then: the done report, else a summary, else the delivered file; with none, the line still says the check failed", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
-    await deliver(pick!.id, watch!.id);
-    // A managed task ends with the verifier's line as its summary; the recommendation is in the sub-Bot's report.
-    // (085's trigger copies the summary at the end into result_summary, so both carry the verifier's line.)
-    await q("UPDATE monitor_tasks SET summary='独立验收通过（2 项检查）' WHERE id=$1", [pick!.id]);
-    await q("UPDATE monitor_task_revisions SET result_summary='独立验收通过（2 项检查）' WHERE task_id=$1", [pick!.id]);
+    await deliver(pick!.id, watch!.id, "# 演示流程\n\n查单流程只有两步。\n推荐：查单流程（退款审批测试还没跑过）\n");
     const failed = await run(watch!.id, false);
-    expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
-    expect((await tx(t => followStates(t, { chatId: chat })))[0]!.resultSummary).toBe("");
-    await q(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
-      VALUES ($1,$2,$3,$4,1,1,'done','block','建议演示退款：多一步主管审批，查单只有两步。')`, [ORG, PROJECT, USER, pick!.id]);
-    await q("UPDATE monitor_task_revisions SET result_attempt=1 WHERE task_id=$1 AND revision=1", [pick!.id]);
-    expect((await reminders()).find(r => r.id === failed)!.impact).toMatch(/当时的结果是：建议演示退款：多一步主管审批，查单只有两步。$/);
+    const impact = async () => (await reminders()).find(r => r.id === failed)!.impact;
+    const planned = async () => ((await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts as
+      { 有效依据?: Record<string, string>[] }).有效依据?.[0];
+    // 3. The delivered file: the line that says what it recommends, as written (full-3 recommended 查单, not 退款).
+    expect(await impact()).toMatch(/结果依赖这项检查，当时的结果是：推荐：查单流程（退款审批测试还没跑过）$/);
+    expect(await planned()).toMatchObject({ 当时结果: "推荐：查单流程（退款审批测试还没跑过）" });
+    // The copy kept at the pass comes before the folder (the folder may have changed since; flywheel S6).
+    const passedAt = (await q<{ attempt: number }>("SELECT attempt FROM monitor_tasks WHERE id=$1", [pick!.id]))[0]!.attempt;
+    const { acceptedDir } = await import("./managed-bots/acceptance.ts");
+    const kept = acceptedDir(pick!.id, 1, passedAt);
+    await mkdir(kept, { recursive: true });
+    await writeFile(join(kept, "recommendation.md"), "推荐：退款流程（通过验收的那份）\n");
+    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+      VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, pick!.id,
+      JSON.stringify([{ kind: "file_exists", path: "recommendation.md" }]), join(workspaces, pick!.id)]);
+    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,$6,'PASSED',$7::jsonb)`, [ORG, PROJECT, USER, randomUUID(), pick!.id, passedAt,
+      JSON.stringify([{ name: "recommendation.md 存在", ok: true, path: "recommendation.md", sha256: "0".repeat(64) }])]);
+    try {
+      expect(await impact()).toMatch(/当时的结果是：推荐：退款流程（通过验收的那份）$/);
+    } finally { await rm(kept, { recursive: true, force: true }); }
+    // 2. A summary that is not the verifier's line comes before the file.
+    await q("UPDATE monitor_task_revisions SET result_summary='退款和查单都跑通了，建议演示退款。' WHERE task_id=$1", [pick!.id]);
+    expect(await impact()).toMatch(/当时的结果是：退款和查单都跑通了，建议演示退款。$/);
+    // 1. The sub-Bot's done report comes first.
+    await q("UPDATE monitor_task_reports SET status='done',source='block',summary='建议演示退款：多一步主管审批。' WHERE task_id=$1", [pick!.id]);
+    expect(await impact()).toMatch(/当时的结果是：建议演示退款：多一步主管审批。$/);
+    // None of the three: the line is still there and says only that the check failed; no 当时的结果是, no 没有摘要.
+    await q("UPDATE monitor_task_reports SET status='none',source='missing',summary='' WHERE task_id=$1", [pick!.id]);
+    await q("UPDATE monitor_task_revisions SET result_summary=$2 WHERE task_id=$1", [pick!.id, VERIFIER]);
+    await q("UPDATE monitor_tasks SET workspace_path=NULL WHERE id=$1", [pick!.id]);
+    await q("DELETE FROM monitor_task_acceptance_results WHERE task_id=$1", [pick!.id]);
+    const root = process.env.MONITOR_WORKSPACE_ROOT;
+    process.env.MONITOR_WORKSPACE_ROOT = join(workspaces, "empty-root");
+    try {
+      expect(await impact()).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d的「${pick!.title}」结果依赖这项检查，这项检查现在没通过$`));
+      const fact = (await planned())!;
+      expect(fact).not.toHaveProperty("当时结果");
+      const told = await tx(async t => withReplyFacts(t, { chatId: chat, turnId: (await beginRouting(t, actor, { chat, bot: "dev", message: "m", semantic: true,
+        primary: true, targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId, message: "m" }, "m"));
+      expect(told).toContain("没通过");
+      expect(told).not.toMatch(/没有摘要|当时的结果是/);
+      // A task with no folder of its own yet is looked for where runner.ts would make it (MONITOR_WORKSPACE_ROOT/<task id>).
+      process.env.MONITOR_WORKSPACE_ROOT = workspaces;
+      expect(await impact()).toMatch(/当时的结果是：推荐：查单流程（退款审批测试还没跑过）$/);
+    } finally {
+      if (root === undefined) delete process.env.MONITOR_WORKSPACE_ROOT; else process.env.MONITOR_WORKSPACE_ROOT = root;
+    }
   });
 
   it("review P0-4 / 7.2 #2 (known gap): saying 改演查单 as an ordinary turn leaves the link, so the line still shows; it only states facts", async () => {

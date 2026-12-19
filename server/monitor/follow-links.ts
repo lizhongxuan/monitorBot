@@ -7,6 +7,10 @@
 // - when the deadline has passed, the check stops (watch_state.ended), it is not paused and cannot be resumed.
 // Nothing here calls a model, reruns a check or sends anything. Everything is scoped by the member (owner(tx)).
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { acceptedDir, workspaceFile } from "./managed-bots/acceptance.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import type { ReminderView } from "../../web/monitor/src/reminder-contract.ts";
@@ -189,14 +193,21 @@ const ownerRevised = (task: string, since: string) => `EXISTS (SELECT 1 FROM mon
 
 interface LinkRow {
   id: string; chat_id: string; result_task_id: string; check_task_id: string; until_at: Date; created_at: Date;
-  result_title: string; result_status: string; result_summary: string | null; result_at: Date | null; result_revised: boolean;
+  result_title: string; result_status: string; result_at: Date | null; result_revised: boolean;
+  report_summary: string | null; revision_summary: string | null; task_summary: string | null;
+  result_revision: number; result_workspace: string | null; passed_attempt: number | null;
+  passed_checks: { ok?: boolean; path?: string }[] | null;
   check_title: string; check_status: string; check_kind: string; check_acceptance: string; check_revision: number; check_revised: boolean;
   watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; ended?: string } | null;
   due: boolean;
 }
 export interface FollowState {
   id: string; chatId: string; resultTaskId: string; checkTaskId: string; untilAt: Date; createdAt: Date;
+  /** What the result said then (R2-test F5): the done report, else a summary that is not the verifier's line; empty
+   *  until saidThen() has looked in the delivered file (only for the links a reminder or a reply uses). */
   resultTitle: string; resultSummary: string; resultAt: Date | null; checkTitle: string; checkRevision: number;
+  /** Where the delivered result's files are, for saidThen(). */
+  delivered: { taskId: string; revision: number; workspace: string | null; attempt: number | null; paths: string[] };
   /** The result was delivered, the check keeps watching, nobody changed either since, and the deadline is ahead. */
   active: boolean;
   /** The check's last result while active; undefined when there is none. */
@@ -204,13 +215,15 @@ export interface FollowState {
   ended?: TaskFollowView["ended"];
 }
 
-// What the result said: the sub-Bot's done report of the delivered attempt first (the ledger is on by default, and a
-// managed task's own summary is the verifier's line), then the result summary, as the main session's result card reads it.
+// What the result said (R2-test F5): the sub-Bot's done report of the delivered attempt, the result summary, the task's
+// summary (both are the verifier's line on a managed task), and where the delivered files are (the last pass's judged
+// paths and its kept copy, the task folder). state() and saidThen() pick the first that says something.
 const LINKS = `SELECT l.id,l.chat_id,l.result_task_id,l.check_task_id,l.until_at,l.created_at,
     r.title AS result_title,r.status AS result_status,
-    coalesce((SELECT nullif(rep.summary,'') FROM monitor_task_reports rep WHERE rep.organization_id=r.organization_id AND rep.project_id=r.project_id
+    (SELECT nullif(rep.summary,'') FROM monitor_task_reports rep WHERE rep.organization_id=r.organization_id AND rep.project_id=r.project_id
       AND rep.user_id=r.user_id AND rep.task_id=r.id AND rep.task_revision=r.revision AND rep.attempt=coalesce(rv.result_attempt,r.attempt)
-      AND rep.status='done'),nullif(rv.result_summary,''),r.summary) AS result_summary,
+      AND rep.status='done' LIMIT 1) AS report_summary,rv.result_summary AS revision_summary,r.summary AS task_summary,
+    r.revision AS result_revision,r.workspace_path AS result_workspace,pa.attempt AS passed_attempt,pa.checks AS passed_checks,
     coalesce(rv.result_at,r.updated_at) AS result_at,${ownerRevised("r", "result_revision")} AS result_revised,
     c.title AS check_title,c.status AS check_status,c.kind AS check_kind,c.acceptance AS check_acceptance,c.revision AS check_revision,
     ${ownerRevised("c", "check_revision")} AS check_revised,c.watch_state,l.until_at<=clock_timestamp() AS due
@@ -219,6 +232,9 @@ const LINKS = `SELECT l.id,l.chat_id,l.result_task_id,l.check_task_id,l.until_at
   JOIN monitor_tasks c ON c.organization_id=l.organization_id AND c.project_id=l.project_id AND c.user_id=l.user_id AND c.id=l.check_task_id
   LEFT JOIN monitor_task_revisions rv ON rv.organization_id=r.organization_id AND rv.project_id=r.project_id AND rv.user_id=r.user_id
     AND rv.task_id=r.id AND rv.revision=r.revision
+  LEFT JOIN LATERAL (SELECT a.attempt,a.checks FROM monitor_task_acceptance_results a WHERE a.organization_id=r.organization_id
+    AND a.project_id=r.project_id AND a.user_id=r.user_id AND a.task_id=r.id AND a.task_revision=r.revision AND a.verdict='PASSED'
+    ORDER BY a.attempt DESC LIMIT 1) pa ON true
   WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3`;
 
 /** runner.ts check(): the verifier's own line says it passed, not what the result said. */
@@ -231,8 +247,12 @@ function state(row: LinkRow): FollowState {
   const active = !row.due && !changed && row.result_status === "DONE" && watching;
   const ended: FollowState["ended"] = changed ? "changed" : row.due || w.ended ? "deadline"
     : ["CANCELLED", "FAILED"].includes(row.check_status) || w.paused || ["CANCELLED", "FAILED"].includes(row.result_status) ? "stopped" : undefined;
+  // R2-test F5: the done report, else a summary that is not the verifier's line (the file comes later, in saidThen()).
+  const said = [row.report_summary, row.revision_summary, row.task_summary].map(s => (s ?? "").trim()).find(s => s && !VERIFIER_LINE.test(s)) ?? "";
   return { id: row.id, chatId: row.chat_id, resultTaskId: row.result_task_id, checkTaskId: row.check_task_id, untilAt: row.until_at, createdAt: row.created_at,
-    resultTitle: row.result_title, resultSummary: VERIFIER_LINE.test((row.result_summary ?? "").trim()) ? "" : clip(row.result_summary, 200),
+    resultTitle: row.result_title, resultSummary: clip(said, 200),
+    delivered: { taskId: row.result_task_id, revision: row.result_revision, workspace: row.result_workspace, attempt: row.passed_attempt,
+      paths: (row.passed_checks ?? []).filter(c => c.ok && typeof c.path === "string").map(c => c.path!) },
     resultAt: row.result_at, checkTitle: row.check_title,
     checkRevision: row.check_revision, active, ok: active && typeof w.lastOk === "boolean" ? w.lastOk : undefined,
     lastRunAt: w.lastRunAt ? new Date(w.lastRunAt) : undefined, lastDetail: clip(w.lastDetail, 120), ...(ended ? { ended } : {}) };
@@ -246,6 +266,47 @@ export async function followStates(tx: StoreTransaction, where: { chatId?: strin
   return (await tx.query<LinkRow>(sql + " ORDER BY l.created_at DESC, l.id LIMIT 20", args)).rows.map(state);
 }
 
+// ----- what the result said then, from its delivered file (R2-test F5) -----
+
+/** Text files a recommendation is written in; a result.json of row ids says nothing a person reads. */
+const TEXT_FILE = /\.(?:md|markdown|txt)$/i;
+const SAYS = /推荐|建议|结论|选用|选择/;
+const EXCERPT = 120;
+/** The line of a delivered text that says what it recommends (else its first line), without markdown marks. */
+export function excerptOf(text: string): string {
+  const lines = text.slice(0, 64_000).split(/\r?\n/)
+    .map(l => l.replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+|\d+[.)、]\s*)/, "").replace(/\*\*|__|`/g, "").trim()).filter(Boolean);
+  return clip(lines.find(l => SAYS.test(l)) ?? lines[0] ?? "", EXCERPT);
+}
+/** runner.ts assign: a task with no folder yet gets MONITOR_WORKSPACE_ROOT/<task id> (config.ts's default otherwise). */
+const taskFolder = (taskId: string) =>
+  join((process.env.MONITOR_WORKSPACE_ROOT?.trim() || join(homedir(), "MonitorBot", "workspace")).normalize("NFC"), taskId);
+async function textFilesIn(dir: string): Promise<string[]> {
+  const found = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  return found.filter(e => e.isFile() && !e.name.startsWith(".") && TEXT_FILE.test(e.name)).map(e => e.name).sort().slice(0, 8);
+}
+/**
+ * Fills in what the result said then when neither a report nor a summary says it: an excerpt of a delivered text file,
+ * from the copy kept at the last pass first (the folder may have changed since; flywheel S6), then the task folder.
+ * Read only for the links a reminder or a reply uses; no model, no extra poll, files only inside their folder (5 MB).
+ */
+async function saidThen(states: FollowState[]): Promise<FollowState[]> {
+  for (const s of states) {
+    if (s.resultSummary) continue;
+    const d = s.delivered, judged = d.paths.filter(p => TEXT_FILE.test(p));
+    const folder = d.workspace ?? taskFolder(d.taskId);
+    const tries: [string, string[]][] = [
+      ...(d.attempt && judged.length ? [[acceptedDir(d.taskId, d.revision, d.attempt), judged] as [string, string[]]] : []),
+      [folder, judged.length ? judged : await textFilesIn(folder)]];
+    search: for (const [dir, paths] of tries) for (const p of paths) {
+      const bytes = await workspaceFile(dir, p);
+      const said = bytes ? excerptOf(bytes.toString("utf8")) : "";
+      if (said) { s.resultSummary = said; break search; }
+    }
+  }
+  return states;
+}
+
 // ----- facts for a reply -----
 
 /** What a reply in this chat should know now: the links whose check is not passing (or stopped answering). */
@@ -255,7 +316,8 @@ const lastRun = (s: FollowState, now: Date) => s.lastRunAt ? pastLabel(s.lastRun
 export function factOf(s: FollowState, now = new Date()) {
   return {
     事项: `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}`,
-    当时结果: s.resultSummary,
+    // R2-test F5: only when something says it (never an empty or 没有摘要 placeholder).
+    ...(s.resultSummary ? { 当时结果: s.resultSummary } : {}),
     依赖的检查: `「${s.checkTitle}」`,
     最新结果: `${lastRun(s, now)}没通过${s.lastDetail ? "：" + s.lastDetail : ""}`,
     限制: FOLLOW_LIMIT,
@@ -265,7 +327,7 @@ export function factOf(s: FollowState, now = new Date()) {
 const sentence = (t: string) => /[。！？!?]$/.test(t) ? t : t + "。";
 export function factLine(s: FollowState, now = new Date()): string {
   return `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过` +
-    `${s.lastDetail ? "：" + s.lastDetail : ""}。当时的结果是：${sentence(s.resultSummary || "（没有摘要）")}${FOLLOW_LIMIT}。`;
+    `${s.lastDetail ? "：" + s.lastDetail : ""}。${s.resultSummary ? `当时的结果是：${sentence(s.resultSummary)}` : ""}${FOLLOW_LIMIT}。`;
 }
 export const recoveredLine = (s: FollowState, now = new Date()) => `「${s.checkTitle}」${lastRun(s, now)}已复验通过，之前附的这条依据不再成立。`;
 
@@ -286,7 +348,7 @@ export function staleLines(before: FollowBaseline, now: readonly FollowState[], 
 /** The facts this chat's next reply needs, the main thread's lines given what it already carries, and the baseline. */
 export async function chatFacts(tx: StoreTransaction, chatId: string, carried: unknown, now = new Date()) {
   const states = await followStates(tx, { chatId });
-  const told = states.filter(failing).slice(0, MAX_FACTS);
+  const told = await saidThen(states.filter(failing).slice(0, MAX_FACTS));
   const before = Array.isArray(carried) ? carried.filter((x): x is string => typeof x === "string") : [];
   // The main thread keeps what it was told: a failure goes once; when it recovers, that goes once too (review P1-6).
   const digest = told.map(s => s.id).sort();
@@ -332,17 +394,25 @@ export async function withImpact(tx: StoreTransaction, items: ReminderView[], no
   const checks = [...new Set(items.filter(i => i.problem && i.task?.id).map(i => i.task!.id))];
   if (!checks.length) return items;
   return orNoLink(tx, "impact", items, async () => {
-    const states = (await followStates(tx, { taskIds: checks })).filter(s => failing(s) && checks.includes(s.checkTaskId) && s.resultSummary);
+    // R2-test F5: a link with a failing check always has its line, whatever the result left behind (on the real chain
+    // the summary is the verifier's line and there is no done report, so the old filter on a summary hid every line).
+    const states = (await followStates(tx, { taskIds: checks })).filter(s => failing(s) && checks.includes(s.checkTaskId));
     if (!states.length) return items;
     const newest = new Map((await tx.query<{ task: string; id: string }>(`SELECT DISTINCT ON (task_id) task_id AS task,id FROM monitor_reminders
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=ANY($4::uuid[]) AND dedupe_key LIKE 'watch:%'
       ORDER BY task_id,created_at DESC,id DESC`, [...owner(tx), checks])).rows.map(r => [r.task, r.id]));
-    return items.map(item => {
+    const shown = (item: ReminderView) => {
       const s = item.problem && states.find(x => x.checkTaskId === item.task?.id);
-      if (!s || newest.get(s.checkTaskId) !== item.id || new Date(item.createdAt) < s.createdAt) return item;
+      return s && newest.get(s.checkTaskId) === item.id && new Date(item.createdAt) >= s.createdAt ? s : undefined;
+    };
+    // The delivered file is read only for the lines shown now.
+    await saidThen([...new Set(items.map(shown).filter((s): s is FollowState => !!s))]);
+    return items.map(item => {
+      const s = shown(item);
+      if (!s) return item;
       // Review P2-11: the time is when the result was delivered, so the line says 交付.
       const what = s.resultAt ? `交付于${pastLabel(s.resultAt, now)}的「${s.resultTitle}」` : `「${s.resultTitle}」的`;
-      return { ...item, impact: `${what}结果依赖这项检查，当时的结果是：${s.resultSummary}` };
+      return { ...item, impact: `${what}结果依赖这项检查，` + (s.resultSummary ? `当时的结果是：${s.resultSummary}` : "这项检查现在没通过") };
     });
   });
 }
