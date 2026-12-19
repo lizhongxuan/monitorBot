@@ -413,6 +413,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     // Said again, nothing is running for it: the planner's own answer stands (no second stop, no claim).
     await say("演示取消了。", { action: "ask", text: "已经停了，还要我做什么吗？" });
     expect((await q("SELECT 1 FROM monitor_task_commands WHERE task_id=$1 AND kind='pause'", [watch!.id]))).toHaveLength(2);
+    // 3. Self-check 4d7cb22 full-2: the planner cancelled that very check itself, for good and with no way back. Calling the
+    // event off pauses it the same way, so 「继续检查」 still works and the reply says so.
+    await say("继续检查", { action: "resume", target: await number(watch!.id), evidence: "继续检查" } as Choice);
+    const cancelled = await say("演示取消了。", { action: "cancel", target: await number(watch!.id), evidence: "演示取消了" } as Choice);
+    expect(cancelled.answer).toBe(`好的。为它设的检查「${watch!.title}」已经停了，不再定时检查。要恢复就说「继续检查」。`);
+    expect(await status(watch!.id)).toMatchObject({ status: "PAUSED", monitor: { paused: true } });
+    // A pause or cancel the planner aims at another task is its own: the open task is cancelled, the check stays paused.
+    await say("继续检查", { action: "resume", target: await number(watch!.id), evidence: "继续检查" } as Choice);
+    await say("演示取消了，开场白也不用写了。", { action: "cancel", target: await number(write!.id), evidence: "开场白也不用写了" } as Choice);
+    expect((await status(write!.id)).status).toBe("CANCELLED");
+    expect(await status(watch!.id)).toMatchObject({ status: "DONE", monitor: { watching: true } });
   });
 
   it("review P1-6 / 变了才附: the main thread is told a failure once and its recovery once; the planner gets the fact while it fails", async () => {

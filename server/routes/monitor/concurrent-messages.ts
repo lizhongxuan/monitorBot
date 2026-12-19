@@ -360,12 +360,14 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   const keys=owner(tx);
   const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text,action,id);
   if (!choice) return finish(row.routing.semantic ? "我没能核对这条消息，未执行操作。请重新发送。" : unclear);
-  // R2-test F7: 「演示取消了」 of the event a linked check was set up for stops that check, whatever the planner made of it
-  // (on the real chain it only asked back, 3/3). Two such checks are the planner's to tell apart; a pause or cancel it
-  // chose itself goes its own way below.
-  if (row.routing.semantic && !row.routing.review && !row.reply_to && !("target" in choice && (choice.action==="pause" || choice.action==="cancel"))) {
+  // R2-test F7: 「演示取消了」 of the event a linked check was set up for pauses that check, whatever the planner made of it
+  // (on the real chain it asked back 3/3, and once cancelled the check for good: self-check 4d7cb22 full-2). Two such
+  // checks are the planner's to tell apart, and so is a control it aims at another task.
+  if (row.routing.semantic && !row.routing.review && !row.reply_to) {
     const [off,...more]=await calledOffLinks(tx,row.chat_id,row.message);
-    if (off && !more.length) {
+    const elsewhere="target" in choice && ["pause","cancel","resume"].includes(choice.action) &&
+      row.routing.candidates[choice.target-1]?.id!==off?.checkTaskId;
+    if (off && !more.length && !elsewhere) {
       await tx.query("SAVEPOINT called_off");
       try {
         const {command}=await commandTask(tx,off.checkTaskId,{requestId:"follow:"+row.id,kind:"pause",expectedRevision:off.checkRevision});
