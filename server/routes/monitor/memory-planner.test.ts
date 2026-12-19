@@ -343,6 +343,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     const kept = JSON.stringify((await turn(s)).routing.planner);
     expect(kept).not.toContain("hunter2hunter2");
     expect(kept).not.toContain("abcdefghijklmnopqrstuv");
+    // Seven days: an older turn's outputs go when this chat keeps a new one; the rest of its routing stays.
+    await tx(t => t.query("UPDATE monitor_chat_turns SET created_at=now()-interval '8 days' WHERE id=$1", [id]));
+    const next = await say("再随便聊聊");
+    await decide(next, { action: "answer", text: "好" }, '{"action":"answer","text":"好"}');
+    expect((await turn(id)).routing.planner).toBeUndefined();
+    expect((await turn(id)).routing).toMatchObject({ state: "done", action: "answer" });
+    expect((await turn(s)).routing.planner).toHaveLength(1);
   });
 
   it("L3 check item 1 and 5: an answer giving moni to the owner, or naming the engine, is read again, then cut", async () => {

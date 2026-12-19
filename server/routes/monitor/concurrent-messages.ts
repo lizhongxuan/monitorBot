@@ -845,7 +845,7 @@ export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:str
   if (raw!==undefined) {
     if (!choice && (row.routing.state!=="watch" || (thread!==undefined && row.routing.thread!==thread))) return;
     keepOutput(row.routing,raw,row.routing.review ? (choice ? "ok" : "bad_relation") : verdictOf(raw,choice));
-    await dropOldOutputs(tx);
+    await dropOldOutputs(tx,row.chat_id);
     // Retry a malformed proposal once without ever executing a partial plan.
     if (!choice && row.routing.semantic && !row.routing.rechecked && !row.routing.review) return reconsider(tx,actor,row);
   }
