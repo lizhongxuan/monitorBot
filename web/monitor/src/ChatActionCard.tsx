@@ -28,7 +28,7 @@ export function ActionSummary({tool,input,who,why}:{tool:string; input:string; w
   return <div className="mb-action-text">
     <p className="mb-action-head">{d.headline}{d.target && <>：<b dir="auto">{d.target}</b></>}</p>
     <ul>{d.facts.map((f,i)=><li key={i} dir="auto">{f}</li>)}<li>为什么：{why}</li></ul>
-    <p className="mb-action-after">{d.after}</p>
+    {d.after && <p className="mb-action-after">{d.after}</p>}
     {input && <SourceDetails className="mb-arguments-fold" label={<>查看原始参数 · {tool}</>}>
       <div className="mb-arguments">{displayArgs(rawArgs(input),tool)}</div></SourceDetails>}
   </div>;

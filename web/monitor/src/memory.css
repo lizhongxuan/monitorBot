@@ -1,15 +1,46 @@
-/* PA-08 记忆与偏好, inside the Bot 设置 dialog. Inputs and buttons reuse .bot-settings. */
-.memory-settings { border-top: 1px solid var(--edge); }
+/* Settings → Preferences */
+.memory-settings, .memory-settings > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.memory-settings > section + section { border-top: 1px solid var(--line); padding-top: 18px; margin-top: 8px; }
+.memory-settings h2 { margin: 0; font-size: 16px; }
+.memory-settings small, .memory-settings details { color: var(--muted); font-size: 13px; }
+.memory-settings summary { cursor: pointer; width: fit-content; }
+.memory-settings details p { margin: 6px 0 0; }
+.memory-settings button.text-link { font: inherit; font-size: 13px; color: var(--accent); border: none; background: none; padding: 4px 0; min-height: 32px; font-weight: 550; cursor: pointer; }
+.memory-settings button:disabled { cursor: default; opacity: .55; }
+.memory-settings :is(summary, button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.memory-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: 10px; font-size: 14px; overflow-wrap: anywhere; }
+.memory-list > li > :is(.memory-row-actions, button) { grid-area: 1 / 2; align-self: start; justify-self: end; }
+.memory-list .memory-history, .memory-list form { grid-column: 1 / -1; }
+.memory-history[open] summary { margin-bottom: 8px; }
+.memory-history .memory-records { color: var(--ink); }
+.memory-form label { display: grid; gap: 4px; font-size: 13px; }
+.memory-form input { min-width: 0; background: var(--panel); color: var(--ink); font: inherit; padding: 9px 11px; border: 1px solid var(--edge); border-radius: 8px; }
+@media (max-width: 640px) {
+  .memory-list > li { grid-template-columns: minmax(0, 1fr); }
+  .memory-list > li > :is(.memory-row-actions, button) { grid-area: auto; justify-self: start; }
+}
 .memory-list, .memory-records, .memory-basis { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.memory-list > li { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 10px; }
 .memory-list > li > span:first-child { display: grid; gap: 2px; overflow-wrap: anywhere; }
 .memory-list small, .memory-records small { color: var(--muted); font-size: 12.5px; }
-.memory-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.memory-row-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .memory-records > li { display: grid; gap: 2px; font-size: 13px; }
 .memory-records > li > span { display: flex; flex-wrap: wrap; gap: 6px; }
 .memory-records > li.is-stale { opacity: .6; }
 .memory-records .text-link { justify-self: start; }
 .memory-basis { padding-left: 12px; border-left: 2px solid var(--edge); gap: 4px; font-size: 12.5px; }
-.memory-ready { color: #08775b !important; }
+.memory-settings .memory-ready { color: var(--green); }
 .memory-form { display: grid; gap: 8px; }
 .memory-actions { justify-content: flex-end; gap: 8px; }
+
+.memory-settings .memory-group { border-top: 1px solid var(--line); padding: 4px 0; }
+.memory-settings .memory-group > summary { width: 100%; padding: 10px 0; font-weight: 550; font-size: 14px; color: var(--ink); }
+.memory-empty { margin: 0; padding: 16px; background: var(--wash); color: var(--muted); font-size: 14px; border-radius: 10px; }
+.memory-group .memory-rules { margin: 6px 0 12px; }
+.memory-settings .memory-form { border: 1px solid var(--edge); border-radius: 10px; padding: 14px; grid-template-columns: minmax(0,1fr); gap: 12px; }
+.memory-list .memory-form { border: 0; padding: 0; }
+.memory-form label { min-width: 0; }
+.memory-profile { gap: 0; border: 1px solid var(--edge); border-radius: 10px; }
+.memory-profile > li { border: none; border-radius: 0; padding-block: 9px; align-items: center; }
+.memory-profile > li + li { border-top: 1px solid var(--line); }
+.memory-profile > li > .memory-personal:first-child { grid-template-columns: 3em minmax(0,1fr); align-items: baseline; }
+.memory-profile > li > .memory-personal small { font-size: 13px; }

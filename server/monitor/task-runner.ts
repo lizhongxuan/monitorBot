@@ -241,7 +241,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     const server = (profile as Binding).managed?.server;
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
       revision: p.revision, attempt: p.attempt })) : "";
-    return { task, profile, brief: built?.message, manifest: built?.manifest, assembledAt: new Date(), keyLine };
+    const assignment = built && "assignment" in built ? built.assignment : undefined;
+    return { task, profile, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -359,10 +360,13 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。`;
   // R3 P2-1 (r19e S9a/S9b): given only the change in the same thread, three first drafts of three picked one group by
   // the new rule and another by the old. A row-checked task's message opens with the whole rule of this revision.
-  // shortcut: only the row rule is said in full; other tasks still get the change alone (their thread holds the rest).
+  // Even in a reused thread, a new revision can change the deliverable and
+  // checks. Send that revision's assignment without repeating setup or lessons.
+  const update = ctx.assignment && (p.reason === "revise" || p.reason === "answer")
+    ? "\n\n本版交办以此为准，替换之前的说明和验收条件：\n" + ctx.assignment : "";
   const rule = p.reason === "revise" ? selectionRuleWords(task.spec) : undefined;
-  const same = p.reason === "revise"
-    ? `${head}${rule ? `\n\n这一版的完整规则（替换之前的规则，每一组都按它重新选，不要沿用上一版的结果）：${rule}` : ""}\n\n${change}` : head;
+  const same = (p.reason === "revise"
+    ? `${head}${rule ? `\n\n这一版的完整规则（替换之前的规则，每一组都按它重新选，不要沿用上一版的结果）：${rule}` : ""}\n\n${change}` : head) + update;
   const resume = p.reason === "revise"
     ? `${head}${kept}下面是更新后的完整任务说明，以此为准。\n\n${full}`
     : `${head}${p.reason === "resume" || !p.reason ? "" : kept}\n\n${full}`;

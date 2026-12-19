@@ -1,15 +1,36 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  runSandboxed, SANDBOX_EXEC, sandboxAvailable, sandboxFallback, sandboxProfile, sandboxProfilePath, simulateSandboxForTests, toolchainReads, writeProfile,
+  frozenChecksDir, runSandboxed, SANDBOX_EXEC, sandboxAvailable, sandboxFallback, sandboxProfile, sandboxProfilePath, simulateSandboxForTests, toolchainReads, writeProfile,
 } from "./sandbox.ts";
 import { inputChanges, inputKind, trustedRunner, UNISOLATED, verificationInputs, verify, withReportFile } from "./managed-bots/acceptance.ts";
 
 describe("P0-2 sandbox profile", () => {
+  it("uses the real profile directory for both frozen reads and write denial through an alias", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "moni-profile-")));
+    try {
+      const alias = join(home, "alias"), dir = join(home, "profiles"), task = join(home, "task");
+      await mkdir(dir);
+      await mkdir(task);
+      await symlink(dir, alias, "dir");
+      const frozen = frozenChecksDir(task, dir), file = join(frozen, "check.mjs");
+      await mkdir(frozen, { recursive: true });
+      await writeFile(file, "ok");
+      const profile = sandboxProfile(task, alias, { home, reads: [] });
+      expect(profile).toContain(`(subpath "${frozen}")`);
+      expect(profile).toContain(`(deny file-write* (subpath "${dir}"))`);
+      if (sandboxAvailable()) {
+        const read = spawnSync(SANDBOX_EXEC, ["-p", profile, "/bin/cat", file], { encoding: "utf8" });
+        expect(read.stdout, read.stderr).toBe("ok");
+        expect(spawnSync(SANDBOX_EXEC, ["-p", profile, "/usr/bin/touch", file]).status).not.toBe(0);
+      }
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
   it("has no network, writes only the task folder and temp, and keeps profiles read-only", () => {
     const text = sandboxProfile("/w/root/task-1", "/s/profiles");
     expect(text).toContain("(deny network*)");

@@ -32,10 +32,11 @@ export function emptyRail(tasks: number, away: number): { askHead: boolean } | u
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
 export type SubFilter = "all" | SubGroup;
 
-export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: SubGroup; rank: number }> = {
+type RowMeta = { label: string; tone: Tone; group: SubGroup; rank: number; running?: true };
+export const statusMeta: Record<TaskStatus, RowMeta> = {
   NEEDS_CONFIRM: { label: "待回复", tone: "amber", group: "ask", rank: 0 },
   UNKNOWN: { label: "待核对", tone: "amber", group: "run", rank: 1 },
-  RUNNING: { label: "运行中", tone: "green", group: "run", rank: 2 },
+  RUNNING: { label: "运行中", tone: "green", group: "run", rank: 2, running: true },
   PAUSING: { label: "暂停中", tone: "green", group: "run", rank: 3 },
   CHECKING: { label: "验收中", tone: "blue", group: "run", rank: 4 },
   QUEUED: { label: "排队", tone: "blue", group: "run", rank: 5 },
@@ -143,6 +144,7 @@ export function handoffView(task: TaskView, files: readonly string[] = []) {
   // When the receipt names the artifact, leave the longer specification in the disclosure.
   const output = files.length && files.every(file => fullOutput?.includes(file)) ? files.join("、") : fullOutput;
   const details = rest.filter(line => (line !== delivery || output !== fullOutput) && line.trim() && line.trim() !== goal);
+  if (task.handoffMismatch?.length) details.push("实际验收 · " + task.handoffMismatch.join("；"));
   return { content, goal, output: output === goal ? undefined : output, details };
 }
 
@@ -232,7 +234,7 @@ export function doneHead(rows: readonly Pick<SubRow, "status" | "report" | "moni
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report" | "triage" | "stopped" | "changedAfterPass">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks" | "work" | "report" | "triage" | "stopped" | "changedAfterPass">): RowMeta {
   // D2 定法 8: the standing 细查记录 never drops into the folded 已完成 group; between triages it says so.
   if (row.triage && statusMeta[row.status].group === "done") return { label: "常驻 · 没在查", tone: "gray", group: "run", rank: 5.8 };
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
@@ -249,6 +251,13 @@ export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Parti
   if (m?.watching) return m.lastOk === false ? { label: "监控 · 异常", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
   if (m && row.status === "PAUSED") return { ...statusMeta.PAUSED, label: "监控已暂停" };
+  // QUEUED describes the handoff to the executor. Planning, trials and
+  // rework can already be running before that handoff.
+  if (row.status === "QUEUED") {
+    const state = row.work?.latest?.status;
+    if (state === "ask") return statusMeta.NEEDS_CONFIRM;
+    if (state === "running") return statusMeta.RUNNING;
+  }
   return statusMeta[row.status];
 }
 
@@ -301,9 +310,10 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     const key = t.sessionId ?? "task:" + t.id;
     const old = rows.get(key) ?? [...rows.values()].find(r => r.taskId === t.id);
     if (old && old.id !== key) rows.delete(old.id);
+    const activity = t.work?.latest ? later(t.updatedAt, t.work.latest.at) : t.updatedAt;
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
       exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: stop || t.summary, ...(stop ? { stopped:true } : {}),
-      updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
+      updatedAt: old ? later(activity, old.updatedAt) : activity, attempt: t.attempt, revision: t.revision,
       readOnly: t.owner.kind !== "sub" || !t.sessionId, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
       // Retest H P2: an ended task's leftover card is not 待回复.
@@ -322,7 +332,8 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
 
 export function matchRow(row: SubRow, query: string) {
   const needle = query.trim().toLowerCase();
-  return !needle || [row.title, row.exec, rowMeta(row).label, row.status === "FAILED" ? "失败" : "", row.receipt ?? "", row.summary]
+  return !needle || [row.title, row.exec, rowMeta(row).label, row.status === "FAILED" ? "失败" : "", row.receipt ?? "",
+    row.status === "QUEUED" && row.work?.latest ? rowLine(row) : row.summary]
     .join(" ").toLowerCase().includes(needle);
 }
 

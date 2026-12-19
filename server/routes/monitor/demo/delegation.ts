@@ -1,3 +1,4 @@
+import { trimRequest } from "../../../monitor/task-handoff.ts";
 // Scripted offline demo only. Personal conversations use the main Bot.
 import { requestIntent } from "./request-intent.ts";
 import { HAND_OVER_STARTER } from "../../../monitor/tasks.ts";
@@ -96,7 +97,7 @@ export function everyMinutes(text: string): number | undefined {
 }
 
 function item(raw: string, context: string): DelegatedItem | undefined {
-  const text = raw.trim().replace(/^[\s，,：:；;。]+/, "").replace(/[\s；;，,。]+$/, "").trim();
+  const text = trimRequest(trimRequest(raw).replace(/^[\s，,：:；;。]+/, "").replace(/[；;，,。]+$/, ""));
   if ([...text].length < 2) return;
   const monitor = MONITOR.test(text);
   const demand = monitor && !LOCAL_WORDS.test(text) && !!requestIntent(demandText(text));
@@ -111,7 +112,7 @@ function item(raw: string, context: string): DelegatedItem | undefined {
  * two items numbered from 1 in order and a lead-in that hands over work.
  */
 export function splitDelegation(message: string): Delegation | undefined {
-  const text = message.trim();
+  const text = trimRequest(message);
   if (!text || text.length > 4000) return;
   // A single hand-over: the "交代一件事" starter, or an explicit "交办：".
   const single = text.match(HAND_OVER_STARTER);

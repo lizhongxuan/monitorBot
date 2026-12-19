@@ -70,12 +70,14 @@ export function TokensBlock({ task }: { task: TaskView }) {
 const shield = <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z" /><path d="m9 12 2 2 4-5" /></svg>;
 
 /** History never mounts an answer form, even if the task is waiting on another card. */
-export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel }: {
-  review: TaskReview | ReviewReceipt; title: string; receipt?: string; taskId?: string; statusLabel?: string;
+export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, inList = false }: {
+  review: TaskReview | ReviewReceipt; title: string; receipt?: string; taskId?: string; statusLabel?: string; inList?: boolean;
 }) {
   const [original, setOriginal] = useState<ReviewContent>();
   const [lookup, setLookup] = useState("");
-  const content = original ?? r;
+  // A lookup supplements an older receipt only inside the disclosure. It may
+  // finish after the user has closed it, and must never replace the summary.
+  const details = original ?? r;
   const loading = "正在核对原始记录…";
   async function showOriginal() {
     if (!taskId || !("lookup" in r && r.lookup) || original || lookup === loading) return;
@@ -91,29 +93,34 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel }:
   const status = issue ?? statusLabel ?? (r.behavior === "answer" ? "已回答" : denied ? (r.question ? "已选择不回答" : "已拒绝")
     : "scopeGrant" in r && r.scopeGrant ? "已同意授权" : "已允许一次");
   const when = (at: string) => new Date(at).toLocaleString("zh-CN", { hour12: false });
-  return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + content.headline}>
+  const at = inList ? r.createdAt : r.decidedAt;
+  return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + r.headline}>
     <div className="card-meta">
       <span className="pill" data-tone={denied || issue || r.note ? "gray" : "green"}>{status}</span>
       <span>{title}</span>
-      {r.decidedAt && <time dateTime={r.decidedAt} title={when(r.decidedAt)}>{clock(r.decidedAt)}</time>}
+      {at && <time dateTime={at} title={(inList ? "提出于 " : "处理于 ") + when(at)}>{clock(at)}</time>}
     </div>
-    <strong className="card-title">{content.headline}</strong>
-    {content.target && content.target !== content.headline && <p>{content.target}</p>}
+    <strong className="card-title">{r.headline}</strong>
+    {r.target && r.target !== r.headline && <p>{r.target}</p>}
     {r.answer && <p className="review-answer">你的回答 · {r.answer}</p>}
     {issue && !r.answer && <small>你选择了{denied ? (r.question ? "不回答" : "拒绝") : "允许一次"}。</small>}
     {r.note && <small>{r.note}</small>}
-    <SourceDetails label="查看详情" onOpen={showOriginal}>
-      {(receipt || content.tool) && <p>{receipt && "revision" in r && <>{receipt} · 第 {r.revision} 版</>}
-        {content.tool && <>{receipt && " · "}<code>{content.tool}</code></>}</p>}
+    <SourceDetails label="查看详情" openLabel="收起详情" scrollOnOpen={false} onOpen={showOriginal}>
+      {original && original.headline !== r.headline && <strong>{original.headline}</strong>}
+      {original?.target && original.target !== r.target && original.target !== original.headline &&
+        !original.detail?.includes(original.target) && <p>{original.target}</p>}
+      {(receipt || details.tool) && <p>{receipt && "revision" in r && <>{receipt} · 第 {r.revision} 版</>}
+        {details.tool && <>{receipt && " · "}<code>{details.tool}</code></>}</p>}
       <p>提出于 {when(r.createdAt)}<br />{r.decidedAt ? "处理于 " + when(r.decidedAt) : "处理时间未记录"}</p>
-      {lookup ? <p role="status">{lookup}</p> : content.detail && (content.tool && /^(?:bash|shell|execute_bash|run_command|terminal)$/i.test(content.tool)
-        ? <div className="mb-arguments">{displayArgs(content.detail, content.tool)}</div> : <p>{content.detail}</p>)}
+      {lookup ? <p role="status">{lookup}</p> : details.detail && (details.tool && /^(?:bash|shell|execute_bash|run_command|terminal)$/i.test(details.tool)
+        ? <div className="mb-arguments">{displayArgs(details.detail, details.tool)}</div> : <p>{details.detail}</p>)}
     </SourceDetails>
   </section>;
 }
 
 export type CardDraft = {text?:string; rows?:QuestionRows};
-export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask, drafts }: {
+export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask, drafts, inList = false }: {
+  inList?: boolean;
   model: CardModel; exec: string; mainName: string; busy: boolean; error?: string;
   drafts: Map<string,CardDraft>;
   answer: (allow: boolean, text?: string) => void; dismiss: () => void;
@@ -123,7 +130,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const [text, setText] = useState(() => model.kind === "live" ? drafts.get(model.confirmation.id)?.text ?? "" : "");
   const [writing, setWriting] = useState(!!text);
   const box = useRef<HTMLTextAreaElement>(null);
-  if (model.kind === "reviewed") return <ReviewRecord {...model} />;
+  if (model.kind === "reviewed") return <ReviewRecord {...model} inList={inList} />;
   if (model.kind === "ended") return <p className="task-confirm-detail">
     「{model.title}」的确认{model.label}。{model.reason}
   </p>;
@@ -155,10 +162,18 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       <div><dt>任务</dt><dd>{task.receipt} · {exec}</dd></div>
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
     </dl>;
+  const at = c.createdAt ?? task.updatedAt;
   return <section className={"task-confirm card-unified" + (critical ? " critical" : "")} data-confirm={task.id}
     aria-label={(question ? "澄清 · " : "审核 · ") + headline}>
-    <small className="card-meta"><span className="card-dot" aria-hidden="true" />{question ? "澄清" : critical ? "审核 · " + critical : "审核"} · {clock(c.createdAt ?? task.updatedAt)} · {task.title}
-      {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</small>
+    <small className="card-meta">
+      <span className="card-dot" aria-hidden="true" />
+      {inList ? <span className="pill" data-tone={expired ? "gray" : critical ? "red" : "amber"}>
+        {expired ? "已过期" : question ? "待回答" : critical ? "审核 · " + critical : "待审核"}
+      </span> : <>{question ? "澄清" : critical ? "审核 · " + critical : "审核"} · {clock(at)} · </>}
+      <span>{task.title}</span>
+      {!inList && (expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>)}
+      {inList && <time dateTime={at} title={"提出于 " + new Date(at).toLocaleString("zh-CN")}>{clock(at)}</time>}
+    </small>
     <strong className="card-title">{headline}</strong>
     {sub && sub !== headline && <p className="card-said">{sub}</p>}
     {effect && !expired && <p className="card-effect">{effect}</p>}

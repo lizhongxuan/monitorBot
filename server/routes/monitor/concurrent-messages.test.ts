@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
 import { claimsSettingChange, controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
-import { casualReply } from "./concurrent-messages.ts";
 
 describe("a plain answer never claims a setting, tool, approval rule or card changed (review #1/A)", () => {
   it.each([
@@ -29,11 +28,13 @@ describe("a control command rides normal status transitions but stops on a real 
 });
 
 describe("a failed planning turn surfaces the engine's startFailure text, not a bare retry line (review #7/C)", () => {
-  it("prefers the result's startFailure answer, then the run's retryHint, then its detail", () => {
+  it("uses the sanitized provider diagnosis for system status before fallback text", () => {
+    expect(startIssueText({ answer:"服务未回复",run:{startIssue:{detail:"Kiro · 无法启动模型"}} as never }))
+      .toBe("Kiro · 无法启动模型");
     expect(startIssueText({ answer: "kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。" }))
       .toBe("kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。");
     expect(startIssueText({ run: { startIssue: { detail: "quota", retryHint: "额度用完了，过一会儿再说一次，或换个模型。" } } as never }))
-      .toBe("额度用完了，过一会儿再说一次，或换个模型。");
+      .toBe("quota");
     expect(startIssueText({ run: { startIssue: { detail: "模型服务 · 未登录或登录已过期" } } as never })).toBe("模型服务 · 未登录或登录已过期");
     expect(startIssueText({ answer: null, run: null })).toBeUndefined();
     expect(startIssueText({ answer: "   " })).toBeUndefined();
@@ -41,19 +42,6 @@ describe("a failed planning turn surfaces the engine's startFailure text, not a 
 });
 
 describe("concurrent main Bot decisions", () => {
-  it("restricts instant replies to safe greetings and explicit recent names", () => {
-    const history=[{said:"你叫我小光",answer:"好的，小光。"}];
-    expect(casualReply("我是谁？",history,false)).toEqual({answer:"你让我叫你小光。"});
-    expect(casualReply("你好！",[],false)).toEqual({answer:"你好！"});
-    expect(casualReply("我是谁？",history,true)?.answer).toBeUndefined();
-    expect(casualReply("我是谁？",[...history,{said:"别这样叫我了"}],false)?.answer).toBeUndefined();
-    expect(casualReply("我是谁？",[{said:"叫我起床",answer:"几点叫你起床？"}],false)?.answer).toBeUndefined();
-    expect(casualReply("你好",[{said:"给文件取个名字",clarifying:true}],false)).toBeUndefined();
-    expect(casualReply("你给我讲个笑话",history,false)).toEqual({model:true});
-    for (const message of ["你好，查一下新闻", "把笑话写到 a.txt","可以","随机","同意","我现在有哪些任务？"])
-      expect(casualReply(message,history,false)).toBeUndefined();
-  });
-
   it("keeps title and reply presentation separate from the required exact quote and permitted inputs", () => {
     const item = {kind:"task",quote:"随机",title:"随机生成一张图片",ack:"我来挑主题。"};
     const decode=(extra:object)=>readChoice(JSON.stringify({action:"work",items:[{...item,...extra}]}));

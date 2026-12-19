@@ -6,7 +6,7 @@ import { readDraft, saveDraft } from "./draft-storage";
 import type { PendingView } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, buildSubRows, conversationRows, countTasks, goalBatches, mergeTasks, matchRow, recentRows, rowBot, rowLine, rowMeta, shiftCounts, statusMeta, taskRows, taskStepText, NO_SESSIONS, NO_TASKS, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, buildSubRows, conversationRows, countTasks, goalBatches, mergeTasks, matchRow, recentRows, rowBot, rowLine, rowMeta, shiftCounts, taskRows, taskStepText, NO_SESSIONS, NO_TASKS, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -264,7 +264,7 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
   const panel = useId();
   const [fileQuery, setFileQuery] = useState("");
   const tasks = taskRows(data.taskEntries, pending?.items);
-  const running = data.loaded && !data.warning ? tasks.filter(r => rowMeta(r).label === statusMeta.RUNNING.label).length : null;
+  const running = data.loaded && !data.warning ? tasks.filter(r => rowMeta(r).running).length : null;
   const alerts = !files.selected && !!ui.alerts;
   const entries = alerts ? unread.filter(r => matchesEntry(r, ui.q)) : [];
   function tab(isAlerts: boolean, title: string, hint: string, count: number | null) {

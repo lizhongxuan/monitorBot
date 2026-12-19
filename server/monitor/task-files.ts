@@ -4,12 +4,12 @@ import { basename, join } from "node:path";
 import type { StoreTransaction } from "./store/types.ts";
 import { taskWorkspace } from "./authorization.ts";
 import { safeRelative } from "./managed-bots/spec.ts";
-import { verifiedFiles } from "./verified-files-sql.ts";
+import { deliveryKinds, verifiedFiles } from "./verified-files-sql.ts";
 
 export type FileCheck = { kind: string; path?: string; columns?: string[] };
 export function checkedPaths(checks: FileCheck[]) {
   return [...new Set(checks.flatMap(c => {
-    if (!["file_exists", "svg_image", "html_element", "csv_header", "file_contains", "json_field"].includes(c.kind)) return [];
+    if (!deliveryKinds.includes(c.kind)) return [];
     const path = safeRelative(c.path);
     return path && !path.includes("\\") ? [path] : [];
   }))];

@@ -82,13 +82,6 @@ describe("L0 ② and ③: which words count (no database)", () => {
     expect(routing.forgetsMemory("忘掉我的习惯")).toBe(true);
     expect(routing.forgetsMemory("我忘了我的称呼是什么")).toBe(false);
   });
-  it("7.1 words: forgetOnly reads the planner's evidence or quote", () => {
-    for (const w of ["忘掉我的称呼", "帮我忘掉我的称呼吧", "顺便忘掉我的称呼", "忘掉我的称呼，好吗", "别记我的偏好了。谢谢"])
-      expect(routing.forgetOnly(w), w).toBe(true);
-    for (const w of ["忘掉我的称呼，再帮我做一份水果清单", "忘掉我的称呼再帮我做一份水果清单", "别管甲表了，顺便忘掉我的称呼",
-      "别管甲表了", "再帮我做一份水果清单", ""])
-      expect(routing.forgetOnly(w), w).toBe(false);
-  });
   it("forgetting what moni remembers is told apart from dropping a task and from the owner forgetting", () => {
     expect(routing.forgetsMemory("忘掉我的称呼")).toBe(true);
     expect(routing.forgetsMemory("别记我的偏好了")).toBe(true);
@@ -167,7 +160,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
   const lastCard = () => tx(async t => (await t.query<{ picked: string | null; keys: string[] }>(
     "SELECT picked,keys FROM monitor_revoke_cards WHERE chat_id=$1 ORDER BY created_at DESC LIMIT 1", [chat])).rows[0]);
 
-  it("② 「记下了」 with nothing saved is read again; said twice, it goes to the main Bot as a preference", async () => {
+  it("② 「记下了」 with nothing saved is read again; a second false claim still cannot authorize a preference write", async () => {
     const said = "记住我不吃香菜";
     const lie = await say(said);
     const claim: Choice = { action: "answer", text: "记下了：你不吃香菜。以后聊到吃什么时，我会避开香菜。" };
@@ -175,9 +168,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     expect(await turn(lie)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
     await decide(lie, claim);
     const handed = await turn(lie);
-    expect(handed.routing).toMatchObject({ state: "done", action: "preference" });
-    expect(handed.status).toBe("SUBMITTING");
-    expect(handed.answer).toBeNull();
+    expect(handed.routing).toMatchObject({ state: "done", action: "unavailable" });
+    expect(handed.status).toBe("READY");
+    expect(handed.answer).toContain("没有执行");
     await settle(lie);
     // Neighbour (L2: the old preference action is read once more for a remember first): said twice, the main Bot.
     const asked = await say("以后结果都给我 CSV");
@@ -212,7 +205,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     const rename = await say("别叫我李老板了，叫我王总");
     await decide(rename, { action: "answer", text: "好的王总，记住了，以后不叫您李老板了。" });
     await decide(rename, { action: "answer", text: "好的王总，记住了。" });
-    expect(await turn(rename)).toMatchObject({ answer: null, status: "SUBMITTING", routing: { state: "done", action: "preference" } });
+    expect(await turn(rename)).toMatchObject({status:"READY",routing:{state:"done",action:"unavailable"}});
     await settle(rename);
   });
 
@@ -222,7 +215,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await decide(id, { action: "answer", text: "记下了：你不吃葱。" });
     expect(await turn(id)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true, primary: false } });
     await decide(id, { action: "answer", text: "记下了：你不吃葱。" });
-    expect(await turn(id)).toMatchObject({ answer: BUSY_PREFERENCE, status: "READY", routing: { state: "done", action: "busy" } });
+    expect(await turn(id)).toMatchObject({status:"READY",routing:{state:"done",action:"unavailable"}});
     // The planner's own preference action while busy says the same, not 「当前有其他请求正在执行……」 (L2: once read again).
     const asked = await say("以后结果都给我 CSV");
     await decide(asked, { action: "preference" });
@@ -249,6 +242,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await plan(forget);
     await decide(forget, { action: "cancel", target: await number(forget, rename), evidence: "忘掉我的称呼" });
     expect(await status(rename)).toBe("RUNNING");
+    expect((await turn(forget)).routing.state).toBe("start");
+    await decide(forget,{action:"forget",quote:"忘掉我的称呼"});
     expect(await turn(forget)).toMatchObject({ answer: expect.stringMatching(/^忘掉了。/), routing: { state: "done", action: "forget" } });
     // The name is forgotten, though 饮食 was saved after it; the answer never says the name.
     const live = await tx(async t => (await t.query<{ topic: string; status: string }>("SELECT topic,status FROM monitor_preferences WHERE topic IN ('称呼','饮食')")).rows);
@@ -258,6 +253,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     const before = await taskCount();
     const again = await say("忘掉我的称呼");
     await decide(again, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼" }] });
+    expect((await turn(again)).routing.state).toBe("start");
+    await decide(again,{action:"forget",quote:"忘掉我的称呼"});
     expect(await turn(again)).toMatchObject({ answer: "这个我没记过。", routing: { action: "forget" } });
     expect(await taskCount()).toBe(before);
     await setStatus(rename, "DONE");
@@ -271,6 +268,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await named("称呼主人为「李老板」");
     const whole = await say("忘掉我的称呼，再帮我做一份水果清单");
     await decide(whole, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼，再帮我做一份水果清单" }] });
+    expect(await taskCount()).toBe(before);
+    expect(await name()).toBe("active");
+    await decide(whole,{action:"work",items:[{kind:"task",quote:"再帮我做一份水果清单"}],forget:[{quote:"忘掉我的称呼"}]});
     expect((await turn(whole)).routing.action).toBe("work");
     expect(await taskCount()).toBe(before + 1);
     // The forget half is done too, after the list, and said.
@@ -279,7 +279,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     // Split in two: the forget item makes no task (it is not work); the other item does.
     await named("称呼主人为「王总」");
     const split = await say("忘掉我的称呼，再帮我整理一份蔬菜清单");
-    await decide(split, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼" }, { kind: "task", quote: "再帮我整理一份蔬菜清单" }] });
+    await decide(split, { action: "work", items:[{kind:"task",quote:"再帮我整理一份蔬菜清单"}],forget:[{quote:"忘掉我的称呼"}] });
     expect(await taskCount()).toBe(before + 2);
     expect((await turn(split)).answer).toContain("忘掉了。");
     // 「别管甲表了」 still cancels 甲表, with the cancel words or the whole message as evidence; the name is forgotten too.
@@ -287,12 +287,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await named("称呼主人为「老王」");
     const one = await say("别管甲表了，顺便忘掉我的称呼");
     await plan(one);
-    await decide(one, { action: "cancel", target: await number(one, a), evidence: "别管甲表了" });
+    await decide(one, { action: "cancel", target: await number(one, a), evidence:"别管甲表了",forget:[{quote:"顺便忘掉我的称呼"}] });
     expect(await status(a)).toBe("PAUSING");
     expect((await turn(one)).answer).toMatch(/^「甲表合并」正在取消。\n忘掉了。/);
     const all = await say("别管乙表了，顺便忘掉我的称呼");
     await plan(all);
-    await decide(all, { action: "cancel", target: await number(all, b), evidence: "别管乙表了，顺便忘掉我的称呼" });
+    await decide(all, { action: "cancel", target: await number(all, b), evidence:"别管乙表了",forget:[{quote:"顺便忘掉我的称呼"}] });
     expect(await status(b)).toBe("PAUSING");
     // Nothing named is left: moni says so, and the cancel stands.
     expect((await turn(all)).answer).toBe("「乙表合并」正在取消。\n这个我没记过。");
@@ -326,7 +326,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
       const forget = async (message: string) => {
         const id = await t2(async t => (await routing.beginRouting(t, actor, { chat: chat2, bot: "dev", message, requestId: randomUUID(),
           digest: "a".repeat(64), semantic: true, primary: false, targets: [] })).routingId);
-        await t2(t => routing.finishRouting(t, actor, origin, id, { action: "work", items: [{ kind: "task", quote: message }] }, true));
+        await t2(t => routing.finishRouting(t, actor, origin, id,{action:"forget",quote:message},true));
         return (await t2(t => t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [id]))).rows[0]!.answer;
       };
       expect(await forget("忘掉我的称呼")).toMatch(/^忘掉了。/);      // a name word, a name topic
@@ -365,7 +365,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
       const chat2 = await db2.transaction(user, ensureMainSession);
       const id = await db2.transaction(user, async t => (await routing.beginRouting(t, actor, { chat: chat2, bot: "dev", message: "忘掉我的称呼",
         requestId: randomUUID(), digest: "a".repeat(64), semantic: true, primary: false, targets: [] })).routingId);
-      await db2.transaction(user, t => routing.finishRouting(t, actor, origin, id, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼" }] }, true));
+      await db2.transaction(user, t => routing.finishRouting(t, actor, origin, id,{action:"forget",quote:"忘掉我的称呼"},true));
       const told = (await db2.transaction(user, t => t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [id]))).rows[0]!;
       expect(told.answer).toBe("这个我没记过。");
       expect((await db2.transaction(user, t => t.query("SELECT 1 FROM monitor_tasks"))).rowCount).toBe(0);

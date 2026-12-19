@@ -4,14 +4,14 @@ import { request } from "./api";
 import { Dialog, Glyph, type Destination } from "./Navigation";
 import { auditLabel } from "./audit-labels";
 
-export type Entry = {id:string; unread?:boolean; title:string; compactTitle?:string; detail:string; time?:string; kind:string; target:()=>void};
+export type Entry = {id:string; unread?:boolean; title:string; compactTitle?:string; detail:string; time?:string; kind:string; target:(query?:string)=>void};
 type Nav = (next:Destination)=>void;
 export const matchesEntry = (r:Entry,q:string) => [r.title,r.id,r.kind,r.detail].join(" ").toLowerCase().includes(q.trim().toLowerCase());
 
 export function Finder({items, close}: {items:Entry[];close:()=>void}) {
   const [query,setQuery] = useState("");
   const results = items.filter(r=>matchesEntry(r,query));
-  const run = (r:Entry) => {close();r.target();};
+  const run = (r:Entry) => {close();r.target(query.trim());};
   // The dialog focuses its first button (×) when it opens; the cursor belongs in the search box.
   useEffect(()=>{ document.querySelector<HTMLInputElement>(".finder input")?.focus(); },[]);
   // Design (quickFind): a titled dialog, one row per item (title, one line under it, ›), ↑ ↓ to move, Enter to open.

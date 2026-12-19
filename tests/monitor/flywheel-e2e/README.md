@@ -1,4 +1,4 @@
-# 飞轮第 1 步 · 真链路交办到交付
+# 数据飞轮真链路验收
 
 从主会话的真输入框交办，经 MonitorBot → 自己起的 OpenMausBot → DeepSeek，一直跑到主会话收到结果。只用编的合成表格，不上传文件。
 
@@ -13,10 +13,7 @@
 | MonitorBot | `server/main.ts` 和 `server/worker.ts` 两个进程，个人模式，自己的 `HOME`、`MONITOR_HOME`、`MONITOR_WORKSPACE_ROOT`、`PORT`，以受限角色 `monitor_app` 连库 |
 | 浏览器 | Playwright + Chrome，用服务打印的本机链接打开，主会话里打字、点「发送」 |
 
-两处只因为这台机器的测试环境：
-
-- 测试程序本身在沙箱里，`sandbox-exec` 套不进去，所以设了 `MONITOR_SANDBOX_FALLBACK=unisolated`。每条命令检查会出一张「在没有沙箱隔离的情况下运行验收用的检查命令」卡，run.mjs 只同意这一种卡（以主人身份从页面点），每次都记在 `env-approvals.json`。用户自己的电脑上沙箱能用，不会出这张卡。
-- 子 Bot 只给 `deepseek-flash`：`deepseek-v4-pro` 在 r02 里一次带工具的回合 170 秒没回。
+当前脚本不启用无隔离回退，也不替主人同意授权。OpenCode 禁用命令行、外部目录、网页请求和搜索。模型中继拒绝非文本消息和附件，安装路径先去掉。请只用虚构数据，不要把生产会话或用户文件接入这套环境。早期归档中的无隔离批准记录只描述当时的环境。
 
 ## 场景（scenarios.mjs）
 
@@ -36,7 +33,35 @@ OMB_SOURCE=$HOME/Desktop/bot-project/OpenMausBot FLYA_MODEL=deepseek-flash \
   node --env-file=<主工作区>/.env tests/monitor/flywheel-e2e/run.mjs /tmp/flya-out S1a,S1b,S2,S6,S3
 ```
 
-产出：`evidence.json`（每个场景一行证据链）、`shots/`（主会话截图）、`relay.jsonl`（每次模型调用的补全 id 和用量）、`env-approvals.json`、`logs/`、`pids.txt`（起过哪些进程、何时全部停掉、留下的集群目录）。
+按组复测时每组都启动独立实例。输出目录用新建的私有目录，避免混入前次的记录。
+
+```sh
+umask 077
+export OMB_SOURCE="$HOME/Desktop/bot-project/OpenMausBot" FLYA_MODEL=deepseek-flash
+base=$(mktemp -d /tmp/flywheel-check.XXXXXXXX)
+runner=tests/monitor/flywheel-e2e/run.mjs
+node --env-file=.env "$runner" "$base/selection" TSV,GROUP,S1b
+node --env-file=.env "$runner" "$base/standard" S1a
+node --env-file=.env "$runner" "$base/snapshot" S1c,S6
+node --env-file=.env "$runner" "$base/colloquial" Pa2
+node --env-file=.env "$runner" "$base/context" Pb,PbFull,GroupAsk
+node --env-file=.env "$runner" "$base/ahead" GroupAhead,GroupAsk
+node --env-file=.env "$runner" "$base/repair" S2,S3
+node --env-file=.env "$runner" "$base/revision" S4a,S4b
+node --env-file=.env "$runner" "$base/multiple" S5,S7
+node --env-file=.env "$runner" "$base/repeated" S8,S8tsv
+node --env-file=.env "$runner" "$base/late" S9a,S9b
+node --env-file=.env "$runner" "$base/learning" L13
+FLYA_LEARNING=0 node --env-file=.env "$runner" "$base/off" L4
+node --env-file=.env "$runner" "$base/candidate" S2,PROMOTE,REPLAY
+node tests/monitor/flywheel-e2e/verify.mjs "$base"/*
+```
+
+- TSV 保留末行空列，GROUP 验证各组不同规则。Pa2 用口语表达完整规则。PbFull 指回旧表并给出完整新规则。Pb 省略分组，沿用同表有依据的分组，新规则独立核对。GroupAhead 先指定分组，后贴表。GroupAsk 新表缺分组，先问且不派单，刷新后回答，再换取值方向。A5 与另一客户的订单相同，用来检出多加的分组列。这些用例校验冻结条件、逐行差异和实际收到的文件。旧 boundary 单独保留原判定。
+- L13 检查返工、跨任务带入、作废和之后的命中。L4 只在关闭学习时运行。
+- PROMOTE 在 S2 的测试库里通过配置处理器提出只改说明的候选。真实 worker 冻结清单、试跑、决定是否启用。测试从本机回退接口恢复先前版本。REPLAY 将已验证的虚构等价表重新从主会话交办，独立核对下载文件。
+- 每次结束生成 `evidence.json`、`shots/`、`relay.jsonl`、`results/` 和停机记录 `pids.txt`。本机启动日志可能含临时凭据，不归档、不外发。`reconcile-matured.md` 是把截止时间推后 8 天的计算，不代表已经观察了 8 天。
+- 脚本遇到执行异常、验收断言失败、页面错误或缺少真实补全会以非零状态结束。`FLYA_ROUTE_ONLY=1` 只用于排查路由，不算验收。离线校验器适用于本版字段齐全的证据。
 
 正确答案用 `expected.mjs` 从原始表格独立重算，不调 `server/monitor/managed-bots/selection.ts`。
 
@@ -44,4 +69,4 @@ OMB_SOURCE=$HOME/Desktop/bot-project/OpenMausBot FLYA_MODEL=deepseek-flash \
 
 ## 跑完以后
 
-代理不能删数据库，所以每次运行在 `pids.txt` 末尾写一行 `kept stopped cluster /tmp/flya-XXXXXX/pg (database flya_e2e_test)`。集群已经停了，里面只有这次运行的合成数据。确认后由主人删掉对应的 `/tmp/flya-XXXXXX` 目录。
+每次运行在 `pids.txt` 末尾写一行 `kept stopped cluster /tmp/flya-XXXXXX/pg (database flya_e2e_test)`。集群已经停了，里面只有这次运行的合成数据。确认后由主人删掉对应的 `/tmp/flya-XXXXXX` 目录。

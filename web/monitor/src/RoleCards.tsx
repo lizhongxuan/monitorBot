@@ -117,15 +117,13 @@ function useTriage(visible: boolean) {
   return { items, reload: () => void load() };
 }
 
-/** D2: the 要你看 card of every triage that stayed UNKNOWN and the owner has not decided yet. */
-export function TriageCards({ openEvent, openRecord, changed, count }: { count: (value: number) => void; openEvent: (id: string) => void; openRecord: () => void; changed?: () => void }) {
-  const { items, reload } = useTriage(true);
+/** Keep one entry per question so it can be interleaved with the other reviews. */
+export function useTriageCards({ enabled, openEvent, openRecord, changed }: { enabled: boolean; openEvent: (id: string) => void; openRecord: () => void; changed?: () => void }) {
+  const { items, reload } = useTriage(enabled);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<Record<string, string>>({});
   const [done, setDone] = useState<Record<string, string>>({});
-  const open = items.filter(t => t.verdict === "UNKNOWN" && (!t.ownerChoice || done[t.id]));
-  useEffect(() => { count(items.filter(t => t.verdict === "UNKNOWN" && !t.ownerChoice && !done[t.id]).length); }, [items, done, count]);
-  if (!open.length) return null;
+  const questions = enabled ? items.filter(t => t.verdict === "UNKNOWN") : [];
   const decide = async (t: TriageRecordView, choice: "risk" | "pass") => {
     if (busy) return;
     setBusy(t.id); setError(e => ({ ...e, [t.id]: "" }));
@@ -133,12 +131,13 @@ export function TriageCards({ openEvent, openRecord, changed, count }: { count: 
     catch (e) { setError(x => ({ ...x, [t.id]: problem(e) })); reload(); }
     finally { setBusy(""); }
   };
-  return <div className="task-confirms triage-cards">{open.map(t => {
+  return questions.map(t => {
     const answered = done[t.id] ?? (t.ownerChoice === "risk" ? "算有风险，提醒我" : t.ownerChoice === "pass" ? "算正常" : "");
-    return <section key={t.id} className={"task-confirm" + (answered ? " ended" : "")} {...(answered ? {} : { "data-confirm": t.id })} tabIndex={-1}
+    return { key: "triage:" + t.id, at: t.decidedAt ?? t.at, pending: !answered, card: <div className="task-confirms triage-cards">
+      <section className={"task-confirm" + (answered ? " ended" : "")} {...(answered ? {} : { "data-confirm": t.id })} tabIndex={-1}
       aria-label={(answered ? "已答" : "澄清") + " · 这条判不了"}>
       <header className="mb-line"><strong>这条判不了</strong><small>{answered ? "已答" : "澄清"} · {hm(t.decidedAt ?? t.at)} · {t.objectRef || t.rule}</small></header>
-      <p>{t.reason || "细查后还是说不准算不算风险。"}你来定算不算风险。</p>
+      <p>{t.reason || "细查后还是说不准算不算风险。"}{!answered && "你来定算不算风险。"}</p>
       {answered ? <p className="task-picked">已答「{answered}」</p>
         : <div className="mb-options">
           <button className="mb-primary" disabled={!!busy} onClick={() => void decide(t, "risk")}>算有风险，提醒我</button>
@@ -149,8 +148,8 @@ export function TriageCards({ openEvent, openRecord, changed, count }: { count: 
         <p>规则判不了：{t.reasons || "规则没有给出原因"}。{t.evidence.length ? `「核查助手」查到：${t.evidence.join("；")}` : ""}</p>
         <button className="text-link" onClick={openRecord}>看细查记录</button></SourceDetails>
       {error[t.id] && <p className="mb-error" role="alert">{error[t.id]}</p>}
-    </section>;
-  })}</div>;
+    </section></div> };
+  });
 }
 
 /** 定法 8: the standing 核查助手 · 细查记录, one section per triage, oldest first like a conversation. */

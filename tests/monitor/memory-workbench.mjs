@@ -11,6 +11,7 @@ import { createMonitorApp } from "../../server/main.ts";
 import { seedLocalFixture } from "../../server/monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+import { remember } from "../../server/monitor/memory/owner-memory.ts";
 import { delegationFor } from "../../server/monitor/memory/decisions.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
@@ -65,59 +66,89 @@ try {
   const mergeFourth = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "code.merge" }, pattern: merge, itemRef: "PR-4" }));
   assert.equal(mergeFourth.delegate, false);
 
-  // 定法 23: preferences have one home, 「设置 · 偏好」; Bot 设置 keeps the decision habits and links there.
-  const openSettings = async () => {
-    await page.evaluate(() => { location.hash = "#chat/main"; });
-    await page.getByLabel("给 moni 发消息").waitFor();
-    // Design round 11: no moni pill in the head; Bot 设置 is under 会话设置.
-    await page.getByRole("button", { name: "会话设置" }).click();
-    await page.locator("dialog[open]").getByRole("button", { name: "Bot 设置" }).click();
-    const dialog = page.getByRole("dialog", { name: "Bot 设置" });
-    await dialog.getByLabel("记忆与偏好").waitFor();
-    return dialog;
-  };
+  const kept = await database.transaction(owner, tx => remember(tx, {
+    items:[{kind:"name", topic:"称呼", value:"小岚", quote:"叫我小岚"},
+      {kind:"focus", topic:"关注", value:"星河测试版", quote:"我在关注星河测试版"}],
+    by:"chat", message:"叫我小岚，我在关注星河测试版"
+  }));
+  assert.equal(kept.saved.length, 2);
+  // A direct Bot settings link does not render the lists or load their contents.
+  const reads = [];
+  page.on("request", r => {
+    if (r.method() === "GET" && /\/memory\/(preferences|items|decisions)$/.test(r.url())) reads.push(r.url());
+  });
+  const bot = page.locator("#mine-panel-bot");
+  const tab = name => page.getByRole("tab", { name, exact: true });
+  await page.goto(url + "/#settings/mine/bot");
+  await bot.getByLabel("主 Bot 名称").waitFor();
+  assert.equal(await bot.locator(".memory-settings").count(), 0);
+  assert.doesNotMatch(await bot.innerText(), /记忆与偏好|习惯决定|设置 · 偏好/);
+  assert.equal(reads.length, 0);
   const openPrefs = async () => {
-    const memory = (await openSettings()).getByLabel("记忆与偏好");
-    await memory.getByText("偏好在「设置」里改。").waitFor();
-    assert.equal(await memory.getByLabel("偏好列表").count(), 0, "Bot 设置 no longer edits preferences");
-    await memory.getByRole("button", { name: "去「设置 · 偏好」" }).click();
-    const prefs = page.locator(".mine-prefs");
+    await tab("偏好").click();
+    const prefs = page.locator("#mine-panel-prefs");
     await prefs.waitFor();
     return prefs;
   };
+  await page.route("**/memory/decisions", r => r.fulfill({status:503, json:{message:"暂时无法读取"}}), { times:1 });
   let mine = await openPrefs();
   await mine.getByText(/还没有记下偏好。/).waitFor();
 
+  const profile = mine.getByLabel("称呼与关注");
+  assert.match(await profile.innerText(), /小岚/);
+  assert.match(await profile.innerText(), /星河测试版/);
+  assert.equal(await mine.getByLabel("偏好列表").locator("li").count(),0);
+  const habitToggle = mine.locator("summary").filter({hasText:"习惯决定"});
+  await habitToggle.click();
+  const nameRow = profile.locator("li").filter({hasText:"小岚"});
+  await nameRow.getByText("修改").click();
+  assert.equal(await profile.getByLabel("适用项目").count(),0);
+  await profile.getByLabel("我的称呼").fill("小澜");
+  await profile.getByText("保存",{exact:true}).click();
+  await profile.getByText("小澜",{exact:true}).waitFor();
+  // A failed history request leaves the preference editor usable.
+  await mine.getByRole("button", { name: "重试读取" }).click();
+  await mine.getByLabel("习惯决定列表").getByText(/已连续 3 次/).waitFor();
   // Add, then change, a preference.
-  await mine.getByRole("button", { name: "新增", exact: true }).click();
+  await mine.getByRole("button", { name: "新增偏好", exact: true }).click();
   await mine.getByLabel("名称").fill("报表格式");
   await mine.getByLabel("内容").fill("CSV，带表头");
+  await tab("Bot 设置").click();
+  assert.equal(await bot.locator(".memory-settings").count(), 0);
+  await openPrefs();
+  assert.equal(await mine.getByLabel("内容").inputValue(), "CSV，带表头");
   await mine.getByRole("button", { name: "保存", exact: true }).click();
   const prefs = mine.getByLabel("偏好列表");
   await prefs.getByText("CSV，带表头").waitFor();
   assert.match(await prefs.innerText(), /报表格式[\s\S]*全部项目/);
+  assert.equal(await prefs.getByText(/撤回/).count(), 0);
   await prefs.getByRole("button", { name: "修改", exact: true }).click();
   await mine.getByLabel("内容").fill("Excel");
   await mine.getByLabel("适用项目").fill("orders");
   await mine.getByRole("button", { name: "保存", exact: true }).click();
   await prefs.getByText("Excel").waitFor();
   assert.match(await prefs.innerText(), /项目 orders/);
+  await prefs.getByText("撤回上次修改").waitFor();
+  await habitToggle.click();
   if (shots) await page.screenshot({ path: shots + "/mine-prefs.png" });
+  await habitToggle.click();
 
-  // The habit (in Bot 设置, in words, no internal codes): streak, delegation and its three bases; merges are always confirmed.
-  let settings = await openSettings();
-  const habits = settings.getByLabel("习惯决定列表");
+  // The habit (in 偏好, in words, no internal codes): streak, delegation and its three bases; merges are always confirmed.
+  const habits = mine.getByLabel("习惯决定列表");
   const exportRow = habits.locator(".memory-pattern").filter({ hasText: "S4" });
+  await exportRow.getByText("导出格式", {exact:true}).waitFor();
   await exportRow.getByText("已连续 3 次选「CSV」，下次在授权内照办").waitFor();
   assert.match(await exportRow.innerText(), /适用「orders」这类任务 · 只动任务自己的文件夹 · 带附加条件/);
   assert.doesNotMatch(await habits.innerText(), /question\.export-format|code\.merge/);
+  await exportRow.locator("summary").click();
   await exportRow.getByText(/代办 · S4 · 选「CSV」/).waitFor();
   await exportRow.getByRole("button", { name: "依据 3 项" }).click();
   assert.deepEqual((await exportRow.getByLabel("代办依据").locator("li").allInnerTexts()).map(t => t.split(" · ")[0]), ["S3", "S2", "S1"]);
   const mergeRow = habits.locator(".memory-pattern").filter({ hasText: "PR-1" });
+  await mergeRow.getByText("合并代码", {exact:true}).waitFor();
   await mergeRow.getByText("这类操作每次都由你确认").waitFor();
-  if (shots) await settings.screenshot({ path: shots + "/bot-settings-memory.png" });
-  await page.keyboard.press("Escape");
+  if (shots) await mine.screenshot({ path: shots + "/prefs-decisions.png" });
+
 
   // Restart the server on the same database and port: everything is still there.
   await app.close();
@@ -126,7 +157,6 @@ try {
   database = new MonitorDatabase(pool);
   await startServer();
   await page.reload();
-  await page.getByLabel("给 moni 发消息").waitFor();
   mine = await openPrefs();
   await mine.getByLabel("偏好列表").getByText("Excel").waitFor();
 
@@ -135,23 +165,34 @@ try {
   await mine.getByRole("button", { name: "确认删除" }).click();
   await mine.getByText(/还没有记下偏好。/).waitFor();
 
+  await mine.locator("summary").filter({hasText:"最近删除"}).click();
+  await mine.getByRole("button",{name:"恢复",exact:true}).click();
+  await prefs.getByText("Excel").waitFor();
+  assert.equal(await mine.locator("summary").filter({hasText:"最近删除"}).count(),0);
+  await habitToggle.click();
   // Forget the habit (two steps); the merge habit stays.
-  settings = await openSettings();
-  const after = settings.getByLabel("习惯决定列表");
+  const after = mine.getByLabel("习惯决定列表");
   await after.locator(".memory-pattern").filter({ hasText: "S4" }).waitFor();
   await after.locator(".memory-pattern").filter({ hasText: "S4" }).getByRole("button", { name: /^忘记/ }).click();
-  await settings.getByText("忘记后不再沿用，也不会从旧记录恢复。").waitFor();
-  await settings.getByRole("button", { name: "确认忘记" }).click();
+  await mine.getByText("忘记后不再沿用，也不会从旧记录恢复。").waitFor();
+  await mine.getByRole("button", { name: "确认忘记" }).click();
   await after.locator(".memory-pattern").filter({ hasText: "S4" }).waitFor({ state: "detached" });
   await after.locator(".memory-pattern").filter({ hasText: "PR-1" }).waitFor();
   const again = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "develop" }, pattern: habit, itemRef: "S5" }));
   assert.equal(again.delegate, false);
 
-  // Narrow screen: the dialog fits.
+  // Narrow screen: no horizontal scrolling.
   await page.setViewportSize({ width: 390, height: 844 });
-  await settings.waitFor();
+  await mine.waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
-  if (shots) await page.screenshot({ path: shots + "/390-bot-settings-memory.png" });
+  assert.equal(await mine.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  if (shots) await page.screenshot({ path: shots + "/390-prefs-decisions.png" });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion:"reduce" });
+  await habitToggle.click();
+  if (shots) await page.screenshot({ path: shots + "/390-prefs-dark.png" });
+  await prefs.getByText("撤回上次修改").click();
+  await page.waitForURL(/#chat\/main/);
+  await page.locator(".revoke-card").last().getByRole("radio",{checked:true}).filter({hasText:"报表格式"}).waitFor();
   assert.deepEqual(errors, []);
   console.log("PASS: preference add/change/delete in 设置 across a server restart, habits in words with streak, delegation and three bases, merges always confirmed, forget");
 } finally {

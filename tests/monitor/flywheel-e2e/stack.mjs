@@ -1,7 +1,7 @@
 // A disposable, isolated real chain: MonitorBot (server + worker) -> its own OpenMausBot -> DeepSeek.
 // Nothing here touches the daily MonitorBot (4170 / db monitorbot), the daily OpenMausBot (28799/28800)
 // or the user's kiro login: every process gets its own HOME, ports, data folders and a private
-// PostgreSQL 18 cluster that is deleted at the end. The DeepSeek key stays in this process: OpenMausBot
+// PostgreSQL 18 cluster that is stopped at the end. The DeepSeek key stays in this process: OpenMausBot
 // talks to a loopback relay with a one-time token, and the relay adds the key on the way out.
 import { spawn } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
@@ -29,6 +29,7 @@ export function openCodeConfig(relayUrl, token) {
   // shortcut: only the flash model; deepseek-v4-pro stalled a tool turn past 170 s in run r02.
   const models = Object.fromEntries((process.env.FLYA_SUB_MODELS ?? "deepseek-flash").split(",").map(id => [id, { name: id, tool_call: true, limit: { context: 128000, output: 16000 } }]));
   return { $schema: "https://opencode.ai/config.json", enabled_providers: ["flya"], autoupdate: false, share: "disabled",
+    permission: { external_directory: "deny", webfetch: "deny", websearch: "deny", bash: "deny" },
     provider: { flya: { npm: "@ai-sdk/openai-compatible", name: "DeepSeek (relay)", options: { baseURL: relayUrl, apiKey: token }, models } } };
 }
 
@@ -124,17 +125,27 @@ export async function withStack(out, work, options = {}) {
     relay = createServer(async (req, res) => {
       const rec = { at: new Date().toISOString(), method: req.method, url: req.url };
       try {
+        // A local engine probe, never a model call. Do not forward it or ask it for credentials.
+        if (req.method === "GET" && req.url === "/api/version") {
+          rec.localProbe = true;
+          res.writeHead(404); res.end(); return;
+        }
         // The error message never repeats the token (it ended up in relay.jsonl before).
         assert(req.headers.authorization === "Bearer " + proxyToken, "wrong or missing relay token");
         assert(["/v1/models", "/v1/chat/completions"].includes(req.url.split("?")[0]), "unexpected route " + req.url);
         const chunks = [];
         for await (const c of req) chunks.push(c);
-        const body = Buffer.concat(chunks);
+        let body = Buffer.concat(chunks);
         if (req.method === "POST") {
-          const obj = JSON.parse(body);
+          // Driver banners may include absolute installation paths. Keep them local too.
+          const clean = body.toString().replace(/\/Users\/[^\s"\\,;`<>]+/g, "/tmp/test-install");
+          body = Buffer.from(clean);
+          const obj = JSON.parse(clean);
           Object.assign(rec, { model: obj.model, messages: obj.messages?.length, tools: obj.tools?.length ?? 0, stream: !!obj.stream, requestHash: sha(body) });
           // Synthetic-only guard: nothing that looks like an attachment or a home path leaves this machine.
-          assert(!/data:[^"]*;base64|image_url"|input_file"/.test(body.toString()), "attachment-like content");
+          assert(Array.isArray(obj.messages) && obj.messages.every(m => m.content == null || typeof m.content === "string" ||
+            (Array.isArray(m.content) && m.content.every(part => part.type === "text" && typeof part.text === "string"))), "only text messages allowed");
+          assert(!/data:[^"]*;base64|image_url"|input_file"|file_data"/.test(clean), "attachment-like content");
           // S9 (late receipt): a scenario may hold one model call until it releases it. ctx.hold = { match(obj, text), released }.
           const h = ctx.hold;
           if (h && !h.taken && await h.match(obj, body.toString())) {
@@ -257,8 +268,7 @@ export async function withStack(out, work, options = {}) {
     await mkdir(ws); await mkdir(mhome); await mkdir(home);
     ctx.ws = ws;
     const menv = { ...base, HOME: home, TMPDIR: tmp, NODE_ENV: "production", HOST: "127.0.0.1", PORT: String(port), DATABASE_URL: appUrl,
-      // This harness itself runs inside a sandbox, so sandbox-exec cannot nest: command checks run unisolated and say so.
-      MONITOR_SANDBOX_FALLBACK: "unisolated",
+      MONITOR_SANDBOX_FALLBACK: "",
       MONITOR_REQUIRE_APP_ROLE: "1", MONITOR_HOME: mhome, MONITOR_WORKSPACE_ROOT: ws, MONITOR_TASKS_BASE_URL: `http://127.0.0.1:${viewPort}`, ...(options.env ?? {}) };
     let link;
     procs.server = daemon("server", process.execPath, ["--experimental-strip-types", "server/main.ts"], { cwd: ROOT, env: menv, logs,
@@ -309,8 +319,11 @@ export async function withStack(out, work, options = {}) {
         for (const r of told) {
           const dir = join(out, "results", r.receipt);
           await mkdir(dir, { recursive: true });
-          if (r.kept) await copyFile(join(r.kept, "result.json"), join(dir, `r${r.revision}-passed.json`)).catch(() => undefined);
-          if (r.ws) await copyFile(join(r.ws, "result.json"), join(dir, "now.json")).catch(() => undefined);
+          for (const name of ["result.json", "等价样本.json"]) {
+            const prefix = name === "result.json" ? "" : "equivalent-";
+            if (r.kept) await copyFile(join(r.kept, name), join(dir, prefix + `r${r.revision}-passed.json`)).catch(() => undefined);
+            if (r.ws) await copyFile(join(r.ws, name), join(dir, prefix + "now.json")).catch(() => undefined);
+          }
         }
         await appendFile(pidFile, `kept results of ${new Set(told.map(r => r.receipt)).size} tasks\n`).catch(() => undefined);
       }

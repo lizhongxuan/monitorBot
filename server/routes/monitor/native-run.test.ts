@@ -342,7 +342,8 @@ describe("Kiro ACP integration",()=>{
     const behavior=mode==="denied"?"deny":"allow";
     const decided=await nativeTurn(origin,{...call,claim:async()=>{},run:initial.run!,decision:{actionId:pending.id,behavior}});
     const review=decided.run!.reviews?.[0];
-    expect(review).toMatchObject({id:pending.id,behavior});
+    expect(pending.createdAt).toBe(new Date(3).toISOString());
+    expect(review).toMatchObject({id:pending.id,behavior,createdAt:pending.createdAt});
     expect(review?.deliveryIssue).toBe(mode==="denied"?undefined:mode==="unavailable"?"请求已失效":"未收到回执");
     expect(review?.receiptIndex).toBe(mode==="denied"?0:undefined);
     expect(decided.run!.receipts?.length??0).toBe(mode==="denied"?1:0);

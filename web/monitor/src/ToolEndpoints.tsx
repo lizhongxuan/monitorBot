@@ -48,7 +48,7 @@ export function ToolEndpoints() {
     try {
       await request("/api/monitor/tool-endpoints", { method: "POST", body: JSON.stringify({ name: draft.name.trim(), url: draft.url.trim(),
         params: splitParams(draft.params), perMinute: Number(draft.perMinute) }) });
-      setNote(`已登记「${draft.name.trim()}」。子 Bot 有 api_call 工具时就能按名字调用它。`);
+      setNote(`已登记「${draft.name.trim()}」。调用仍需相应工具权限。`);
       setDraft(empty);
       setRevision(n => n + 1);
     } catch (e) { setError(e instanceof Error && e.message ? e.message : "没有登记上，稍后再试"); }
@@ -64,15 +64,14 @@ export function ToolEndpoints() {
     } catch (err) { setError(err instanceof Error && err.message ? err.message : "没有收回，稍后再试"); }
     finally { setBusy(false); }
   }
-  return <section className="tool-endpoints" aria-labelledby="tool-endpoints-title">
-    <div className="mb-line"><strong id="tool-endpoints-title">子 Bot 可调的接口</strong><small>只发 GET · 你登记的才能调</small></div>
-    <small>子 Bot 用 api_call 按名字调这里的接口，只能带你列出的参数，每分钟有上限，返回最多 4 KB。</small>
+  return <section className="tool-endpoints">
+    <small>仅限登记过的只读接口（GET），返回最多 4 KB。登记不会开启工具。</small>
     {items === undefined && !error ? <small role="status">正在读取…</small>
       : items?.length ? <ul className="tool-endpoint-list">
         {items.map(e => <li key={e.id} className="mb-line">
           <span className="grow"><b>{e.name}</b><code>{e.url}</code>
             <small>{e.params.length ? "参数：" + e.params.join("、") : "不带参数"} · 每分钟最多 {e.perMinute} 次</small></span>
-          <button className="text-link" disabled={busy} aria-label={`收回接口 ${e.name}`} onClick={() => void revoke(e)}>收回</button>
+          <button className="compact" disabled={busy} aria-label={`收回接口 ${e.name}`} onClick={() => void revoke(e)}>收回</button>
         </li>)}
       </ul> : items && <small>还没有登记接口。</small>}
     <form className="tool-endpoint-form" onSubmit={e => { e.preventDefault(); void save(); }}>
@@ -85,7 +84,7 @@ export function ToolEndpoints() {
       <label>每分钟最多<input name="endpointPerMinute" type="number" min={1} max={60} value={draft.perMinute} disabled={busy}
         onChange={e => setDraft({ ...draft, perMinute: e.target.value })} /></label>
       {touched && problems.length > 0 && <ul className="mb-error" role="alert">{problems.map(p => <li key={p}>{p}</li>)}</ul>}
-      <button className="mb-primary" disabled={busy || !!problems.length}>{busy ? "正在保存…" : "登记接口"}</button>
+      <button className="compact mb-primary" disabled={busy || !!problems.length}>{busy ? "正在保存…" : "登记接口"}</button>
       <small>同名的接口会被替换。地址里不要放密码或令牌。</small>
     </form>
     {error && <p className="mb-error" role="alert">{error}</p>}

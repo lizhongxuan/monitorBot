@@ -13,7 +13,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
 import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
+import { batchLabel, briefView, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
 import { AcceptanceBlock, ReviewRecord, TokensBlock } from "./TaskControls";
@@ -28,7 +28,7 @@ const POLL_MS = 5000;
 export const WORK_SHOWN = 6;
 /** A work item's text past this many characters is folded, and the fold says how much is left. */
 export const WORK_CUT = 600;
-const STATUS_TEXT: Record<WorkStatus, string> = { done: "完成", running: "进行中", failed: "失败", ask: "待回复" };
+const STATUS_TEXT: Record<WorkStatus, string> = { done: "完成", running: "进行中", waiting: "等待中", failed: "失败", ask: "待回复" };
 const CARD_TEXT = { open: "待回复", approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了" } as const;
 const chevron = (d: string) => <svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"
   strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
@@ -91,16 +91,19 @@ function Group({ group, task, cardFor, open, record, openSession }: {
   const attempts = group.attempts ?? [];
   const many = attempts.length > 1;
   const serverHidden = attempts.reduce((n, a) => n + a.hidden, 0);
-  const label = (sub ? "子 Bot · " : "") + group.actor.name;
+  const current = sub && !!group.actor.botId && group.actor.botId === task.owner.botId;
+  const candidate = sub && !current && !attempts.length && group.items.every(i => i.kind === "trial");
+  const trialLabel = group.items.every(i => i.status === "failed") ? "未接手" : "试跑";
+  const label = (candidate ? trialLabel + " · " : sub ? "子 Bot · " : "") + group.actor.name;
   const count = group.items.length + serverHidden;
   let shownAttempt: number | undefined;
   const actor = <><span className={"work-avatar" + (sub ? " sub" : "")} aria-hidden="true">
         <svg viewBox="0 0 24 24"><path d="M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4" /></svg></span>
       <span>{label}</span></>;
   return <section className="work-group" aria-label={label + " 做的"}>
-    <h3 className="work-actor">{sub ? <button type="button" className="text-link work-session" onClick={openSession} title="查看这件任务的子会话">{actor}</button> : actor}
+    <h3 className={candidate ? "work-actor candidate" : "work-actor"}>{current && task.sessionId ? <button type="button" className="text-link work-session" onClick={openSession} title="查看这件任务的子会话">{actor}</button> : actor}
       <small>{count} 项</small>
-      {sub && group.actor.botId && <button type="button" className="text-link work-record" onClick={() => record(group.actor.botId!, group.actor.name)}>档案与评价</button>}</h3>
+      {sub && !candidate && group.actor.botId && <button type="button" className="text-link work-record" onClick={() => record(group.actor.botId!, group.actor.name)}>档案与评价</button>}</h3>
     {fold > 0 && <button type="button" className="text-link work-more" onClick={() => setAll(true)}>前面还有 {fold} 项 · 展开</button>}
     {serverHidden > 0 && (all || !fold) && <small className="work-note">更早的 {serverHidden} 步没列在这里，完整记录在子会话。</small>}
     <ol className="work-list">{items.map(item => {
@@ -328,7 +331,7 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
   }, [workId, work, task?.id]);
   const back = () => { setPicked(undefined); setWorkId(undefined); history.replaceState(null, "", taskHash()); };
   const batch = row?.goal ? goalBatches(data.taskEntries).find(b => b.id === row.goal?.id) : undefined;
-  const aim = row && (task?.objective || row.request || row.brief?.split("\n")[0]?.replace(/^要做什么：/, "") || "");
+  const aim = row && (row.brief ? briefView(row).line : task?.objective || row.request);
   const card = task ? confirmCard(task) : null;
   const asking = !!card || !!work?.groups.some(g => g.items.some(i => i.status === "ask"));
   const facts = task && row ? moreFacts(task, row) : [];

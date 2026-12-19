@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { request } from "../api";
+import { MonitorApiError, request } from "../api";
 import { prepareAttachment } from "../composer-tools";
 import type { ChatAttachment } from "../chat-contract";
 import { displayName, type FileChange, type FilePage, type FileSelection, type FileVersion } from "../file-contract";
@@ -7,7 +7,26 @@ import { FilePreview } from "./FilePreview";
 import "./file-panel.css";
 
 const api = "/api/monitor/";
-const fail = (err: unknown) => (err instanceof Error ? err.message : "读取失败，请重试。");
+function fail(err: unknown) {
+  if (err instanceof MonitorApiError && err.status === 404 && err.message === "未找到资源")
+    return "本机文件服务尚未就绪，请重启 MonitorBot 后重试。";
+  return err instanceof Error ? err.message : "读取失败，请重试。";
+}
+
+function Unavailable({ title, detail, retry, action }: {
+  title: string; detail: string; retry: () => void; action: string;
+}) {
+  return (
+    <div className="fp-unavailable" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 11v4m0 3v.1" />
+      </svg>
+      <strong>{title}</strong>
+      <span>{detail}</span>
+      <button onClick={retry}>{action}</button>
+    </div>
+  );
+}
 const date = (s: string) =>
   new Date(s).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 export const fileSize = (n: number) =>
@@ -20,8 +39,14 @@ const stateText = {
   passed: "通过验收的那份",
   current: "现在这份 · 未核对",
 };
-const views = { recent: "最近", starred: "收藏", archived: "已归档" };
-export type Selection = FileSelection | File;
+const views = {
+  recent: { label: "最近", icon: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2" },
+  starred: { label: "收藏", icon: "M12 2l3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1Z" },
+  archived: { label: "已归档", icon: "M3 4h18v4H3zM5 8v12h14V8M10 12h4" },
+};
+// The label is immediately available, even when resolving the version fails.
+// Only the identifiers returned by locateParams go to the server.
+export type Selection = (FileSelection & { name: string }) | File;
 type Source = {
   chat: string | undefined;
   select: (s: Selection) => void;
@@ -66,7 +91,7 @@ async function read(f: FileVersion, chat: string | undefined, signal: AbortSigna
     digest,
   };
 }
-function Library({ name, chat, select, refresh, query: q, pick }: ListProps & { pick: () => void }) {
+export function FilePanel({ name, chat, select, refresh, query: q }: ListProps) {
   const [view, setView] = useState<keyof typeof views>("recent"),
     [source, setSource] = useState("");
   const [page, setPage] = useState<FilePage>(),
@@ -108,25 +133,28 @@ function Library({ name, chat, select, refresh, query: q, pick }: ListProps & { 
     };
   }, [params, refresh, retry]);
   return (
-    <section className="fp-library">
-      <div className="fp-line fp-filters">
-        <select aria-label="文件视图" value={view} onChange={(e) => setView(e.target.value as keyof typeof views)}>
-          {(Object.keys(views) as (keyof typeof views)[]).map((v) => (
-            <option key={v} value={v}>
-              {views[v]}
-            </option>
-          ))}
-        </select>
-        <select aria-label="文件来源" value={source} onChange={(e) => setSource(e.target.value)}>
-          <option value="">全部来源</option>
-          <option value="delivery">{name} 生成</option>
-          <option value="mine">我添加的</option>
-        </select>
-        <button onClick={pick}>打开本机文件</button>
+    <section className="fp-body fp-library">
+      <div className="fp-filters">
+        <label data-active={view !== "recent"}>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d={views[view].icon} /></svg>
+          <select aria-label="文件视图" value={view} onChange={(e) => setView(e.target.value as keyof typeof views)}>
+            {Object.entries(views).map(([value, item]) => (
+              <option key={value} value={value}>{item.label}</option>
+            ))}
+          </select>
+        </label>
+        <label data-active={!!source}>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" /></svg>
+          <select aria-label="文件来源" value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="">全部来源</option>
+            <option value="delivery">{name} 生成</option>
+            <option value="mine">我添加的</option>
+          </select>
+        </label>
       </div>
       <div className="fp-list" ref={list}>
         {page?.items.map((f) => (
-          <button className="fp-item" key={f.groupId} onClick={() => select({ id: f.id })}>
+          <button className="fp-item" key={f.groupId} onClick={() => select({ id: f.id, name: displayName(f) })}>
             <b className="fp-type" data-type={typeName(f.name)}>
               {typeName(f.name)}
             </b>
@@ -143,9 +171,8 @@ function Library({ name, chat, select, refresh, query: q, pick }: ListProps & { 
           </button>
         ))}
         {error ? (
-          <p role="alert">
-            {error} <button onClick={() => (page?.next ? fetchPage(page) : again(retry + 1))}>重试</button>
-          </p>
+          <Unavailable title="暂时无法加载文件列表" detail={error} action="重试"
+            retry={() => page?.next ? fetchPage(page) : again(retry + 1)} />
         ) : !page || loading ? (
           <p role="status">正在读取…</p>
         ) : page.next ? (
@@ -156,8 +183,8 @@ function Library({ name, chat, select, refresh, query: q, pick }: ListProps & { 
               {q || source
                 ? "没有匹配的文件"
                 : view === "recent"
-                  ? "还没有文件。可以先打开本机文件，或等 " + name + " 交付结果。"
-                  : "这里还没有文件。"}
+                  ? "这里会显示你添加的附件和收到的文件。"
+                  : view === "starred" ? "还没有收藏的文件。" : "还没有归档的文件。"}
             </p>
           )
         )}
@@ -185,6 +212,7 @@ function Details({
     [busy, setBusy] = useState(false);
   const [alias, edit] = useState<string>(),
     [undo, setUndo] = useState<{ label: string; change: FileChange }>();
+  const manage = useRef<HTMLButtonElement>(null);
   const requestId = useMemo(() => crypto.randomUUID(), [local]);
   const lifetime = useRef(new AbortController());
   // The user can keep editing while the exact version is being rechecked.
@@ -274,7 +302,7 @@ function Details({
           });
           if (!signal.aborted) {
             changed();
-            select(saved);
+            select({ id: saved.id, name: data.name });
           }
         } else
           composer.current.attach({
@@ -285,159 +313,128 @@ function Details({
     });
   }
   const ext = f?.name.match(/\.[^.]+$/)?.[0] ?? "";
+  const title = f ? displayName(f) : selection.name;
+  const meta = [
+    local ? "仅本次查看 · 尚未保存" : f ? f.task || "我添加的" : "文件预览",
+    f && date(f.at),
+    file && fileSize(file.size),
+    f?.archived && "已归档",
+    f?.basedOn && "基于第 " + f.basedOn + " 版",
+    f?.alias && "原名 " + f.name,
+  ].filter(Boolean).join(" · ");
+  function cancelEdit() {
+    edit(undefined);
+    manage.current?.focus({ preventScroll: true });
+  }
   return (
-    <section className="fp-detail" aria-busy={busy}>
-      {!(local || f) && <div className="fp-loading-head">{controls}</div>}
-      {(local || f) && (
-        <div className="fp-info">
-          <div className="fp-line">
-            <b className="fp-type" data-type={typeName(f?.name ?? local!.name)}>
-              {typeName(f?.name ?? local!.name)}
-            </b>
-            <div>
-              <strong>{f ? displayName(f) : local?.name}</strong>
-              {f?.task && <small title={f.task}>{f.task}</small>}
-              <small>
-                {f ? (f.task ? "" : "我添加的 · ") + date(f.at) : "仅本次查看 · 尚未保存"}
-                {file ? " · " + fileSize(file.size) : ""}
-              </small>
-            </div>
-            {f && (
-              <button
-                className="fp-star"
-                disabled={busy}
-                aria-pressed={f.starred}
-                aria-label={f.starred ? "取消收藏" : "收藏文件"}
-                onClick={() =>
-                  modify(
-                    { starred: !f.starred },
-                    { label: f.starred ? "已取消收藏" : "已收藏", change: { starred: f.starred } }
-                  )
-                }
-              >
-                {f.starred ? "★" : "☆"}
-              </button>
-            )}
-            {controls}
+    <section className="fp-detail" aria-busy={busy || (!error && !file && f?.state !== "missing")}>
+      <header className="fp-info fp-line">
+        <b className="fp-type" data-type={typeName(title)} aria-hidden="true">{typeName(title)}</b>
+        <div className="fp-heading">
+          <h2 id="fp-title" title={title}>{title}</h2>
+          <small title={meta}>{meta}</small>
+        </div>
+        {f && f.count > 1 && f.version && (
+          <select aria-label="文件版本" value={f.id}
+            onChange={e => select({ id: e.target.value, name: title })}>
+            {versions?.items.map((v, i) => (
+              <option key={v.id} value={v.id}>
+                第 {v.version} 版{i === 0 ? " · 最新" : ""}
+              </option>
+            ))}
+          </select>
+        )}
+        {f && (
+          <div className="fp-controls">
+            <button
+              className="fp-star"
+              disabled={busy}
+              aria-pressed={f.starred}
+              title={f.starred ? "取消收藏" : "收藏文件"}
+              aria-label={f.starred ? "取消收藏" : "收藏文件"}
+              onClick={() => modify(
+                { starred: !f.starred },
+                { label: f.starred ? "已取消收藏" : "已收藏", change: { starred: f.starred } }
+              )}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m12 2 3.1 6.35 7 1.04-5.06 4.91 1.2 6.99L12 18l-6.24 3.29 1.2-6.99L1.9 9.39l7-1.04Z" />
+              </svg>
+            </button>
+            <button ref={manage} disabled={busy} aria-expanded={alias !== undefined}
+              aria-label="整理文件" title="整理文件"
+              onClick={() => alias === undefined ? edit(f.alias || f.name.slice(0, f.name.length - ext.length)) : cancelEdit()}>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <circle cx="4" cy="12" r="1.1"/><circle cx="12" cy="12" r="1.1"/><circle cx="20" cy="12" r="1.1"/>
+              </svg>
+            </button>
           </div>
-          {f && (
-            <>
-              {(f.alias || f.basedOn) && (
-                <small>
-                  {[f.alias && "原名 " + f.name, f.basedOn && "基于第 " + f.basedOn + " 版"].filter(Boolean).join(" · ")}
-                </small>
-              )}
-              <div className="fp-line fp-wrap">
-                {f.version && f.count > 1 && (
-                  <select aria-label="文件版本" value={f.id} onChange={(e) => select({ id: e.target.value })}>
-                    {versions?.items.map((v, i) => (
-                      <option key={v.id} value={v.id}>
-                        第 {v.version} 版{i === 0 ? " · 最新" : ""}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {f.messageId && <button onClick={() => perform(() => locate(f, false))}>查看原消息</button>}
-                <button disabled={busy} onClick={() => edit(f.alias || f.name.slice(0, f.name.length - ext.length))}>
-                  改显示名
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    modify(
-                      { archived: !f.archived },
-                      { label: f.archived ? "已移回最近" : "已归档", change: { archived: f.archived } }
-                    )
-                  }
-                >
-                  {f.archived ? "移回最近" : "归档"}
-                </button>
-              </div>
-              {alias !== undefined && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    modify({ alias }, { label: "已更新显示名", change: { alias: f.alias } });
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      edit(undefined);
-                    }
-                  }}
-                >
-                  <small>只改这里的显示名，清空可恢复原名</small>
-                  <div className="fp-line">
-                    <input
-                      autoFocus
-                      maxLength={60}
-                      aria-label="显示名"
-                      value={alias}
-                      onChange={(e) => edit(e.target.value)}
-                    />
-                    {ext}
-                    <button disabled={busy}>保存</button>
-                    <button type="button" onClick={() => edit(undefined)}>
-                      取消
-                    </button>
-                  </div>
-                </form>
-              )}
-              {undo && (
-                <small role="status">
-                  {undo.label}{" "}
-                  <button disabled={busy} onClick={() => modify(undo.change)}>
-                    撤回
-                  </button>
-                </small>
-              )}
-              {stateText[f.state] && (
-                <small>
-                  {stateText[f.state]} {f.state === "missing" && <button onClick={pick}>重新选择</button>}
-                  {f.state === "decide" && <button onClick={() => perform(() => locate(f, true))}>去决定用哪份</button>}
-                </small>
-              )}
-            </>
-          )}
-        </div>
+        )}
+        {controls}
+      </header>
+      {f && alias !== undefined && (
+        <form className="fp-organize"
+          onSubmit={e => {
+            e.preventDefault();
+            modify({ alias }, { label: "已更新显示名", change: { alias: f.alias } });
+          }}
+          onKeyDown={e => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelEdit();
+            }
+          }}>
+          <div className="fp-line fp-wrap">
+            <label className="fp-line">
+              显示名
+              <input autoFocus maxLength={60} aria-label="显示名" value={alias} onChange={e => edit(e.target.value)} />
+              {ext}
+            </label>
+            <button disabled={busy} className="fp-primary">保存</button>
+            <button type="button" onClick={cancelEdit}>取消</button>
+            <button type="button" disabled={busy} onClick={() => modify(
+              { archived: !f.archived },
+              { label: f.archived ? "已移回最近" : "已归档", change: { archived: f.archived } }
+            )}>{f.archived ? "移回最近" : "归档"}</button>
+          </div>
+          <small>只改这里的显示名，清空可恢复原名</small>
+        </form>
       )}
-      {error && (
-        <div role="alert">
-          {error} {!local && <button onClick={() => again(retry + 1)}>重新打开</button>}
-        </div>
+      {undo && <small className="fp-feedback" role="status">
+        {undo.label} <button disabled={busy} onClick={() => modify(undo.change)}>撤回</button>
+      </small>}
+      {f && stateText[f.state] && f.state !== "missing" && (
+        <small className="fp-feedback">
+          {stateText[f.state]} {f.state === "decide" && <button onClick={() => perform(() => locate(f, true))}>去决定用哪份</button>}
+        </small>
       )}
+      {error && file && <div className="fp-feedback" role="alert">{error}</div>}
       {file ? (
         <FilePreview key={f?.id ?? requestId} file={file} />
-      ) : (
-        !error && f?.state !== "missing" && <p role="status">正在打开…</p>
-      )}
-      {file && (
-        <div className="fp-line fp-actions fp-wrap">
-          {local ? (
-            <button disabled={busy || !local.size} onClick={() => useFile("save")}>
-              加入对话文件
-            </button>
+      ) : error ? (
+        <Unavailable title="暂时无法打开文件" detail={error} action="重新打开" retry={() => again(retry + 1)} />
+      ) : f?.state === "missing" ? (
+        <Unavailable title="没有找到文件内容" detail="这条消息只保留了文件名，可以重新选择本机原件。" action="重新选择" retry={pick} />
+      ) : <p className="fp-opening" role="status">正在打开…</p>}
+      {(file || f?.messageId) && (
+        <footer className="fp-line fp-actions fp-wrap">
+          {f?.messageId && <button className="fp-origin" onClick={() => perform(() => locate(f, false))}>查看原消息</button>}
+          {file && (local ? (
+            <button disabled={busy || !local.size} onClick={() => useFile("save")}>加入对话文件</button>
           ) : (
-            <button
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) useFile("download");
-              }}
-            >
+            <button aria-disabled={busy} onClick={() => { if (!busy) useFile("download"); }}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg>
               下载原件
             </button>
-          )}
-          {f?.state !== "decide" && (
-            <button
-              className="fp-primary"
-              disabled={busy || !file.size}
-              onClick={() => useFile(f?.delivery ? "quote" : "attach")}
-            >
+          ))}
+          {file && f?.state !== "decide" && (
+            <button className="fp-primary" disabled={busy || !file.size}
+              onClick={() => useFile(f?.delivery ? "quote" : "attach")}>
               {f?.delivery ? "引用这一版" : "附加到输入框"}
             </button>
           )}
-        </div>
+        </footer>
       )}
     </section>
   );
@@ -465,16 +462,6 @@ function useLocalPicker(select: Source["select"]) {
     </>
   );
   return { picker, pick: () => input.current?.click() };
-}
-
-export function FilePanel(props: ListProps) {
-  const { picker, pick } = useLocalPicker(props.select);
-  return (
-    <div className="fp-body">
-      {picker}
-      <Library {...props} pick={pick} />
-    </div>
-  );
 }
 
 // Open independently of the detail rail, including when it is collapsed.
@@ -514,7 +501,7 @@ export function FileViewer(props: ViewerProps) {
     <dialog
       ref={panel}
       className={"fp-viewer" + (full ? " fp-full" : "")}
-      aria-label="文件预览"
+      aria-labelledby="fp-title"
       onCancel={(e) => {
         e.preventDefault();
         close();

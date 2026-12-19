@@ -282,7 +282,7 @@ export async function ownerCard(tx: StoreTransaction, { project = "" }: { projec
   const forgotten = (await tx.query<Pick<Row, "kind" | "topic">>(`SELECT kind,topic FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
     ORDER BY forgotten_at DESC LIMIT 50`, owner(tx))).rows;
   const card: OwnerCard = { 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: name.value.slice(0, NAME_CHARS) } : {}), 偏好: [],
-    关注: items.filter(p => p.kind === "focus").sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, MAX_FOCUS).map(p => p.topic), 已忘掉: [...new Set(forgotten.map(labelOf))].slice(0, 10) };
+    关注: items.filter(p => p.kind === "focus").slice(0, MAX_FOCUS).map(p => p.topic), 已忘掉: [...new Set(forgotten.map(labelOf))].slice(0, 10) };
   const fill = (n: number) => {
     const kept = new Set(ranked.slice(0, n));
     card.偏好 = items.filter(p => kept.has(p)).map(p => [p.topic, p.value]);

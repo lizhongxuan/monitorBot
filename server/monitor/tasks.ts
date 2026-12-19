@@ -1,4 +1,4 @@
-import { BARE_REPLY, CHOICE_REPLY, taskGoal, HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, tableLines, taskInstruction } from "./task-handoff.ts";
+import { BARE_REPLY, CHOICE_REPLY, taskGoal, HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, COMPLETE_TABLE, tableLines, taskInstruction, trimRequest } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
@@ -11,6 +11,8 @@ import {
   type TaskWorkView,
 } from "../../web/monitor/src/task-contract.ts";
 import { workFor } from "./work-items.ts";
+import { checkName } from "./managed-bots/acceptance.ts";
+import type { Check } from "./managed-bots/spec.ts";
 import { followView, WATCH_ENDED } from "./follow-links.ts";
 import { revisionBase, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
@@ -137,7 +139,7 @@ interface TaskRow {
   last_confirmation: { id: string; state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
-  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; original_request: string | null; original_brief: string | null; result_chat_id: string | null; brief: string | null;
+  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; original_request: string | null; handoff: { brief: string | null; mismatch: Check[] | null } | null; result_chat_id: string | null; brief: string | null;
   goal?: TaskGoalRef | null;
   report?: TaskReportView | null;
   /** D2: a triage task (a 细查 section of the standing 细查记录). */
@@ -203,10 +205,21 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
     (SELECT CASE WHEN length(r.spec)>1000 THEN left(r.spec,1000)||'…（已截断）' ELSE r.spec END
        FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
          AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=1) END AS original_request,
-  CASE WHEN t.owner_kind='sub' AND t.revision>1 THEN
-    (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
-      AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=1 AND p.purpose='assign' AND p.status='DONE'
-      ORDER BY p.round DESC,p.seq DESC LIMIT 1) END AS original_brief,
+  -- An early revision can be a question only. Keep the first delivered revision's
+  -- final candidate, falling back to the first actual plan on older installations.
+  CASE WHEN t.owner_kind='sub' THEN
+    (SELECT jsonb_build_object('brief',p.output->'value'->'plan'->>'brief',
+        'mismatch',CASE WHEN p.round>0 AND p.output->'value'->'plan'->'checks' <> a.checks THEN a.checks END)
+     FROM monitor_task_plans p LEFT JOIN monitor_task_acceptance_criteria a
+       ON a.organization_id=p.organization_id AND a.project_id=p.project_id AND a.user_id=p.user_id
+       AND a.task_id=p.task_id AND a.task_revision=p.task_revision
+     WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id AND p.user_id=t.user_id
+       AND p.task_id=t.id AND p.task_revision<=t.revision AND p.purpose='assign' AND p.status='DONE'
+       AND p.output->'value'->'plan' IS NOT NULL
+     ORDER BY (p.task_revision=(SELECT min(d.revision) FROM monitor_context_deliveries d
+       WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id AND d.user_id=t.user_id
+         AND d.task_id=t.id AND d.receipt_state IN ('accepted','queued'))) DESC,
+       p.task_revision,p.round DESC,p.seq DESC LIMIT 1) END AS handoff,
   (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
      AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=t.revision AND p.purpose='assign' AND p.status='DONE'
     ORDER BY p.round DESC,p.seq DESC LIMIT 1) AS brief,
@@ -246,7 +259,7 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
 
 function taskView(row: TaskRow, mainName: string): TaskView {
   const brief = scopedBrief(row.brief);
-  const originalBrief = scopedBrief(row.original_brief);
+  const originalBrief = row.revision > 1 && scopedBrief(row.handoff?.brief);
   const request = taskInstruction(row.request);
   const objective = taskGoal(row.title, request);
   return {
@@ -259,6 +272,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.result_chat_id ? { resultSessionId: row.result_chat_id } : {}),
     ...(row.original_request ? { originalRequest: taskInstruction(row.original_request) } : {}),
     ...(originalBrief ? { originalBrief: originalBrief.slice(0, 4000) } : {}),
+    ...(row.handoff?.mismatch?.length ? { handoffMismatch: row.handoff.mismatch.map(checkName) } : {}),
     ...(brief ? { brief: brief.slice(0, 4000) } : {}),
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
     ...(row.evidence ? { acceptanceEvidence: { revision: row.evidence.revision, verdict: row.evidence.verdict,
@@ -327,9 +341,8 @@ export async function getTask(tx: StoreTransaction, id: string): Promise<TaskVie
 
 /**
  * 2026-12-17: each task's work-item count and newest item (the list row's second line), from the same read as the
- * task page (work-items.ts). shortcut: a planning try or a report that does not touch the task row reaches a
- * change-set poll only with the next task change or the full reread (every sixth poll); the open task's page reads
- * GET /tasks/:id/work itself.
+ * task page (work-items.ts). The list also refreshes queued tasks with a plan on incremental reads, since
+ * planning and trials can start and finish without a change to the task's dispatch status.
  */
 async function withWork(tx: StoreTransaction, views: TaskView[], mainName: string) {
   const work = await workFor(tx, views.map(v => v.id), mainName, false);
@@ -452,7 +465,7 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
     if (old.rows[0].request_digest !== digest) reject(409, "请求编号已用于不同内容。");
     return { task: (await getTask(tx, old.rows[0].id))!, replayed: true };
   }
-  const message = body.message.trim();
+  const message = trimRequest(body.message);
   if (!message || message.includes("\0") || message.length > 20_000) reject(400, "请输入有效的任务内容。");
   // R6 P2-16: a task's requirement goes to the main Bot, a sub-Bot and maybe a regression sample.
   if (SECRET.test(message)) reject(400, "请移除任务内容中的密码、密钥或令牌后重试。");
@@ -593,8 +606,21 @@ export async function taskChanges(tx: StoreTransaction, since?: string, options:
   const cursor = capped && last !== first ? last! : snapshotXmin;
   const name = await assistantName(tx);
   const items = result.rows.map(r => taskView(r, name));
+  const counts = await taskCounts(tx);
+  // A planner or trial can move independently of monitor_tasks.change_xid.
+  // Re-read these rows together, after reserving the page and cursor for real
+  // task changes. The ranges are disjoint even when the cursor repeats.
+  if (since !== undefined && counts.queued && !capped) {
+    const planning = await tx.query<TaskRow>(`SELECT ${columns} FROM monitor_tasks t
+      WHERE ${where} AND t.status='QUEUED' AND t.change_xid < $4::xid8
+        AND EXISTS (SELECT 1 FROM monitor_task_plans p WHERE p.organization_id=t.organization_id
+          AND p.project_id=t.project_id AND p.user_id=t.user_id AND p.task_id=t.id
+          AND p.task_revision=t.revision AND p.purpose IN ('assign','improve'))
+      ORDER BY t.updated_at DESC,t.id DESC LIMIT $5`, [...owner(tx), since, Math.min(200, CHANGE_LIMIT - items.length)]);
+    items.push(...planning.rows.map(r => taskView(r, name)));
+  }
   await withWork(tx, items, name);
-  return { items, counts: await taskCounts(tx), cursor };
+  return { items, counts, cursor };
 }
 
 const TURN_TO_TASK: Record<string, TaskStatus> = {
@@ -745,7 +771,11 @@ export const needsName = (title: string) => title === PENDING_TITLE || title ===
 export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean;
   /** R3 P1-3 (design P0-02): the tasks this turn already became (provenance.ts withHanded); named, never quoted. */
   handed?: readonly { receipt: string; title: string }[] }
-const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
+const clipTurn = (s: string, max: number, tableRow = false) => {
+  const clean = s.replace(/\0/g, "");
+  const t = tableRow ? clean : clean.trim();
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+};
 /**
  * R9 (live 4170): the task was the user's last line only ("可以"), so the title was "可以" and the sub-Bot asked
  * what to do. The requirement now carries the recent main-session turns as data; the main Bot's plan turns them
@@ -769,13 +799,14 @@ export function pointedTable(said: string, history: readonly HandoverTurn[]): { 
 }
 
 export function handoverSpec(said: string, history: readonly HandoverTurn[], name = DEFAULT_ASSISTANT_NAME): string {
-  const now = said.trim();
+  const now = trimRequest(said);
   if (!history.length) return now;
   const back = pointedTable(now, history);
   // X11 (test cases E6, S5): six turns lost a proposal made eight or ten turns back. The newest turns go first until
   // HANDOVER_CHARS is used (each side clipped to 600), at most HANDOVER_TURNS; so ten turns always fit.
   const lines: string[] = [];
   let used = 0;
+  let complete = false;
   // Fix round 2 (real base): an earlier line with a password in it went along and every later hand-over in that chat
   // was refused ("请移除任务内容中的密码…"). Such a line is left out of the brief, and the secret never reaches a sub-Bot.
   const safe = (s: string) => SECRET.test(s) ? "（这句里有密码或密钥，已略去）" : s;
@@ -785,15 +816,18 @@ export function handoverSpec(said: string, history: readonly HandoverTurn[], nam
     // not anyone's words, so it is in （）; that also keeps a bare "T-…" from reading as the value of a 密码 just before.
     const turn = t.handed?.length ? ["（" + t.handed.map(h => `${h.receipt}「${clipTurn(safe(h.title), 60)}」`).join("、") + "已交办）",
         // R3b N1: the table that turn pasted, when the new words point back at it (the owner's own rows, as pasted).
-        ...(back?.turn === t ? [TABLE_BACK, ...back.rows.slice(0, 200).map(r => clipTurn(safe(r), 600))] : [])]
+        ...(back?.turn === t ? [TABLE_BACK, ...back.rows.slice(0, 200).map(r => clipTurn(safe(r), 600, true))] : [])]
       : [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
     const size = turn.reduce((n, l) => n + l.length + 1, 0);
     if (lines.length && used + size > HANDOVER_CHARS) break;
+    // Certify only a full contiguous table, never a clipped or redacted subset of the rows.
+    if (back?.turn === t && turn[1] === TABLE_BACK)
+      complete = trimRequest(t.said).split(/\r?\n/).slice(1).join("\n") === turn.slice(2).join("\n");
     lines.unshift(...turn);
     used += size;
   }
   return [`${REQUEST_START}${now}」`, "",
-    HISTORY_LABEL, ...lines, `用户：${now}`].join("\n");
+    HISTORY_LABEL, ...(complete ? [COMPLETE_TABLE] : []), ...lines, `用户：${now}`].join("\n");
 }
 /** X11: how many earlier main-session turns a hand-over may carry, and how many characters of them. */
 export const HANDOVER_TURNS = 20, HANDOVER_CHARS = 12_400;
@@ -816,7 +850,7 @@ export function distinctTitles(items: readonly string[]): string[] {
 
 /** The full requirement of a new revision: the previous one plus this change, which wins on conflict. */
 export function revisedSpec(previous: string, revision: number, change: string, max = MAX_SPEC): string {
-  const spec = previous.trim() ? `${previous.trim()}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
+  const spec = previous.trim() ? `${trimRequest(previous)}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
   // R6 P2-7: every change carries the whole history, so the planning prompt grows with it; stop at a fixed size.
   if (spec.length > max) reject(400, `累计需求已超过 ${MAX_SPEC / 10_000} 万字。请把完整需求整理成一条新任务交代。`);
   return spec;
@@ -858,7 +892,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     if (old.rows[0].request_digest !== digest) reject(409, "请求编号已用于不同内容。");
     return { task: (await getTask(tx, taskId))!, command: commandView(old.rows[0]) };
   }
-  const message = body.message?.trim() ?? "";
+  const message = trimRequest(body.message ?? "");
   if (body.kind === "revise" && (!message || message.includes("\0") || message.length > 20_000)) reject(400, "请填写修改后的需求。");
   if (body.kind === "revise" && SECRET.test(message)) reject(400, "请移除修改内容中的密码、密钥或令牌后重试。");
   if (body.kind !== "revise" && body.message !== undefined) reject(400, "暂停和继续不接受需求内容。");
@@ -907,13 +941,13 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     // "修改" route gets REVISE_TOO_LONG, so the composer re-sends the same text through the main Bot, which consolidates
     // (the chat path passes `consolidated` and never reaches this; the answer path keeps its larger ANSWER_ROOM cap).
     if (options.consolidated === undefined && !options.answer && previous.spec.trim() &&
-        previous.spec.trim().length + message.length + 30 > MAX_SPEC)
+        trimRequest(previous.spec).length + message.length + 30 > MAX_SPEC)
       reject(400, REVISE_TOO_LONG);
     // A consolidated rewrite replaces the whole spec (no append, no overflow); the caller validated it. The server
     // re-checks here too: a blank or over-cap consolidation is rejected rather than stored.
     if (options.consolidated !== undefined && (!options.consolidated.trim() || options.consolidated.length > MAX_SPEC || options.consolidated.includes("\0")))
       reject(400, "整理后的需求无效（空或超过上限）。");
-    const newSpec = options.consolidated !== undefined ? options.consolidated.trim()
+    const newSpec = options.consolidated !== undefined ? trimRequest(options.consolidated)
       : revisedSpec(previous.spec, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC);
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,reply_chat_id,workspace_id,file_inputs)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...keys, taskId, revision,

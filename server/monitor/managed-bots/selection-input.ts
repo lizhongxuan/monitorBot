@@ -1,10 +1,10 @@
-import { selectionCheck, type SelectionCheck } from "./selection.ts";
-import { TABLE_BACK, tableLines } from "../task-handoff.ts";
+import { checkBlock, selectionBlock, selectionCheck, type SelectionBlock, type SelectionCheck } from "./selection.ts";
+import { TABLE_BACK, COMPLETE_TABLE, tableLines, trimRequest, withoutQuoteBackground, HISTORY_LABEL, REQUEST_START } from "../task-handoff.ts";
 
 // Paste a small table (tabs from a spreadsheet or pipe-separated) beneath a single
 // explicit policy. Do not infer a key, a default timezone or the scope of an
 // exception from prose. Complex handoffs can pass a per-group rule table directly.
-const policy = /^(?:请)?按([^，。]+)分组，按([^，。]+?)(?:取|保留)(最新|最早)(?:一行|一条)?，(?:时间相同|并列)(?:时)?取序号最?(大|小)(?:的)?，(?:比较时间)?缺失(?:时)?(单行|整组)核对[。，]输出行标到\s*([^\s，。]+\.json)。?$/u;
+const policy = /^(?:请)?(?:按([^，。]+)分组，)?按([^，。]+?)(?:取|保留)(最新|最早)(?:一行|一条)?，(?:时间相同|并列)(?:时)?取序号最?(大|小)(?:的)?，(?:比较时间)?缺失(?:时)?(单行|整组)核对[。，]输出行标到\s*([^\s，。]+\.json)。?$/u;
 
 interface Terms { group: string; field: string; direction: string; tie: string; blank: string; path: string }
 interface Simple { terms: Terms; header: string; lines: string[] }
@@ -14,12 +14,11 @@ export type Selection = SelectionCheck | { error: string } | { unread: string };
 // Flywheel S1 (real base): with earlier turns the task is handoverSpec(...) of tasks.ts, whose first line is a quote
 // header, so the ^-anchored policy never matched and the hand-over silently lost its row check. Only the owner's own
 // last line is read: the quoted head and the closing "用户：…" line must both carry exactly the same text.
-const HANDOVER_HEAD = "用户在主会话里最后说：「";
-const HANDOVER_SEP = "」\n\n之前的对话（从早到晚，用来弄清这句话要做什么）：\n";
+const HANDOVER_SEP = "」\n\n" + HISTORY_LABEL + "\n";
 export function currentRequest(spec: string): string {
-  if (!spec.startsWith(HANDOVER_HEAD)) return spec;
+  if (!spec.startsWith(REQUEST_START)) return spec;
   for (let at = spec.indexOf(HANDOVER_SEP); at >= 0; at = spec.indexOf(HANDOVER_SEP, at + 1)) {
-    const now = spec.slice(HANDOVER_HEAD.length, at);
+    const now = spec.slice(REQUEST_START.length, at);
     if (now && spec.endsWith("\n用户：" + now)) return now;
   }
   return spec;
@@ -35,15 +34,41 @@ function revisions(spec: string): { base: string; changes: string[] } | undefine
 }
 
 function simple(spec: string): Simple | { error: string } | undefined {
-  const [request, header, ...lines] = spec.trim().split(/\r?\n/);
+  const [request, header, ...lines] = trimRequest(spec).split(/\r?\n/);
   if (!request) return;
-  const t = policy.exec(request.trim());
-  if (!t) return;
+  // Pa2: the owner gave every term, but expressed the grouping as “按客户去重：按…”.
+  // Only normalize that prefix. All remaining clauses still have to match the closed policy.
+  const normalized = request.trim().replace(/^(?:请|帮我)?(?:把下面的表格?)?按([^，。；：:\s]+)去重[：:]按/u, "按$1分组，按");
+  const t = policy.exec(normalized);
+  if (!t?.[1]) return;
   if (!header) return { error: "还缺用于选行的表格，请补上表头和记录。" };
   return { terms: { group: t[1]!, field: t[2]!, direction: t[3]!, tie: t[4]!, blank: t[5]!, path: t[6]! }, header, lines };
 }
 
-function build({ terms, header, lines }: Simple): SelectionCheck | { error: string } | undefined {
+// Parse only the closed selection contract, with its grouping slot left open.
+// The model identifies the source turn or asks the owner. Never infer keys from column order.
+function tablePolicy(line: string) {
+  return line.replace(/^(?:同一张表|这张表|上面那张表)，(?:再做一份，)?/u, "")
+    .replace("分组，改按", "分组，按").replace("核对，再做一份，输出", "核对，输出");
+}
+
+export function ungroupedSelection(text: string) {
+  const [head, ...rows] = trimRequest(text).split(/\r?\n/);
+  const rule = tablePolicy(head ?? "").replace(/^(?:请|改)按/u, "按");
+  const parsed = policy.exec(rule);
+  if (!parsed || parsed[1]) return;
+  return {rule, rows};
+}
+
+export function groupedSelection(pending: NonNullable<ReturnType<typeof ungroupedSelection>>, keys: string[], table: string[]) {
+  const group = keys.join("、");
+  const text = [`按${group}分组，${pending.rule}`, ...table].join("\n");
+  const parsed = simple(text);
+  if (!parsed || "error" in parsed || parsed.terms.group !== group || !("rows" in build(parsed))) return;
+  return text;
+}
+
+function build({ terms, header, lines }: Simple): SelectionCheck | { error: string } {
   const { group, field, direction, tie, blank, path } = terms;
   const keys = group.split("、").map(x => x.trim());
   const separator = header.includes("\t") ? "\t" : "|";
@@ -66,7 +91,7 @@ function build({ terms, header, lines }: Simple): SelectionCheck | { error: stri
   if (columns.some(k => k.includes("|"))) return { error: "请确认列名没有混入表格分隔符。" };
   const check = selectionCheck(["逐组去重结果：" + path, [...keys, "比较列", "取值", "并列序号", "缺失范围"].join("|"),
     ...rules.values(), ["行标", ...keys, "序号", "状态", field].join("|"), ...data].join("\n"));
-  return check;
+  return check ?? { error: "请确认选行规则和表格。" };
 }
 
 // Flywheel S4: the owner's change in words ("不对，改成按下单时间取最新"). Only these closed edits of the simple
@@ -99,12 +124,7 @@ function edit(terms: Terms, change: string): Terms | undefined {
  * Bot's own checks, honestly marked as without a row check).
  */
 export function selectionForTask(spec: string): Selection | undefined {
-  const read = effective(spec)?.check;
-  if (read) return read;
-  // R3 P2-5: words that look like a row rule over a pasted table, in a shape this module cannot read, are named as
-  // unread (the owner is told the task has no row check) instead of silently running without one.
-  const parts = revisions(spec);
-  return parts && looksLikeRowRule(currentRequest(parts.base) + pointedRows(parts.base)) ? { unread: UNREAD_RULE } : undefined;
+  return effectiveSelection(spec)?.check;
 }
 
 // R3b N1: the rows of a table the owner's words point back at (tasks.ts handoverSpec, under TABLE_BACK).
@@ -128,54 +148,62 @@ export function looksLikeRowRule(text: string): boolean {
 }
 
 /**
- * Flywheel S1 (real base r08b): "缺失单行核对" was read by the model as "any empty cell", so a row with an empty
- * 下单时间 went to review while the server only counts the compare column. The rule the server judges, in words, for
- * the planner's brief and the bounded repair note (simple policy only; a rule table already says it per group).
- */
-/** The compare column of the simple rule the server judges now (its changes applied), for lessons.ts's templates. */
-export function selectionRuleField(spec: string): string | undefined {
-  return effective(spec)?.simple?.terms.field;
-}
-
-/**
  * R3b 2.2: the table the row check judges, as the owner pasted it (header and rows of the simple rule, or the rule
  * table block itself), for the sub-Bot's first message when the planner's brief did not copy it.
  */
 export function selectionTable(spec: string): string | undefined {
-  const now = effective(spec);
+  const now = effectiveSelection(spec);
   if (now?.simple) return [now.simple.header, ...now.simple.lines].join("\n");
-  const check = now?.check;
-  return check && "source" in check ? check.source : undefined;
+  return now?.block?.text;
 }
 
 export function selectionRuleWords(spec: string): string | undefined {
-  const s = effective(spec)?.simple;
+  const s = effectiveSelection(spec)?.simple;
   if (!s) return;
   const t = s.terms;
   return `按「${t.group}」分组，比较「${t.field}」，取${t.direction}的一行；「${t.field}」相同时取序号${t.tie}的那行。` +
-    `只有「${t.field}」为空的行算缺失，${t.blank === "单行" ? "只把这一行" : "把这一组的有效行全部"}放进 review；别的列为空不算缺失，照常比较。` +
+    `只有「${t.field}」为空的行算缺失，${t.blank === "单行" ? "只把这一行" : "把这一组的有效行全部"}放进 review；别的列为空不算缺失，照常比较。比较列中的「缺」也按空值处理。` +
     (s.header.split(/\t|\|/).map(x => x.trim()).includes("状态") ? "「状态」为「单独核对」的行放进 review，为「忽略」的行 keep 和 review 都不放。" : "");
 }
 
-function effective(spec: string): { check?: Selection | undefined; simple?: Simple } | undefined {
+// Shared by dispatch, lesson templates and local regression generation. Raw data stays out of the frozen check.
+interface CurrentSelection { check: Selection; simple?: Simple; block?: SelectionBlock }
+export function effectiveSelection(spec: string): CurrentSelection | undefined {
   const parts = revisions(spec);
   if (!parts) return { check: { unread: "需求的修改记录顺序对不上" } };
   const one = (text: string, change = false) => {
-    const direct = selectionCheck(text);
-    if (direct) return { check: direct };
+    const block = selectionBlock(text);
+    if (block) return { check: checkBlock(block), block };
     // A re-pasted request in the main session usually opens with a few words ("改一下：", "不对，按这个来：").
     const s = simple(change ? text.replace(LEAD_IN, "") : text);
     return s && "error" in s ? { check: s } : s ? { simple: s, check: build(s) } : undefined;
   };
-  let now = one(currentRequest(parts.base));
-  let read = !!now;
+  const request = withoutQuoteBackground(parts.base);
+  const base = currentRequest(request);
+  let now: CurrentSelection | undefined = one(base);
+  // Use the new rule in full, without importing any condition from the earlier task.
+  if (!now && !base.includes("\n") && request.includes("\n" + TABLE_BACK + "\n")
+    && request.startsWith(REQUEST_START + base + HANDOVER_SEP + COMPLETE_TABLE + "\n")
+    && request.indexOf("\n" + TABLE_BACK + "\n") === request.lastIndexOf("\n" + TABLE_BACK + "\n")) {
+    const rule = tablePolicy(base);
+    now = one(rule + pointedRows(request));
+  }
+  if (!now && looksLikeRowRule(base + pointedRows(parts.base))) now = { check: { unread: UNREAD_RULE } };
   for (const [i, change] of parts.changes.entries()) {
     const whole = one(change, true);
-    if (whole) { now = whole; read = true; continue; }
-    if (!read) continue;
-    const terms = now?.simple ? edit(now.simple.terms, change) : undefined;
-    if (!terms) return { check: { unread: `第 ${i + 2} 版的修改不是能自动核对的选行规则` } };
-    const simpleNext = { ...now!.simple!, terms };
+    if (whole) { now = whole; continue; }
+    if (!now) {
+      if (looksLikeRowRule(change)) now = { check: { unread: UNREAD_RULE } };
+      continue;
+    }
+    // Invalidate the old table until a complete replacement appears. A partial edit can't revive it.
+    const previous: Simple | undefined = now.simple;
+    const terms = previous && edit(previous.terms, change);
+    if (!previous || !terms) {
+      if (!("unread" in now.check)) now = { check: { unread: `第 ${i + 2} 版的修改不是能自动核对的选行规则` } };
+      continue;
+    }
+    const simpleNext: Simple = { ...previous, terms };
     now = { simple: simpleNext, check: build(simpleNext) };
   }
   return now;

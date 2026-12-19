@@ -75,6 +75,9 @@ export interface ProfileOptions { home?: string; root?: string | null; reads?: s
 
 /** The SBPL profile for one task folder (already canonical). */
 export function sandboxProfile(taskHome: string, dir = sandboxDir(), options: ProfileOptions = {}): string {
+  // SBPL matches canonical paths (notably /tmp -> /private/tmp on macOS).
+  // Resolve the same directory for both the narrow read grant and the write denial.
+  dir = real(dir);
   const home = options.home ?? real(homedir());
   const root = options.root === undefined ? (process.env.MONITOR_WORKSPACE_ROOT?.trim() ? real(process.env.MONITOR_WORKSPACE_ROOT.trim()) : null) : options.root;
   const secrets = [join(process.cwd(), ".env")];

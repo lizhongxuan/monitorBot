@@ -4,6 +4,7 @@ import type { StoreTransaction } from "./store/types.ts";
 import type { ChatAttachment } from "../../web/monitor/src/chat-contract.ts";
 import type { FileChange, FileVersion } from "../../web/monitor/src/file-contract.ts";
 import { checkedPaths, deliveryFile, readDelivery, readResultBytes, type FileCheck } from "./task-files.ts";
+import { deliveryKinds } from "./verified-files-sql.ts";
 import { acceptedDir } from "./managed-bots/acceptance.ts";
 import { taskWorkspace } from "./authorization.ts";
 import { realpath } from "node:fs/promises";
@@ -136,7 +137,7 @@ const catalog = `WITH ctx AS (
     AND ar.task_revision=v.revision AND ar.attempt=coalesce(v.result_attempt,s.attempt) AND ar.verdict='PASSED'
   CROSS JOIN LATERAL (SELECT c->>'path' AS path,(row_number() OVER (ORDER BY min(n))-1)::int AS idx
     FROM jsonb_array_elements(ac.checks) WITH ORDINALITY x(c,n) WHERE c->>'kind' IN
-      ('file_exists','csv_header','file_contains','json_field','svg_image','html_element') AND c->>'path' IS NOT NULL GROUP BY c->>'path') p
+      (${deliveryKinds.map(k => `'${k}'`).join(",")}) AND c->>'path' IS NOT NULL GROUP BY c->>'path') p
   WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND
     ((v.result_id IS NOT NULL AND v.result_status='DONE') OR (v.result_id IS NULL AND s.checked_at IS NOT NULL))
 ), ranked AS (

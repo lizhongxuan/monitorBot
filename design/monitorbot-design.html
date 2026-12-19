@@ -1094,6 +1094,8 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .work{display:grid;gap:22px;margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}
 .work-actor{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:650;letter-spacing:.02em;color:var(--ink);margin-bottom:8px}
+.work-actor{flex-wrap:wrap;overflow-wrap:anywhere}
+.work-actor.candidate,.work-actor.candidate .work-avatar{color:var(--muted)}
 .work-actor .work-session{display:inline-flex;align-items:center;gap:8px;min-height:30px;text-align:left;font:inherit}
 .work-actor small,.work-actor .work-record{flex:none}
 .work-actor small{font-weight:500;color:var(--muted)}
@@ -1119,6 +1121,7 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .work-state[data-status=ask]{border-color:var(--amber);background:var(--sand)}
 .work-state[data-status=ask]:before{content:"!";font-size:12px;font-weight:800;color:var(--amber);line-height:1}
 .work-state[data-status=running]{border-color:var(--blue);background:var(--sky)}
+.work-state[data-status=waiting]{border-color:var(--muted);background:transparent}
 .work-state[data-status=running]:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--blue);animation:work-pulse 1.4s ease-in-out infinite}
 @keyframes work-pulse{50%{opacity:.35}}
 .work-item[data-status=failed] .work-head strong{color:var(--red)}
@@ -1216,6 +1219,7 @@ details.source-details>summary:is(:hover,:focus-visible),details.source-details[
 .source-body>:first-child{margin-top:0}
 .source-body>:last-child{margin-bottom:0}
 .source-details[open]>summary svg{transform:rotate(-90deg)}
+.source-details[open]>summary>.when-closed,.source-details:not([open])>summary>.when-open{display:none}
 .source-body{padding:10px 12px;background:var(--soft);border-radius:8px;color:var(--text);overflow-wrap:anywhere;font-size:13px;line-height:1.65}
 .source-body :is(code,pre,.said){white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .source-body>.said{margin:0}
@@ -1298,8 +1302,8 @@ details.source-details>summary:is(:hover,:focus-visible),details.source-details[
 .conversation-tabs button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;inset-inline:0;height:2px;background:var(--brand);border-radius:2px}
 .conversation-tabs .count{font-size:11px;line-height:18px;min-width:18px;padding:0 5px;color:var(--violet);background:var(--lavender);border-radius:6px;text-align:center}
 .review-pane{flex:1;min-height:0;overflow:auto;padding-inline:clamp(16px,3vw,40px);overscroll-behavior:contain;scroll-padding:16px}
-.review-list{margin:auto;max-width:730px;padding-block:6px 24px}
-.chat-main .review-list .role-card{display:grid;border:0;border-bottom:1px solid var(--line);box-shadow:none;background:none;border-radius:0;padding:24px 0;margin:0;gap:10px;color:var(--text)}
+.review-list{margin:auto;max-width:860px;padding-block:6px 24px}
+.chat-main .review-list :is(.role-card,.review-record){display:grid;border:0;border-bottom:1px solid var(--line);box-shadow:none;background:none;border-radius:0;padding:12px 0;margin:0;gap:5px;color:var(--text)}
 .review-list .card-title{font-size:16px;font-weight:650;color:var(--ink)}
 .review-list .card-meta{font-size:12px;color:var(--muted);font-weight:500}
 .review-list .card-dot{display:none}
@@ -1364,7 +1368,10 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .chat-main .review-pane:not([hidden])~.write-area .back-latest{display:none}
 .chat-main .review-list .role-card .said{font-size:14px;line-height:1.75;font-weight:400}
 .chat-main .review-list .role-card .row{gap:8px}
-.chat-main .review-list .role-card .card-title{font-size:16px}
+.chat-main .review-list :is(.role-card,.review-record) .card-title{font-size:14px;line-height:1.5}
+.review-list .card-meta time{margin-left:auto}
+.chat-main .review-list .row button{min-height:30px;font-size:13px;padding-block:4px}
+.chat-main .review-list details.source-details>summary{min-height:24px;font-size:12px}
 .chat-main .review-list .role-card .card-meta{color:var(--muted)}
 .chat-main .review-list .role-card:first-child{padding-top:16px}
 .chat-main .review-list .role-card:last-child{border-bottom:0}
@@ -1388,8 +1395,6 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .inline-review .permission-scope,.review-pane .permission-scope{color:var(--muted);font-size:13px;font-weight:400}
 .inline-review .card-title{font-size:16px}
 .inline-review .said{font-weight:400}
-.review-history{display:grid;gap:12px;margin-top:22px}
-.review-history h3{font-size:14px;color:var(--muted);margin:0}
 .chat-main .review-record{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:15px 17px}
 .review-record .card-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--muted)}
 .review-record .card-title{font-size:15px;color:var(--ink)}
@@ -1413,18 +1418,34 @@ button.chat-file svg{width:16px;color:var(--muted)}
 #filePanel{--gap:0px;min-width:0;min-height:0;flex:1;display:flex;flex-direction:column}
 .file-head{flex:none;min-height:34px;gap:6px}
 #filePanel .file-body{padding:6px 0}
-#filePanel .file-filter{display:flex;align-items:center;gap:5px;margin:0 0 6px;flex-wrap:wrap}
-#filePanel .file-filter select{width:auto;min-width:0;max-width:38%;font-size:12px;padding:5px 3px}
-#filePanel .file-filter .link{font-size:12px;margin-left:auto}
+#filePanel .file-filter{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 12px}
+#filePanel .file-filter label{position:relative;display:flex;align-items:center;color:var(--muted);min-width:0}
+#filePanel .file-filter svg{position:absolute;left:10px;width:15px;height:15px;pointer-events:none}
+#filePanel .file-filter label:after{content:"";position:absolute;right:12px;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);pointer-events:none}
+#filePanel .file-filter select{appearance:none;width:100%;min-width:0;min-height:36px;font-size:13px;font-weight:500;padding:6px 26px 6px 32px;text-overflow:ellipsis;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:8px}
+#filePanel .file-filter label:is(:hover,:focus-within,.active){color:var(--violet)}
+#filePanel .file-filter label:is(:hover,:focus-within,.active) select{border-color:color-mix(in srgb,var(--violet) 45%,var(--line))}
+#filePanel .file-filter .active select{background:var(--lavender);color:var(--violet)}
 #filePanel .file-row>button:first-child{padding:12px 2px;gap:8px;min-width:0}
 #filePanel .file-row strong{font-weight:550;font-size:13px}
 #fileViewer{--gap:clamp(16px,2.3vw,36px);position:fixed;inset:0 auto 0 0;margin:0;width:max(80vw,100vw - 350px);max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0 16px 16px 0;background:var(--surface);overflow:hidden}
 #fileViewer.full{width:100vw;border-radius:0}
 #fileViewer::backdrop{background:rgba(17,25,46,.30);backdrop-filter:none}
 #fileViewer .file-body{padding:0 var(--gap) 18px}
-#fileViewer .file-infos{padding-top:18px;min-height:66px;gap:12px}
-#fileViewer h3{font-size:16px;overflow-wrap:anywhere}
-#fileViewer .file-tools{flex-wrap:wrap;gap:16px}
+#fileViewer .file-infos{padding:16px var(--gap);gap:9px;align-items:center;border-bottom:1px solid var(--line);flex:none}
+#fileViewer .file-infos .grow{min-width:0}
+#fileViewer .file-infos small{display:block;line-height:1.7}
+#fileViewer h2{margin:0;font-size:18px;line-height:1.45}
+#fileViewer .file-body{padding-top:16px}
+#fileViewer .file-body:has(.picture-demo){display:flex;flex-direction:column;background:var(--surface-2)}
+#fileViewer .file-body:has(.picture-demo)>.stack{display:flex;flex-direction:column;flex:1;min-height:0}
+#fileViewer .picture-demo{display:flex;overflow:auto;min-height:220px;flex:1;padding:18px;container-type:size}
+#fileViewer .picture-demo img{flex:none;margin:auto;box-shadow:0 5px 24px #1d27421f;border-radius:4px;width:min(100cqw,150cqh,960px);height:auto;aspect-ratio:1.5;align-self:safe center}
+#fileViewer .file-footer .link{margin-right:auto}
+#fileViewer .preview-unavailable{text-align:center;min-height:36dvh;display:grid;align-content:center;justify-items:center;gap:12px}
+#fileViewer .picture-controls{display:flex;align-items:center;gap:8px}
+#fileViewer .picture-controls button{padding:6px 9px;border-radius:6px;font-size:13px}
+#fileViewer .picture-controls [aria-pressed=true]{background:var(--lavender);color:var(--violet)}
 #fileViewer .file-search{max-width:360px}
 #fileViewer .file-grid{max-width:100%;max-height:calc(100dvh - 344px);min-height:170px}
 #fileViewer .file-footer{justify-content:flex-end;gap:10px;border-top:1px solid var(--line)}
@@ -1435,7 +1456,13 @@ button.chat-file svg{width:16px;color:var(--muted)}
 @media(max-width:760px){
   #fileViewer{width:100vw;border-radius:0}
   #fileViewer [data-do=fileExpand]{display:none}
-  #fileViewer .file-infos{gap:6px}
+  #fileViewer .file-infos{gap:3px;padding-block:12px;flex-wrap:wrap}
+  #fileViewer h2{font-size:16px}
+  #fileViewer .file-infos .grow{min-width:110px}
+  #fileViewer .file-infos .file-kind{margin-right:6px}
+  #fileViewer .picture-controls{gap:2px}
+  #fileViewer .picture-controls button{padding:6px}
+  #fileViewer .picture-demo{padding:0}
   #fileViewer .file-infos select{max-width:88px}
   #fileViewer .file-footer{flex-wrap:wrap}
   #fileViewer .file-footer .btn{font-size:13px;padding:7px 9px}
@@ -1449,9 +1476,6 @@ dialog:has(.rail-tasks) .rail{height:100%}
 #filePanel .square.ghost{border:none;background:transparent}
 #filePanel .square.ghost:hover{background:var(--soft)}
 .file-body{padding:18px var(--gap);overflow:auto;overscroll-behavior:contain;flex:1}
-.file-filter{margin:13px 0 5px;gap:5px}
-.file-filter .chip{background:none;color:var(--muted);border-radius:7px;padding:4px 9px;white-space:nowrap}
-.file-filter .chip[aria-pressed=true]{background:var(--lavender);color:var(--violet)}
 .file-row{display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--line)}
 .file-row>button:first-child{justify-content:start;gap:13px;text-align:left;padding:16px 3px;flex:1}
 .file-row small{display:block;margin-top:4px}
@@ -1464,7 +1488,7 @@ dialog:has(.rail-tasks) .rail{height:100%}
 .file-footer .btn.primary{background:var(--violet);border-color:transparent;color:var(--surface)}
 .file-infos{gap:12px;align-items:start}
 .file-infos h3{font-size:17px}
-.file-infos select,.file-filter select{font-size:13px;padding:5px 7px}
+.file-infos select{font-size:13px;padding:5px 7px}
 .file-infos select{max-width:112px}
 .file-edit{background:var(--surface-2);border-radius:10px;padding:12px}
 .file-body .file-note{border-radius:8px;background:var(--soft);padding:10px 12px;line-height:1.7;font-size:13px}
@@ -1515,6 +1539,7 @@ const $=s=>document.querySelector(s);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
   eye:'M2 12Q12 -3 22 12Q12 27 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
   star:'M12 2l3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1Z',
   copy:'M9 9h11v12H9zM15 6V3H4v12h2',
   download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
@@ -1558,9 +1583,9 @@ const tile=(glyph,color)=>`<span class="tile ${color}">${icon(glyph)}</span>`;
 const facts=rows=>`<dl class="facts">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
 const historyList=rows=>`<ol class="log">${rows.map(([t,v])=>`<li><time>${esc(t)}</time><span>${esc(v)}</span></li>`).join('')}</ol>`;
 document.addEventListener('toggle',({target})=>{
-  if(target.matches('details.source-details[open]'))(target.closest('.model-err')||target).scrollIntoView({block:'nearest'});
+  if(target.matches('details.source-details[open]')&&!target.closest('.review-record'))(target.closest('.model-err')||target).scrollIntoView({block:'nearest'});
 },true);
-const sourceDetails=(name,body)=>`<details class="source-details"><summary>${esc(name)}${icon('right')}</summary><div class="source-body">${body}</div></details>`;
+const sourceDetails=(name,body,openName)=>`<details class="source-details"><summary>${openName?`<span class="when-closed">${esc(name)}</span><span class="when-open">${esc(openName)}</span>`:esc(name)}${icon('right')}</summary><div class="source-body">${body}</div></details>`;
 const fold=(name,body,cls='')=>`<details class="${cls}"><summary>${esc(name)}</summary>${body}</details>`;
 const empty=(text,action='')=>`<div class="empty">${icon('inbox')}<p>${esc(text)}</p>${action}</div>`;
 const table=(heads,rows)=>`<table class="table"><thead><tr>${heads.map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((cell,i)=>`<td data-title="${heads[i]}">${cell}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
@@ -1884,6 +1909,16 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     db.roles.cards.imageCheck={time:'11:32'};
     db.imageSeed=true;
   }
+  // 原表分组不明时在主会话补问，用户选择后才派单。同表换比较列保留明确的分组。
+  if(!db.groupingSeed){
+    mainChat().messages.push(['me','这张表按更新时间取最新，输出行标到 result.json。表头有客户、订单、行标、序号、更新时间和下单时间。',null,null,'11:34'],
+      ['bot','每位客户保留一条，还是每份订单保留一条？',null,null,'11:34'],
+      ['me','按客户。',null,null,'11:35'],
+      ['bot','我按客户分组，每位客户保留更新时间最新的一条。',null,null,'11:35'],
+      ['me','同一张表，改按下单时间再做一份。',null,null,'11:37'],
+      ['bot','我沿用客户分组，这份按下单时间取最新，原来的结果保留。',null,null,'11:37']);
+    db.groupingSeed=true;
+  }
   // 同一对话里的输入附件与交付结果。样本只在此页面生成。
   if(!db.orderFilesSeed){
     const t=mainChat(),id='orders-input';
@@ -1892,6 +1927,17 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     t.messages.push(['me','这份表里有重复订单吗？把重复的记录单独列出来。',null,null,'11:40'],
       ['bot','有两个订单号重复了。A102 的两笔金额不同，A105 的金额相同。我把 4 条记录都保留在表里了。','delivery','duplicates','11:41']);
     db.orderFilesSeed=true;
+  }
+  if(!db.previewImageSeed){
+    mainChat().messages.push(['bot','晚霞插画画好了。','delivery','landscape','11:42']);
+    db.previewImageSeed=true;
+  }
+  // 每条原话独立展示。连续输入期间只在末尾显示一次等待状态，回复按生成时间追加。
+  if(!db.burstSeed){
+    mainChat().messages.push(['me','你好',null,null,'11:43'],['me','你好',null,null,'11:43'],
+      ['me','刚才那两笔金额不同的是哪一单？',null,null,'11:43'],
+      ['bot','是 A102。两笔我都留在表里了，方便你核对。',null,null,'11:44']);
+    db.burstSeed=true;
   }
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
@@ -2061,10 +2107,7 @@ function botSettingsContent(prefix='bot-page'){
     <div class="picker-item"><div class="picker-choice">${tile('chat','purple')}
       <span class="grow"><span class="line"><strong class="truncate">${esc(main.name)}</strong></span>
       <small><span class="truncate">${esc(engine(main))}</span><span class="truncate">${esc(model(main))}</span></small></span></div>${btn('改名与模型','botEdit','compact ghost')}</div>
-    <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
-    <div class="row tight">${btn('记忆与偏好','rolePrefs','compact')}</div>
-    <div class="between pair"><strong>模型与工具</strong><small>离线演示</small></div>
-    <small>连接设置 ↗ 可管理 API Key 和本地工具。</small>
+    <div class="between pair"><strong>连接设置 ↗</strong><small>管理模型服务和密钥</small></div>
     </section>
     <section class="stack" role="tabpanel" id="${prefix}-sub-panel" aria-labelledby="${prefix}-sub" tabindex="0" ${showSub?'':'hidden'}>
     <small>由 ${esc(main.name)} 按任务分派并选择模型和思考强度。子 Bot 信息只读，可查看会话和档案。</small>
@@ -2353,7 +2396,9 @@ function newestOnce(items, key) {
 
 // 只汇集本对话可见的附件和交付。示例以消息下标模拟稳定的交付 ID，原名不参与分组。
 const orderSample='订单号,城市,金额（元）,更新时间\nA101,杭州,119.00,12-16 08:30\nA102,上海,380.00,12-16 09:00\nA103,苏州,65.00,12-16 09:15\nA102,上海,360.00,12-17 10:12\nA104,成都,186.00,12-17 11:02\nA105,北京,89.00,12-17 13:20\nA105,北京,89.00,12-17 14:50\n';
+const landscapeSample='<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#4b50a9"/><stop offset=".65" stop-color="#ffa590"/></linearGradient></defs><path fill="url(#sky)" d="M0 0h960v640H0z"/><circle cx="595" cy="322" r="105" fill="#ffebb6"/><path fill="#875b99" d="M0 329L124 238 427 408 800 292 960 345V640H0Z"/><path fill="#48447a" d="M0 458L203 340 660 515 960 404V640H0Z"/><path fill="#202445" d="M0 518L286 586 711 470 960 553V640H0Z"/></svg>';
 function deliveredSample(row){
+  if(row[3]==='landscape')return {key:'landscape',name:'晚霞.svg',task:'晚霞插画',text:landscapeSample};
   if(row[3]==='duplicates')return {key:'duplicates',name:'重复订单.csv',task:'核对重复订单',text:orderSample.split('\n').filter((_,i)=>[0,2,4,6,7].includes(i)).join('\n')+'\n'};
   return {key:'random',name:'random.csv',task:'生成随机数据',version:row[3]||1,text:exampleCsv(row)};
 }
@@ -2412,25 +2457,12 @@ function fileRows(){
 function fileLibrary(){
   const u=fileUi();
   return `${u.search?fileSearch('fileQuery','搜索文件名或任务',u.q):''}
-    <div class="row file-filter">${select('fileFilter','文件视图',['最近','收藏','已归档'],u.filter)}
-      ${select('fileSource','文件来源',['全部来源','我添加的',mainName()+' 生成'],u.source)}
-      ${link('打开本机文件','filePick')}<input hidden id="filePicker" type="file" accept=".csv,.tsv,.txt,.md,.json,.log"></div>
-    <p role="alert" id="fileError" class="error"></p><div id="fileRows" aria-live="polite">${fileRows()}</div>`;
-}
-// 单独打开不进入输入框，也不写 sessionStorage。只有显式加入才留副本。
-async function openLocalPreview(input){
-  const file=input.files[0],u=fileUi(),owner=conversation();
-  if(!file)return;
-  input.value='';
-  if(!file.size||file.size>32768||!/\.(txt|csv|tsv|md|json|log)$/i.test(file.name)){
-    $('#fileError').textContent='离线稿支持非空、32 KB 以内的 TXT、CSV、TSV、MD、JSON 和 LOG。';return;
-  }
-  let text;
-  try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer())}catch{}
-  if(!input.isConnected||view!=='chat'||conversation()!==owner)return;
-  if(!text?.trim()||text.includes('\0')){$('#fileError').textContent='无法按 UTF-8 文本读取，请换一份文件。';return}
-  u.temp={name:file.name,text};
-  showFiles(undefined,false,'local');
+    <div class="file-filter">
+      <label class="${u.filter==='最近'?'':'active'}">${icon(u.filter==='最近'?'clock':u.filter==='收藏'?'star':'archive')}
+        ${select('fileFilter','文件视图',['最近','收藏','已归档'],u.filter)}</label>
+      <label class="${u.source==='全部来源'?'':'active'}">${icon('layers')}
+        ${select('fileSource','文件来源',['全部来源',mainName()+' 生成','我添加的'],u.source)}</label>
+    </div><div id="fileRows" aria-live="polite">${fileRows()}</div>`;
 }
 // 离线样例只解析有界的小表。格式不明时退回原文，字段始终保留字符串。
 function demoSheet(f){
@@ -2476,21 +2508,25 @@ function fileDetail(f){
   const editor=`<div class="stack tight file-edit"><label>显示名<input id="fileAlias" maxlength="60" placeholder="${esc(f.name.replace(/\.[^.]+$/,''))}" value="${esc(f.alias||'')}"></label>
     <small>留空恢复原名。整理对所有版本生效，原文件和历史消息不变。</small>
     <div class="row">${link(f.archived?'移回最近':'归档','fileArchive')}<span class="grow"></span>${btn('取消','fileCancel','compact')}${btn('保存','fileRename','compact primary')}</div></div>`;
-  return `<div class="stack">
-    <div class="line file-infos">${fileKind(f)}<div class="grow"><h3>${esc(fileLabel(f))}</h3>
-      <small>${u.draft==='local'?'仅本次查看':f.draft?'待发送':esc(fileSource(f))+' · '+esc(f.time)} · ${fileSize(f)}${f.archived?' · 已归档':''}</small></div>${version}
-      ${square(u.full?'退出全屏':'全屏查看',u.full?'shrinkPreview':'expandPreview','fileExpand')}
-      ${square('关闭预览','close','fileClose')}</div>
+  return `<header class="line file-infos">${fileKind(f)}<div class="grow">
+    <h2 class="truncate" title="${esc(fileLabel(f))}">${esc(fileLabel(f))}</h2>
+    <small class="truncate">${f.draft?'待发送':esc(f.task||fileSource(f))+' · '+esc(f.time)} · ${fileSize(f)}${f.archived?' · 已归档':''}</small></div>${version}
+    ${f.draft?'':fileStar(f)+square('整理文件','more','fileEdit:'+f.i)}
+    ${square(u.full?'退出全屏':'全屏查看',u.full?'shrinkPreview':'expandPreview','fileExpand')}
+    ${square('关闭预览','close','fileClose')}</header>
+  <div class="file-body"><div class="stack">
     ${f.alias?`<small>原名 · ${esc(f.name)}</small>`:''}
-    ${!f.draft?`<div class="row file-tools">${f.local?'<small>本机添加</small>':f.checked?esc(f.task):link('查看原消息','fileLocate')}${link('整理','fileEdit:'+f.i)}<span class="grow"></span>${fileStar(f)}</div>`:''}
     ${f.checked?`<div class="file-note">${f.choice==='current'?'你选了现在这份，内容未经核对。':f.choice==='passed'?'你选了通过验收的那份。':'文件在验收后被改过。这里显示通过验收的那份。 '+link('去决定用哪份','fileDecide')}</div>`:''}
     ${u.edit?editor:''}
     ${u.note?`<div class="file-note" role="status">${esc(u.note)} ${u.undo?link('撤回','fileUndo'):''}</div>`:''}
-    ${f.text==null?empty('仅保留了附件名。请从原消息核对，再重新选择文件。'):
+    ${f.text==null?'<section class="preview-unavailable" role="alert"><strong>没有找到文件内容</strong><small>这条消息只保留了文件名，可以重新选择本机原件。</small>'+btn('关闭预览','fileClose','compact')+'</section>':
+      f.key==='landscape'?`<div class="picture-controls"><button aria-pressed="${!u.raw}" data-do="filePicture">预览</button><button aria-pressed="${!!u.raw}" data-do="fileCode">源码</button><span class="grow"></span>
+        ${u.raw?'':`<button data-do="fileZoomOut" aria-label="缩小图片">−</button><button data-do="fileFit">${u.zoom?u.zoom+'%':'适应窗口'}</button><button data-do="fileZoomIn" aria-label="放大图片">＋</button>`}</div>
+        ${u.raw?'':`<div class="picture-demo"><img alt="晚霞插画" style="${u.zoom?'width:'+9.6*u.zoom+'px':''}" src="data:image/svg+xml,${encodeURIComponent(landscapeSample)}"></div>`}`:
       u.sheet?`<div class="line">${u.raw?'<span class="grow"></span>':fileSearch('fileNeedle','在表格中查找',u.needle)}${link(u.raw?'看表格':'看原文','fileRaw')}</div>`:
       tableDelimiter(f.name)?'<small>无法可靠分列，已显示原文。</small>':''}
-    ${u.sheet&&!u.raw?`<div id="fileGrid" class="stack tight">${sheetGrid()}</div>`:f.text!=null?`<pre tabindex="0">${esc(f.text)}</pre>`:''}
-  </div>`;
+    ${u.sheet&&!u.raw?`<div id="fileGrid" class="stack tight">${sheetGrid()}</div>`:f.text!=null&&(f.key!=='landscape'||u.raw)?`<pre tabindex="0">${esc(f.text)}</pre>`:''}
+  </div></div>`;
 }
 function resizeRail(el,width){
   const layout=el.closest('.chat-layout');
@@ -2522,7 +2558,6 @@ matchMedia('(max-width:760px)').addEventListener('change',()=>{
 });
 function paneFile(){
   const u=fileUi();
-  if(u.draft==='local')return u.temp;
   return u.draft?db.files.find(f=>f.id===u.draft&&f.chat===conversation().id):fileEntries().find(f=>f.i===u.i);
 }
 // 文件列表始终留在详情栏。弹窗使用独立的焦点和滚动位置。
@@ -2542,10 +2577,10 @@ function paintFiles(focus='[data-do=fileClose]'){
     return;
   }
   const download=f.text!=null&&!f.draft?`<a class="btn compact" download="${esc(f.name)}" href="data:application/octet-stream,${encodeURIComponent(f.text)}">${icon('download')}下载原件</a>`:'';
+  fileViewer.setAttribute('aria-label',fileLabel(f));
   fileViewer.classList.toggle('full',!!u.full);
-  fileViewer.innerHTML=`<div class="file-body">${fileDetail(f)}</div>
-    ${u.draft==='local'?`<div class="file-footer between"><small>加入后仅在本标签页保留副本</small>${btn('加入对话文件','fileKeep','primary','plus')}</div>`:
-    download?`<div class="file-footer between">${download}${f.checked&&!f.choice?'':btn(f.local?'附加到输入框':'引用这一版','fileQuote','primary','reply')}</div>`:''}`;
+  fileViewer.innerHTML=`${fileDetail(f)}
+    ${download?`<div class="file-footer between">${f.local||f.checked?'':link('查看原消息','fileLocate')}${download}${f.checked&&!f.choice?'':btn(f.local?'附加到输入框':'引用这一版','fileQuote','primary','reply')}</div>`:''}`;
   if(!fileViewer.open)fileViewer.showModal();
   (fileViewer.querySelector(focus)||fileViewer.querySelector('[data-do=fileClose]'))?.focus({preventScroll:true});
 }
@@ -2563,8 +2598,7 @@ function showFiles(i,edit=false,draft=''){
     u.opener=document.activeElement;u.full=false;
     if($('#fileRows'))u.scroll=$('#filePanel .file-body').scrollTop;
   }
-  if(draft!=='local')delete u.temp;
-  Object.assign(u,{i,edit,draft,note:'',undo:null,raw:false,needle:'',sort:null,sheet:null});
+  Object.assign(u,{i,edit,draft,note:'',undo:null,zoom:0,raw:false,needle:'',sort:null,sheet:null});
   paintFiles(edit?'#fileAlias':'[data-do=fileClose]');
 }
 function closeFiles(toChat=false){
@@ -2575,7 +2609,7 @@ function closeFiles(toChat=false){
   }
   const origin=u.opener,action=origin?.dataset?.do;
   fileViewer.close();fileViewer.replaceChildren();
-  Object.assign(u,{draft:'',i:undefined,edit:false,sheet:null,opener:null});delete u.temp;
+  Object.assign(u,{draft:'',i:undefined,edit:false,sheet:null,opener:null});
   if(u.modified&&$('#fileRows')){
     $('#fileRows').innerHTML=fileRows();$('#filePanel .file-body').scrollTop=u.scroll;
   }
@@ -2605,15 +2639,7 @@ function fileAction(key,id){
       return fileViewer.querySelector(key).focus({preventScroll:true});
     }
     case 'fileDecide':closeFiles(true);return roleJump('changed');
-    case 'filePick':return $('#filePicker').click();
-    case 'fileKeep':{
-      const n=db.files.length;
-      db.files.push({...u.temp,saved:Date.now(),id:'F'+(n+1),bot:t.bot,chat:t.id,time:now()});
-      if(!save()){db.files.pop();u.note='存储空间不足，未加入对话文件。';return paintFiles()}
-      u.modified=true;
-      showFiles(-n-1);u.note='已加入对话文件，未发送。';return paintFiles();
-    }
-    case 'fileFilter':u.filter=id;u.scroll=0;return paintFiles(`[data-do="fileFilter:${id}"]`);
+    case 'fileFilter':u.filter=id;u.scroll=0;return paintFiles('#fileFilter');
     case 'fileReset':u.q='';u.source='全部来源';u.scroll=0;return paintFiles('#fileQuery');
     case 'fileStar':{
       const meta=labels[selected.key]??={};
@@ -2645,6 +2671,12 @@ function fileAction(key,id){
         }
       }
       u.modified=true;u.edit=false;save();return paintFiles();
+    }
+    case 'filePicture':case 'fileCode':u.raw=key==='fileCode';return paintFiles('[data-do='+key+']');
+    case 'fileZoomIn':case 'fileZoomOut':case 'fileFit':{
+      const current=$('.picture-demo img').clientWidth/9.6;
+      u.zoom=key==='fileFit'?0:Math.min(400,Math.max(10,Math.round(current*(key==='fileZoomIn'?1.25:.8))));
+      return paintFiles('[data-do='+key+']');
     }
     case 'fileRaw':u.raw=!u.raw;return paintFiles('[data-do=fileRaw]');
     case 'fileSort':{
@@ -2930,18 +2962,18 @@ function conversationTabs(){
     <button data-do="switchFeed:reviews" aria-pressed="false" aria-controls="chat-reviews">审核与提问${count?`<span class="count">${count}</span>`:''}</button></div>`;
 }
 function reviews(){
-  const ids=reviewIds();
-  const history=isMain(conversation())?[
-    db.roles.cards.imageCheck?.done?roleBubble('roleCard',['imageCheck']):'',
-    ...(db.mine?MINE_CARDS.filter(id=>!mineWaiting().includes(id)).map(id=>{
-      const choice=id==='plugin'?mineStage():db.mine[id];
-      const result=({yes:'已同意',no:'已拒绝',on:'已允许开启',quit:'先不装',skip:'先不建',built:'已启用'})[choice]||'换个做法';
-      return `<section class="review-record"><div class="card-meta">${result} · 设置</div><strong class="card-title">${esc(MINE_TITLES[id])}</strong></section>`;
-    }):[])
-  ].join(''):'';
-  return `<div class="scroll review-pane" id="chat-reviews" tabindex="0" aria-label="审核与提问" hidden><div class="review-list">
-    ${ids.map(id=>roleBubble('roleCard',[id])).join('')}
-    ${history?`<section class="review-history"><h3>已处理</h3>${history}</section>`:ids.length?'':empty('暂时没有需要回复的事项')}</div></div>`;
+  const ids=new Set(reviewIds()),main=isMain(conversation());
+  // 按原始提问的顺序倒排，处理后仍留在同一行。
+  const rows=roleHost.main().messages.slice().reverse().map(([, ,kind,refs,time])=>{
+    if(kind!=='roleCard')return '';
+    const id=refs[0];
+    if(ids.has(id)||main&&id==='imageCheck'&&db.roles.cards.imageCheck?.done)return roleBubble('roleCard',[id]);
+    if(!main||!db.mine||!MINE_CARDS.includes(id))return '';
+    const choice=id==='plugin'?mineStage():db.mine[id];
+    const result=({yes:'已同意',no:'已拒绝',on:'已允许开启',quit:'先不装',skip:'先不建',built:'已启用'})[choice]||'换个做法';
+    return `<section class="review-record"><div class="card-meta">${result} · 设置 <time>${esc(time||'')}</time></div><strong class="card-title">${esc(MINE_TITLES[id])}</strong></section>`;
+  }).join('');
+  return `<div class="scroll review-pane" id="chat-reviews" tabindex="0" aria-label="审核与提问" hidden><div class="review-list">${rows||empty('暂时没有需要回复的事项')}</div></div>`;
 }
 // 直接打字回答：只认卡上选项的说法。只有 1 张卡时直接答；2 张以上先问答的是哪一张。
 const ROLE_CHOICES={
@@ -3109,11 +3141,10 @@ function roleBubble(kind,refs){
     const c=db.roles.cards.imageCheck;
     const status=c.outcome==='unavailable'?'请求已失效':c.outcome==='unconfirmed'?'未收到回执':c.done==='yes'?'已允许一次':'已拒绝';
     if(c.done)return `<section class="review-record" id="role-imageCheck">
-      <div class="card-meta"><span class="pill ${status==='已允许一次'?'green':'gray'}">${status}</span>随机生成一张图片 · ${esc(c.doneAt||'处理时间未知')}</div>
-      <strong class="card-title">${roleCardTitle('imageCheck')}</strong>
-      <p>check.mjs</p>
+      <div class="card-meta"><span class="pill ${status==='已允许一次'?'green':'gray'}">${status}</span>随机生成一张图片 <time>${esc(c.time)}</time></div>
+      <strong class="card-title">操作授权</strong>
       ${c.outcome==='unavailable'||c.outcome==='unconfirmed'?`<small>你选择了${c.done==='yes'?'允许一次':'拒绝'}。</small>`:''}
-      ${sourceDetails('查看详情',`<p>${esc(c.time)} 提出 · 网页助手</p><p>核对刚生成的图片。脚本运行时可能读写文件。</p><code>node checks/check.mjs</code>`)}
+      ${sourceDetails('查看详情',`<strong>${roleCardTitle('imageCheck')}</strong><p>${esc(c.time)} 提出 · ${esc(c.doneAt||'处理时间未知')} · 网页助手</p><p>核对刚生成的图片。脚本运行时可能读写文件。</p><code>node checks/check.mjs</code>`,'收起详情')}
     </section>`;
     return roleCardShell('imageCheck','blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',
       `<p class="said">我想核对刚生成的图片。脚本运行时可能读写文件。</p>
@@ -3266,7 +3297,7 @@ function roleAction(key,id,arg){
     case 'roleRailTab':
       if(id==='files')return showFiles();
       if((ui.railTab||'tasks')===id)return;
-      if(ui.railTab==='files'){const u=fileUi();u.open=false;delete u.temp}
+      if(ui.railTab==='files'){const u=fileUi();u.open=false}
       ui.railTab=id;ui.railQ='';
       return redrawRail('[aria-selected="true"]');
     case 'roleRailSearch':{
@@ -3280,8 +3311,7 @@ function roleAction(key,id,arg){
     case 'roleAnomaly':return navigate('desk','events',id);
     case 'roleDecisionList':return roleDecisionList();
     case 'roleTaskOpen':return navigate('tasks','all',id);
-    case 'rolePrefs':return prefsPage();
-    case 'rolePrefForget':r.habitForgot=true;save();prefsPage();return toast('已忘记这条决定');
+    case 'rolePrefForget':r.habitConfirm=id==='ask';if(id==='yes')r.habitForgot=true;return done('#mine-habits');
     case 'roleSubAnswer':{
       if(!roleHost.subAnswer?.(id,arg))return;
       return done();
@@ -3387,8 +3417,15 @@ document.addEventListener('keydown',ev=>{
 // ===== 职责示例共用段结束 =====
 // ===== 任务页（从交互原型并入，按本稿样式重画）：任务列表 + 任务详情 =====
 // 任务列表独立于会话列表。主 Bot 自己执行任务不会创建子会话。
+// 分派前也能有实际工作。moni 已开始安排、试跑或返工时，列表和数字都按运行中显示。
+// 还在等空位的任务保留「排队」，等你回复的任务优先显示「待回复」。
 const taskRows=()=>db.jobs.filter(j=>j.id!==roleHost.job.triage)
-  .map(j=>subInfo({ref:j.id,bot:j.bot,title:j.title}))
+  .map(j=>{
+    const row=subInfo({ref:j.id,bot:j.bot,title:j.title});
+    const current=row.status==='排队'?taskNow(j)?.status:null;
+    const status=current==='running'?'运行中':current==='ask'?'等你决定':row.status;
+    return {...row,status,group:subGroup(status),color:subColor(status),running:status==='运行中'};
+  })
   .sort((a,b)=>(b.time||'').localeCompare(a.time||'')||b.order-a.order);
 // 这个任务在主会话里还没处理的卡（算在主会话 N 里，不重复算进子会话 M）。
 function taskMainCards(jobId){
@@ -3443,6 +3480,7 @@ const WORK_SEED={
     W('moni','10:30','done','收到你的请求',ROLE_CODE_ASK,{text:'你在主会话 10:30 说：\n「'+ROLE_CODE_ASK+'」'}),
     W('moni','10:30','done','写好简报，交给「代码助手」','六项写全：目标、背景、你的原话、交付物、怎么算做完、限制',{text:ROLE_CODE_BRIEF,
       checks:[{name:'导出测试全部通过',ok:null},{name:'orders.csv 第二列是「客户名称」',ok:null}]}),
+    W('B3-trial','10:30','failed','试跑没通过','只做了样例，未接手任务',{candidate:true,name:'代码助手',checks:[{name:'样例导出包含客户名称列',ok:false}]}),
     W('B3','10:31','done','收到简报','读了简报和 2 条验收标准'),
     W('B3','10:33','done','读了导出代码','src/export/orders.ts',{tool:'read_file',ok:true,ms:'0.04 秒',io:{input:{text:'{"path": "src/export/orders.ts"}'},
       output:{text:'import { customers } from "../db";\n\nexport function toCsv(orders) {\n  const head = ["订单号", "下单时间", "金额"];\n  const rows = orders.map(o => [o.id, o.createdAt, o.amount]);',cut:2140}}}),
@@ -3491,7 +3529,7 @@ const WORK_SEED={
     W('moni','19:15','failed','没做成，告诉你了','6 次都没排出能执行的安排，这件事还没开始做',{result:true,text:'主 Bot 6 次都没排出能执行的安排，这件事还没开始做。可以回主对话补充要求后重试。',files:[['工作文件夹','~/MonitorBot/workspace/JOB-11']]})
   ]
 };
-const WORK_MARK={done:['完成','check'],running:['进行中',''],failed:['失败','close'],ask:['待回复','']};
+const WORK_MARK={done:['完成','check'],running:['进行中',''],waiting:['等待中',''],failed:['失败','close'],ask:['待回复','']};
 const WORK_STEPS_SHOWN=6;
 // 子 Bot 的版本（U13）：每一项都写清是谁、第几版做的。同一件任务里换了版本，前后两版分成两组（「代码助手（第 2 版）」「代码助手（第 3 版）」）。
 // 示例里「代码助手」09:58 换到第 3 版，撤回后回到第 2 版。
@@ -3621,10 +3659,12 @@ function workGroupHtml(j,g){
   // 只有子 Bot 的步骤会很多：超过 6 项先收起前面的。moni 的每一项都是要你看得到的决定，不收。
   const sub=g.who!=='moni',more=ui.workMore?.[j.id+'-'+g.who],hidden=more||!sub?0:Math.max(0,g.items.length-WORK_STEPS_SHOWN);
   const shown=g.items.slice(hidden);
-  const actor=`<span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span><span>${sub?'子 Bot · ':''}${esc(g.name)}</span>`;
-  return `<section class="work-group" aria-label="${esc((sub?'子 Bot · ':'')+g.name)} 做的">
-    <h3 class="work-actor">${sub?`<button type="button" class="link work-session" data-do="jobInfo:${j.id}" title="查看这件任务的子会话">${actor}</button>`:actor}${g.ver?`（第 ${g.ver} 版）`:''}<small>${g.items.length} 项</small>
-      ${sub?link('档案与评价','roleBot:'+g.name,'work-record'):''}</h3>
+  const candidate=sub&&g.items.every(x=>x.candidate);
+  const label=candidate?'未接手 · '+g.items[0].name:(sub?'子 Bot · ':'')+g.name;
+  const actor=`<span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span><span>${esc(label)}</span>`;
+  return `<section class="work-group" aria-label="${esc(label)} 做的">
+    <h3 class="work-actor${candidate?' candidate':''}">${sub&&!candidate?`<button type="button" class="link work-session" data-do="jobInfo:${j.id}" title="查看这件任务的子会话">${actor}</button>`:actor}${g.ver?`（第 ${g.ver} 版）`:''}<small>${g.items.length} 项</small>
+      ${sub&&!candidate?link('档案与评价','roleBot:'+g.name,'work-record'):''}</h3>
     ${hidden?`<button type="button" class="link work-more" data-do="roleWorkMore:${j.id}-${g.who}">前面还有 ${hidden} 项 · 展开</button>`:''}
     <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}</ol></section>`;
 }
@@ -3650,7 +3690,7 @@ function taskDetail(t){
   return {body:`<div class="task-card">
       <div class="task-headline"><h1 tabindex="-1">${esc(r.title)}</h1><span class="task-links">${tlink('goal','目标')}${j.mainQuery?'':tlink('accept','验收')}${ask?link('待回复','roleTaskAskJump:'+j.id,'task-ask-link'):''}</span></div>
       <p class="task-now-top">${taskNowTop(r,j)}</p>${actions}
-      ${info?`<div class="task-info" id="task-info-${j.id}" role="region" aria-label="${info==='goal'?'目标':'验收'}">${info==='goal'?`<p class="task-goal">${esc(j.goal||j.config?.condition||'（没写目标）')}</p>`:`<p>${esc(taskAccept(j))}</p>`}</div>`:''}</div>
+      ${info?`<div class="task-info" id="task-info-${j.id}" role="region" aria-label="${info==='goal'?'目标':'验收'}">${info==='goal'?`<p class="task-goal">${esc(j.goal||t.brief||j.config?.condition||'（没写目标）')}</p>`:`<p>${esc(taskAccept(j))}</p>`}</div>`:''}</div>
     <div class="work">${groups.map(g=>workGroupHtml(j,g)).join('')}</div>`};
 }
 // 打开着的工作项（第三层）和进去前列表滚到的位置。地址 #tasks/all/<任务>/w/<项>，刷新不丢。
@@ -3697,16 +3737,6 @@ function taskPause(id){
   else return;
   save();render(true);toast(j.state==='暂停中'?'「'+j.title+'」暂停中，停下了告诉你。其他任务不变。':'已继续');
 }
-// 记忆与偏好（从交互原型并入）：moni 替你答时只用这里的偏好和决定，外加你交代任务时的原话。
-// 定法 23：偏好只有一个家。看、改、撤回都在「设置 · 偏好」；这里只留一行链接，读的是同一份数据。
-function prefsPage(){
-  const r=db.roles,gone=r.revoked['pref-brief'];
-  modal('记忆与偏好',`<section class="stack tight"><h3>偏好</h3>
-      <div class="lesson"><div class="grow"><p>偏好在「设置」里改</p><small>现在 ${gone?'1 条：按时间顺序讲':'1 条：先说结论，再附证据'}。看、改、撤回都在那一页。</small></div>${link('去设置','roleMineOpen:pref-brief')}</div></section>
-    <section class="stack tight"><h3>以前的决定</h3>
-      ${r.habitForgot?'<small>已忘记。下次遇到测试环境临时超时，moni 会先问你。</small>':`<div class="lesson"><div class="grow"><p>测试环境临时超时：只重跑失败的用例一次</p><small>你选过 3 次（T1、T2、T3）· 之后相同情况 moni 照做，断言失败或重跑仍失败就停下问你</small></div>${btn('忘记','rolePrefForget','compact ghost')}</div>`}</section>
-    <small>moni 替你答时只用三处：你交代任务时的原话、这里的偏好、这里的决定。合并代码、正式发布、扩大权限、改提醒条件和接收人，永远要你点头。</small>`,btn('完成','close','primary'));
-}
 // ===== 任务页结束 =====
 // 子会话里等你的事，由 moni 用自己的话在主会话出卡（一件事一张卡，答完各处一起消失）。
 function roleSubAskCard(){
@@ -3736,7 +3766,8 @@ function modelErrorMessage(t,refs,i){
   if(!done&&x.cmd)message=message.replace(x.cmd,`<code class="model-cmd">${esc(x.cmd)}</code>`);
   if(!done&&x.go)message=message.replace('连接设置',link('连接设置','modelConn'));
   const detail=done?'':sourceDetails('错误详情',`<code class="model-raw">${esc(x.raw)}</code>`);
-  return `<div class="chat-bubble model-err" id="model-err-${i}" tabindex="-1"><div><div class="bubble">${message}</div>${detail}</div></div>`;
+  const restore=!done&&t.messages[i-1]?.[0]==='me'&&!t.input&&!t.replyTo?link('放回输入框','restoreInput:'+i):'';
+  return `<div class="chat-bubble model-err" role="status" id="model-err-${i}" tabindex="-1"><div><div class="bubble">${message} ${restore}</div>${detail}</div></div>`;
 }
 function retryModel(t,text){
   const i=t.replyTo?.modelError??t.messages.length-1,row=t.messages[i];
@@ -3769,7 +3800,7 @@ function bubble(t,row,i){
     <button type="button" class="chat-file" data-do="fileOpen:${i}" title="查看 ${esc(f.name)}">
       ${fileKind(f)}<span>${esc(f.name)}<small>${f.version?'第 '+f.version+' 版 · ':''}${fileSize(f)}</small></span>${icon('eye')}</button>
     <div class="msg-tools">${time}
-      <a class="file-action" href="data:text/csv;charset=utf-8,${encodeURIComponent(csv)}" download="${esc(f.name)}">${icon('download')}下载</a>
+      <a class="file-action" href="data:application/octet-stream,${encodeURIComponent(csv)}" download="${esc(f.name)}">${icon('download')}下载</a>
       <button type="button" title="引用消息" aria-label="引用消息" data-do="messageQuote:${i}:file">${icon('reply')}</button>
     </div></article>`;
 }
@@ -3811,8 +3842,9 @@ function messageBody(t,[who,text,kind,refs],i){
     return `<div class="chat-bubble out"><div class="bubble mine"><div class="handoff">
       <div class="handoff-source">来自 ${link(origin===MAIN_CHAT?'主会话':'原会话','resumeChat:'+origin)} · ${esc(mainName())} 交办</div>
       <div>${esc(t.brief)}</div>
+      ${job.checksChanged?'<p>这次交办与实际验收条件不一致，展开可核对。</p>':''}
       ${job.delivery?`<p>交付 · ${esc(job.delivery)}</p>`:''}
-      ${job.criteria?`<details><summary>交办详情</summary><p>验收 · ${esc(job.criteria)}</p></details>`:''}
+      ${job.criteria?`<details><summary>交办详情</summary><p>实际验收 · ${esc(job.criteria)}</p></details>`:''}
     </div></div></div>`;
   }
   const tag=mine&&kind==='answered'?`<span class="answered-tag">答了「${esc(roleCardTitle(refs[0]))}」</span>`:'';
@@ -4190,10 +4222,9 @@ function minePage(){
       mineOn('set-quiet')?`${n} 改的 · 昨天 13:05 · 你的原话「午休 12 点到 1 点半别响」 · 只管响不响：提醒照样当场出现，告警、审核和澄清问题照样响`:`你撤回了（${esc(gone('set-quiet'))} 的卡里）`,
       (mineOn('set-quiet')?undo('set-quiet'):restore('set-quiet'))+say('quiet')),
     // 定法 18 的「响」：告警、审核和澄清问题都算。默认只改标签页标题；系统通知要浏览器授权，所以要你点一次（不算多加的开关）。
-    row('ring','「响」是什么',m.systemRing?'标签页标题显示件数，也弹系统通知':'标签页标题显示件数',
-      `你在别的窗口时，新来的事会让标签页标题变成「(2) 对话 · MonitorBot」：告警、审核和澄清问题、一行告知都算。安静时段里只有告警、审核和澄清问题响，一行告知不响`
-      +(m.systemRing?` · 系统通知你在今天 ${esc(m.when.ring||'')} 打开的，浏览器已允许`:' · 系统通知要你点一次「也弹系统通知」：浏览器会问一次「允许显示通知吗」，你点允许才会弹'),
-      btn(m.systemRing?'不弹系统通知':'也弹系统通知','roleMineRing','compact')),
+    row('ring','通知方式',m.systemRing?'标签页计数和系统通知':'仅标签页计数',
+      '离开此窗口时提醒。安静时段只提醒告警、审核和需要你回答的问题。',
+      btn(m.systemRing?'关闭系统通知':'开启系统通知','roleMineRing','compact')),
     m.limit==='yes'&&mineOn('set-model')?row('model','模型每天最多调用','每天 500 次',`你同意的 · ${esc(mineChange('set-model').when)} · 你的原话「模型每天最多 500 次」 · 能设 0–1000 次`,undo('set-model')+say('model'))
       :!m.limit?row('model','模型每天最多调用','每天 200 次（默认）','你 11:04 说「模型每天最多 500 次」：调高花钱上限要你点头，卡在主会话 · 能设 0–1000 次',jump('limit'),wait)
       :row('model','模型每天最多调用','每天 200 次（默认）',m.limit==='yes'?`你撤回了（${esc(gone('set-model'))} 的卡里）· 原来是每天 500 次`:'你 11:04 说调到 500 次，后来没同意 · 能设 0–1000 次',(m.limit==='yes'?restore('set-model'):'')+say('model')),
@@ -4226,23 +4257,35 @@ function minePage(){
     +row('feishu','飞书 · 通知渠道',fs[0],fs[1],fs[2],fs[3]);
   const tools=MINE_TOOLS.map(([key,name,use])=>{
     const off=mineToolOff(key),t=m.tools[key];
-    const meta=t?.time?`${off?'关着':'开着'} · 你 · ${esc(t.time)} · ${esc(t.how)}`:'开着 · 没改过';
-    return row('tool-'+key,`${esc(name)} <code>${key}</code>`,'',`${esc(use)}<br>${meta}`,
-      `<button type="button" class="mine-switch" role="switch" aria-checked="${off}" data-do="roleMineTool:${key}" aria-label="不让 ${n} 用：${esc(name)}" aria-describedby="mine-sub-${key}">不让 ${n} 用</button>${off&&t?.key&&mineOn(t.key)?undo(t.key):''}<small class="mine-sub" id="mine-sub-${key}">它派的子 Bot 也用不了</small>`);
-  }).join('')+`<div class="mine-resident"><p class="mine-note">下面这几个 ${n} 天天用，不能关：</p><ul>${MINE_RESIDENT.map(([key,name])=>`<li><span>${esc(name)}</span><small>常用，不能关</small></li>`).join('')}</ul></div>`;
+    const meta=t?.time?` · 你 · ${esc(t.time)} · ${esc(t.how)}`:'';
+    return row('tool-'+key,esc(name),'',esc(use)+meta,
+      `<button type="button" class="mine-switch" role="switch" aria-checked="${!off}" data-do="roleMineTool:${key}" aria-label="允许使用${esc(name)}">${off?'已关闭':'已开启'}</button>${off&&t?.key&&mineOn(t.key)?undo(t.key):''}`);
+  }).join('')+`<div class="mine-resident"><p class="mine-note">始终可用</p><ul>${MINE_RESIDENT.map(([key,name])=>`<li>${esc(name)}</li>`).join('')}</ul></div>
+    <details class="mine-note"><summary>子 Bot 可调的接口</summary>仅允许调用你登记的只读接口。登记接口不会开启工具。</details>`;
   const prefOn=mineOn('pref-brief');
   const prefs=row('pref-brief','怎么跟你说事',prefOn?'先说结论，再附证据':'按时间顺序讲',
     prefOn?`${n} 记的 · 今天 09:30 · 你的原话「以后先说结论，再附证据」 · 原来是「按时间顺序讲」`:`你撤回了（${esc(gone('pref-brief'))} 的卡里）· 原来是「先说结论，再附证据」`,
-    prefOn?undo('pref-brief'):restore('pref-brief'))+`<p class="mine-note">${link('以前的决定在「记忆与偏好」里','rolePrefs')}</p>`;
+    prefOn?undo('pref-brief'):restore('pref-brief'));
+  const habits=db.roles.habitForgot?'<p class="mine-note">还没有可沿用的决定。</p>':
+    row('habit-retry','测试环境临时超时','只重跑失败的用例一次','你已连续选择 3 次。断言失败或重跑仍失败时会再问你。',
+      db.roles.habitConfirm?'忘记后不再沿用。'+btn('取消','rolePrefForget:cancel','compact')+btn('确认忘记','rolePrefForget:yes','compact primary'):btn('忘记','rolePrefForget:ask','compact ghost'));
   return `<section class="panel column grow mine-page" aria-label="设置">
     <div class="mine-bar">
       <div class="mine-tabs" role="tablist" aria-label="设置分类">${buttons}</div>
     </div>
     <div class="scroll"><div class="mine-wrap stack">
     ${block('settings','',settings)}
-    ${block('sources',`插件只是一份配置，不带代码。装插件、加通知渠道每次都要你点头。停用只能是你的意思，${n} 和子 Bot 自己停不了。`,sources)}
-    ${block('tools',`只有一种开关：不让 ${n} 用。关了以后 ${n} 找不到它，它派的子 Bot 也用不了；正在跑的任务用到它会停下来问你。`,tools)}
-    ${block('prefs','',prefs)}
+    ${block('sources',`添加数据来源或通知渠道都需要你确认。`,sources)}
+    ${block('tools',`关闭后，${n} 和子 Bot 都不能使用该工具。进行中的任务需要时会停下来问你。`,tools)}
+    <section class="mine-block stack" role="tabpanel" id="mine-panel-prefs" aria-labelledby="mine-h-prefs" tabindex="0" ${active==='prefs'?'':'hidden'}>
+      <div class="between"><strong>我的偏好</strong><small>仅保存在这台电脑</small></div>
+      <div class="mine-rows">${prefs}</div>
+      <div class="mine-note">称呼和关注事项单独管理，删除后 7 天内可以恢复。</div>
+      <details ${db.roles.habitConfirm?"open":""}><summary id="mine-habits">习惯决定（${db.roles.habitForgot?0:1}）</summary>
+        <p class="mine-note">同类事情连续 3 次选择相同，第 4 次起 ${n} 会在授权范围内沿用。</p>
+        <div class="mine-rows">${habits}</div>
+      </details>
+    </section>
     <section class="mine-block" role="tabpanel" id="mine-panel-bot" aria-labelledby="mine-h-bot" tabindex="0" ${active==='bot'?'':'hidden'}>${botSettingsContent()}</section>
     </div></div></section>`;
 }
@@ -4577,7 +4620,7 @@ function quickResults(text){
     // 定法 21：搜「设置」「巡检」「飞书」「钥匙」都能进「设置」对应那一区。
     ['设置 · 通用','巡检间隔、多久查一次、安静时段、花钱上限','roleMineOpen:set-patrol'],
     ['设置 · 数据来源和通知渠道','GitHub、灵基、飞书 · 插件和钥匙','roleMineOpen:plugin'],
-    ['设置 · 工具',`不让 ${roleName()} 用的工具开关`,'roleMineOpen:tool-api'],['设置 · 偏好','怎么跟你说事','roleMineOpen:pref-brief'],
+    ['设置 · 工具',`工具开关和接口登记`,'roleMineOpen:tool-api'],['设置 · 偏好','记忆与偏好、习惯决定','roleMineOpen:pref-brief'],
     ...Object.entries(pages).map(([k,name])=>[name,'页面',`nav:${k}`])
   ];
   $('#quickResults').innerHTML=rows.filter(row=>row.join(' ').toLowerCase().includes(needle)).slice(0,40)
@@ -4627,7 +4670,7 @@ function railPanel(drawer=false){
   const panel=files?'filePanel':drawer?'drawer-rows':'rail-rows';
   const tabButton=(id,label,count,hint,active)=>`<button role="tab" data-do="roleRailTab:${id}" aria-controls="${panel}" aria-selected="${active}" tabindex="${active?0:-1}" title="${hint} ${count}" aria-label="${label}，${hint} ${count}">${label}<span class="count">${count}</span></button>`;
   return `${drawer?'':`<div role="separator" class="rail-splitter" aria-label="调整详情栏宽度" tabindex="0" aria-orientation="vertical" aria-valuemin="288" aria-valuenow="${ui.railWidth||288}"></div>`}<section class="rail-group rail-tasks" aria-label="任务、异常与文件"><div class="between rail-title">
-    <div class="rail-tabs" role="tablist" aria-label="任务、异常与文件">${tabButton('tasks','任务',readFailure?'—':tasks.filter(r=>r.status==='运行中').length,'运行中',!alerts&&!files)}${tabButton('alerts','异常',events.length,'未查看',alerts)}<button role="tab" data-do="roleRailTab:files" aria-controls="${panel}" aria-selected="${files}" tabindex="${files?0:-1}">文件</button></div>
+    <div class="rail-tabs" role="tablist" aria-label="任务、异常与文件">${tabButton('tasks','任务',readFailure?'—':tasks.filter(r=>r.running).length,'运行中',!alerts&&!files)}${tabButton('alerts','异常',events.length,'未查看',alerts)}<button role="tab" data-do="roleRailTab:files" aria-controls="${panel}" aria-selected="${files}" tabindex="${files?0:-1}">文件</button></div>
     ${square(searching?'收起搜索':files?'搜索文件':search,searching?'close':'search','roleRailSearch')}</div>
     ${files?(!mobile()||drawer?filePanel():''):`${ui.railSearch?`<div class="rail-search"><input class="rail-query" type="search" aria-label="${search}" placeholder="${alerts?'搜索未查看的异常':'搜索任务、子 Bot 或状态'}（Esc 收起）" value="${esc(ui.railQ||'')}"></div>`:''}
     <div id="${panel}" role="tabpanel" aria-label="${alerts?'未查看的异常':'任务列表'}" class="bot-menu task-groups task-recent rail-groups">${railList(tasks,events)}</div>`}</section>`;
@@ -4724,7 +4767,7 @@ function chatRuns(t,messages,start,end,tail){
     if(id==='toolon'&&kind==='mine'&&messages.slice(i+1).some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;
     const activity=kind==='tell'||kind==='mine'&&['quiet1','quiet2','quietAlert'].includes(id);
     // 'demo'：设计稿里的示例切换条，不归在 moni 的回复下面。
-    put(bubble(t,row,i),who==='me'||who==='demo'?'':activity?'activity':'reply');
+    put(bubble(t,row,i),who==='me'||who==='demo'||kind==='modelErr'?'':activity?'activity':'reply');
   }
   if(tail)put(tail,'reply');
   close();return out;
@@ -4816,7 +4859,6 @@ function demoAnswer(t,text,reply){
   const last=t.lastLookup;
   delete t.lastLookup;
   const name=currentBot().name.trim();
-  if(/^(你好|您好|嗨|hi|hello)[！!。]?$/i.test(text))return reply('你好，我是 '+name+'。有什么事交给我？');
   if(text===chatExamples.task){
     return reply('好，我去核对这次候选版本的发版，有结论发你。');
   }
@@ -6405,6 +6447,11 @@ function action(value){
     case 'subBatch':ui.batch=id;ui.filter='all';ui.q='';saveUi();return showSide();
     case 'subBatchClear':ui.batch='';saveUi();return showSide();
     case 'modelConn':return botSettings('conn');
+    case 'restoreInput':{
+      const t=conversation(),prev=t.messages[Number(id)-1];
+      if(t.input||t.replyTo||prev?.[0]!=='me')return;
+      t.input=prev[1];return refreshChat(true);
+    }
     case 'modelDrill':{
       // 故障演练：在主会话里出一张模型出错的告知（DeepSeek Key 失效、启动超时）。
       const t=mainChat();
@@ -6706,10 +6753,13 @@ function searchChats(el){
   chatHistory(0,el.value);$('#findChat').focus();$('#findChat').setSelectionRange(cursor,cursor);
 }
 document.addEventListener('change',ev=>{
-  if(ev.target.id==='filePicker')return openLocalPreview(ev.target);
   if(ev.target.id==='fileVersion'){showFiles(Number(ev.target.value));$('#fileVersion').focus();return}
-  if(ev.target.id==='fileFilter'){fileUi().filter=ev.target.value;$('#fileRows').innerHTML=fileRows();return}
-  if(ev.target.id==='fileSource'){fileUi().source=ev.target.value;$('#fileRows').innerHTML=fileRows();return}
+  if(ev.target.id==='fileFilter'||ev.target.id==='fileSource'){
+    const u=fileUi();
+    u[ev.target.id==='fileFilter'?'filter':'source']=ev.target.value;
+    u.scroll=0;
+    return paintFiles('#'+ev.target.id);
+  }
   if(ev.target.id==='unreadOnly'){
     tab=ev.target.checked?'todo':'events';
     const index=queueRows().findIndex(x=>x.id===selected);

@@ -774,7 +774,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const automatic=broken || (!!gateway && !decision) || (eligible && (browserAllowed || readsAttachment(action,run) ||
       (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
     if(!automatic && (!decision || !matchesAction(action,decision))){
-      run.pending=action;
+      run.pending = open ? { ...action, createdAt: new Date(open.at).toISOString() } : action;
       // Review #10/H (round 8 U6, real base J1/E4/P5): the card summary must not name the executor; p.name is the
       // versioned sub-Bot id (moni·网页小游戏助手·v1) and leaked into the owner's reply. Say it without a Bot name.
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?"要用一个工具，等你决定。":"请补充信息。"};
@@ -816,7 +816,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       if(refused){
         run.handled=(run.handled??[]).filter(k=>k!==requestKey);
         if(!automatic){
-          run.pending=action;
+          run.pending = open ? { ...action, createdAt: new Date(open.at).toISOString() } : action;
           return {...partial,status:"WAITING_APPROVAL",answer:"刚才的回答没送到，请再决定一次。"};
         }
       }

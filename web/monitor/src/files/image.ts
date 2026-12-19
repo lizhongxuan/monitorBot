@@ -44,3 +44,37 @@ export function imageForPreview(data: ArrayBuffer, ext: string) {
   if (!width || !height || width * height > 24_000_000 || Math.max(width, height) > 16_384) throw Error("dimensions");
   return new Blob([data], { type: "image/" + format });
 }
+
+// Only static drawing primitives. Never place a file's markup into the document.
+// The serialized drawing is used exclusively as an image, never as a frame or link.
+const svgNamespace = "http://www.w3.org/2000/svg";
+const drawingTags = new Set([
+  "svg", "title", "desc", "g", "defs", "path", "rect", "circle", "ellipse", "polygon", "polyline", "line",
+  "text", "tspan", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "pattern", "marker",
+]);
+
+export function svgForPreview(text: string): Blob | undefined {
+  if (text.length > 2_000_000 || /<!DOCTYPE|<!ENTITY|<\?(?!xml\s)/i.test(text)) return;
+  const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+  const svg = doc.documentElement;
+  if (svg.localName !== "svg" || doc.getElementsByTagName("*").length > 12_000) return;
+  for (const node of doc.getElementsByTagName("*")) {
+    if (node.namespaceURI !== svgNamespace || !drawingTags.has(node.localName)) return;
+    for (const attr of node.attributes) {
+      if (/^(on|base$)/i.test(attr.localName)) return;
+      if (attr.localName === "href" && !attr.value.startsWith("#")) return;
+      // Permit paint servers in this drawing (gradients, clips) but no external resources.
+      const value = attr.value.replace(/url\(\s*['"]?#[\w.:-]+['"]?\s*\)/gi, "");
+      if (/url\s*\(|@import|\\|\/\*/i.test(value)) return;
+    }
+  }
+  const box = svg.getAttribute("viewBox")?.trim().split(/[\s,]+/).map(Number);
+  for (const [index, name] of ["width", "height"].entries()) {
+    const attr = svg.getAttribute(name);
+    const length = attr && /^\d+(\.\d+)?(px)?$/.test(attr) ? parseFloat(attr) : box?.[index + 2];
+    if (!length || !Number.isFinite(length) || length <= 0 || length > 16384) return;
+    svg.setAttribute(name, String(length));
+  }
+  if (Number(svg.getAttribute("width")) * Number(svg.getAttribute("height")) > 24_000_000) return;
+  return new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" });
+}

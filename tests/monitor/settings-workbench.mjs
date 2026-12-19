@@ -1,7 +1,7 @@
 // D8-D10 browser regression (roles plan, design minePage / mineCard): 「设置」 with its five tabs, who changed each
 // row and the owner's words, the one tool switch (resident tools have none), 撤回 on a row opening the one revoke card in
 // the main session with that row picked (定法 14), the budget.raise card answered once, the plugin card asking for its
-// key, the 设置 header button and search entries (定法 21), and the 记忆与偏好 dialog only linking to preferences (定法 23).
+// key, the 设置 header button and search entries (定法 21), and preferences and habits under 设置 · 偏好.
 // Real server, real database (its own schema). MONITOR_D810_SHOTS=<dir> also saves 360/760/1024 light and dark shots.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -87,7 +87,17 @@ try {
   if (shots) await page.screenshot({ path: shots + "/1440-main-cards.png" });
   const other = second.getByRole("button", { name: "同意调到 500 次" });
   await other.waitFor();
-  const replied = p => p.waitForResponse(r => r.url().includes("/answer") && r.request().method() === "POST");
+  // Let both windows submit before the first real response can remove the other window's card.
+  const answerUrl = "**/api/monitor/setting-asks/*/answer";
+  const bothSubmitted = Promise.withResolvers();
+  const submissions = new Set();
+  await context.route(answerUrl, async route => {
+    submissions.add(route.request().frame().page());
+    if (submissions.size === 2) bothSubmitted.resolve();
+    await bothSubmitted.promise;
+    await route.continue();
+  }, { times: 2 });
+  const replied = p => p.waitForResponse(answerUrl);
   await Promise.all([replied(page), replied(second), decision.click(), other.click()]);
   const counts = await Promise.all([page, second].map(p => p.evaluate(async () => (await (await fetch("/api/monitor/pending")).json()).total)));
   assert.equal(counts[0], counts[1]);
@@ -125,25 +135,38 @@ try {
   assert.match(await mine.locator("#mine-row-model_daily_limit").innerText(), /每天 500 次[\s\S]*你同意的/);
   await tab("通用").press("ArrowRight");
   await checkTab("数据来源和通知渠道");
-  assert.match(await mine.locator("#mine-row-github").innerText(), /试用中（TRIAL）· 等你填钥匙/);
+  assert.match(await mine.locator("#mine-row-github").innerText(), /待填写密钥/);
   await mine.locator(".mine-install summary").first().click();
   const manifest = mine.getByRole("textbox", { name: /插件配置/ });
+  await manifest.fill('{"id":"draft"');
+  await mine.getByRole("button",{name:"提交审核"}).click();
+  await mine.getByText("这不是一份 JSON 配置。").waitFor();
   await manifest.fill('{"id":"draft"}');
+  assert.equal(await mine.getByText("这不是一份 JSON 配置。").count(),0);
+  if (shots) await page.screenshot({ path: shots + "/sources.png" });
   await tab("工具").click();
   await checkTab("工具");
-  // The one switch, on a tool that has one; resident tools are listed as 常用，不能关, with no switch.
-  const api = mine.getByRole("switch", { name: "不让 moni 用：调外部网站的接口" });
-  assert.equal(await api.getAttribute("aria-checked"), "true");
-  const sandbox = mine.getByRole("switch", { name: "不让 moni 用：在隔离目录里跑命令" });
+  assert.doesNotMatch(await mine.innerText(), /这不是一份 JSON 配置/);
+  // Switch state follows availability. Resident tools have no switch.
+  const api = mine.getByRole("switch", { name: "允许使用调外部网站的接口" });
+  assert.equal(await api.getAttribute("aria-checked"), "false");
+  const sandbox = mine.getByRole("switch", { name: "允许使用在隔离目录里跑命令" });
+  assert.equal(await sandbox.getAttribute("aria-checked"), "true");
   await sandbox.click();
-  await page.waitForFunction(() => document.querySelector('[aria-label="不让 moni 用：在隔离目录里跑命令"]')?.getAttribute("aria-checked") === "true");
-  assert.match(await mine.locator(".mine-resident").innerText(), /常用，不能关/);
+  await page.waitForFunction(() => document.querySelector('[aria-label="允许使用在隔离目录里跑命令"]')?.getAttribute("aria-checked") === "false");
+  assert.match(await mine.locator(".mine-resident").innerText(), /始终可用/);
   assert.equal(await mine.getByRole("switch", { name: /查任务进度|找工具/ }).count(), 0);
+  assert.equal(await tx(t=>isOff(t, "sandbox_exec")), true);
+  await mine.getByText("子 Bot 可调的接口", { exact:true }).click();
+  await mine.locator("input[name=endpointName]").fill("draft-only");
+  assert.equal(await mine.locator("#mine-panel-bot .tool-endpoints").count(),0);
+  if (shots) await page.screenshot({ path: shots + "/interfaces.png" });
   await tab("工具").press("End");
   await checkTab("Bot 设置");
   assert.ok(page.url().endsWith("#settings/mine/bot"));
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.equal(await mine.locator(".mine-tabs button:not([role=tab])").count(), 0);
+  assert.doesNotMatch(await mine.locator("#mine-panel-bot").innerText(), /记忆与偏好|习惯决定|设置 · 偏好/);
   const assistantName = mine.getByLabel("主 Bot 名称");
   await assistantName.fill("草稿名");
   await tab("主 Bot").press("ArrowRight");
@@ -153,13 +176,14 @@ try {
   assert.equal(await assistantName.inputValue(), "草稿名");
   await tab("Bot 设置").press("ArrowLeft");
   await checkTab("偏好");
-  // 定法 23: preferences are changed here.
+  await mine.locator("summary").filter({hasText:"习惯决定"}).waitFor();
   await mine.getByRole("list", { name: "偏好列表" }).getByText("先说结论，再附证据").waitFor();
   await page.goBack();
   await checkTab("Bot 设置");
   assert.equal(await assistantName.inputValue(), "草稿名");
   await page.goBack();
   await checkTab("工具");
+  assert.equal(await mine.locator("input[name=endpointName]").inputValue(), "draft-only");
   await page.goBack();
   await checkTab("数据来源和通知渠道");
   assert.equal(await manifest.inputValue(), '{"id":"draft"}');
@@ -176,10 +200,22 @@ try {
   await revoke.getByRole("button", { name: "撤回这一项" }).click();
   await revoke.getByText(/^已撤回：巡检间隔/).waitFor();
 
-  // 定法 21: the address keeps the row; 定法 23: the dialog only links to preferences.
+  // 定法 21: the address keeps the row.
   await page.goto(url + "#settings/mine/settings/patrol_interval_seconds");
   await mine.locator("#mine-row-patrol_interval_seconds").waitFor();
   assert.match(await mine.locator("#mine-row-patrol_interval_seconds").innerText(), /每 5 分钟（默认）/);
+  // Searching for a habit opens its one home, outside Bot settings.
+  await page.getByRole("button", { name: "搜索" }).click();
+  await page.getByPlaceholder(/搜索子会话、事项/).fill("习惯决定");
+  await page.locator(".finder-results").getByText("设置 · 偏好", {exact:true}).click();
+  await checkTab("偏好");
+  await mine.locator("summary").filter({hasText:"习惯决定"}).waitFor();
+  await mine.locator("details[open] > #mine-row-habits").waitFor();
+  await page.getByRole("button", { name: "搜索" }).click();
+  await page.getByPlaceholder(/搜索子会话、事项/).fill("登记接口");
+  await page.locator(".finder-results").getByText("设置 · 工具", {exact:true}).click();
+  await checkTab("工具");
+  await mine.locator('input[name="endpointName"]').waitFor();
   // 定法 21: search finds 飞书 and opens that block.
   await page.getByRole("button", { name: "搜索" }).click();
   await page.getByPlaceholder(/搜索子会话、事项/).fill("飞书");
@@ -209,8 +245,11 @@ try {
       await assistantName.waitFor();
       assert.ok(await mine.locator(".mine-content").evaluate(el => el.scrollWidth <= el.clientWidth), `Bot 设置 ${width}`);
       if (shots) await page.screenshot({ path: `${shots}/${width}-${scheme}-bot.png`, fullPage: true });
-      await tab("工具").click();
-      await checkTab("工具");
+      for (const label of ["通用","数据来源和通知渠道","偏好","工具"]) {
+        await tab(label).click();
+        await checkTab(label);
+        assert.ok(await mine.locator(".mine-content").evaluate(e => e.scrollWidth <= e.clientWidth), label + " " + width);
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${scheme} ${width}`);
       const bar = mine.getByRole("tablist");
       assert.equal(await bar.evaluate(el => el.scrollWidth <= el.clientWidth), true, `tabs ${width}`);
@@ -282,11 +321,19 @@ try {
   const ids = ["other", "primary"];
   await page.route("**/api/monitor/chats/bots", r => r.fulfill({json: {
     items: ids.map(id => ({id, name:id, instanceId:"local", model:id, intensity:""})),
-    engines: [{id:"local", name:"local", models:ids.map(id => ({id, label:id, levels:[]}))}], candidates: [],
+    engines: [{id:"local", name:"本地服务", models:ids.map(id => ({id, label:id === "primary" ? "示例模型" : "备用模型", levels:["high"]}))}],
+    candidates: [], settings: url + "/connections",
   }}));
   await page.reload();
   await checkTab("Bot 设置");
   assert.equal(await mine.locator('select[name="botModel"]').inputValue(), "primary");
+  await mine.getByRole("link", {name:/连接设置/}).waitFor();
+  for (const [width, scheme] of [[1440, "light"], [760, "dark"], [360, "light"]]) {
+    await page.setViewportSize({width, height:860});
+    await page.emulateMedia({colorScheme:scheme});
+    assert.ok(await mine.locator("#mine-panel-bot").evaluate(e => e.scrollWidth <= e.clientWidth));
+    if (shots) await page.screenshot({path:shots + "/" + width + "-model-" + scheme + ".png"});
+  }
   assert.deepEqual(errors, []);
   console.log("PASS: 设置 five tabs with who/when/words, one tool switch (resident none), row 撤回 = the one revoke card with the row picked, budget card once, plugin key on the same card, 设置 button + search, 360/760/1024 light and dark");
 } finally {

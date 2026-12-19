@@ -25,6 +25,7 @@ export interface ChatMessage {
   id: string;
   role: "USER" | "ASSISTANT" | "NOTICE";
   noticeKind?: "RECOVERY" | "ALERT";
+  responseFailure?: string[];
   content: string;
   createdAt: string;
   receipts?: string[];
@@ -49,7 +50,7 @@ export interface ChatSummary {
 export interface ChatPage<T> { items: T[]; nextCursor?: string }
 // Only the current turn can have an active action. Its opaque ID binds the
 // displayed operation to the upstream request without exposing the thread.
-export type ChatAction = { id: string; turnId: string } & (
+export type ChatAction = { id: string; turnId: string; createdAt?: string } & (
   | { kind: "permission"; tool: string; input: string; canAllow: boolean }
   // plain (design round 11, "子 Bot 说做不下去" cards): the one line in view. plainBy: moni wrote it, or it is the
   // first sentence of the sub-Bot's words (moni could not answer in time).

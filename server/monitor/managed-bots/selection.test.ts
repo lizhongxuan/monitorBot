@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkItems, ITEMS, requirementFacts } from "./lessons.ts";
 import { verify } from "./acceptance.ts";
 import { selectionCheck, selectionClashes, selectionContract, selectionProblem } from "./selection.ts";
 import { validateChecks } from "./spec.ts";
-import { looksLikeRowRule, selectionForTask, selectionRuleWords, UNREAD_RULE } from "./selection-input.ts";
+import { looksLikeRowRule, selectionForTask, selectionRuleWords, selectionTable, UNREAD_RULE } from "./selection-input.ts";
 import { handoverSpec, revisedSpec } from "../tasks.ts";
 
 const source = [
@@ -61,6 +62,75 @@ describe("frozen row selection", () => {
     if (!v || !("rows" in v)) throw new Error("expected a row selection, got " + JSON.stringify(v));
     return selectionProblem(v, JSON.stringify({ ...answer, ask: false }));
   };
+  it("checks a complete fresh rule against an intact pointed table, never against a partial table or background", () => {
+    const old = { said: simpleTask, answer: null, handed: [{ receipt: "T-1", title: "整理" }] };
+    const text = "同一张表，按客户分组，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。";
+    const spec = handoverSpec(text, [old]);
+    expect(selectionTable(spec)).toBe(rows.join("\n"));
+    expect(spec).not.toContain(request);
+    expect(verdict(spec, { keep: ["X2", "X3"], review: [] })).toBeUndefined();
+    expect(selectionForTask(handoverSpec(text.replace("按客户分组，", ""), [old]))).toHaveProperty("unread");
+    for (const said of [simpleTask.replace("\n甲", "\n无法识别\n甲"), simpleTask + "\n" + Array(200).fill(rows[1]).join("\n")]) {
+      expect(selectionForTask(handoverSpec(text, [{ ...old, said }]))).toHaveProperty("unread");
+    }
+    expect(selectionForTask(handoverSpec(text, [{ said: spec, answer: null }]))).toHaveProperty("unread");
+  });
+  it("hands over only the current rule table and its data, never the digest or an earlier table", () => {
+    const current = "请按下面两张表核对。\n" + source;
+    const wrapped = handoverSpec(current, [{ said: simpleTask, answer: "收到了" }]);
+    expect(selectionTable(wrapped)).toBe(source);
+    const next = revisedSpec(wrapped, 2, simpleTask);
+    expect(selectionTable(next)).toBe(rows.join("\n"));
+    expect(requirementFacts(next, [check()]).dedup?.columns).toEqual(["更新时间"]);
+  });
+  it("recovers after a complete replacement, never by applying a partial edit to stale rows", () => {
+    const unknown = revisedSpec(simpleTask, 2, "甲另算，先等等");
+    expect(selectionForTask(revisedSpec(unknown, 3, "取最早"))).toHaveProperty("unread");
+    const replaced = revisedSpec(unknown, 3, source);
+    expect(selectionForTask(replaced)).toEqual(check());
+    expect(selectionTable(replaced)).toBe(source);
+    expect(selectionForTask(revisedSpec("整理一下", 2, "每个客户只留一条\n" + rows.join("\n")))).toEqual({ unread: UNREAD_RULE });
+  });
+  it("keeps the final empty spreadsheet cell in the handover and across edits without padding short rows", () => {
+    const pasted = simpleTask.replaceAll("|", "\t");
+    for (const history of [[], [{ said: "你好", answer: "你好" }]]) {
+      const task = handoverSpec(pasted + "\r\n", history);
+      expect(verdict(task, { keep: ["X1"], review: ["X3"] })).toBeUndefined();
+      expect(verdict(revisedSpec(task, 2, "取最早"), { keep: ["X2"], review: ["X3"] })).toBeUndefined();
+      expect(selectionTable(task)).toBe(rows.join("\n").replaceAll("|", "\t"));
+    }
+    expect(selectionForTask(pasted.trim())).toHaveProperty("error");
+    const back = handoverSpec("再用同一张表做一份", [{ said: pasted, answer: null, handed: [{ receipt: "T-1", title: "整理" }] }]);
+    expect(back).toContain(rows.join("\n").replaceAll("|", "\t") + "\n用户：");
+    expect(back).not.toContain(request);
+  });
+  it("records all missed categories independently of the twelve displayed rows and verifier wording", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "fly-selection-"));
+    try {
+      const c = check(["逐组去重结果：result.json", "地|比较列|取值|并列序号|缺失范围", "南|签收|最新|小|单行",
+        "行标|地|序号|状态|签收", ...Array.from({ length: 12 }, (_, i) => "M" + i + "|南|1|单独核对|缺"),
+        "K|南|1|有效|2026-01-01T00:00Z", "D|南|2|忽略|缺"].join("\n"));
+      await writeFile(join(ws, c.path), JSON.stringify({ keep: ["D"], review: [], ask: false }));
+      const result = (await verify(ws, [c], 0)).checks[0]!;
+      expect(result.detail).not.toContain("第13行");
+      const stored = JSON.parse(JSON.stringify({ ...result, detail: "文案已更新" }));
+      expect(Object.fromEntries(checkItems([c], [stored]))).toEqual({
+        [ITEMS.selectionKeep]: false, [ITEMS.selectionIgnore]: false, [ITEMS.selectionReview]: false, [ITEMS.selectionOutput]: true });
+      expect(result.selection?.firstRow).toBe(1);
+      expect(result.detail).toContain("另有 2 行");
+      await writeFile(join(ws, c.path), "[]");
+      const invalid = (await verify(ws, [c], 0)).checks[0]!;
+      expect(invalid.selection).toEqual({ failed: ["output"] });
+      expect(Object.fromEntries(checkItems([c], [invalid]))).toEqual({ [ITEMS.selectionOutput]: false });
+      expect(JSON.stringify(result)).not.toContain("M11");
+    } finally { await rm(ws, { recursive: true, force: true }); }
+  });
+  it("reads 按…去重 only with a complete, unambiguous policy", () => {
+    const alternate = simpleTask.replace("按客户分组，按", "帮我把下面的表按客户去重：按");
+    expect(selectionForTask(alternate)).toEqual(selectionForTask(simpleTask));
+    expect(selectionForTask(alternate.replace("时间相同时取序号最小，", ""))).toEqual({ unread: UNREAD_RULE });
+    expect(selectionForTask(alternate.replace("缺失单行核对", "缺失时先看其他列"))).toEqual({ unread: UNREAD_RULE });
+  });
   it("reads the owner's own last line of a hand-over that carried earlier turns", () => {
     const history = [{ said: "你好", answer: "你好，有什么要办的？" }, { said: "按下单时间取最新那种你会吗", answer: "会的。" }];
     const wrapped = handoverSpec(simpleTask, history);
@@ -185,6 +255,14 @@ describe("frozen row selection", () => {
       ...[{ keep: ["F", "B", "new"] }, { keep: ["B", "B", "F"] }, { ask: true }, { ask: 0 },
         { keep: ["B", "F", "G"] }, { extra: 1 }, { keep: [{ id: "B" }] }].map(p => JSON.stringify({ ...good, ...p })),
     ]) expect(selectionProblem(check(), text)).toBeTruthy();
+  });
+  it("directs each repair against the file actually checked, without exposing row ids", () => {
+    const detail = selectionProblem(check(), JSON.stringify({ keep: ["A", "C"], review: ["F"], ask: false }));
+    expect(detail).toContain("第1行错选（从 keep 移除）");
+    expect(detail).toContain("第2行漏选（加入 keep）");
+    expect(detail).toContain("第3行独立核对遗漏（从 keep 移到 review）");
+    expect(detail).toContain("第6行误送核对（从 review 移到 keep）");
+    expect(detail).not.toMatch(/[A-I]/);
   });
   it("distinguishes over-review, omissions, discarded rows and wrong winners", () => {
     const failure = selectionProblem(check(), JSON.stringify({ ...good, keep: ["A", "D"], review: ["F"] }));

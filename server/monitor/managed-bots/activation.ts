@@ -9,6 +9,7 @@ import { requestDigest } from "../../routes/monitor/shared.ts";
 import type { CheckResult } from "./acceptance.ts";
 import { buildEquivalent, SAMPLE_PREFIX } from "./equivalent.ts";
 import { failedItems } from "./lessons.ts";
+import { selectionForTask } from "./selection-input.ts";
 import { selectionName } from "./selection.ts";
 import type { Check, CheckFile, SubBotSpec } from "./spec.ts";
 
@@ -201,14 +202,27 @@ export async function ensureEquivalents(tx: StoreTransaction, capability: string
       AND s.equivalent_of IS NULL AND s.replay_use<>'isolated_replay' ORDER BY s.created_at,s.id`, [...owner(tx), capability])).rows;
   for (const s of real) {
     if (s.has) continue;
-    if (!s.checks.some(c => c.kind === "row_selection")) { why.set(s.id, NOT_REPLAYED + "（不是选行检查，不造虚构等价样本）"); continue; }
+    const frozen = s.checks.find(c => c.kind === "row_selection");
+    if (!frozen) { why.set(s.id, NOT_REPLAYED + "（不是选行检查，不造虚构等价样本）"); continue; }
     if (!s.prompt.startsWith(SAMPLE_PREFIX) || !s.source_task_id) { why.set(s.id, NOT_REPLAYED + "（样本没有来源验收，造不出虚构等价样本）"); continue; }
-    const failed = (await tx.query<{ checks: CheckResult[] }>(`SELECT checks FROM monitor_task_acceptance_results WHERE organization_id=$1 AND project_id=$2
-      AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='FAILED' ORDER BY attempt LIMIT 1`, [...owner(tx), s.source_task_id, s.source_revision])).rows[0];
+    // The stored sample prompt can be a shortened planner brief. Reconstruct locally from the exact
+    // revision, and require its row decisions to match before a synthetic case may stand in for it.
+    const failed = (await tx.query<{ checks: CheckResult[]; spec: string }>(`SELECT a.checks,r.spec
+      FROM monitor_task_acceptance_results a JOIN monitor_task_revisions r ON
+        r.organization_id=a.organization_id AND r.project_id=a.project_id AND r.user_id=a.user_id
+        AND r.task_id=a.task_id AND r.revision=a.task_revision
+      WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.task_id=$4 AND a.task_revision=$5
+        AND a.verdict='FAILED' ORDER BY a.attempt LIMIT 1`, [...owner(tx), s.source_task_id, s.source_revision])).rows[0];
     if (!failed) { why.set(s.id, NOT_REPLAYED + "（找不到它来源的失败验收）"); continue; }
+    const row = selectionForTask(failed.spec);
+    if (!row || !("rows" in row) || requestDigest(row) !== requestDigest(frozen)) {
+      why.set(s.id, NOT_REPLAYED + "（来源需求与冻结的选行检查不一致）");
+      continue;
+    }
     const items = failedItems(s.checks, failed.checks);
-    const detail = failed.checks.find(c => c.name === selectionName && !c.ok)?.detail ?? "";
-    const made = buildEquivalent(s.prompt.slice(SAMPLE_PREFIX.length), { items, detail });
+    const miss = failed.checks.find(c => c.name === selectionName && !c.ok);
+    const firstRow = miss?.selection?.firstRow;
+    const made = buildEquivalent(failed.spec, { items, detail: miss?.detail ?? "", ...(firstRow ? { firstRow } : {}) });
     if ("why" in made) { why.set(s.id, NOT_REPLAYED + "（" + made.why + "）"); continue; }
     const id = randomUUID();
     const added = await tx.query(`INSERT INTO monitor_managed_bot_samples (organization_id,project_id,user_id,id,managed_bot_id,kind,prompt,checks,capability,

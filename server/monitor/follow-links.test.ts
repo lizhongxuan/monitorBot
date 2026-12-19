@@ -418,10 +418,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(false);
   });
 
-  // R2-test F7 (full-1..3): a watch whose first run passed is DONE, so it was no routing candidate: 「停掉吧」 found no task
-  // and 「演示取消了」 only asked back. A watching check is a candidate now, and calling off the event a linked check was
-  // set up for stops that check at once, whatever the planner made of it. Nothing else in the chat stops.
-  it("R2-test F7: a watching check is a candidate, 「停掉吧」 stops it, and 「演示取消了」 stops the check set up for the demo and nothing else", async () => {
+  it("R2-test F7: a watching check is a candidate, 「停掉吧」 stops it, and only an explicit model action can change a check", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
     await deliver(pick!.id, watch!.id);
@@ -451,10 +448,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     }
     await run(watch!.id, false);
     expect(await tx(t => followLimitLine(t, write!.id))).toContain(FOLLOW_LIMIT);
-    // 2. 「演示取消了。」, answered by the planner as on the real chain: the check set up for the demo stops, and the reply
-    // says what stopped and how to bring it back.
-    const off = await say("演示取消了。", { action: "answer", text: "好的，演示取消了。之前设的每 5 分钟检查可能还在跑，要我停掉吗？" });
-    expect(off.answer).toBe(`好的。为它设的检查「${watch!.title}」已经停了，不再定时检查。要恢复就说「继续检查」。`);
+    // The same text is data, not permission to silently reinterpret an ask as an action.
+    const question = "之前设的检查还在跑。需要一起暂停吗？";
+    expect((await say("演示取消了。", {action:"ask",text:question})).answer).toBe(question);
+    expect(await status(watch!.id)).toMatchObject({monitor:{watching:true}});
+    const off = await say("暂停演示前的检查。", {action:"pause",target:await number(watch!.id),evidence:"暂停演示前的检查"});
+    expect(off.answer).toBe(`「${watch!.title}」已暂停。`);
     expect(await status(watch!.id)).toMatchObject({ status: "PAUSED", monitor: { paused: true }, follow: { ended: "stopped" } });
     // The link pushes nothing any more: no line, no fact, no limit in a brief.
     expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
@@ -467,12 +466,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     // Said again, nothing is running for it: the planner's own answer stands (no second stop, no claim).
     await say("演示取消了。", { action: "ask", text: "已经停了，还要我做什么吗？" });
     expect((await q("SELECT 1 FROM monitor_task_commands WHERE task_id=$1 AND kind='pause'", [watch!.id]))).toHaveLength(2);
-    // 3. Self-check 4d7cb22 full-2: the planner cancelled that very check itself, for good and with no way back. Calling the
-    // event off pauses it the same way, so 「继续检查」 still works and the reply says so.
-    await say("继续检查", { action: "resume", target: await number(watch!.id), evidence: "继续检查" } as Choice);
-    const cancelled = await say("演示取消了。", { action: "cancel", target: await number(watch!.id), evidence: "演示取消了" } as Choice);
-    expect(cancelled.answer).toBe(`好的。为它设的检查「${watch!.title}」已经停了，不再定时检查。要恢复就说「继续检查」。`);
-    expect(await status(watch!.id)).toMatchObject({ status: "PAUSED", monitor: { paused: true } });
     // A pause or cancel the planner aims at another task is its own: the open task is cancelled, the check stays paused.
     await say("继续检查", { action: "resume", target: await number(watch!.id), evidence: "继续检查" } as Choice);
     await say("演示取消了，开场白也不用写了。", { action: "cancel", target: await number(write!.id), evidence: "开场白也不用写了" } as Choice);

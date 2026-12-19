@@ -192,8 +192,42 @@ try {
   });
   assert.equal(await tabs.count(),3);
   assert.equal(await page.locator(".mb-chat-head").getByText("文件",{exact:true}).count(),0);
-  for(const width of [1440,1160,960,761,1055]){
-    await page.setViewportSize({width,height:955});
+  // A previously running desktop service can still be serving the old API.
+  const unavailable=/\/api\/monitor\/files(?:\/resolve\/versions)?\?/;
+  await page.route(unavailable,route=>route.fulfill({
+    status:404,json:{error:{code:"NOT_FOUND",message:"未找到资源"}}
+  }));
+  await fileTab.click();
+  await list.getByText("暂时无法加载文件列表").waitFor();
+  await fileLabel.click();
+  await panel.getByRole("heading",{name,exact:true}).waitFor();
+  await panel.getByText("暂时无法打开文件").waitFor();
+  assert.match(await panel.innerText(),/请重启 MonitorBot/);
+  assert.doesNotMatch(await panel.innerText(),/未找到资源/);
+  await opened();
+  if(shots)await page.screenshot({path:join(shots,"files-unavailable.png")});
+  await page.unroute(unavailable);
+  await fileButton("重新打开").click();
+  await table.waitFor();
+  await fileButton("关闭预览").click();
+  await list.getByRole("button",{name:"重试"}).click();
+  await list.locator(".fp-item").first().waitFor();
+  console.log("PASS: file name survives unavailable service, list and preview retry after recovery");
+  const checkFilters = async () => {
+    const filters = list.locator(".fp-filters");
+    assert.equal(await list.locator("input[type=file]").count(),0);
+    assert.doesNotMatch(await list.innerText(),/打开本机文件/);
+    assert.equal(await filters.getByRole("combobox").count(),2);
+    const view = await list.getByLabel("文件视图").boundingBox();
+    const source = await list.getByLabel("文件来源").boundingBox();
+    assert.equal(view.y,source.y);
+    assert.ok(view.height>=36 && view.height===source.height);
+    assert.ok(Math.abs(view.width-source.width)<1 && source.x>view.x+view.width);
+    assert.ok(await filters.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  };
+  for(const width of [1440,1201,1160,960,761,1055]){
+    const height=width===1201?859:955;
+    await page.setViewportSize({width,height});
     await tabs.first().click();
     const expected=await geometry();
     await tabs.nth(1).click();
@@ -202,13 +236,14 @@ try {
     assert.equal(await fileTab.getAttribute("aria-selected"),"true");
     assert.deepEqual(await geometry(),expected);
     await list.locator(".fp-item").first().waitFor();
+    await checkFilters();
     assert.ok(await list.evaluate(el=>el.scrollWidth<=el.clientWidth));
     if(shots)await rail.screenshot({path:join(shots,"files-list-"+width+".png")});
     await list.locator(".fp-item").first().click();
     await table.waitFor();
     const frame=await opened();
     assert.equal(frame.x,0);
-    assert.ok(frame.width>=width*.79 && frame.width>expected[0]*2 && frame.height===955);
+    assert.ok(frame.width>=width*.79 && frame.width>expected[0]*2 && frame.height===height);
     assert.deepEqual(await geometry(),expected);
     if(shots&&[1440,761].includes(width))await page.screenshot({path:join(shots,"files-"+width+".png")});
     await fileButton("全屏查看").click();
@@ -258,23 +293,29 @@ try {
   assert.match(await table.innerText(),/杭州/);
   await panel.getByRole("searchbox",{name:"搜索表格"}).fill("上海");
   assert.doesNotMatch(await table.innerText(),/杭州/);
-  await fileButton("改显示名").click();
+  await fileButton("整理文件").click();
   await page.keyboard.press("Escape");
   assert.equal(await panel.getByLabel("显示名",{exact:true}).count(),0);
-  await fileButton("改显示名").click();
+  await fileButton("整理文件").click();
   await panel.getByLabel("显示名",{exact:true}).fill("门店");
   await fileButton("保存").click();
   await panel.locator(".fp-detail").getByText("门店.csv",{exact:true}).waitFor();
   await fileButton("收藏文件").click();
   await fileButton("取消收藏").waitFor();
+  await fileButton("整理文件").click();
   await fileButton("归档").click();
-  await fileButton("移回最近").waitFor();
+  await panel.getByRole("status").filter({hasText:"已归档"}).waitFor();
   await fileButton("撤回").click();
-  await fileButton("归档").waitFor();
+  await panel.getByRole("status").filter({hasText:"已归档"}).waitFor({state:"hidden"});
   await fileButton("关闭预览").click();
   await page.waitForFunction(()=>document.activeElement?.matches(".chat-file"));
   await fileTab.click();
   await list.getByLabel("文件视图").selectOption("starred");
+  await list.getByLabel("文件来源").selectOption("mine");
+  await list.getByText("没有匹配的文件").waitFor();
+  await list.getByLabel("文件来源").selectOption("delivery");
+  await list.locator(".fp-item").filter({hasText:"门店.csv"}).waitFor();
+  if(shots)await rail.screenshot({path:join(shots,"files-filtered.png")});
   await list.locator(".fp-item").filter({hasText:"门店.csv"}).click();
   await table.waitFor();
   const dl = page.waitForEvent("download");
@@ -286,6 +327,7 @@ try {
   await panel.waitFor({state:"hidden"});
   await page.waitForFunction(()=>document.activeElement?.matches(".fp-item"));
   assert.equal(await list.getByLabel("文件视图").inputValue(),"starred");
+  assert.equal(await list.getByLabel("文件来源").inputValue(),"delivery");
   await fileLabel.focus();
   await page.keyboard.press("Tab");
   assert.ok(await attachment.locator(".file-action").evaluate(b => b.matches(":focus-visible")));
@@ -402,6 +444,12 @@ try {
   await attachment.getByRole("button", {name:"下载"}).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
   await field.fill("这是未发送的草稿");
+  // Only an attachment with missing content offers to reselect a local original.
+  await pool.query(`INSERT INTO monitor_chat_turns
+    (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer,native_run)
+    SELECT organization_id,project_id,user_id,chat_id,$2,$3,request_digest,'旧附件',status,'已收到',$4
+    FROM monitor_chat_turns WHERE request_id=$1`,[requestId,randomUUID(),randomUUID(),
+      JSON.stringify({filename:"旧附件.csv",since:Date.now(),steps:[]})]);
   await page.getByRole("button",{name:"查看详情",exact:true}).click();
   const details=page.getByRole("dialog",{name:"详情",exact:true});
   const mobileWidth=(await details.boundingBox()).width;
@@ -409,15 +457,59 @@ try {
   assert.equal(await list.evaluate(el=>!!el.closest("dialog:modal")),true);
   assert.equal((await details.boundingBox()).width,mobileWidth);
   assert.equal(await details.getByRole("tab").count(),3);
-  const picker=list.locator("input[type=file]");
-  await picker.setInputFiles({ name:"note.html",mimeType:"text/html",buffer:Buffer.from("<script>window.bad=true</script>") });
+  await checkFilters();
+  await list.getByLabel("文件来源").selectOption("mine");
+  const missing=list.locator(".fp-item").filter({hasText:"旧附件.csv"});
+  await missing.waitFor();
+  if(shots)await details.screenshot({path:join(shots,"files-filter-mobile.png")});
+  const reselect = async file => {
+    await missing.click();
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"),fileButton("重新选择").click()]);
+    await chooser.setFiles(file);
+  };
+  await reselect({ name:"note.html",mimeType:"text/html",buffer:Buffer.from("<script>window.bad=true</script>") });
   await panel.locator("pre").waitFor();
   assert.equal(await page.evaluate(()=>window.bad),undefined);
   assert.equal((await pool.query("SELECT count(*) FROM monitor_chat_files")).rows[0].count,"0");
   assert.equal((await opened()).width,360);
   await fileButton("关闭预览").click();
   assert.ok(await details.isVisible());
-  await picker.setInputFiles({ name:"note.csv",mimeType:"text/csv",buffer:Buffer.from("id,note,金额,日期,备注\n00001,杭州,63,12/01,测试\n00002,上海,13,12/02,测试") });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 768"><defs><linearGradient id="sky"><stop stop-color="#8535aa"/><stop offset="100%" stop-color="#fa9353"/></linearGradient></defs><rect width="1024" height="768" fill="url(#sky)"/></svg>';
+  const pictureName="random-image.svg";
+  const chooseImage=async (text,name=pictureName)=>{
+    await reselect({name,mimeType:"image/svg+xml",buffer:Buffer.from(text)});
+    await panel.getByRole("heading",{name,exact:true}).waitFor();
+  };
+  await chooseImage(svg);
+  const img=panel.getByRole("img",{name:pictureName});
+  await img.waitFor();
+  // Wait for the fit after the original-size scrollbars disappear (360px minus both 16px insets).
+  const fit=328;
+  await page.waitForFunction(w=>document.querySelector(".fp-canvas img")?.offsetWidth===w,fit);
+  assert.equal(await img.evaluate(el=>el.naturalWidth),1024);
+  if(shots)await page.screenshot({path:join(shots,"files-svg-mobile.png")});
+  await fileButton("放大图片").click();
+  await page.waitForFunction(w=>document.querySelector(".fp-canvas img")?.offsetWidth>w,fit);
+  await fileButton("原始大小").click();
+  await page.waitForFunction(()=>document.querySelector(".fp-canvas img")?.offsetWidth===1024);
+  await fileButton("适应窗口").click();
+  await page.waitForFunction(w=>document.querySelector(".fp-canvas img")?.offsetWidth===w,fit);
+  await fileButton("源码").click();
+  assert.equal(await panel.locator("pre").innerText(),svg);
+  await fileButton("预览").click();
+  await img.waitFor();
+  await fileButton("关闭预览").click();
+  for(const invalid of ['<script>window.bad=true</script>', '<image href="/not-requested.png"/>',
+      '<path onload="window.bad=true" />', '<rect fill="url(https://example.invalid/paint)"/>']){
+    await chooseImage(svg.replace('</svg>',invalid+'</svg>'),"很长的文件名称".repeat(10)+".svg");
+    await panel.locator("pre").waitFor();
+    assert.equal(await panel.locator("img").count(),0);
+    assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    assert.equal(await page.evaluate(()=>window.bad),undefined);
+    await fileButton("关闭预览").click();
+  }
+  console.log("PASS: isolated SVG drawing, mobile fit, zoom, source view, long title, active or external content stays text");
+  await reselect({ name:"note.csv",mimeType:"text/csv",buffer:Buffer.from("id,note,金额,日期,备注\n00001,杭州,63,12/01,测试\n00002,上海,13,12/02,测试") });
   await table.waitFor();
   assert.match(await table.innerText(),/00001/);
   assert.ok(await panel.locator(".fp-grid").evaluate(el=>el.scrollWidth>el.clientWidth));

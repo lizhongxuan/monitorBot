@@ -147,10 +147,12 @@ try {
   assert.equal(corrected[0].answer, "放在最后");
   assert.match(corrected[0].requestId, /^proxy-fix-/);
 
-  // An answered card is gone everywhere once the list is read again (一件事只有一种卡，答完各处同时消失).
+  // An answered question stays in the list as a read-only receipt.
   await side.getByRole("button", { name: "主会话 · moni" }).click();
   await page.getByLabel("给 moni 发消息").waitFor();
-  await page.waitForFunction(() => !document.querySelector(".triage-cards .task-confirm"));
+  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await card.locator(".task-picked").waitFor();
+  assert.equal(await card.locator(".mb-options").count(), 0);
   // 360 / 760 / 1024, light and dark, with the card waiting again: nothing overflows; the cards follow the system colours.
   triage[1].ownerChoice = null;
   await page.reload();

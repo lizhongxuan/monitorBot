@@ -151,8 +151,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
   };
   /** A real task whose row selection failed, and the miss sample runner.check made of it (prompt, frozen checks, source). */
   const missedSelection = async (botId: string, capability: string, detail: string, extraResults: { name: string; ok: boolean }[] = [],
-    extraChecks: Check[] = []) => {
-    const taskId = (await tx(t => acceptTask(t, { requestId: randomUUID(), message: "合并客户表" }, null))).task.id;
+    extraChecks: Check[] = [], requirement = ORIGINAL) => {
+    const taskId = (await tx(t => acceptTask(t, { requestId: randomUUID(), message: requirement }, null))).task.id;
     const checks: Check[] = [selectionForTask(ORIGINAL) as SelectionCheck, ...extraChecks];
     await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
       VALUES ($1,$2,$3,$4,1,$5::jsonb,2,'/Users/demo/客户A')`, [...keys, taskId, JSON.stringify(checks)]);
@@ -161,7 +161,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
       JSON.stringify([{ name: selectionName, ok: false, detail }, ...extraResults])]);
     const id = randomUUID();
     await q(`INSERT INTO monitor_managed_bot_samples (organization_id,project_id,user_id,id,managed_bot_id,kind,prompt,checks,source_task_id,source_revision,capability,checks_hash)
-      VALUES ($1,$2,$3,$4,$5,'miss',$6,$7::jsonb,$8,1,$9,$10)`, [...keys, id, botId, SAMPLE_PREFIX + ORIGINAL, JSON.stringify(checks), taskId, capability, requestDigest(checks)]);
+      VALUES ($1,$2,$3,$4,$5,'miss',$6,$7::jsonb,$8,1,$9,$10)`, [...keys, id, botId, SAMPLE_PREFIX + "按要求合并客户表", JSON.stringify(checks), taskId, capability, requestDigest(checks)]);
     return { task: taskId, sample: id };
   };
   const ready = async (botId: string, v: number) => {
@@ -407,6 +407,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
     expect(next.suite.cases.map(c => c.key)).toEqual(["trial", real, made!.id]);
     expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE equivalent_of=$1", [real])).toEqual([{ n: 1 }]);
     expect(await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE object_id=$1 AND action='managed_bot.sample.equivalent'`, [id])).toEqual([{ n: 1 }]);
+  });
+
+  it("keeps a case required if the originating requirement does not reproduce the frozen row check", async () => {
+    const { id, capability } = await makeBot();
+    const { sample: real } = await missedSelection(id, capability, KEEP_DETAIL, [], [], ORIGINAL.replace("取最新", "取最早"));
+    await candidate(id, 2);
+    const { suite } = await freezeSuite(database, user, id, 2) as { suite: Suite };
+    expect(suite.cases.find(c => c.key === real)).toMatchObject({ required: true, why: expect.stringContaining("冻结") });
+    expect(suite.cases.some(c => c.equivalentOf === real)).toBe(false);
   });
 
   it("the made-up equivalent reproduces the old miss: a candidate that fails it is rejected like one failing the real case", async () => {

@@ -448,11 +448,12 @@ try {
   const liveMessage = {id:liveTurn,role:"USER",content:"讲个故事",createdAt:new Date().toISOString()};
   const working = {...firstChat, nativeBot:"moni", status:"WORKING", liveTurn, messages:[liveMessage]};
   const historyUrl = "**/api/monitor/chats/" + firstChat.id;
-  const another = {...liveMessage,id:randomUUID(),content:"另外整理五月订单"};
+  const afterInput = ms => new Date(Date.parse(liveMessage.createdAt) + ms).toISOString();
+  const another = {...liveMessage,id:randomUUID(),content:"另外整理五月订单",createdAt:afterInput(1)};
+  const orderReply = {id:another.id+"-reply",role:"ASSISTANT",content:"已单独接下五月订单。",createdAt:afterInput(2)};
   let pending = working, settled = false;
   await page.route(historyUrl, route => route.fulfill({json:settled ? {...firstChat, messages:[
-    liveMessage, {id:liveTurn+"-reply",role:"ASSISTANT",content:"风停了。\n\n小船靠岸了。",createdAt:liveMessage.createdAt},
-    another, {id:another.id+"-reply",role:"ASSISTANT",content:"已单独接下五月订单。",createdAt:another.createdAt},
+    liveMessage, another, orderReply, {id:liveTurn+"-reply",role:"ASSISTANT",content:"风停了。\n\n小船靠岸了。",createdAt:afterInput(3)},
   ]} : pending}));
   await page.route(historyUrl+"/stream/"+liveTurn, route => route.fulfill({
     contentType:"text/event-stream",body:'data: "风停了。"\n\ndata: "风停了。\\n\\n小船靠岸"\n\n',
@@ -473,11 +474,11 @@ try {
   },{times:1});
   await field().fill(another.content);
   await field().press("Enter");
-  // The first stream and the follow-up can both be waiting for a reply.
-  const waitingAfter = text => page.locator(`.mb-mine:has-text(${JSON.stringify(text)}) + .mb-progress`).filter({hasText:"正在回复…"});
+  // A shared progress line follows the transcript, including any live previews.
+  const waitingAfter = text => page.locator(`.mb-mine:has-text(${JSON.stringify(text)}) ~ .mb-progress`).filter({hasText:"正在回复…"});
   await waitingAfter(another.content).waitFor();
   const history = await page.locator(".mb-transcript").innerText();
-  assert.ok(history.indexOf("小船靠岸") >= 0 && history.indexOf("小船靠岸") < history.indexOf(another.content));
+  assert.match(history, /讲个故事[\s\S]*另外整理五月订单[\s\S]*小船靠岸[\s\S]*正在回复…/);
   const both=[{id:liveTurn,queued:false},{id:another.id,queued:true}];
   pending={...working,lookingUp:true,streams:both,messages:[liveMessage,another]};
   await page.getByText("已接收，等待执行…",{exact:true}).waitFor();
@@ -488,8 +489,7 @@ try {
   await preview.getByText("订单共十条",{exact:true}).waitFor();
   assert.equal(await preview.count(),2);
   await field().fill("下一句");
-  pending={...working,messages:[liveMessage,another,
-    {id:another.id+"-reply",role:"ASSISTANT",content:"已单独接下五月订单。",createdAt:another.createdAt}]};
+  pending={...working,messages:[liveMessage,another,orderReply]};
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
   assert.equal(await preview.count(),1);
   assert.equal(await preview.getByText("小船靠岸",{exact:true}).count(),1);
@@ -497,6 +497,8 @@ try {
   await waitingAfter(another.content).waitFor({state:"hidden"});
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
   await page.getByText("小船靠岸了。",{exact:true}).waitFor();
+  // The second request finished first. Settling the first must not reorder the conversation into pairs.
+  assert.match(await page.locator(".mb-transcript").innerText(), /讲个故事[\s\S]*另外整理五月订单[\s\S]*已单独接下五月订单。[\s\S]*小船靠岸了。/);
   assert.equal(await page.getByText("风停了。",{exact:true}).count(),1);
   assert.equal(await preview.count(),0);
   assert.equal(await page.locator(".mb-reply").filter({hasText:"小船"}).count(),1);

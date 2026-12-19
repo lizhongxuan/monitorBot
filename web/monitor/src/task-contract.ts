@@ -98,6 +98,8 @@ export interface TaskView {
   // Preserve the opening message when later revisions append instructions.
   originalRequest?: string;
   originalBrief?: string;
+  // Historical redesigns could send a different set of checks. Show what was actually verified.
+  handoffMismatch?: string[];
   // This revision already has a chronological chat receipt.
   resultSessionId?: string;
   // R9: the task brief the main Bot wrote for the sub-Bot (goal, context, the user's words, deliverable, done, limits).
@@ -167,7 +169,7 @@ export interface TaskStepView { at: number; label: string; tool?: string; target
 // Every item comes from a server record: the task's own rows (revisions, plans, acceptance results, reports,
 // confirmations, commands, moni's answers) and the sub-Bot's recorded steps (monitor_task_attempt_steps for an
 // earlier attempt, native_run for the current one, the same steps the sub-session lists). Nothing is made up.
-export type WorkStatus = "done" | "running" | "failed" | "ask";
+export type WorkStatus = "done" | "running" | "waiting" | "failed" | "ask";
 export type WorkKind =
   | "accept" | "revise" | "title" | "plan" | "plan_ask" | "improve" | "trial" | "step" | "report" | "check"
   | "answer" | "card" | "command" | "result";

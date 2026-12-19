@@ -223,10 +223,11 @@ export async function listPreferences(tx: StoreTransaction): Promise<{ items: Pr
  * not sit next to 甲's 「报表：Excel」). project '' (none confirmed) gives the general ones only, never another project's.
  */
 export async function preferencesFor(tx: StoreTransaction, project = ""): Promise<PreferenceView[]> {
+  // Focus items keep their creation order. Sort at PostgreSQL precision before Date drops microseconds.
   const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND p.status='active' AND subject_project IN ('',$4)
       AND NOT (p.subject_project='' AND $4<>'' AND EXISTS (SELECT 1 FROM monitor_preferences o WHERE o.organization_id=p.organization_id
         AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic AND o.status='active'))
-    ORDER BY subject_project DESC,topic LIMIT 200`, [...owner(tx), project]);
+    ORDER BY subject_project DESC, CASE WHEN kind='focus' THEN created_at END, topic, id LIMIT 200`, [...owner(tx), project]);
   return rows.rows.map(view);
 }
 

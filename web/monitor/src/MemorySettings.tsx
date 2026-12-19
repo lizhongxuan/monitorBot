@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { request } from "./api";
-import type { DecisionPatternView, DecisionRecordView, PreferenceView } from "./memory-contract";
+import type { DecisionPatternView, DecisionRecordView, MemoryItemView, MemoryPage, PreferenceView } from "./memory-contract";
 import "./memory.css";
 
 const base = "/api/monitor/memory";
@@ -8,7 +8,11 @@ const when = (iso: string) => new Date(iso).toLocaleString("zh-CN", { month: "nu
 const errorText = (e: unknown) => e instanceof Error ? e.message : "操作失败，请重试。";
 
 // UI P2-3: decision habits are shown in words, never as internal codes or ids.
-const ACTION_LABEL: Record<string, string> = { "rework.extend": "返工次数用完后，要不要再返工一次" };
+const ACTION_LABEL: Record<string, string> = {
+  "rework.extend": "返工次数用完后，要不要再返工一次",
+  "code.merge": "合并代码",
+  "question.export-format": "导出格式",
+};
 const IMPACT_LABEL: Record<string, string> = { "task-folder": "只动任务自己的文件夹" };
 export const actionLabel = (action: string) => ACTION_LABEL[action] ?? (/^[a-z0-9_.:-]+$/i.test(action) ? "其他决定" : action);
 export const scopeLabel = (project: string) => project === "personal" ? "适用全部任务" : `适用「${project}」这类任务`;
@@ -19,75 +23,138 @@ export const itemLabel = (ref: string) => {
   return m ? `一项任务的第 ${m[1]} 版` : ref;
 };
 
-// PA-08, inside Bot 设置: what moni remembers. Preferences can be added,
-// changed and deleted; decision habits show the current streak, every
-// delegation with its three bases, and can be forgotten.
-// 定法 23: preferences have one home, 「设置 · 偏好」 (mode "prefs"); the Bot 设置 dialog (mode "memory") keeps the
-// decision habits and only links there.
-export function MemorySettings({ name, mode = "memory", openPrefs, revoke }: { name: string; mode?: "memory" | "prefs"; openPrefs?: () => void;
-  revoke?: (key: string) => void }) {
-  const [prefs, setPrefs] = useState<PreferenceView[]>();
-  const [patterns, setPatterns] = useState<DecisionPatternView[]>();
+// Loading or changing a habit must not interrupt edits to an explicit preference.
+function useMemoryData<T>(path: string) {
+  const [data, setData] = useState<T>();
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<string>();
-  const [draft, setDraft] = useState({ topic: "", value: "", project: "" });
-  const [confirmForget, setConfirmForget] = useState<string>();
-  const [confirmDelete, setConfirmDelete] = useState<string>();
-  const [openBasis, setOpenBasis] = useState<string>();
-
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const [p, d] = await Promise.all([
-      request<{ items: PreferenceView[] }>(base + "/preferences", signal ? { signal } : {}),
-      request<{ items: DecisionPatternView[] }>(base + "/decisions", signal ? { signal } : {}),
-    ]);
-    setPrefs(p.items); setPatterns(d.items);
-  }, []);
-  // Retest I P2: a failed first read said 正在读取… for good, with no way to try again.
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const retry = () => { setLoadFailed(false); setError(""); setAttempt(n => n + 1); };
+  const [readFailed, setReadFailed] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const retry = () => setRevision(n => n + 1);
   useEffect(() => {
     const controller = new AbortController();
-    load(controller.signal).catch(e => { if (!controller.signal.aborted) { setError(errorText(e)); setLoadFailed(true); } });
+    setError("");
+    setReadFailed(false);
+    setBusy(true);
+    request<T>(base + path, { signal: controller.signal })
+      .then(r => { if (!controller.signal.aborted) setData(r); })
+      .catch(e => { if (!controller.signal.aborted) { setError(errorText(e)); setReadFailed(true); } })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [load, attempt]);
+  }, [path, revision]);
 
-  async function run(work: () => Promise<unknown>) {
-    setBusy(true); setError("");
-    try { await work(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await work(); retry(); }
+    catch (e) { setError(errorText(e)); setBusy(false); }
   }
-  const startEdit = (p?: PreferenceView) => {
-    setEditing(p?.id ?? "new");
+  const feedback = error ? <p className="mb-error" role="alert">{error} {readFailed && <button className="text-link" onClick={retry}>重试读取</button>}</p>
+    : !data ? <small role="status">正在读取…</small> : null;
+  return { data, busy: busy || readFailed, run, feedback, error };
+}
+
+const itemName = (p: PreferenceView) => p.kind === "name" ? "我的称呼" : p.kind === "focus" ? "关注事项" : p.topic;
+
+export function MemorySettings({ name, revoke }: { name: string; revoke: (key: string) => Promise<void> }) {
+  const { data, busy, run, feedback } = useMemoryData<MemoryPage>("/items");
+  const [editing, setEditing] = useState<MemoryItemView | "new">();
+  const [draft, setDraft] = useState({ topic: "", value: "", project: "" });
+  const [confirmDelete, setConfirmDelete] = useState<string>();
+  const [notice, setNotice] = useState("");
+  const current = editing === "new" ? undefined : editing;
+  const isPreference = !current || current.kind === "preference";
+  const startEdit = (p?: MemoryItemView) => {
+    setConfirmDelete(undefined);
+    setNotice("");
+    setEditing(p ?? "new");
     setDraft({ topic: p?.topic ?? "", value: p?.value ?? "", project: p?.project ?? "" });
   };
   const save = () => run(async () => {
-    const body = JSON.stringify({ topic: draft.topic.trim(), value: draft.value.trim(), project: draft.project.trim() });
-    if (editing === "new") await request(base + "/preferences", { method: "POST", body });
-    else await request(base + "/preferences/" + editing, { method: "PATCH", body });
+    const value = draft.value.trim();
+    const fields = isPreference ? { topic: draft.topic.trim(), value, project: draft.project.trim() }
+      : current?.kind === "focus" ? { topic: value.slice(0, 100), value } : { value };
+    const path = current ? "/preferences/" + current.id : "/preferences";
+    const saved = await request<{ preference: PreferenceView }>(base + path,
+      { method: current ? "PATCH" : "POST", body: JSON.stringify(fields) });
     setEditing(undefined);
+    setNotice("已保存「" + itemName(saved.preference) + "」。");
   });
-  const remove = (id: string) => run(async () => {
-    await request(base + "/preferences/" + id + "/delete", { method: "POST", body: "{}" });
+  const changeStatus = (p: MemoryItemView, action: "forget" | "restore") => run(async () => {
+    setNotice("");
+    await request(base + "/items/" + p.id + "/" + action, { method: "POST", body: "{}" });
     setConfirmDelete(undefined);
+    setNotice(action === "forget" ? "已删除，7 天内可在「最近删除」恢复。" : "已恢复「" + itemName(p) + "」。");
   });
+
+  const form = <form className="memory-form" aria-label={current ? "修改偏好" : "新增偏好"}
+    onSubmit={e => { e.preventDefault(); void save(); }}>
+    {isPreference && <label>名称<input autoFocus name="prefTopic" maxLength={100} value={draft.topic} disabled={busy} placeholder="例如报表格式"
+      onChange={e => setDraft({ ...draft, topic: e.target.value })} /></label>}
+    <label>{isPreference ? "内容" : current && itemName(current)}<input autoFocus={!isPreference} name="prefValue" maxLength={500}
+      value={draft.value} disabled={busy} placeholder={isPreference ? "例如用 CSV，带表头" : undefined}
+      onChange={e => setDraft({ ...draft, value: e.target.value })} /></label>
+    {isPreference && <label>适用项目<input name="prefProject" maxLength={200} value={draft.project} disabled={busy} placeholder="留空表示全部项目"
+      onChange={e => setDraft({ ...draft, project: e.target.value })} /></label>}
+    <div className="mb-line memory-actions">
+      <button className="compact" type="button" onClick={() => setEditing(undefined)} disabled={busy}>取消</button>
+      <button className="compact mb-primary" disabled={busy || (isPreference && !draft.topic.trim()) || !draft.value.trim()}>{busy ? "保存中…" : "保存"}</button>
+    </div>
+  </form>;
+
+  const renderItem = (p: MemoryItemView) => <li key={p.id} id={"mine-row-pref-" + p.id} tabIndex={-1}>
+    {current?.id === p.id ? form : <>
+      {p.kind === "preference" ? <span><b>{p.topic}</b><span>{p.value}</span>
+        <small>{p.project ? "项目 " + p.project : "全部项目"} · {p.sensitive ? "仅主 Bot 可用" : p.use === "交付" ? "交办任务时可用" : "仅对话使用"} · {when(p.updatedAt)}</small>
+      </span> : <span className="memory-personal"><small>{p.kind === "name" ? "称呼" : "关注"}</small><span>{p.value}</span></span>}
+      {confirmDelete === p.id ? <span className="memory-row-actions"><small>删除后不再使用，7 天内可恢复。</small>
+        <button className="compact" onClick={() => setConfirmDelete(undefined)} disabled={busy}>取消</button>
+        <button className="compact mb-primary" onClick={() => void changeStatus(p, "forget")} disabled={busy}>确认删除</button>
+      </span> : <span className="memory-row-actions">
+        <button className="text-link" onClick={() => startEdit(p)} disabled={busy || !!editing}>修改</button>
+        {p.previousValue && p.previousValue !== p.value && p.kind !== "focus" &&
+          <button className="text-link" onClick={() => { setNotice(""); void run(() => revoke(p.key)); }} disabled={busy || !!editing}>撤回上次修改</button>}
+        <button className="text-link" onClick={() => { setNotice(""); setConfirmDelete(p.id); }} disabled={busy || !!editing}
+          aria-label={"删除偏好 " + itemName(p)}>删除</button>
+      </span>}
+    </>}
+  </li>;
+
+  return <div className="memory-settings mine-prefs">
+    <section aria-label="我的偏好">
+      <div className="mb-line"><h2>我的偏好</h2>
+        {!editing && <button className="compact" onClick={() => startEdit()} disabled={busy || !data}>新增偏好</button>}
+      </div>
+      {feedback || (notice && <p className="mine-note" role="status">{notice}</p>)}
+      {editing === "new" && form}
+      {data && !data.preferences.length && !editing && <p className="memory-empty">还没有记下偏好。可以在这里新增，也可以告诉 {name}「以后先说结论」。</p>}
+      <ul className="memory-list" aria-label="偏好列表">{data?.preferences.map(renderItem)}</ul>
+    </section>
+    {data && (data.name || data.focus.length > 0) && <section aria-label="称呼与关注">
+      <div className="mb-line"><h2>称呼与关注</h2><small>仅对话使用</small></div>
+      <ul className="memory-list memory-profile">{data.name && renderItem(data.name)}{data.focus.map(renderItem)}</ul>
+    </section>}
+    <DecisionHabits name={name} />
+    {data && data.forgotten.length > 0 && <details className="memory-group">
+      <summary>最近删除（{data.forgotten.length}）</summary>
+      <ul className="memory-list">{data.forgotten.map(p => <li key={p.id}>
+        <span><b>{itemName(p)}</b><span>{p.value}</span><small>{p.project && "项目 " + p.project + " · "}{p.restoreBy && when(p.restoreBy) + " 前可恢复"}</small></span>
+        <button className="text-link" disabled={busy || !!editing} onClick={() => void changeStatus(p, "restore")}>恢复</button>
+      </li>)}</ul>
+    </details>}
+    <small>仅保存在这台电脑</small>
+  </div>;
+}
+
+function DecisionHabits({ name }: { name: string }) {
+  const { data, busy, run, feedback, error } = useMemoryData<{ items: DecisionPatternView[] }>("/decisions");
+  const patterns = data?.items;
+  const [confirmForget, setConfirmForget] = useState<string>();
+  const [openBasis, setOpenBasis] = useState<string>();
   const forget = (digest: string) => run(async () => {
     await request(base + "/decisions/" + digest + "/forget", { method: "POST", body: "{}" });
     setConfirmForget(undefined);
   });
-
-  const form = <form className="memory-form" aria-label={editing === "new" ? "新增偏好" : "修改偏好"} onSubmit={e => { e.preventDefault(); void save(); }}>
-    <label>名称<input name="prefTopic" maxLength={100} value={draft.topic} disabled={busy} placeholder="例如：报表格式"
-      onChange={e => setDraft({ ...draft, topic: e.target.value })} /></label>
-    <label>内容<input name="prefValue" maxLength={500} value={draft.value} disabled={busy} placeholder="例如：CSV，带表头"
-      onChange={e => setDraft({ ...draft, value: e.target.value })} /></label>
-    <label>适用项目<input name="prefProject" maxLength={200} value={draft.project} disabled={busy} placeholder="留空表示全部项目"
-      onChange={e => setDraft({ ...draft, project: e.target.value })} /></label>
-    <div className="mb-line memory-actions">
-      <button type="button" onClick={() => setEditing(undefined)} disabled={busy}>取消</button>
-      <button className="mb-primary" disabled={busy || !draft.topic.trim() || !draft.value.trim()}>{busy ? "保存中…" : "保存"}</button>
-    </div>
-  </form>;
 
   const record = (r: DecisionRecordView) => <li key={r.id} className={r.stale ? "is-stale" : ""}>
     <span>{r.source === "delegated" ? "代办" : "你"} · {itemLabel(r.itemRef)} · 选「{r.choice}」<small>{when(r.decidedAt)}{r.stale ? " · 任务已改版，不计入" : ""}</small></span>
@@ -99,41 +166,15 @@ export function MemorySettings({ name, mode = "memory", openPrefs, revoke }: { n
     </>}
   </li>;
 
-  const prefList = <>
-    <div className="mb-line">{mode === "memory" && <strong>偏好</strong>}{editing !== "new" && <button className="text-link" onClick={() => startEdit()} disabled={busy}>新增</button>}</div>
-    {editing === "new" && form}
-    {!prefs ? (loadFailed ? <small>读不到偏好。<button className="text-link" onClick={retry}>重试</button></small> : <small>正在读取…</small>) : !prefs.length && editing !== "new" ? <small>还没有记下偏好。你说「以后先说结论」这类话时，{name} 会记在这里。</small> : null}
-    <ul className="memory-list" aria-label="偏好列表">
-      {prefs?.map(p => editing === p.id ? <li key={p.id}>{form}</li> : <li key={p.id} id={"mine-row-pref-" + p.id} tabIndex={-1}>
-        <span><b>{p.topic}</b>{p.value}<small>{p.project ? "项目 " + p.project : "全部项目"} · {when(p.updatedAt)}</small></span>
-        {/* UI P2-5: deleting asks once, like "忘记" does. */}
-        {confirmDelete === p.id ? <span className="memory-row-actions"><small>删除后 {name} 不再照这条做。</small>
-          <button onClick={() => setConfirmDelete(undefined)} disabled={busy}>取消</button>
-          <button className="mb-primary" onClick={() => void remove(p.id)} disabled={busy}>确认删除</button></span>
-        : <span className="memory-row-actions">
-          <button className="text-link" onClick={() => startEdit(p)} disabled={busy}>修改</button>
-          {revoke && <button className="text-link" onClick={() => revoke(`preference:${p.id}:${Date.parse(p.updatedAt)}`)} disabled={busy}
-            aria-label={"撤回偏好 " + p.topic}>撤回</button>}
-          <button className="text-link" onClick={() => setConfirmDelete(p.id)} disabled={busy} aria-label={"删除偏好 " + p.topic}>删除</button>
-        </span>}
-      </li>)}
-    </ul>
-  </>;
-
-  if (mode === "prefs") return <section className="memory-settings mine-prefs" aria-label="偏好">
-    {error && <p className="mb-error" role="alert">{error}</p>}
-    {prefList}
-  </section>;
-
-  return <section className="bot-settings memory-settings" aria-label="记忆与偏好">
-    <div className="mb-line"><strong>记忆与偏好</strong><small>只存在这台电脑</small></div>
-    <small>你明确说过的偏好，{name} 记一次就照做。同类事你连续 3 次做同样决定，第 4 次起 {name} 在已授权范围内照办，并留下依据。扩权、改告警标准或接收人、代码合并、生产发布始终逐次问你。</small>
-    {error && <p className="mb-error" role="alert">{error}</p>}
-    {/* 定法 23: one place to change preferences, so they are never changed twice. */}
-    <p className="mine-pref-link">偏好在「设置」里改。{openPrefs && <button className="text-link" onClick={openPrefs}>去「设置 · 偏好」</button>}</p>
-
-    <div className="mb-line"><strong>习惯决定</strong><small>换项目、改条件、撤权或你改主意即重新累计</small></div>
-    {!patterns ? (loadFailed ? <small>读不到习惯决定。</small> : <small>正在读取…</small>) : !patterns.length ? <small>还没有可沿用的决定。</small> : null}
+  return <details className="memory-group">
+    <summary id="mine-row-habits">习惯决定{patterns && `（${patterns.length}）`}{!patterns && (error ? " · 读取失败" : " · 正在读取…")}</summary>
+    <p className="mine-note">同类事情连续 3 次选择相同，第 4 次起 {name} 会在授权范围内沿用。</p>
+    <details className="memory-rules">
+      <summary>哪些情况会再问我？</summary>
+      <p>换项目、改条件、撤回授权或改变选择后，次数会重新累计。扩权、修改告警标准或接收人、合并代码和生产发布，每次都要你确认。</p>
+    </details>
+    {feedback}
+    {patterns?.length === 0 && <small>还没有可沿用的决定。</small>}
     <ul className="memory-list" aria-label="习惯决定列表">
       {patterns?.map(v => <li key={v.digest} className="memory-pattern">
         <span>
@@ -143,13 +184,16 @@ export function MemorySettings({ name, mode = "memory", openPrefs, revoke }: { n
             {v.alwaysConfirm ? "这类操作每次都由你确认" : v.streak.ready ? `已连续 ${v.streak.count} 次选「${v.streak.choice}」，下次在授权内照办` : v.streak.reason}
           </small>
         </span>
-        <ul className="memory-records">{v.records.slice(0, 6).map(record)}</ul>
+        {v.records.length > 0 && <details className="memory-history">
+          <summary>{v.records.length > 6 ? "最近 6 条决定" : `查看记录（${v.records.length}）`}</summary>
+          <ul className="memory-records">{v.records.slice(0, 6).map(record)}</ul>
+        </details>}
         {confirmForget === v.digest
           ? <span className="memory-row-actions"><small>忘记后不再沿用，也不会从旧记录恢复。</small>
-            <button onClick={() => setConfirmForget(undefined)} disabled={busy}>取消</button>
-            <button className="mb-primary" onClick={() => void forget(v.digest)} disabled={busy}>确认忘记</button></span>
+            <button className="compact" onClick={() => setConfirmForget(undefined)} disabled={busy}>取消</button>
+            <button className="compact mb-primary" onClick={() => void forget(v.digest)} disabled={busy}>确认忘记</button></span>
           : <button className="text-link" onClick={() => setConfirmForget(v.digest)} disabled={busy} aria-label={"忘记 " + actionLabel(v.pattern.action)}>忘记</button>}
       </li>)}
     </ul>
-  </section>;
+  </details>;
 }

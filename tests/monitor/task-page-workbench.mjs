@@ -74,6 +74,44 @@ try {
     return id;
   };
 
+  // Only the planning record changes. The rail must update on its own
+  // before the next full read, even though dispatch is still QUEUED.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const planning = await accept("整理本月订单");
+  await plan(planning.id, 1, "SENDING");
+  await page.reload();
+  const rail = page.locator(".mb-workspace > .mb-rail");
+  const planningRow = rail.locator(".task-row").filter({ hasText: planning.title });
+  const taskCount = n => rail.getByRole("tab", { name: "任务，运行中 " + n, exact: true }).waitFor();
+  await planningRow.getByText("排队", { exact: true }).waitFor();
+  await taskCount(0);
+  await run(`UPDATE monitor_task_plans SET status='SENT',updated_at=clock_timestamp()
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [planning.id]);
+  await planningRow.getByText("运行中", { exact: true }).waitFor();
+  assert.match(await planningRow.innerText(), /moni · 正在安排怎么做/);
+  await taskCount(1);
+  await rail.getByRole("button", { name: "搜索任务" }).click();
+  const search = rail.getByRole("searchbox");
+  await search.fill("没有匹配项");
+  await planningRow.waitFor({ state: "hidden" });
+  await taskCount(1);
+  await search.press("Escape");
+  await planningRow.click();
+  await page.locator(".task-list-panel .task-row").filter({ hasText: planning.title }).getByText("运行中", { exact: true }).waitFor();
+  await page.locator('.task-reader .work-item[data-status="running"]').getByText(/正在安排怎么做/).waitFor();
+  await page.goto(url + "/#chat/main");
+  await taskCount(1);
+  await run(`UPDATE monitor_task_plans SET status='DONE',output='{"value":{"ask":"按哪一列汇总？"}}',updated_at=clock_timestamp()
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [planning.id]);
+  await run(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM'
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [planning.id]);
+  await planningRow.getByText("待回复", { exact: true }).waitFor();
+  await taskCount(0);
+  await run(`UPDATE monitor_tasks SET status='CANCELLED'
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [planning.id]);
+  await page.setViewportSize({ width: 1024, height: 760 });
+  console.log("PASS: waiting 0 → planning 1 → awaiting reply 0, search and task page agree");
+
   // 1. moni could not plan it: six refused tries, then FAILED with the plain line.
   const gomoku = await accept("你帮我写个五子棋的游戏");
   const problems = [["title 必填：给主人看的短标题，概括这件事"], ["回复里没有可解析的 JSON 对象"], ["回复里没有可解析的 JSON 对象"],
@@ -82,17 +120,17 @@ try {
   await run(`UPDATE monitor_tasks SET status='FAILED',title='写一个五子棋小游戏',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
     [gomoku.id, PLAN_FAILED]);
 
-  // 2. Two sub-Bots: 导出助手's trial failed, moni redesigned and 代码助手 ran it twice (rework after a failed check).
+  // 2. Same display name, different IDs. Only the second bot executed this task.
   const order = await accept("在订单导出 CSV 里加客户名称列，放在订单号后面，跑通导出测试");
-  const first = await bot("导出助手", "order-export", order.id);
+  const first = await bot("代码助手", "order-export", order.id);
   const second = await bot("代码助手", "code-change", null);
   await plan(order.id, 1, "DONE", { output: { value: { plan: { capability: "order-export", title: "订单导出加客户名称列",
-    brief: "要做什么：在订单导出里加客户名称列\n怎么算做完：导出测试通过", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: { name: "导出助手" } } } });
+    brief: "要做什么：在订单导出里加客户名称列\n怎么算做完：导出测试通过", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: { name: "代码助手" } } } });
   await run(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,send_id,status,finished_at,evidence)
     VALUES ($1,$2,$3,$4,$5,1,'trial',$6,'FAILED',clock_timestamp(),$7::jsonb)`, [randomUUID(), first, "trial_" + randomUUID(),
     JSON.stringify([{ name: "文件存在 sample.csv", ok: false, detail: "没找到" }])]);
   await plan(order.id, 1, "DONE", { round: 1, output: { value: { plan: { capability: "code-change", title: "订单导出加客户名称列",
-    brief: "要做什么：改 src/export/orders.ts，订单号后面加客户名称列", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: null } } });
+    brief: "要做什么：改 src/export/orders.ts，订单号后面加客户名称列\n产物和位置：订单表 orders.csv\n限制：保留原表", checks: [{ kind: "csv_header", path: "sample.csv" }] }, spec: null } } });
   const workerChat = randomUUID();
   await run(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
     SELECT organization_id,project_id,user_id,$5,title,'sub',id,$6,parent_chat_id FROM monitor_tasks
@@ -230,7 +268,10 @@ try {
   // --- two sub-Bots: three groups, attempts counted as the sub-session counts them ---
   await open(order, "订单导出加客户名称列");
   const groups = await reader.locator(".work-actor span:not(.work-avatar)").allInnerTexts();
-  assert.deepEqual(groups, ["moni", "子 Bot · 导出助手", "子 Bot · 代码助手"]);
+  assert.deepEqual(groups, ["moni", "未接手 · 代码助手", "子 Bot · 代码助手"]);
+  assert.equal(await reader.locator(".work-session").count(), 1);
+  await reader.getByRole("button", { name: "目标", exact: true }).click();
+  await reader.locator(".task-info").getByText("改 src/export/orders.ts，订单号后面加客户名称列", { exact: true }).waitFor();
   assert.equal(await reader.locator(".task-card .task-meta, .task-card code, .task-card time").count(), 0);
   assert.equal(await reader.getByRole("button", { name: "打开子会话" }).count(), 0);
   const list = page.locator(".task-list-panel");
@@ -240,10 +281,15 @@ try {
   assert.deepEqual(times, [...times].sort((a, b) => b - a));
   assert.equal(await list.locator(".task-row").filter({ hasText: "合并订单导出改动" }).count(), 1);
   const moniOrder = await reader.getByLabel("moni 做的").locator(".work-head strong").allInnerTexts();
-  assert.deepEqual(moniOrder.slice(0, 2), ["接下这件事", "写好简报，交给「导出助手」（新建）"]);
+  assert.deepEqual(moniOrder.slice(0, 2), ["接下这件事", "准备试跑「代码助手」"]);
   assert.ok(moniOrder.includes("验收没过（1/2 项没过）"), moniOrder.join(" | "));
   assert.ok(moniOrder.some(t => /交给「代码助手」/.test(t)), "the redesign names the second sub-Bot");
-  await reader.getByLabel("子 Bot · 导出助手 做的").getByText("试跑没通过").waitFor();
+  const candidate = reader.getByLabel("未接手 · 代码助手 做的");
+  await candidate.getByText("试跑没通过").waitFor();
+  assert.equal(await candidate.locator(".work-session,.work-record").count(), 0);
+  await candidate.getByText("试跑没通过").click();
+  await layer.getByText(/文件存在 sample.csv/).first().waitFor();
+  await layer.locator(".work-back").click();
   const coder = reader.getByLabel("子 Bot · 代码助手 做的");
   // 3 + 9 steps: the group folds the older ones and says how many; the newest step of the running attempt is 进行中.
   await coder.getByRole("button", { name: /前面还有 6 项 · 展开/ }).click();
@@ -280,6 +326,13 @@ try {
   await coder.locator(".work-session").press("Enter");
   await page.getByRole("group", { name: "子会话视图" }).waitFor();
   await page.locator(".mb-compose textarea").waitFor();
+  const handoff = page.locator(".handoff");
+  await handoff.getByText("改 src/export/orders.ts，订单号后面加客户名称列", { exact: true }).waitFor();
+  await handoff.getByText("交付 · 订单表 orders.csv").waitFor();
+  await handoff.getByText(/交办与实际验收条件不一致/).waitFor();
+  await handoff.getByText("交办详情").click();
+  await handoff.getByText("限制：保留原表").waitFor();
+  await handoff.getByText("实际验收 · 文件存在 orders.csv").waitFor();
   await page.goBack();
   await reader.locator(".task-card h1").getByText("订单导出加客户名称列").waitFor();
 
@@ -351,9 +404,15 @@ try {
   const review = page.locator("#chat-reviews");
   const live = target => review.locator("[data-confirm]").filter({hasText: target});
   const record = id => review.locator('[data-reviewed="' + id + '"]');
+  const reviewOrder = () => review.locator(".review-list > li").evaluateAll(rows => rows.map(r => r.dataset.requestedAt));
+  await live("feat/customer").waitFor();
+  const beforeDecision = await reviewOrder();
+  assert.equal(beforeDecision.length, 2);
+  assert.ok(Date.parse(beforeDecision[0]) > Date.parse(beforeDecision[1]));
   await live("feat/export").getByRole("button",{name:"同意本次"}).click();
   await record(firstCard.id).getByText("已允许一次").waitFor();
   assert.equal(await review.locator("[data-confirm]").count(), 1);
+  assert.deepEqual(await reviewOrder(), beforeDecision);
   await live("feat/customer").getByRole("button",{name:"拒绝",exact:true}).click();
   await record(secondCard.id).getByText("已拒绝").waitFor();
   assert.equal(await reviewTab.locator(".count").count(), 0);
@@ -361,10 +420,11 @@ try {
   await page.locator('#chat-feed [data-reviewed="' + firstCard.id + '"]').waitFor();
   await reviewTab.click();
   await record(firstCard.id).waitFor();
+  assert.deepEqual(await reviewOrder(), beforeDecision);
   assert.deepEqual(await review.locator("[data-reviewed]").evaluateAll(els => els.map(el => el.dataset.reviewed)), [secondCard.id,firstCard.id]);
   assert.match(await record(firstCard.id).innerText(), /已允许一次[\s\S]*feat\/export/);
   assert.match(await record(secondCard.id).innerText(), /已拒绝[\s\S]*feat\/customer/);
-  assert.equal(await review.locator(".review-history button,.review-history textarea,[data-confirm]").count(), 0);
+  assert.equal(await review.locator("[data-reviewed] button,[data-reviewed] textarea,[data-confirm]").count(), 0);
   await record(firstCard.id).locator("summary").press("Enter");
   await record(firstCard.id).getByText(/处理于/).waitFor();
   for (const [width, scheme] of [[1440,"light"],[360,"dark"]]) {

@@ -56,7 +56,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   });
   const setStatus = (id: string, status: string) => tx(t => t.query("UPDATE monitor_tasks SET status=$2 WHERE id=$1", [id, status]));
   // While the main session is busy (not primary), as on the real base, so "answer" is offered.
-  const say = (message: string) => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message, requestId: randomUUID(),
+  const say = (message: string, reply?: { author: string; text: string }) => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message, ...(reply ? { reply } : {}), requestId: randomUUID(),
     digest: "a".repeat(64), semantic: true, primary: false, targets: await activeTargets(t, chat, true) })).routingId);
   const decide = (id: string, choice: Choice | undefined) => tx(t => finishRouting(t, actor, origin, id, choice, true));
   const turn = (id: string) => tx(async t => (await t.query<{ answer: string | null; routing: { state: string; action?: string; rechecked?: boolean;
@@ -232,6 +232,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await setStatus((await turn(later)).routing.taskId!, "DONE");
   });
 
+  it("keeps empty final spreadsheet cells through routing and excludes a quoted table from the rule", async () => {
+    for (const quoted of [false, true]) {
+      const prefix = quoted ? "QX" : "TX";
+      const words = [POLICY, ...table(prefix).slice(0, 4)].join("\n").replaceAll("|", "\t");
+      const id = await say(words, quoted ? { author: "moni", text: handOver("OLD") } : undefined);
+      await decide(id, { action: "work", items: [{ kind: "task", quote: words }] });
+      const taskId = (await turn(id)).routing.taskId!;
+      const spec = await tx(async t => (await t.query<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1", [taskId])).rows[0]!.spec);
+      const expected = selectionForTask([POLICY.slice(3), ...table(prefix).slice(0, 4)].join("\n"));
+      expect(expected).toHaveProperty("rows");
+      expect(selectionForTask(spec)).toEqual(expected);
+      if (quoted) expect(spec).toContain("OLD1");
+      await setStatus(taskId, "DONE");
+    }
+  });
+
   it("r19f (S5): two numbered items in one routed hand-over each get the row check; the list marker is not the requirement", async () => {
     const policy = POLICY.replace(/^交办：/, "");
     const one = `1) ${policy}\n${table("M").join("\n")}`, two = `2) ${policy}\n${table("N").join("\n")}`;
@@ -346,6 +362,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const second = await say(other);
     await decide(second, { action: "update", target: await number(second, a), delta: "按客户分组，按更新时间取最新" });
     expect(await row(a)).toMatchObject({ revision: 1 });
+    expect((await turn(second)).routing).toMatchObject({state:"start",rechecked:true});
+    await decide(second,{action:"work",items:[{kind:"task",quote:other}]});
     const made = (await turn(second)).routing;
     expect(made).toMatchObject({ state: "done", action: "work" });
     const spec = await tx(async t => (await t.query<{ spec: string }>(`SELECT r.spec FROM monitor_tasks t JOIN monitor_task_revisions r
@@ -367,5 +385,56 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await decide(named, { action: "update", target: await number(named, b), delta: "换成这张表" });
     expect(await row(b)).toMatchObject({ revision: 2 });
     for (const id of [a, b, made.taskId!]) await setStatus(id, "DONE");
+  });
+
+  it("binds grouping to a table turn, never to file inputs, a replay, or invented columns", () => {
+    const parse=(fields:object)=>readChoice(JSON.stringify({action:"work",items:[{kind:"task",quote:"按订单",...fields}]}));
+    const valid={groupBy:["订单","客户"],tableTurn:2};
+    expect(parse(valid)).toMatchObject({items:[valid]});
+    for (const fields of [{tableTurn:1},{groupTurn:1},{...valid,groupTurn:1},{...valid,tableTurn:0},{...valid,inputs:[1]},{...valid,repeatOf:1},
+      {groupBy:[]},{groupBy:["客户","客户"]},{groupBy:["客户、订单"]},{groupBy:["订单\n列"]}])
+      expect(parse(fields)).toBeUndefined();
+  });
+
+  it("asks before dispatch, binds only the owner's choice, and keeps the complete TSV beyond the history preview", async () => {
+    const rows=["客户\t订单\t行标\t序号\t更新时间",...Array.from({length:24},(_,i)=>
+      ["甲","订单"+(i%3),"Z"+i,String(i+1),i===23 ? "" : "2026-12-01T10:00Z"].join("\t"))].join("\n");
+    expect(rows.length).toBeGreaterThan(600);
+    const rule=POLICY.replace("交办：按客户分组，","");
+    const message=rule+"\n"+rows;
+    const count=()=>tx(async t=>(await t.query<{count:string}>("SELECT count(*) FROM monitor_tasks WHERE parent_chat_id=$1",[chat])).rows[0]!.count);
+    const before=await count();
+    const id=await say(message);
+    await decide(id,{action:"work",items:[{kind:"task",quote:rule,groupBy:["客户"]}]});
+    expect((await turn(id)).routing).toMatchObject({state:"start",rechecked:true,needsGroup:true});
+    await decide(id,{action:"ask",text:"按客户还是按订单分组？"});
+    expect((await turn(id)).routing.action).toBe("clarifying");
+    const quote="按订单。";
+    const reply=await say(quote);
+    await decide(reply,{action:"work",items:[{kind:"task",quote,groupBy:["客户","订单"]}]});
+    expect((await turn(reply)).routing).toMatchObject({state:"start",needsGroup:["客户"]});
+    expect(await count()).toBe(before);
+    await decide(reply,{action:"work",items:[{kind:"task",quote,groupBy:["订单"]}]});
+    const made=await turn(reply);
+    expect(made.routing.action).toBe("work");
+    const spec=await tx(async t=>(await t.query<{spec:string}>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1",[made.routing.taskId])).rows[0]!.spec);
+    expect(spec).toBe("按订单分组，"+message);
+    expect(selectionForTask(spec)).toHaveProperty("rows");
+    await setStatus(made.routing.taskId!,"DONE");
+  });
+
+  it("cannot use a column mentioned only by the assistant as a grouping instruction", async () => {
+    const first=await say("这一张表的分组我还没定。");
+    await decide(first,{action:"ask",text:"按客户分组吗？"});
+    const message=handOver("AA",POLICY.replace("按客户分组，",""));
+    const id=await say(message);
+    await tx(async t=>{
+      const tableTurns=[first];
+      await t.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{tableTurns}]);
+    });
+    await decide(id,{action:"work",items:[{kind:"task",quote:message,groupBy:["客户"],groupTurn:1}]});
+    expect((await turn(id)).routing).toMatchObject({needsGroup:true,rechecked:true});
+    await decide(id,{action:"ask",text:"请确认分组列。"});
+    expect((await turn(id)).routing.taskId).toBeUndefined();
   });
 });

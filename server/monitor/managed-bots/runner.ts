@@ -973,17 +973,19 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
   // P0-01: the owner's registered words for this revision; only these may be quoted to the sub-Bot as 用户原话.
   const quotes = await database.transaction(user, tx => taskSources(tx, p.taskId, p.revision));
+  const fixed = round ? await database.transaction(user, tx => assignmentFor(tx, p.taskId, p.revision)) : undefined;
+  if (round && !fixed) return failTask(deps, user, job, p, "未找到本版的原始交办说明，已停止重新派发", "QUEUED");
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
-    first: async () => planPrompt({ spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
+    first: async () => planPrompt({ redesign: !!fixed, spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       quotes, subjectProject: subjectProjectOf(quotes),
       // Memory line L3: the same list the sub-Bot's brief gets (managedBrief), so the brief and the checks agree.
       preferences: await database.transaction(user, tx => briefPreferences(tx, subjectProjectOf(quotes))),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
-      (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : "") + rowCheckNote(task.kind, task.spec),
+      (fixed ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId, fixed)) : rowCheckNote(task.kind, task.spec)),
     parse: async text => {
-      const parsed = parsePlan(text, quotes);
+      const parsed = parsePlan(text, quotes, fixed);
       if ("problems" in parsed) return parsed;
       if ("ask" in parsed) return { ok: parsed };
       // R9 + 2026-12-17: the main Bot always names the task from its content; the first clause of the message is only a draft.
@@ -1009,10 +1011,12 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         if (selection && "error" in selection) return { ok: { ask: selection.error, selection: "ask" as const } };
         if (selection && "unread" in selection) selected = { unread: selection.unread };
         else if (selection) {
-          if (parsed.plan.checks.length >= 16) return { problems: ["逐组去重需要预留一项服务端验收，其他检查最多 15 项"] };
-          const clashes = selectionClashes(parsed.plan, selection.path, task.spec);
-          if (clashes.length) return { problems: clashes };
-          parsed.plan.checks.push(selection);
+          if (!fixed) {
+            if (parsed.plan.checks.length >= 16) return { problems: ["逐组去重需要预留一项服务端验收，其他检查最多 15 项"] };
+            const clashes = selectionClashes(parsed.plan, selection.path, task.spec);
+            if (clashes.length) return { problems: clashes };
+            parsed.plan.checks.push(selection);
+          }
           selected = "row_selection";
           // R3 P1-2 (r19g): the planner named two items of one hand-over, same rule, group-time-select and record-select,
           // so a lesson (capability + check item) learnt on one never reached the other. The server names it.
@@ -1065,7 +1069,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     });
     return;
   }
-  const { plan } = planned.value;
+  // A resumed job may already have a redesign written by an older worker.
+  const plan = fixed ? { ...fixed, capability: planned.value.plan.capability } : planned.value.plan;
   // Retest D P1-21: MonitorBot tools beyond the base ones widen what a sub-Bot can do, and a widening is the owner's
   // card (bot_configure / bot_create). The plan's sub-Bot is built without them; the owner is told what it asked for.
   const asked = (planned.value.spec?.moniTools ?? []).filter(t => WIDENING_SUB_TOOLS.includes(t));
@@ -1144,13 +1149,22 @@ async function takeOverCreation(tx: StoreTransaction, botId: string, taskId: str
 /** R6z: how many times one task revision may redesign a sub-Bot whose trial failed. */
 const TRIAL_REDESIGNS = 1;
 
-/** What a redesign round adds to the plan prompt: why the last sub-Bot this task designed failed its trial. */
-async function trialRedesignNote(tx: StoreTransaction, taskId: string): Promise<string> {
+function checksNote(checks: Check[]) {
+  return checks.length ? "服务端独立验收会查：" + checks.map(checkName).join("；") : "";
+}
+
+function assignmentNote(brief: string | undefined, checks: Check[]) {
+  return [scopedBrief(brief), checksNote(checks)].filter(Boolean).join("\n");
+}
+
+/** Only the candidate and its trial change. The original assignment is revision-scoped. */
+async function trialRedesignNote(tx: StoreTransaction, taskId: string, plan: Plan): Promise<string> {
   const why = (await tx.query<{ reason: string | null }>(`SELECT v.reason FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v
     ON v.managed_bot_id=b.id AND v.version=1 WHERE b.creator_task_id=$1 AND b.status='TRIAL_FAILED' ORDER BY b.updated_at DESC LIMIT 1`, [taskId]))
     .rows[0]?.reason ?? "未知";
   return `\n\n上一次你设计的子 Bot 没通过试跑（${why}）。请重新设计 subBot，主要改 trial：试跑 checks 只检查 prompt 里明确要求写出的文件和原样写明的文字，` +
-    "不要猜子 Bot 的措辞。acceptance 沿用上一次的（已冻结，这次写的不会生效），照原样再写一遍即可。";
+    "不要猜子 Bot 的措辞。只返回 capability 和 subBot，样例数据不得带入正式任务。\n本版交办已固定：\n" +
+    assignmentNote(plan.brief, plan.checks);
 }
 
 /** Version 1 never became usable (creation failed, unreadable, or its trial failed): free the capability. */
@@ -1241,7 +1255,8 @@ async function subBotEngine(tx: StoreTransaction, taskId: string): Promise<strin
 
 async function assignmentFor(tx: StoreTransaction, taskId: string, revision: number) {
   const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
-    AND purpose='assign' AND status='DONE' ORDER BY round DESC,seq DESC LIMIT 1`, [taskId, revision])).rows[0];
+    AND purpose='assign' AND status='DONE' AND output->'value'->'plan' IS NOT NULL
+    ORDER BY round,seq DESC LIMIT 1`, [taskId, revision])).rows[0];
   return plan && "plan" in plan.output.value ? plan.output.value.plan : undefined;
 }
 
@@ -1257,7 +1272,7 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
  * requirement and frozen checks (P0-02): never an old task's rework letter, field, path, remaining rounds or grant.
  */
 export async function managedBrief(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string,
-  { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; manifest: LessonManifest } | undefined> {
+  { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; assignment: string; manifest: LessonManifest } | undefined> {
   const c = (await tx.query<{ workspace_path: string; checks: Check[]; file_inputs: TaskInput[] }>(`SELECT a.workspace_path,a.checks,r.file_inputs
     FROM monitor_task_acceptance_criteria a JOIN monitor_task_revisions r ON r.task_id=a.task_id AND r.revision=a.task_revision
     WHERE a.task_id=$1 AND a.task_revision=$2`, [taskId, revision])).rows[0];
@@ -1269,17 +1284,19 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const change = spec.lastIndexOf(`【第 ${revision} 版修改`);
   const amendment = description && change >= 0 && c.file_inputs.some(i => i.edit) ? "\n" + spec.slice(change) : "";
   // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
-  const rows = planned?.checks.find(c => c.kind === "row_selection");
+  const rows = c.checks.find(c => c.kind === "row_selection");
+  const rule = rows && selectionRuleWords(spec);
   const brief = [description && `说明：${description}`, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
-    planned?.checks.some(c => c.kind === "svg_image") && "图片请写成带有效 viewBox 和图形的独立 SVG。服务端会直接解析图片，不要为此编写或运行检查脚本。",
-    planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
+    rule && `这一版按以下完整规则选行：${rule}`,
+    c.checks.some(c => c.kind === "svg_image") && "图片请写成带有效 viewBox 和图形的独立 SVG。服务端会直接解析图片，不要为此编写或运行检查脚本。",
+    checksNote(c.checks)].filter(Boolean).join("\n");
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
   const requirement = taskInstruction(spec);
   // R3b 2.2: with a brief the requirement is not attached, so a row-checked task depended on the planner copying the
-  // table. The table the server judges goes along as the owner pasted it unless every line of it is in the brief.
+  // table. The table the server judges goes along as the owner pasted it unless it already appears intact and in order, including empty cells.
   const judged = rows && description ? selectionTable(spec) : undefined;
-  const table = judged && !judged.split("\n").every(l => description!.includes(l.trim())) ? `\n\n需求里的表（服务端原样附上，按它选行）：\n${judged}` : "";
+  const table = judged && !("\n" + description + "\n").includes("\n" + judged + "\n") ? `\n\n需求里的表（服务端原样附上，按它选行）：\n${judged}` : "";
   const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
   // Memory line L3 (design §4): the owner's delivery preferences for this task's business project, picked by the server
   // as for the plan; no name, focus, life habit or private item (D6).
@@ -1293,7 +1310,7 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
     // Liveliness v1: only while a result of this chat depends on a check that is not passing; the spec text is unchanged.
     await followLimitLine(tx, taskId) +
     (description ? amendment : `\n\n需求：\n${requirement}`);
-  return { message, manifest: lessons.manifest };
+  return { message, assignment: assignmentNote(description, c.checks), manifest: lessons.manifest };
 }
 
 // ----- R6 P1-13: running sub-Bot code without the sandbox asks the owner -----
@@ -1645,14 +1662,13 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!current(task, p, "QUEUED") || task!.attempt !== p.attempt || !task!.native_run?.asked || !task!.managed_bot_id) return;
-    const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
-      AND purpose='assign' AND status='DONE' ORDER BY round DESC,seq DESC LIMIT 1`, [p.taskId, p.revision])).rows[0];
+    const plan = await assignmentFor(tx, p.taskId, p.revision);
     const asked = task!.native_run.asked;
     // D3: never for an ALWAYS_CONFIRM matter (红线 1), and at most MAX_PROXY answers per task (no back-and-forth between moni and the sub-Bot).
     const topic = asked.kind === "question" ? alwaysConfirmTopic(asked.title, asked.options) : undefined;
     const proxied = await proxyCount(tx, p.taskId);
     const skip = topic ? `涉及${topic}，每次都要你自己定` : proxied >= MAX_PROXY ? `这个任务已经替你答了 ${proxied} 次，之后的都问你` : undefined;
-    return { task: task!, asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
+    return { task: task!, asked, brief: plan?.brief,
       main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx,
         // P0-01: the task's registered words for this revision, and the question with its options (checkQuote holds the answer to them).
         { taskId: p.taskId, revision: p.revision, ...(asked.kind === "question" ? { asked: { title: asked.title, options: asked.options } } : {}) }) };
@@ -1823,9 +1839,7 @@ async function nameTask(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!task || await namedByMoni(tx, p.taskId)) return;
-    const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'
-      ORDER BY task_revision DESC,round DESC,seq DESC LIMIT 1`, [p.taskId])).rows[0];
-    const brief = plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined;
+    const brief = (await assignmentFor(tx, p.taskId, task.revision))?.brief;
     return { task, brief, main: await mainProfile(tx, origin) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
@@ -1876,9 +1890,10 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const v = await version(tx, task!.managed_bot_id, task!.managed_version);
     const result = (await tx.query<{ checks: CheckResult[] }>(`SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1 AND task_revision=$2
       ORDER BY checked_at DESC LIMIT 1`, [p.taskId, p.revision])).rows[0];
-    const criteria = (await tx.query<{ rework_budget: number; rework_granted: number }>(`SELECT rework_budget,rework_granted FROM monitor_task_acceptance_criteria
+    const criteria = (await tx.query<{ checks: Check[]; rework_budget: number; rework_granted: number }>(`SELECT checks,rework_budget,rework_granted FROM monitor_task_acceptance_criteria
       WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
-    return v && criteria && { task: task!, v, evidence: result?.checks ?? [], left: criteria.rework_budget + criteria.rework_granted - round, main: await mainProfile(tx, origin) };
+    const brief = (await assignmentFor(tx, p.taskId, p.revision))?.brief;
+    return v && criteria && { task: task!, v, assignment: assignmentNote(brief, criteria.checks), evidence: result?.checks ?? [], left: criteria.rework_budget + criteria.rework_granted - round, main: await mainProfile(tx, origin) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
   const { task, v, evidence, main } = ctx;
@@ -1895,7 +1910,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   }
   const planned = await drivePlan<{ kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string; version?: number }>(deps, user, {
     taskId: p.taskId, revision: p.revision, purpose: "improve", round, profile: main,
-    first: async () => improvePrompt({ spec: task.spec, revision: p.revision, attempt: task.attempt, evidence: failedEvidence, bot: v.spec, version: v.version, left: Math.max(0, ctx.left),
+    first: async () => improvePrompt({ assignment: ctx.assignment, spec: task.spec, revision: p.revision, attempt: task.attempt, evidence: failedEvidence, bot: v.spec, version: v.version, left: Math.max(0, ctx.left),
       ...(p.note ? { blocked: p.note } : {}) }),
     parse: async text => {
       const r = parseImprovement(text);

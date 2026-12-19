@@ -65,7 +65,7 @@ const CARD_TOPIC: Record<string, string> = {
 };
 const COMMAND_TITLE = { pause: "按你的话暂停", resume: "按你的话接着做" } as const;
 const COMMAND_STATE: Record<string, [string, WorkStatus]> = {
-  ACCEPTED: ["等执行端确认", "running"], APPLIED: ["已生效", "done"], REJECTED: ["没执行", "failed"],
+  ACCEPTED: ["等执行端确认", "waiting"], APPLIED: ["已生效", "done"], REJECTED: ["没执行", "failed"],
   UNKNOWN: ["没确认结果", "failed"], SUPERSEDED: ["被后来的修改取代", "done"],
 };
 
@@ -108,7 +108,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
   const revisions = await q<{ task_id: string; revision: number; spec: string; created_at: Date }>(`SELECT task_id,revision,left(spec,2000) AS spec,created_at
       FROM monitor_task_revisions WHERE ${own} ORDER BY revision`);
   const plans = await q<{ task_id: string; id: string; task_revision: number; purpose: string; round: number; seq: number; status: string; output: { value?: Record<string, unknown> } | null;
-        error: string | null; created_at: Date; updated_at: Date }>(`SELECT task_id,id,task_revision,purpose,round,seq,status,
+        offline: boolean; error: string | null; created_at: Date; updated_at: Date }>(`SELECT task_id,id,task_revision,purpose,round,seq,status,offline_since IS NOT NULL AS offline,
         CASE WHEN status='DONE' THEN output END AS output,error,created_at,updated_at
       FROM monitor_task_plans WHERE ${own} AND purpose IN ('assign','improve','title') ORDER BY created_at,seq`);
   const attempts = await q<StepsRow>(`SELECT task_id,task_revision,attempt,managed_bot_id,${stepsOf("steps")} AS steps,${count("steps")} AS step_count,ended_at
@@ -181,19 +181,33 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         if (p.status === "DONE" && typeof value === "string") moni.push({ id: "plan:" + p.id, kind: "title", at, title: "给这件事起名", line: cut(String(value), 80), status: "done" });
         continue;
       }
+      // SENDING can be just a reservation while all planning slots are busy.
+      // Only a sent exchange for this revision can put the task in progress.
+      if (p.status === "SENDING" || p.status === "SENT") {
+        const kind = p.purpose === "improve" ? "improve" : "plan";
+        if (p.task_revision !== t.revision) {
+          moni.push({ id: "plan:" + p.id, kind, at, status: "done", title: `第 ${p.task_revision} 版安排已作废`, line: "要求已更新" });
+          continue;
+        }
+        if (p.offline || p.status === "SENDING") {
+          const title = p.offline ? "等待助手重新连接" : kind === "improve" ? "等待安排返工" : "等待安排";
+          moni.push({ id: "plan:" + p.id, kind, at, status: "waiting", title, line: "" });
+          continue;
+        }
+      }
       if (p.purpose === "improve") {
         const v = value as { kind?: string; message?: string; reason?: string; instructions?: string };
         if (p.status === "DONE") moni.push({ id: "plan:" + p.id, kind: "improve", at, status: "done",
           title: v.kind === "config" ? `验收没过，给子 Bot 换了做法（第 ${p.round} 次返工）` : `验收没过，让子 Bot 返工（第 ${p.round} 次）`,
           line: cut(firstLine(v.kind === "config" ? v.reason : v.message), 120), detail: { text: (v.kind === "config" ? v.instructions : v.message) ?? "" } });
-        else if (p.status === "SENDING" || p.status === "SENT") moni.push({ id: "plan:" + p.id, kind: "improve", at, status: "running",
+        else if (p.status === "SENT") moni.push({ id: "plan:" + p.id, kind: "improve", at, status: "running",
           title: `正在想怎么返工（第 ${p.round} 次）`, line: "看验收没过的地方，决定返工还是换做法" });
         else moni.push(refused(p.id, at, `返工方案第 ${n} 次不能用`, p.error));
         continue;
       }
       // assign
       const round = p.round ? `重新设计第 ${p.round} 轮 · ` : "";
-      if (p.status === "SENDING" || p.status === "SENT") { moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "running",
+      if (p.status === "SENT") { moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "running",
         title: `${round}正在安排怎么做（第 ${n} 次）`, line: "写简报、选子 Bot、定验收标准" }); continue; }
       if (p.status !== "DONE") {
         const reason = p.status === "INVALID" ? "方案未通过检查" : "规划未完成";
@@ -216,16 +230,33 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         title: "信息不够，回主会话问你", line: cut(value.ask, 120), detail: { text: value.ask } }); continue; }
       const plan = (value.plan ?? {}) as { brief?: string; title?: string; capability?: string; checks?: { kind?: string; path?: string; text?: string }[] };
       const spec = value.spec as { name?: string } | null | undefined;
-      const who = spec?.name ?? byCap(plan.capability)?.name ?? "子 Bot";
-      moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "done", title: `写好简报，交给「${who}」${spec ? "（新建）" : ""}`,
+      // A proposed bot may fail its trial. Only the last candidate of a bound
+      // revision was given the task, even if both candidates had the same name.
+      const replaced = taskPlans.some(x => x.purpose === "assign" && x.task_revision === p.task_revision && x.round > p.round);
+      const bound = p.task_revision === t.revision && t.owner_kind === "sub" ? t.managed_bot_id
+        : attempts.find(a => a.task_id === t.id && a.task_revision === p.task_revision)?.managed_bot_id;
+      const who = bound && !replaced ? botName(bound) : spec?.name ?? byCap(plan.capability)?.name ?? "子 Bot";
+      const title = bound && !replaced ? `写好简报，交给「${who}」${spec ? "（新建）" : ""}`
+        : spec ? `准备试跑「${who}」` : `准备交给「${who}」`;
+      moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "done", title,
         line: cut(firstLine(plan.brief).replace(/^要做什么：/, "") || plan.title || "", 120),
         detail: { ...(plan.brief ? { text: plan.brief } : {}),
           ...(plan.checks?.length ? { raw: plan.checks.map(c => [c.kind, c.path, c.text].filter(Boolean).join(" · ")).slice(0, 16) } : {}) } });
     }
     // 3. The trial of a sub-Bot created for this task (its own first run, before the task reaches it).
+    const revisionStart = rev.find(r => r.revision === t.revision)?.created_at ?? t.created_at;
     for (const r of trials.filter(r => r.creator === t.id)) {
-      const ok = r.status === "PASSED", live = r.status === "SENDING" || r.status === "RUNNING";
-      into(r.managed_bot_id).push({ id: "trial:" + r.managed_bot_id + ":" + iso(r.started_at), kind: "trial", at: iso(r.finished_at ?? r.started_at),
+      const ok = r.status === "PASSED", live = r.status === "RUNNING";
+      const trial = { id: "trial:" + r.managed_bot_id + ":" + iso(r.started_at), kind: "trial" as const, at: iso(r.finished_at ?? r.started_at) };
+      if ((live || r.status === "SENDING") && r.started_at < revisionStart) {
+        into(r.managed_bot_id).push({ ...trial, status: "done", title: "旧版试跑已作废", line: "要求已更新" });
+        continue;
+      }
+      if (r.status === "SENDING") {
+        into(r.managed_bot_id).push({ ...trial, status: "waiting", title: "等待试跑", line: "" });
+        continue;
+      }
+      into(r.managed_bot_id).push({ ...trial,
         status: live ? "running" : ok ? "done" : "failed", title: live ? "正在试跑" : ok ? "试跑通过" : "试跑没通过",
         line: live ? "先做一个样例，过了才接这件事" : (r.evidence ?? []).filter(c => !c.ok).map(c => c.name).join("；") || `${(r.evidence ?? []).length} 项检查通过`,
         ...(r.evidence?.length ? { detail: { checks: r.evidence } } : {}) });

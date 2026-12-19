@@ -35,6 +35,28 @@ describe("F3 round 2: 等你决定 跨窗口计数轮询", () => {
 });
 
 describe("计数分类", () => {
+  it("分派前按当前工作项显示和计数，待回复及已结束的任务优先", () => {
+    const latest = { actor: "moni", title: "制定步骤", line: "", at: at(5), status: "running" as const };
+    const work = { total: 3, latest };
+    const planning = task("QUEUED", { sessionId: null, work, updatedAt: at(3), summary: "已受理，排队中" });
+    const entries = buildSubRows({ tasks: [planning, task("QUEUED"), task("RUNNING", { work }),
+      task("PAUSED", { work }), task("NEEDS_CONFIRM", { work }), task("DONE", { work })],
+      sessions: [], legacy: [], mainId: "main", mainName: "moni" });
+    const active = (rows: SubRow[]) => rows.filter(r => rowMeta(r).running);
+    expect(active(taskRows(entries))).toHaveLength(2);
+    expect(taskRows(entries, [], "运行中")).toEqual(active(taskRows(entries)));
+    expect(taskRows(entries, [], "排队")).toHaveLength(1);
+    expect(taskRows(entries, [], "制定步骤").find(r => r.taskId === planning.id)?.updatedAt).toBe(latest.at);
+    const pending = [{ part: "tasks", kind: "task", id: planning.id, taskId: planning.id, title: planning.title, updatedAt: at(8) }] as const;
+    expect(active(taskRows(entries, pending))).toHaveLength(1);
+    expect(rowMeta(taskRows(entries, pending).find(r => r.taskId === planning.id)!).label).toBe("待回复");
+    for (const status of ["waiting", "failed", "done", "ask"] as const) {
+      const meta = rowMeta({ status: "QUEUED", work: { total: 3, latest: { ...latest, status } } });
+      expect(meta.label).toBe(status === "ask" ? "待回复" : "排队");
+      expect(meta.running).toBeFalsy();
+    }
+    expect(planning.status).toBe("QUEUED");
+  });
   it("运行、排队、待核对、待确认、暂停分开计数，暂停中按运行算", () => {
     const tasks = [task("RUNNING"), task("PAUSING"), task("QUEUED"), task("QUEUED"), task("UNKNOWN"),
       task("NEEDS_CONFIRM"), task("PAUSED"), task("CHECKING"), task("DONE"), task("FAILED")];

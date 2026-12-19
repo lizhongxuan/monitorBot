@@ -95,7 +95,7 @@ export function describeAction(tool: string, input: string, who: string): Action
         ...(command.includes("\n") ? ["命令有多行，完整内容见原始参数"] : []), ...(where ? ["在这个文件夹里运行：" + where] : [])],
       after: "允许：只运行这一次。" + deny };
   }
-  return { headline: `${who} 想使用工具「${tool}」`, target: "", facts: [], after: "允许：只用这一次。" + deny };
+  return { headline: `${who} 想使用工具「${tool}」`, target: "", facts: [], after: "" };
 }
 
 /** The raw arguments for the folded view: long text is cut so the card never spreads a whole file. */

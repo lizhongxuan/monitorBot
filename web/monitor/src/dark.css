@@ -391,13 +391,17 @@
   :root .mb-md-table th {
     background: #151720;
   }
-  /* memory.css */
-  :root .memory-ready {
-    color: #88f7db !important;
-  }
   /* my-settings.css */
   :root #mine-panel-bot button.mb-primary {
     color: #f3f4f7;
+  }
+  /* my-settings.css */
+  :root .mine-switch::before {
+    background: radial-gradient(circle at 10px 50%, #0e121b 7px,transparent 7.5px), var(--muted);
+  }
+  /* my-settings.css */
+  :root .mine-switch[aria-checked=true]::before {
+    background: radial-gradient(circle at 24px 50%, #0e121b 7px,transparent 7.5px),var(--accent);
   }
   /* reminder-review.css */
   :root .mb-review-panel,

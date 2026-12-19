@@ -201,7 +201,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const done = (await refresh(started.id)).json();
     expect(done.status).toBe("READY");
     expect(done.messages.map((m: { content: string }) => m.content)).toEqual([
-      "长时间处理", "已授权并完成", "只查未关闭的告警", read.messages.at(-1)?.content,
+      "长时间处理", "只查未关闭的告警", read.messages.at(-1)?.content, "已授权并完成",
     ]);
     const stale = await app.inject({method:"POST",url:base+"/messages",headers,
       payload:{chatId:started.id, requestId:randomUUID(), localOnly:true, message:"问一个普通问题"}});
@@ -326,6 +326,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     await database.transaction(scope, async tx => {
       await tx.query("UPDATE project_memberships SET status='ACTIVE' WHERE organization_id=$1 AND project_id=$2 AND user_id='fixture-operator'", [scope.organizationId, scope.projectId]);
     });
+  });
+
+  it("paginates across a reply boundary, retaining each receipt and one system failure",async()=>{
+    const requestId=randomUUID();
+    const first=(await send("只查未关闭的告警",undefined,requestId)).json<ChatDetail>();
+    expect(first.messages).toHaveLength(2);
+    const original=first.messages[0]!.id;
+    const same=(await send("只查未关闭的告警",undefined,requestId)).json<ChatDetail>();
+    expect(same.messages).toEqual(first.messages);
+    const second=(await send("只查未关闭的告警",first.id)).json<ChatDetail>();
+    const joined=second.messages[2]!.id;
+    await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET answer=NULL,routing=$2 WHERE id=$1",
+      [joined,{state:"done",action:"joined"}]));
+    for(let n=0;n<24;n++) expect((await send("只查未关闭的告警",first.id)).statusCode).toBe(200);
+    const latest=(await get("/"+first.id)).json<ChatDetail>();
+    expect(latest.nextCursor).toBe(original+"-reply");
+    const early=(await get("/"+first.id+"?before="+latest.nextCursor)).json<ChatDetail>();
+    expect(early.messages).toEqual([first.messages[0]]);
+    const ids=[...early.messages,...latest.messages].map(m=>m.id);
+    expect(new Set(ids).size).toBe(51);
+    expect(ids.slice(0,3)).toEqual([original,original+"-reply",joined]);
+    const last=latest.messages.at(-2)!.id;
+    await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET routing=$2,answer='服务暂时不可用' WHERE id=$1",
+      [last,{state:"done",action:"unavailable",inputIds:[last]}]));
+    const failed=(await get("/"+first.id)).json<ChatDetail>();
+    expect(failed.messages.at(-1)).toMatchObject({role:"NOTICE",responseFailure:[last],content:"服务暂时不可用"});
   });
 
   it("keeps ordinary questions with the assistant and explicit local requests on the device", async () => {

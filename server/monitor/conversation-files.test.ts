@@ -10,6 +10,9 @@ import { isDisposableTestDatabaseUrl } from "./test-database.ts";
 import { acceptTask, ensureMainSession } from "./tasks.ts";
 import { acceptedDir } from "./managed-bots/acceptance.ts";
 import { changeLabel, findFiles, listFiles, readSelection, storeAttachment, versionContent } from "./conversation-files.ts";
+import { checkedPaths, deliveryFile, fileMessage, readDelivery } from "./task-files.ts";
+import { selectionForTask } from "./managed-bots/selection-input.ts";
+import { verify } from "./managed-bots/acceptance.ts";
 import { chooseResult } from "./local-reminders.ts";
 
 const connectionString = process.env.MONITOR_TEST_DATABASE_URL;
@@ -73,6 +76,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(connectionString))("conversation fi
     await expect(
       db.transaction(scope, (tx) => storeAttachment(tx, null, key, { ...attachment, data: "eHl6" }))
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("delivers a file judged by row_selection alone through the transcript and file browser, once", async () => {
+    const chat = await db.transaction(scope, ensureMainSession);
+    const message = "按客户分组，按时间取最新，时间相同取序号大，缺失单行核对。输出行标到 result.json。\n客户|行标|序号|时间\n甲|A|1|缺";
+    const check = selectionForTask(message);
+    if (!check || !("rows" in check)) throw new Error("missing row check");
+    const { task } = await db.transaction(scope, tx => acceptTask(tx, { requestId: randomUUID(), message, sessionId: chat }, null));
+    const workspace = join(root, task.id);
+    const body = JSON.stringify({ keep: [], review: ["A"], ask: false });
+    await mkdir(workspace);
+    await writeFile(join(workspace, check.path), body);
+    const verdict = await verify(workspace, [check], 0);
+    expect(verdict.verdict).toBe("PASSED");
+    expect(fileMessage(task.title, [check])?.files).toEqual([check.path]);
+    expect(checkedPaths([check, { kind: "json_field", path: check.path }])).toEqual([check.path]);
+    const resultId = await db.transaction(scope, async tx => {
+      const keys = [scope.organizationId, scope.projectId, scope.userId, task.id];
+      await tx.query(`INSERT INTO monitor_task_acceptance_criteria(organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+        VALUES($1,$2,$3,$4,1,$5::jsonb,1,$6)`, [...keys, JSON.stringify([check]), workspace]);
+      await tx.query(`INSERT INTO monitor_task_acceptance_results(organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+        VALUES($1,$2,$3,$4,$5,1,1,'PASSED',$6)`, [...keys, randomUUID(), JSON.stringify(verdict.checks)]);
+      await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1 WHERE id=$1", [task.id]);
+      const id = (await tx.query<{ result_id: string }>(`UPDATE monitor_task_revisions SET result_id=coalesce(result_id,gen_random_uuid()),
+        result_chat_id=$2,result_status='DONE',result_attempt=1,result_at=clock_timestamp() WHERE task_id=$1 RETURNING result_id`, [task.id, chat])).rows[0]!.result_id;
+      const file = await deliveryFile(tx, id, 0, chat);
+      expect((await readDelivery(root, file!))?.bytes.toString()).toBe(body);
+      expect(await deliveryFile(tx, id, 1, chat)).toBeUndefined();
+      expect((await readSelection(tx, root, { task: task.id, path: check.path, version: 1, chat })).bytes.toString()).toBe(body);
+      return id;
+    });
+    expect(await db.transaction(another, tx => deliveryFile(tx, resultId, 0))).toBeUndefined();
   });
 
   it("keeps the judged copy until an explicit choice, invalidates stale ids and rejects symlinks", async () => {

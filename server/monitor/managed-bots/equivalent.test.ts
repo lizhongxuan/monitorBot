@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { selectionCheck, selectionProblem, type SelectionCheck } from "./selection.ts";
+import { handoverSpec, revisedSpec } from "../tasks.ts";
 import { ITEMS } from "./lessons.ts";
 import { buildEquivalent, EQUIVALENT_VERSION, verifyEquivalent, type Equivalent } from "./equivalent.ts";
 
@@ -46,12 +47,22 @@ describe("飞轮 B2: a made-up row-selection case that reproduces a real miss", 
     expect(buildEquivalent(ORIGINAL, KEEP_MISS)).toEqual(eq);
   });
 
+  it("uses the current rule of a revised handover for the synthetic regression", () => {
+    const spec = revisedSpec(handoverSpec(ORIGINAL, [{ said: "上一件事", answer: null }]), 2, "改成按下单时间取最早");
+    const eq = buildEquivalent(spec, KEEP_MISS) as Equivalent;
+    expect(eq.spec).toContain("|下单时间|最早|大|单行");
+    expect(verifyEquivalent(eq, spec)).toEqual([]);
+    expect(buildEquivalent(revisedSpec(ORIGINAL, 2, "甲另算"), KEEP_MISS)).toHaveProperty("why");
+  });
+
   it("takes the rule of the group the failed row belongs to, with its own direction, tie and missing scope", () => {
     const spec = "合并两张表\n逐组去重结果：out/merged.json\n客户|比较列|取值|并列序号|缺失范围\n甲客|更新时间|最新|大|单行\n乙客|下单时间|最早|小|整组\n" +
       "行标|客户|序号|状态|下单时间|更新时间\na1|甲客|1|有效|2026-01-01T00:00:00Z|2026-01-05T00:00:00Z\na2|甲客|2|有效|2026-01-02T00:00:00Z|2026-01-04T00:00:00Z\n" +
       "b1|乙客|1|有效|2026-01-03T00:00:00Z|2026-01-01T00:00:00Z\nb2|乙客|2|有效|2026-01-02T00:00:00Z|2026-01-09T00:00:00Z";
     expect(selectionCheck(spec)).toMatchObject({ kind: "row_selection" });
     const eq = buildEquivalent(spec, { items: [ITEMS.selectionKeep], detail: "从数据表首条记录算起，第3行错选，第4行漏选。请按组复核。" }) as Equivalent;
+    expect(buildEquivalent(spec, { items: [ITEMS.selectionKeep], detail: "文案已更新", firstRow: 3 })).toEqual(eq);
+    expect(buildEquivalent(spec, { ...KEEP_MISS, firstRow: 99 })).toHaveProperty("why");
     expect(eq.spec).toContain("|下单时间|最早|小|整组");
     expect(eq.spec).not.toContain("|更新时间|最新|大|单行");
     expect(verifyEquivalent(eq, spec)).toEqual([]);

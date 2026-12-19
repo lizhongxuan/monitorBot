@@ -29,7 +29,8 @@ export interface Facts {
   runs: { kind: "task" | "trial" | "sample"; taskId: string | null; revision: number | null; attempt: number | null; thread: string | null; at: Date;
     input: number | null; output: number | null }[];
   estimates: { taskId: string; revision: number; attempt: number; tokens: number }[];
-  versions: { botId: string; capability: string; version: number; status: string; createdAt: Date; promotedAt: Date | null }[];
+  versions: { botId: string; capability: string; version: number; status: string; createdAt: Date; promotedAt: Date | null;
+    requiredSamples?: string[] | null | undefined }[];
   samples: { id: string; capability: string; createdAt: Date }[];
   checkRuns: { botId: string; version: number; kind: "trial" | "sample"; sampleId: string | null; status: string }[];
   /** Permission cards the owner denied. */
@@ -247,15 +248,17 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
       return verdictKeys.has(key) || checking ? [] : [{ key, since: e.at }];
     });
   });
-  // Gap 3: an enabled version without a passing trial, or without a passing run of every miss sample of its capability
-  // that existed when it was enabled (design 7.5 / P0-07: no sample may be crowded out).
+  // Gap 3 follows the immutable suite, including its substitutes. A rollback updates
+  // promoted_at but cannot add later samples to a version's original obligations.
   const passedRuns = new Set(input.checkRuns.filter(r => r.status === "PASSED").map(r => `${r.botId}:${r.version}:${r.kind}:${r.sampleId ?? ""}`));
   const noTrial = input.versions.flatMap(v => {
     const enabledAt = v.promotedAt ?? (v.status === "ACTIVE" || v.status === "RETIRED" ? v.createdAt : null);
     if (!enabledAt || enabledAt.getTime() > now) return [];
     const trial = passedRuns.has(`${v.botId}:${v.version}:trial:`);
-    const due = input.samples.filter(s => s.capability === v.capability && s.createdAt.getTime() < enabledAt.getTime());
-    const complete = trial && due.every(s => passedRuns.has(`${v.botId}:${v.version}:sample:${s.id}`));
+    const due = v.requiredSamples === undefined
+      ? input.samples.filter(s => s.capability === v.capability && s.createdAt < enabledAt).map(s => s.id)
+      : v.requiredSamples;
+    const complete = trial && due?.every(id => passedRuns.has(`${v.botId}:${v.version}:sample:${id}`));
     return complete ? [] : [{ key: `${v.botId} v${v.version}`, since: enabledAt }];
   });
 

@@ -19,6 +19,19 @@ describe("sub-Bot spec (PA-05)", () => {
     trial: { prompt: "在 {workspace} 写 a.csv", checks: [{ kind: "csv_header", path: "a.csv", columns: ["订单号"] }] },
   };
 
+  it("a redesign takes only an executor, preserving the exact file, address, access and check scripts", () => {
+    const fixed = { title: "核对只读配置", capability: "old-config", subBot: good, brief: "要做什么：核对目标地址，严禁扩权",
+      reworkBudget: 1, files: [{ name: "check.mjs", content: "process.exit(0)" }], checks: [
+        { kind: "json_field", path: "target.json", field: "repo", equals: "https://example.org/target" },
+        { kind: "json_field", path: "target.json", field: "access", equals: "public_read_only" },
+      ] as Check[] };
+    const expected = { plan: { ...fixed, capability: "new-config", subBot: null } };
+    expect(parsePlan('{"capability":"new-config","subBot":null}', [], fixed)).toEqual(expected);
+    expect(parsePlan(JSON.stringify({ capability: "new-config", title: "临时", brief: "使用示例",
+      acceptance: { checks: [{ kind: "json_field", path: "sample.json", field: "repo", equals: "example/demo" }], files: [], reworkBudget: 5 } }), [], fixed)).toEqual(expected);
+    expect(parsePlan('{"capability":"!"}', [], fixed)).toHaveProperty("problems");
+  });
+
   it("final review P1-1: a file_contains text in neither the requirement nor the inputs goes back to the main Bot", () => {
     const checks: Check[] = [{ kind: "file_contains", path: "contracts_total.txt", text: "源文件不存在" },
       { kind: "file_contains", path: "hello.txt", text: "hello  world" }, { kind: "file_exists", path: "x" }];

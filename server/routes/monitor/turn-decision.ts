@@ -6,7 +6,7 @@ import type { MemoryItem } from "../../monitor/memory/owner-memory.ts";
 import { CONTACT_READINGS, SENSITIVITIES, type Sensitivity } from "../../monitor/memory/preferences.ts";
 
 export type WorkItem =
-  | { kind:"task"; quote:string; inputs?:number[]; title?:string; ack?:string }
+  | { kind:"task"; quote:string; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
   | { kind:"watch"; quote:string; minutes:number }
@@ -17,16 +17,23 @@ const string = (v:unknown, max:number): v is string =>
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,object,scope,from,to,prior,inputs,source,title,ack}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,object,scope,from,to,prior,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
-  if (kind==="task" && size===2+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)) {
+  if (kind==="task" && size===2+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
+    if (tableTurn!=null && groupTurn!=null) return;
+    const sourceTurn=tableTurn ?? groupTurn;
+    if (sourceTurn!=null && (groupBy==null || typeof sourceTurn!=="number" || !Number.isSafeInteger(sourceTurn) || sourceTurn<1)) return;
+    if (groupBy!=null && (inputs!=null || repeatOf!=null || !Array.isArray(groupBy) || !groupBy.length
+        || !groupBy.every(k=>string(k,120) && k===k.trim() && !/[\n\r\t|、，。]/u.test(k)) || new Set(groupBy).size!==groupBy.length)) return;
+    if (repeatOf!=null && (inputs!=null || typeof repeatOf!=="number" || !Number.isSafeInteger(repeatOf) || repeatOf<1)) return;
     if (inputs!=null && !(Array.isArray(inputs) && inputs.length>0 && inputs.length<=16 &&
         inputs.every(i=>Number.isSafeInteger(i) && i>0) && new Set(inputs).size===inputs.length)) return;
     // Optional presentation only. Never put a paraphrase in quote, sources or the execution spec.
     const copy = (v:unknown, max:number) => string(v,max) && !SECRET.test(v) && !/[\r\n`{}]|https?:|[\/\\]/i.test(v) ? v.trim() : "";
     const name=copy(title,24), receipt=copy(ack,100);
-    return {kind,quote,...(inputs ? {inputs} : {}),...(name ? {title:name} : {}),...(receipt ? {ack:receipt} : {})};
+    return {kind,quote,...(inputs ? {inputs} : {}),...(repeatOf ? {repeatOf} : {}),...(groupBy ? {groupBy} : {}),
+      ...(typeof tableTurn==="number" ? {tableTurn} : {}),...(typeof groupTurn==="number" ? {groupTurn} : {}),...(name ? {title:name} : {}),...(receipt ? {ack:receipt} : {})};
   }
   if (kind==="edit" && size===3 && typeof source==="number" && Number.isSafeInteger(source) && source>0)
     return {kind,quote,source};
@@ -123,7 +130,7 @@ export type Choice =
   | { action:"remember"; items:PlannedItem[] }
   | { action:"forget"; topic?:string; quote:string }
   | { action:"access"; tool:string }
-  | { action:"pause" | "resume" | "cancel"; target:number; evidence:string }
+  | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
   | { action:"clarify"; target:number; option?:number }
   | { action:"lookup" | "refine"; order?:TimelineOrder }
   | { action:"new" | "amend" }
@@ -187,6 +194,10 @@ export function readChoice(raw: string): Choice | undefined {
     return;
   }
   if (typeof target==="number" && Number.isSafeInteger(target) && target>=1) {
+    if (size===4 && action==="cancel" && string(evidence,2000)) {
+      const part=forgetPart(forgetField);
+      if (part) return {action,target,evidence,forget:[part]};
+    }
     if (size===3 && (action==="pause" || action==="resume" || action==="cancel") && string(evidence,2000))
       return {action,target,evidence};
     if (action==="clarify") {

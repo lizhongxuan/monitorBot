@@ -1,4 +1,4 @@
-import { imageForPreview } from "./image";
+import { imageForPreview, svgForPreview } from "./image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isTableAmount, tableDelimiter, tableRowOrder, type TableSort, type TextTable } from "./table-helpers";
 import { OFFICE_WORKER_BUDGET_MS } from "./office-limits";
@@ -210,6 +210,69 @@ function Pdf({ blob }: { blob: Blob }) {
     </>
   );
 }
+function Picture({ url, name, source }: { url: string; name: string; source?: string | undefined }) {
+  const area = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  const [fit, setFit] = useState(1);
+  const [zoom, setZoom] = useState<number>();
+  const [raw, setRaw] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const scale = zoom ?? fit;
+  useEffect(() => {
+    const frame = area.current;
+    if (!frame || !size || raw) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width && height) setFit(Math.min(width / size.width, height / size.height, 1));
+    });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [size, raw]);
+  if (failed) return source ? (
+    <>
+      <small>无法绘制这张图，已显示 SVG 源码。</small>
+      <pre tabIndex={0} className="fp-grid">{source.slice(0, 500_000)}</pre>
+    </>
+  ) : <p>无法解码图片，请检查原件。</p>;
+  return (
+    <div className="fp-picture">
+      <div className="fp-line fp-picture-bar">
+        {source && (
+          <div className="fp-line fp-switch" role="group" aria-label="图片视图">
+            <button aria-pressed={!raw} onClick={() => setRaw(false)}>预览</button>
+            <button aria-pressed={raw} onClick={() => setRaw(true)}>源码</button>
+          </div>
+        )}
+        {size && <small className="fp-pixels">{size.width} × {size.height}</small>}
+        {!raw && (
+          <div className="fp-line fp-zoom">
+            <button title="缩小图片" aria-label="缩小图片" disabled={scale <= 0.05}
+              onClick={() => setZoom(Math.max(0.05, scale / 1.25))}>−</button>
+            <button title="原始大小" aria-label="原始大小" onClick={() => setZoom(1)}>{Math.round(scale * 100)}%</button>
+            <button title="放大图片" aria-label="放大图片" disabled={scale >= 4}
+              onClick={() => setZoom(Math.min(4, scale * 1.25))}>＋</button>
+            <button onClick={() => setZoom(undefined)} aria-pressed={zoom === undefined}>适应窗口</button>
+          </div>
+        )}
+      </div>
+      {raw && source ? (
+        <>
+          {source.length > 500_000 && <small>仅预览前 50 万字符</small>}
+          <pre tabIndex={0} className="fp-grid">{source.slice(0, 500_000)}</pre>
+        </>
+      ) : (
+        <div className="fp-canvas" ref={area} tabIndex={0}>
+          <img src={url} alt={name} onError={() => setFailed(true)}
+            onLoad={({ currentTarget: img }) => setSize({ width: img.naturalWidth, height: img.naturalHeight })}
+            style={{ width: size && Math.floor(size.width * scale), visibility: size ? "visible" : "hidden" }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 type Contents = {
   sheets?: SheetData[];
   partial?: boolean;
@@ -258,6 +321,12 @@ function Preview({ blob, name }: { blob: Blob; name: string }) {
       } else {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
         if (text.includes("\0")) throw Error();
+        if (ext === "svg") {
+          const drawing = svgForPreview(text);
+          if (!drawing) return finish({ text, notice: "这份 SVG 不适合直接预览，已显示源码。" });
+          url = URL.createObjectURL(drawing);
+          return finish({ image: url, text });
+        }
         if (!delimiter) return finish({ text });
         worker = new Worker(new URL("./table-file.worker.ts", import.meta.url), { type: "module" });
       }
@@ -290,12 +359,7 @@ function Preview({ blob, name }: { blob: Blob; name: string }) {
   if (!blob.size) return <p>这是一个空文件。</p>;
   if (pdf) return <Pdf blob={blob} />;
   if (!view) return <p role="status">正在解析…</p>;
-  if (view.image)
-    return (
-      <div className="fp-grid">
-        <img src={view.image} alt={name} />
-      </div>
-    );
+  if (view.image) return <Picture url={view.image} name={name} source={view.text} />;
   if (view.table) return <Table table={view.table} />;
   if (view.sheets) return <Workbook sheets={view.sheets} partial={view.partial} />;
   if (view.text !== undefined)

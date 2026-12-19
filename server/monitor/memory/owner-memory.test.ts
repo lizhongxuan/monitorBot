@@ -163,13 +163,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
   });
 
   it("focus: at most five; the topic is what the owner follows", async () => {
-    for (const f of ["AI 大事件", "油价", "汇率", "芯片", "新能源车"]) {
+    const topics = ["AI 大事件", "油价", "汇率", "芯片", "新能源车"];
+    for (const f of topics) {
       const r = await keep(`记住，我在关注${f}`, [{ kind: "focus", topic: "关注", value: f, quote: `我在关注${f}` }]);
       expect(r.saved).toMatchObject([{ kind: "focus", topic: f, reply: `记住了：${f}。` }]);
     }
     expect((await keep("记住，我在关注房价", [{ kind: "focus", topic: "关注", value: "房价", quote: "我在关注房价" }])).refused)
       .toMatchObject([{ why: "full", line: "关注最多记 5 条，先忘掉一条再记。" }]);
-    expect((await tx(t => ownerCard(t, {}))).card.关注).toEqual(["AI 大事件", "油价", "汇率", "芯片", "新能源车"]);
+    // JS Dates collapse these five different PostgreSQL instants to the same millisecond.
+    await tx(t => t.query(`UPDATE monitor_preferences SET created_at = date_trunc('milliseconds', now())
+      + array_position($1::text[], topic) * interval '1 microsecond' WHERE kind='focus' AND status='active' AND topic=ANY($1::text[])`,
+      [topics]));
+    expect((await tx(t => ownerCard(t, {}))).card.关注).toEqual(topics);
   });
 
   it("forget: one match is forgotten at once; several are asked first; none is said; the card keeps only the kind", async () => {

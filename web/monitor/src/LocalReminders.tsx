@@ -33,7 +33,7 @@ function time(value: string) {
 }
 
 export interface ReminderLinks {
-  openFile?: (href:string)=>void;
+  openFile?: (href:string,name:string)=>void;
   messageTools?: (content: string, at: string) => ReactNode;
   openTask: (taskId: string) => void; openEvent: (eventId: string) => void; openGoal?: (goalId: string) => void;
   /** D1: a NOTICE line about a rule, collector, chat or sub-Bot opens it here. */
@@ -216,7 +216,7 @@ export function LocalReminders({ state, items, messageTools, openFile, status = 
         {item.problem && item.task && <a href={taskHash(item.task.id)} onClick={() => void read(item)}>查看任务</a>}
         {/* Keep the original download link available outside the chat viewer. */}
         {item.files?.map(f => <a key={f.href} className="mb-result-file" href={f.href} target="_blank" rel="noopener"
-          onClick={e=>{void read(item);if(openFile&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey){e.preventDefault();openFile(f.href)}}}>打开 {f.name}</a>)}
+          onClick={e=>{void read(item);if(openFile&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey){e.preventDefault();openFile(f.href,f.name)}}}>打开 {f.name}</a>)}
         {(item.choice || item.chosen) && item.task && <ResultChoice taskId={item.task.id} choice={item.choice} chosen={item.chosen} />}
         {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
       </ActivityLine>)}

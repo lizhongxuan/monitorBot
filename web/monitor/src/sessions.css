@@ -381,7 +381,8 @@
 .work-loading { color: var(--muted); }
 .work-card { display: grid; }
 .work-group { display: grid; gap: 2px; }
-.task-main .work-actor { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; color: var(--ink); margin: 0 0 6px; }
+.task-main .work-actor.candidate, .task-main .work-actor.candidate .work-avatar { color: var(--muted); }
+.task-main .work-actor { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; color: var(--ink); margin: 0 0 6px; }
 .task-main .work-actor .work-session { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; text-align: left; font: inherit; padding: 0; }
 .task-main .work-actor .work-session:hover { text-decoration: underline; }
 .work-actor small, .work-actor .work-record { flex: none; }
@@ -408,6 +409,7 @@
 .work-state[data-status=ask] { border-color: var(--t-amber); background: color-mix(in srgb, var(--t-amber) 14%, transparent); }
 .work-state[data-status=ask]::before { content: "!"; font-size: 12px; font-weight: 800; color: var(--t-amber); line-height: 1; }
 .work-state[data-status=running] { border-color: var(--t-blue); background: color-mix(in srgb, var(--t-blue) 14%, transparent); }
+.work-state[data-status=waiting] { border-color: var(--muted); background: transparent; }
 .work-state[data-status=running]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--t-blue); animation: work-pulse 1.4s ease-in-out infinite; }
 @keyframes work-pulse { 50% { opacity: .35; } }
 .work-item[data-status=failed] .work-head strong { color: var(--t-red); }

@@ -18,7 +18,7 @@ import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
 import { generateTaskResultReminders, listReminders } from "./local-reminders.ts";
 import { readChoice } from "../routes/monitor/turn-decision.ts";
-import { conversationTasks } from "../routes/monitor/assistant-actions.ts";
+import { conversationTasks, planWork } from "../routes/monitor/assistant-actions.ts";
 import { deliveryFile, readDelivery } from "./task-files.ts";
 import { deliveredFiles, stageInputs, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
@@ -1809,23 +1809,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
-  // Probe Pa2 (r24d): the planner answered 「把下面的表按客户去重…输出行标到 result.json」 in chat; the main Bot then did it
-  // itself and stopped at a card the server could not check (15 minutes, no result). It is the one task it asks for.
-  it("probe Pa2: a pasted table to be written to a .json file is a task even when the planner says chat", async () => {
+  it("a repeat binds one numbered delivery and cannot also select input files", () => {
+    const item = { kind:"task", quote:"用原表重新算一份", repeatOf:2 };
+    const decode = (fields:object) => readChoice(JSON.stringify({action:"work",items:[{...item,...fields}]}));
+    expect(decode({})).toEqual({action:"work",items:[item]});
+    for (const fields of [{repeatOf:"2"},{repeatOf:0},{repeatOf:1.5},{inputs:[1]}]) expect(decode(fields)).toBeUndefined();
+  });
+
+  // The real Pa2/Pb probes cover the semantic decision. Here the router supplies
+  // its action explicitly and we check which task, version, and input it executes.
+  it("probe Pa2: executes a file task while chat answers create no task", async () => {
     const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
     await database.transaction(user,async tx=>{
       await tx.query("SAVEPOINT pa2");
       const chat=await createMainBotSession(tx,randomUUID());
       await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
       const table="\n客户|行标|序号|更新时间\n甲|V1|12|2026-12-03T02:00Z\n甲|V2|9|2026-12-03T10:00+08:00";
-      const said=async (message:string)=>{
+      const said=async (message:string,work=false)=>{
         const {routingId:turn}=await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,
           targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
-        await finishRouting(tx,actor,origin,turn,{action:"chat"});
+        await finishRouting(tx,actor,origin,turn,work ? {action:"work",items:[{kind:"task",quote:message}]} : {action:"chat"});
         // A chat reply would hold the conversation; the next message is routed on its own.
         return (await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE id=$1 RETURNING routing->>'action' AS action",[turn])).rows[0]!.action;
       };
-      expect(await said("帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。"+table)).toBe("work");
+      expect(await said("帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。"+table,true)).toBe("work");
       expect((await activeTargets(tx,chat,true)).map(t=>t.spec)).toEqual([expect.stringContaining("甲|V2|9|")]);
       // A table to talk about, a .json question without a table, and a table to show here stay in chat.
       expect(await said("这张表里有几个客户？"+table)).toBe("chat");
@@ -1836,10 +1843,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
-  // Probe Pb (r24d, r24f): 「同一张表，改按下单时间取最新…再做一份，输出行标到 result.json」 after a done task whose file is
-  // result.json was planned as an edit of that file, so no new task came and the done one was revised. 再做一份 is another
-  // result (the manual: 会新建一件，原来那份不动).
-  it("probe Pb: an edit item for words that say 再做一份 makes a new task and leaves the done one as it is", () => withRoot(async root => {
+  it("probe Pb: independent outputs keep the original task and distinguish a quoted input from an edit", () => withRoot(async root => {
     const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
     await database.transaction(user,async tx=>{
       await tx.query("SAVEPOINT pb");
@@ -1857,25 +1861,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,workspace_path=$2,owner_kind='sub',chat_id=$3
         WHERE id=$1`,[task.id,folder,child]);
       const [file]=await deliveredFiles(tx,chat);
-      const edit=async (message:string,quote?:DeliveredFile)=>{
+      // A visible file by itself proves neither the source table nor an independently verified rule.
+      expect(file).toBeDefined();
+      const message="用原表重新算一份";
+      expect(await planWork(tx,actor,{id:randomUUID(),chat_id:chat,message,reply_to:null,
+        routing:{candidates:[],files:[file!]}},[{kind:"task",quote:message,repeatOf:1}],"dev")).toBeUndefined();
+      const route=async (message:string,kind:"task"|"edit",quote?:DeliveredFile)=>{
         const reply=quote && {author:"moni",text:"文件："+quote.name,file:{deliveryId:quote.deliveryId,index:quote.index}};
         const {routingId:id}=await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,...(reply ? {reply} : {}),
           targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
         await tx.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{files:await deliveredFiles(tx,chat,quote)}]);
-        await finishRouting(tx,actor,origin,id,{action:"work",items:[{kind:"edit",source:1,quote:message}]});
+        await finishRouting(tx,actor,origin,id,{action:"work",items:[kind==="edit" ? {kind,source:1,quote:message} : {kind,quote:message,...(quote ? {inputs:[1]} : {})}]});
         return (await tx.query("SELECT routing->>'action' AS action FROM monitor_chat_turns WHERE id=$1",[id])).rows[0]!.action;
       };
       const newTasks=async ()=>(await tx.query<{id:string;spec:string;file_inputs:TaskInput[]}>(`SELECT t.id,r.spec,r.file_inputs FROM monitor_tasks t
         JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE t.parent_chat_id=$1 AND t.id<>$2 ORDER BY t.created_at`,[chat,task.id])).rows;
-      expect(await edit("同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。")).toBe("work");
+      // A file-only task has no user-supplied table or grouping to inherit. Request a new
+      // planning decision, without creating a task that would have only structural checks.
+      expect(await route("同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。","task")).toBeNull();
+      expect(await newTasks()).toHaveLength(0);
+      expect(await route("按客户分组，按下单时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n客户|行标|序号|下单时间\n甲|U1|1|2026-12-01T09:00Z","task")).toBe("work");
       expect(await getTask(tx,task.id)).toMatchObject({revision:1,status:"DONE"});
-      expect((await newTasks()).map(t=>[t.spec.includes("改按下单时间取最新"),t.file_inputs])).toEqual([[true,[]]]);
+      expect((await newTasks()).map(t=>[t.spec.includes("按下单时间取最新"),t.file_inputs])).toEqual([[true,[]]]);
       // 再做一份 on a quoted file card: a new task with that file as its input copy (the delivered file stays).
-      expect(await edit("这个再做一份英文版",file)).toBe("work");
+      expect(await route("这个再做一份英文版","task",file)).toBe("work");
       expect((await newTasks()).at(-1)!.file_inputs).toMatchObject([{deliveryId:file!.deliveryId,edit:false}]);
       expect(await getTask(tx,task.id)).toMatchObject({revision:1,status:"DONE"});
       // Words that change that result (no 再做一份) still edit it.
-      expect(await edit("多一列 city")).toBe("update");
+      expect(await route("多一列 city","edit")).toBe("update");
       expect((await getTask(tx,task.id))?.revision).toBe(2);
       await tx.query("ROLLBACK TO SAVEPOINT pb");
     });
@@ -2013,7 +2026,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
-  it("publishes parallel lookups under their own turns even when the second finishes first", async () => {
+  it("preserves each lookup id while displaying both requests and replies in arrival order", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     const chat = await database.transaction(user, ensureMainSession);
     const lookup = (message: string) => database.transaction(user, async tx => {
@@ -2038,8 +2051,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const final = await history();
     expect(final.lookingUp).toBeFalsy();
     expect(final.messages.slice(-4).map(m => [m.id,m.content])).toEqual([
-      [first.id,"你帮我看看最近有什么AI大事件"], [first.id+"-reply","AI 动态"],
-      [second.id,"你帮我看看最近有什么小孩相关的新闻"], [second.id+"-reply",answer]
+      [first.id,"你帮我看看最近有什么AI大事件"], [second.id,"你帮我看看最近有什么小孩相关的新闻"],
+      [second.id+"-reply",answer], [first.id+"-reply","AI 动态"]
     ]);
   });
 

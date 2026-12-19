@@ -11,10 +11,26 @@ export interface SelectionCheck {
   rows: { hash: string; decision: Decision }[];
 }
 export const selectionName = "逐组核对保留行和待核对行";
-export const selectionRepair = "按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，只看各组指定列的缺失。将时间换算为同一时区，再按取值和并列方向重选。交付完整结果。";
+export const selectionRepair = "先重新读取工作目录里的结果文件，以本次验收读到的内容为准，不能根据上次回复反推。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，只看各组指定列的缺失。将时间换算为同一时区，再按取值和并列方向重选。写回完整结果，读回核对。";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 const rowHash = (source: string, id: string) => digest(source + "\n" + id);
 const marker = /^逐组去重结果[：:]\s*/u;
+// Local parsing context only. Never store any raw rows on SelectionCheck.
+export function selectionBlock(spec: string) {
+  const input = spec.split(/\r?\n/);
+  const start = input.findLastIndex(l => marker.test(l.trim()));
+  if (start < 0) return;
+  const text = input.slice(start).join("\n").trim();
+  const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+  const table = lines.slice(1).map(l => l.split("|").map(s => s.trim()));
+  const header = table[0] ?? [], n = header.length - 4;
+  const split = table.findIndex(row => row[0] === "行标" && row[n + 1] === "序号");
+  return {
+    text, lines, header, n, rules: split < 2 ? [] : table.slice(1, split),
+    data: table[split] ?? [], records: table.slice(split + 1),
+  };
+}
+export type SelectionBlock = NonNullable<ReturnType<typeof selectionBlock>>;
 const bad = (error: string) => ({ error });
 
 // Strict absolute ISO instants only. Date.parse alone silently rolls Feb 30 forward.
@@ -32,30 +48,28 @@ interface Group { col: number; latest: boolean; high: boolean; whole: boolean; c
  * Key headers must match in both tables; each composite key has one final rule.
  * A marked but incomplete request must be clarified before dispatch. */
 export function selectionCheck(spec: string): SelectionCheck | { error: string } | undefined {
-  const lines = spec.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const start = lines.findLastIndex(l => marker.test(l));
-  if (start < 0) return;
-  const path = safeRelative(lines[start]!.replace(marker, ""));
+  const block = selectionBlock(spec);
+  return block && checkBlock(block);
+}
+
+export function checkBlock({ lines, header, n, rules, data, records }: SelectionBlock): SelectionCheck | { error: string } {
+  const path = safeRelative(lines[0]!.replace(marker, ""));
   if (!path || !/\.json$/i.test(path)) return bad("请明确逐组去重的 JSON 结果在任务目录中的相对路径。");
-  const table = lines.slice(start + 1).map(l => l.split("|").map(s => s.trim()));
-  const header = table[0] ?? [], n = header.length - 4;
-  const split = table.findIndex(row => row[0] === "行标" && row[n + 1] === "序号");
-  const data = table[split] ?? [];
-  if (n < 1 || n > 8 || split < 2 || header.slice(n).join("|") !== "比较列|取值|并列序号|缺失范围"
+  if (n < 1 || n > 8 || !rules.length || header.slice(n).join("|") !== "比较列|取值|并列序号|缺失范围"
     || data.slice(1, n + 1).join("|") !== header.slice(0, n).join("|") || data[n + 2] !== "状态"
     || data.length <= n + 3 || [header, data].some(h => h.includes("") || new Set(h).size !== h.length))
     return bad("请核对最终规则表和数据表的分组列、列名与顺序。");
   const groups = new Map<string, Group>();
-  for (const row of table.slice(1, split)) {
+  for (const row of rules) {
     const key = JSON.stringify(row.slice(0, n)), col = data.indexOf(row[n]!);
     if (groups.has(key) || row.length !== header.length || row.includes("") || col < n + 3
       || !["最新", "最早"].includes(row[n + 1]!) || !["大", "小"].includes(row[n + 2]!)
       || !["单行", "整组"].includes(row[n + 3]!)) return bad("每组需要唯一的最终比较列、取值方向、并列序号方向和缺失范围，请确认有冲突或未定的规则。");
     groups.set(key, { col, latest: row[n + 1] === "最新", high: row[n + 2] === "大", whole: row[n + 3] === "整组", count: 0, entries: [] });
   }
-  const source = digest(lines.slice(start).join("\n")), seen = new Set<string>();
+  const source = digest(lines.join("\n")), seen = new Set<string>();
   const rows: SelectionCheck["rows"] = [];
-  for (const row of table.slice(split + 1)) {
+  for (const row of records) {
     const key = JSON.stringify(row.slice(1, n + 1)), group = groups.get(key);
     const [id] = row, seq = row[n + 1]!, state = row[n + 2]!;
     if (!group || row.length !== data.length || !id || seen.has(id) || !/^\d+$/.test(seq) || !Number.isSafeInteger(Number(seq))
@@ -124,32 +138,60 @@ export function selectionClashes(plan: { checks: PlanCheck[]; files?: { name: st
     if (f.content.includes(name)) out.push(`acceptance.files（${f.name}）读了 ${path}：${shape}，检查脚本里不要再读它（这条检查可以删掉），brief 里也照这个格式交代`);
   return out;
 }
-export function selectionProblem(check: SelectionCheck, text: string): string | undefined {
+export type SelectionIssue = "output" | "ignore" | "review" | "keep";
+export interface SelectionFailure {
+  detail: string;
+  // Bounded, independent of display text and free of values from the owner's table.
+  selection: { failed: SelectionIssue[]; firstRow?: number };
+}
+const invalidOutput = (detail: string): SelectionFailure => ({ detail, selection: { failed: ["output"] } });
+
+export function selectionFailure(check: SelectionCheck, text: string): SelectionFailure | undefined {
   // Three flat properties, no duplicate keys, hidden extra fields or nested objects.
   let obj;
-  try { obj = JSON.parse(text); } catch { return format; }
+  try { obj = JSON.parse(text); } catch { return invalidOutput(format); }
   if (!obj || obj.ask !== false || !Array.isArray(obj.keep) || !Array.isArray(obj.review)
-    || Object.keys(obj).length !== 3 || (text.match(/"(?:[^"\\]|\\.)*"\s*:/g) ?? []).length !== 3) return format;
+    || Object.keys(obj).length !== 3 || (text.match(/"(?:[^"\\]|\\.)*"\s*:/g) ?? []).length !== 3) return invalidOutput(format);
   const actual = new Map<string, string>();
   for (const list of ["keep", "review"]) {
     for (const id of obj[list]) {
-      if (typeof id !== "string" || !id || actual.size >= check.rows.length) return format;
+      if (typeof id !== "string" || !id || actual.size >= check.rows.length) return invalidOutput(format);
       const hash = rowHash(check.source, id);
-      if (actual.has(hash)) return "行标重复或同时出现在两份名单中。";
+      if (actual.has(hash)) return invalidOutput("行标重复或同时出现在两份名单中。");
       actual.set(hash, list);
     }
   }
   const errors: string[] = [];
+  const failed = new Set<SelectionIssue>();
+  let count = 0, firstRow: number | undefined;
   for (const [i, r] of check.rows.entries()) {
     const got = actual.get(r.hash);
     actual.delete(r.hash);
     const need = ["manual", "blank", "group"].includes(r.decision) ? "review" : r.decision === "keep" ? "keep" : undefined;
     if (got === need) continue;
+    count++;
+    firstRow ??= i + 1;
+    failed.add(r.decision === "ignore" ? "ignore" : need === "review" || got === "review" ? "review" : "keep");
     const reason = r.decision === "ignore" ? "应忽略" : r.decision === "manual" ? "独立核对遗漏"
       : r.decision === "group" ? "整组核对遗漏" : r.decision === "blank" ? "比较列缺失应核对"
       : got === "review" ? "误送核对" : got === "keep" ? "错选" : "漏选";
-    if (errors.length < 12) errors.push("第" + (i + 1) + "行" + reason);
+    if (errors.length < 12) {
+      // A correction is relative to the bytes checked, which can differ from the previous chat reply.
+      const action = need ? (got ? `从 ${got} 移到 ${need}` : `加入 ${need}`) : `从 ${got} 移除`;
+      errors.push(`第${i + 1}行${reason}（${action}）`);
+    }
   }
-  if (actual.size) errors.push("含原表没有的行标");
-  if (errors.length) return "从数据表首条记录算起，" + errors.join("，") + "。请按组复核。";
+  if (count > errors.length) errors.push(`另有 ${count - errors.length} 行未列出`);
+  if (actual.size) {
+    failed.add("ignore");
+    errors.push("含原表没有的行标");
+  }
+  if (errors.length) return {
+    detail: "从数据表首条记录算起，" + errors.join("，") + "。请按组复核。",
+    selection: { failed: [...failed], ...(firstRow ? { firstRow } : {}) },
+  };
+}
+
+export function selectionProblem(check: SelectionCheck, text: string): string | undefined {
+  return selectionFailure(check, text)?.detail;
 }

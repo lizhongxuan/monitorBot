@@ -37,7 +37,7 @@ export function RevokeCard({ card, name, changed }: { card: RevokeCardView; name
   useEffect(() => { if (moved.current) rows.current[pick]?.focus(); moved.current = false; }, [pick]);
 
   if (card.status === "SUPERSEDED") return <section className="task-confirm ended revoke-card" aria-label="撤回卡，已作废">
-    <header className="mb-line"><strong>撤回哪一次改动？</strong><small>这张已换成下面的新卡</small></header></section>;
+    <header className="mb-line"><strong>撤回哪一次改动？</strong><small>已由新请求替代</small></header></section>;
 
   const open = card.status === "OPEN";
   const item = card.items[pick];

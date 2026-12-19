@@ -6,8 +6,6 @@ import { engineName, levelName, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
 import { SubBotRecord } from "./SubBotRecord";
-import { MemorySettings } from "./MemorySettings";
-import { ToolEndpoints } from "./ToolEndpoints";
 import "./upstream.css";
 
 const directoryPath = "/api/monitor/chats/bots";
@@ -51,8 +49,7 @@ export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engi
 // what they run on, read-only. UI P0-2: without a main Bot, the owner creates one here.
 const botTabs = [["main", "主 Bot"], ["sub", "子 Bot"]] as const;
 
-export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }: {
-  openPrefs: () => void;
+export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   name: string; save: (name: string) => Promise<void>; nativeBot: string | undefined;
   subs: { name: string; live: number; paused?: number; total: number }[]; pickBot: (name: string) => void;
 }) {
@@ -148,13 +145,13 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }:
     </div>
     <section className="bot-settings" role="tabpanel" id={prefix + "main-panel"} aria-labelledby={prefix + "main"}
       tabIndex={0} hidden={active !== "main"}>
-      <form onSubmit={e => { e.preventDefault(); void submit(); }}>
+      <form className="bot-name" onSubmit={e => { e.preventDefault(); void submit(); }}>
         <label>主 Bot 名称<input name="assistantName" maxLength={32} value={draft} placeholder="moni" disabled={busy}
           onChange={e => { setDraft(e.target.value); setSaved(false); }} /></label>
-        <small>默认叫 moni，改名后首页、自我介绍、任务记录和通知都会用新名字。</small>
+        <button className="mb-primary" disabled={busy || draft.trim() === name}>{busy ? "保存中…" : "保存名字"}</button>
+        <small>改名后，对话、任务记录和通知都会使用新名字。</small>
         {error && <p className="mb-error" role="alert">{error}</p>}
         {saved && <p role="status" className="bot-saved">已保存</p>}
-        <button className="mb-primary" disabled={busy || draft.trim() === name}>{busy ? "保存中…" : "保存名字"}</button>
       </form>
       {unreachable ? <p className="mb-offline" role="status">本机助手服务连不上，暂时读不到模型，也不能换模型。服务启动后再打开这里。</p>
         : directory?.settings && !directory.items.length ? <div className="bot-connect">
@@ -167,18 +164,20 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }:
           </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
         </div>
         : profile && model ? <div className="bot-model">
-          <label>模型服务<select name="botEngine" value={model.instanceId} disabled={modelState.busy}
-            onChange={e => pick({ instanceId: e.target.value, model: "", intensity: "" })}>
-            {!engine && <option value={profile.instanceId}>{profile.instanceId}（现在连不上）</option>}
-            {engines.map(e => <option key={e.id} value={e.id}>{engineName(e.name)}</option>)}</select></label>
-          <label>模型<select name="botModel" value={model.model} disabled={modelState.busy || !draftEngine}
-            onChange={e => pick({ ...model, model: e.target.value })}>
-            {!draftModel && <option value={model.model}>{modelName(model.model)}</option>}
-            {draftEngine?.models.map(m => <option key={m.id} value={m.id}>{modelName(m.id, m.label)}</option>)}</select></label>
-          <label>思考强度<select name="botEffort" value={model.intensity} disabled={modelState.busy || !draftModel?.levels.length}
-            onChange={e => pick({ ...model, intensity: e.target.value })}>
-            <option value="">默认</option>
-            {draftModel?.levels.map(l => <option key={l} value={l}>{levelName(l)}</option>)}</select></label>
+          <div className="bot-model-fields">
+            <label>模型服务<select name="botEngine" value={model.instanceId} disabled={modelState.busy}
+              onChange={e => pick({ instanceId: e.target.value, model: "", intensity: "" })}>
+              {!engine && <option value={profile.instanceId}>{profile.instanceId}（现在连不上）</option>}
+              {engines.map(e => <option key={e.id} value={e.id}>{engineName(e.name)}</option>)}</select></label>
+            <label>模型<select name="botModel" value={model.model} disabled={modelState.busy || !draftEngine}
+              onChange={e => pick({ ...model, model: e.target.value })}>
+              {!draftModel && <option value={model.model}>{modelName(model.model)}</option>}
+              {draftEngine?.models.map(m => <option key={m.id} value={m.id}>{modelName(m.id, m.label)}</option>)}</select></label>
+            <label>思考强度<select name="botEffort" value={model.intensity} disabled={modelState.busy || !draftModel?.levels.length}
+              onChange={e => pick({ ...model, intensity: e.target.value })}>
+              <option value="">默认</option>
+              {draftModel?.levels.map(l => <option key={l} value={l}>{levelName(l)}</option>)}</select></label>
+          </div>
           {draftEngine?.note && <small role="status">{draftEngine.note}</small>}
           {draftModel && !draftModel.levels.length && model.model !== "agent-default" && <small>这个模型没有可选的思考强度，按默认运行。</small>}
           {/* A known executor race (kiro driver + kiro-cli 3.11, fresh process), handled for good by native-run levelFallback. */}
@@ -187,7 +186,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }:
             <button className="mb-primary" disabled={!changed || modelState.busy || !draftModel} onClick={() => void saveModel()}>{modelState.busy ? "保存中…" : "保存模型"}</button>
             <button className="text-link" disabled={refresh} onClick={reload}>{refresh ? "正在刷新…" : "刷新模型"}</button>
           </div>
-          <small>保存后从 {name} 的下一轮开始生效；{name} 正在做事时不能换。</small>
+          {!modelState.saved && <small>模型从下一轮对话生效。{name} 正在做事时不能更换。</small>}
           {modelState.error && <p className="mb-error" role="alert">{modelState.error}</p>}
           {modelState.saved && <p role="status" className="bot-saved">已保存，下一轮生效</p>}
         </div>
@@ -195,9 +194,10 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }:
           <div><dt>模型服务</dt><dd>{directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
           <div><dt>模型</dt><dd>{directory?.items.length ? "—" : "默认模型"}</dd></div>
         </dl>}
-      <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
-      {directory?.settings && <small><a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a> 可管理模型的 API Key 和本地工具。</small>}
-      <MemorySettings name={name} openPrefs={openPrefs} />
+      {directory?.settings && <div className="bot-connections">
+        <a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a>
+        <small>管理模型服务和密钥</small>
+      </div>}
     </section>
     <section className="bot-settings" role="tabpanel" id={prefix + "sub-panel"} aria-labelledby={prefix + "sub"}
       tabIndex={0} hidden={active !== "sub"}>
@@ -213,8 +213,6 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }:
       </div>
       {/* Mounted only while open, so the settings dialog never holds a second (hidden) 关闭 button. */}
       {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={pickBot} />}
-      {/* Tool final audit boundary 4: api_call endpoints are registered here by the owner, never by a Bot. */}
-      <ToolEndpoints />
     </section>
   </>;
 }

@@ -50,6 +50,53 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
   });
 
+  it("分派前的规划单独更新时，增量列表也能区分等待、运行和断线", async () => {
+    const id = await task("整理订单表");
+    await plan(id, 1, "SENDING");
+    const initial = await tx(t => taskChanges(t));
+    const queued = initial.items.find(i => i.id === id)!;
+    expect(queued.status).toBe("QUEUED");
+    expect(queued.work?.latest).toMatchObject({ status: "waiting", title: "等待安排" });
+    const poll = async (cursor: string) => {
+      const delta = await tx(t => taskChanges(t, cursor));
+      const rows = delta.items.filter(i => i.id === id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: "QUEUED", updatedAt: queued.updatedAt });
+      expect(rows[0]?.work?.latest).toEqual((await tx(t => workFor(t, [id], "moni"))).get(id)?.latest);
+      return { cursor: delta.cursor, latest: rows[0]?.work?.latest };
+    };
+    await run("UPDATE monitor_task_plans SET status='SENT',updated_at=clock_timestamp() WHERE task_id=$1", [id]);
+    const sent = await poll(initial.cursor);
+    expect(sent.latest).toMatchObject({ status: "running", actor: "moni", title: "正在安排怎么做（第 1 次）" });
+    await run("UPDATE monitor_task_plans SET offline_since=clock_timestamp() WHERE task_id=$1", [id]);
+    const offline = await poll(sent.cursor);
+    expect(offline.latest).toMatchObject({ status: "waiting", title: "等待助手重新连接" });
+    await run("UPDATE monitor_task_plans SET offline_since=NULL,status='DONE',updated_at=clock_timestamp() WHERE task_id=$1", [id]);
+    expect((await poll(offline.cursor)).latest?.status).toBe("done");
+  });
+
+  it("只把当前版本已经开始的试跑和返工算作正在进行", async () => {
+    const id = await task("整理销售记录"), bot = randomUUID();
+    await plan(id, 1, "DONE", { output: { value: { plan: { capability: "sales" } } } });
+    await run(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id)
+      VALUES ($1,$2,$3,$4,'sales','销售助手','汇总销售记录','TRIAL',60,$5)`, [ORG, PROJECT, USER, bot, id]);
+    await run(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,'{}'::jsonb,'h','ACTIVE')`, [ORG, PROJECT, USER, bot, randomUUID()]);
+    await run(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,send_id,status)
+      VALUES ($1,$2,$3,$4,$5,1,'trial',$6,'SENDING')`, [ORG, PROJECT, USER, randomUUID(), bot, randomUUID()]);
+    const latest = async () => (await tx(t => getTask(t, id)))?.work?.latest;
+    expect(await latest()).toMatchObject({ status: "waiting", title: "等待试跑" });
+    await run("UPDATE monitor_managed_bot_runs SET status='RUNNING' WHERE managed_bot_id=$1", [bot]);
+    expect(await latest()).toMatchObject({ status: "running", title: "正在试跑" });
+    await run(`INSERT INTO monitor_task_plans (organization_id,project_id,user_id,id,task_id,task_revision,purpose,round,seq,send_id,status)
+      VALUES ($1,$2,$3,$4,$5,1,'improve',1,1,$6,'SENT')`, [ORG, PROJECT, USER, randomUUID(), id, randomUUID()]);
+    expect(await latest()).toMatchObject({ status: "running", title: "正在想怎么返工（第 1 次）" });
+    await run("UPDATE monitor_tasks SET revision=2 WHERE id=$1", [id]);
+    await run(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
+      VALUES ($1,$2,$3,$4,2,'只整理本周记录',$5)`, [ORG, PROJECT, USER, id, randomUUID()]);
+    expect(await latest()).toMatchObject({ status: "done", title: "按你改的要求重做（第 2 版）" });
+  });
+
   it("resolves lookup steps only through the matching turn in the task's source chat", async () => {
     const chat = await tx(ensureMainSession), turn = randomUUID(), id = await task("查最近的新闻");
     const line = "b".repeat(32);

@@ -8,7 +8,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { frozenChecksDir, runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
-import { selectionName, selectionProblem } from "./selection.ts";
+import { selectionName, selectionFailure, type SelectionFailure } from "./selection.ts";
 
 // PA-05 independent verifier. It reads the task's workspace on this machine
 // and never the sub-Bot's own report. P0-3: test and exit-code checks run the
@@ -30,7 +30,10 @@ import { selectionName, selectionProblem } from "./selection.ts";
 
 // Flywheel P0-04 / S6: a file check names the file and the sha256 of exactly the bytes it judged, so the delivery
 // can tell whether the user gets that same file, and a later revision can reuse it only while it is unchanged.
-export interface CheckResult { name: string; ok: boolean; detail?: string; path?: string; sha256?: string }
+export interface CheckResult {
+  name: string; ok: boolean; detail?: string; path?: string; sha256?: string;
+  selection?: SelectionFailure["selection"];
+}
 export interface Verdict { verdict: "PASSED" | "FAILED"; checks: CheckResult[] }
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -504,8 +507,8 @@ async function one(workspace: string, c: Check, since: number, reply: string | u
   const pass = { name, ok: true, ...seen };
   switch (c.kind) {
     case "row_selection": {
-      const problem = selectionProblem(c, file.text);
-      return problem ? fail(problem) : pass;
+      const failure = selectionFailure(c, file.text);
+      return failure ? { name, ok: false, ...failure, ...seen } : pass;
     }
     case "file_exists": return pass;
     case "html_element": return hasElement(file.text,c.tag) ? pass : fail("网页缺少有效的 " + c.tag + " 元素");

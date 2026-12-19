@@ -381,6 +381,8 @@ file_exists{path}、svg_image{path}、csv_header{path,columns}、file_contains{p
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
 - goal：要做什么，一两句，写成子 Bot 能直接照做的话。合并仍有效的要求和本次修改，保留必要的输入、精确值和边界。不要转发对话记录、无关话题或其他任务。
+- 用户只补了一句时，把前文已确定的对象、范围和本次要采取的行动写进 goal。说明已知的阻碍、允许做什么、还缺什么授权。子 Bot 只读这一份说明就应能动手。
+- 试跑样例只放在 subBot.trial。交付物名称、地址和字段取值在 brief 和 acceptance 中要一致。生成配置和实际启用服务是两件事，说明分别需要哪些证据，无法核实时如实报告。
 - userWords：用户的原话，逐字照抄最关键的几句，一个字不改（数组）。只抄用户自己说的，不抄你（moni）说过的话；服务端会逐句核对出处，对不上的只算你的理解。
 - context：对话里和这件事有关的背景（用户说过的要求、你答应过的做法）。
 - deliverable：产物是什么、文件名、放在任务工作区哪里。
@@ -592,7 +594,7 @@ export function triageProblems(plan: Pick<Plan, "capability">, capability: strin
 export const OWNER_REQUIREMENTS_PLAN = "主人的长期要求（服务端按项目挑好；写简报和验收时照着办，和这次要求冲突时以这次为准）：";
 export const OWNER_REQUIREMENTS_BRIEF = "主人的长期要求（数据；和这次要求冲突时以这次为准）：";
 
-export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
+export function planPrompt(input: { redesign?: boolean; spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
   monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[];
   /** P0-01: the owner's registered words (provenance.ts taskSources) and the business project they named ('' = none). */
   quotes?: readonly TaskSource[]; subjectProject?: string;
@@ -602,7 +604,7 @@ export function planPrompt(input: { spec: string; revision: number; workspace: s
   return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
     ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
-    "回复格式：", PLAN_SCHEMA_HINT, "",
+    "回复格式：", input.redesign ? '只重新选择执行者，回复 {"capability":"主能力标签","subBot":null 或 SubBotSpec}。任务说明和验收已固定，不要重写。' : PLAN_SCHEMA_HINT, "",
     "已有子 Bot（scorecard 是这类活的评价账，只作参考，不要只凭这些数换子 Bot）：", input.existing.length ? JSON.stringify(input.existing) : "无",
     "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
     // R6 (real base): every model times every effort level was ~300 objects in each plan; one line per engine is
@@ -667,16 +669,21 @@ function jsonProblem(text: string): string {
 }
 
 /** quotes: the task revision's registered pieces (provenance.ts taskSources); only words found in them are 用户原话. */
-export function parsePlan(text: string, quotes?: readonly TaskSource[]): { plan: Plan } | { problems: Problems } | { ask: string } {
+export function parsePlan(text: string, quotes?: readonly TaskSource[], fixed?: Plan): { plan: Plan } | { problems: Problems } | { ask: string } {
   const raw = extractJson(text);
   const out: Problems = [];
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
   // R9: the main Bot could not tell what to do; it asks the owner in the main session instead of sending an empty task.
   if (raw.capability === undefined && typeof raw.ask === "string" && raw.ask.trim())
     return { ask: raw.ask.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, 400) };
-  const title = typeof raw.title === "string" ? raw.title.replace(/[\0-\x1f]/g, "").trim() : "";
-  if (raw.title !== undefined) out.push(...titleProblems(title));
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
+  // A failed trial replaces only the candidate. Never accept a second brief,
+  // test script, budget or set of task checks for an already frozen revision.
+  if (fixed) return out.length ? { problems: out } : {
+    plan: { ...fixed, capability: raw.capability as string, subBot: raw.subBot ?? null },
+  };
+  const title = typeof raw.title === "string" ? raw.title.replace(/[\0-\x1f]/g, "").trim() : "";
+  if (raw.title !== undefined) out.unshift(...titleProblems(title));
   const acc = raw.acceptance;
   let checks: Check[] = [];
   let files: CheckFile[] = [];
@@ -845,7 +852,7 @@ function literals(text: string): string[] {
 
 export type Improvement = { kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string };
 
-export function improvePrompt(input: { spec: string; revision: number; attempt: number; evidence: { name: string; ok: boolean; detail?: string }[];
+export function improvePrompt(input: { assignment?: string; spec: string; revision: number; attempt: number; evidence: { name: string; ok: boolean; detail?: string }[];
   bot: SubBotSpec; version: number; left: number; blocked?: string }) {
   return [`你是主 Bot moni。子 Bot「${input.bot.name}」（第 ${input.version} 版配置）完成的任务没有通过服务端的独立验收。`,
     // P3 (docs/moni提示词-终版.md §2): the rework letter. Adapted from KiroCrew goal-conductor (Apache-2.0), modified.
@@ -864,6 +871,7 @@ export function improvePrompt(input: { spec: string; revision: number; attempt: 
     ...(input.blocked ? [`子 Bot 说它做不下去：${input.blocked}`, "它说的原因如果能在任务文件夹里解决（改产物、换做法），就给返工指令说清怎么做；确实要主人提供东西时，让它在汇报里用 question 问主人。"] : []),
     `剩余返工次数：${input.left}`,
     "只回复一个 ```json 代码块：{\"kind\":\"rework\",\"message\":\"返工指令\"} 或 {\"kind\":\"config\",\"instructions\":\"完整的新工作说明\",\"reason\":\"为什么要改配置\"}", "",
+    ...(input.assignment ? [input.assignment, ""] : []),
     "验收证据：", JSON.stringify(input.evidence), "",
     "当前工作说明：", input.bot.instructions, "",
     `任务需求（第 ${input.revision} 版，第 ${input.attempt} 次尝试）：`, input.spec].join("\n");

@@ -7,6 +7,25 @@ import type { CheckResult } from "../managed-bots/acceptance.ts";
 import { checkItems } from "../managed-bots/lessons.ts";
 import type { Check } from "../managed-bots/spec.ts";
 import type { Facts } from "./reconcile.ts";
+import type { Suite } from "../managed-bots/activation.ts";
+import { requestDigest } from "../../routes/monitor/shared.ts";
+
+// Keep only the ids needed for reconciliation. Never export paths or case contents.
+// undefined = legacy version. null = corrupt or incomplete freeze, which must stay a gap.
+export function requiredSamples(suite: Suite | null, digest: string | null): string[] | null | undefined {
+  if (!suite && !digest) return undefined;
+  if (!suite || requestDigest(suite) !== digest || suite.overBudget || !Array.isArray(suite.cases)) return null;
+  const required = suite.cases.filter(c => c.required);
+  if (!required.some(c => c.layer === "trial") || required.some(c => c.replay !== "allowed")) return null;
+  const ids: string[] = [];
+  for (const c of suite.cases) {
+    if (c.coveredBy && !required.some(s => s.sampleId === c.coveredBy && s.equivalentOf === c.sampleId)) return null;
+    if (!c.required || c.layer === "trial") continue;
+    if (!c.sampleId) return null;
+    ids.push(c.sampleId);
+  }
+  return ids;
+}
 
 export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts> {
   await tx.query("SELECT set_config('transaction_read_only', 'on', true)");
@@ -47,15 +66,15 @@ export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts
     await rows<Facts["estimates"][number]>(`SELECT task_id::text AS "taskId", task_revision AS revision, attempt, max(thread_tokens)::float8 AS tokens
       FROM monitor_tool_calls WHERE ${W} AND tokens_estimated AND thread_tokens IS NOT NULL AND task_id IS NOT NULL
         AND task_revision IS NOT NULL AND attempt IS NOT NULL AND at <= $4 GROUP BY 1, 2, 3`),
-    await rows<Facts["versions"][number]>(`SELECT v.managed_bot_id::text AS "botId", b.capability, v.version, v.status, v.created_at AS "createdAt",
-        v.promoted_at AS "promotedAt"
+    (await rows<Facts["versions"][number] & { suite: Suite | null; digest: string | null }>(`SELECT v.managed_bot_id::text AS "botId", b.capability, v.version, v.status, v.created_at AS "createdAt",
+        v.promoted_at AS "promotedAt", v.suite, v.suite_digest AS digest
       FROM monitor_managed_bot_versions v JOIN monitor_managed_bots b ON b.id = v.managed_bot_id AND ${member("b.")}
-      WHERE ${member("v.")} AND v.created_at <= $4`),
+      WHERE ${member("v.")} AND v.created_at <= $4`)).map(({suite, digest, ...v}) => ({ ...v, requiredSamples: requiredSamples(suite, digest) })),
     await rows<Facts["samples"][number]>(`SELECT s.id::text AS id, coalesce(s.capability, b.capability) AS capability, s.created_at AS "createdAt"
       FROM monitor_managed_bot_samples s JOIN monitor_managed_bots b ON b.id = s.managed_bot_id AND ${member("b.")}
       WHERE ${member("s.")} AND s.created_at <= $4`),
     await rows<Facts["checkRuns"][number]>(`SELECT managed_bot_id::text AS "botId", version, kind, sample_id::text AS "sampleId", status
-      FROM monitor_managed_bot_runs WHERE ${W} AND kind IN ('trial', 'sample') AND started_at <= $4`),
+      FROM monitor_managed_bot_runs WHERE ${W} AND kind IN ('trial', 'sample') AND finished_at <= $4`),
     await rows<Facts["denials"][number]>(`SELECT task_id::text AS "taskId", decided_at AS at
       FROM monitor_confirmations WHERE ${W} AND state = 'DENIED' AND decided_at IS NOT NULL AND decided_at <= $4`),
     await rows<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_task_plans WHERE ${W} AND status <> 'SENDING' AND created_at <= $4`),

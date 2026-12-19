@@ -67,15 +67,7 @@
 :is(.mb-stream, .task-main) .access-card header strong { color: var(--ink); font-size: 16px; line-height: 1.5; }
 :is(.mb-stream, .task-main) .access-card .said { font-size: 14px; line-height: 1.65; }
 .access-card .mine-line { color: var(--muted); font-weight: 400; line-height: 1.65; }
-.review-list .task-confirms { margin: 0; gap: 0; }
-.review-list .task-confirm:last-child { margin-bottom: 0; }
 .review-empty { color: var(--muted); text-align: center; padding-top: 16vh; }
-.review-list:has(> :not(.review-empty)) .review-empty { display: none; }
-.review-list .task-confirm.ended, .review-list .task-confirm-detail { font-size: 13px; color: var(--muted); padding-block: 12px; }
-.review-list .task-confirm.critical .card-meta { color: var(--t-red); }
-.review-list .task-confirm header strong { color: var(--ink); font-size: 16px; }
-.review-list .task-confirm-detail + .task-confirm-detail { border-top: 1px solid var(--edge); }
-.mb-workspace .review-list .task-confirm button { box-shadow: none; }
 @media(max-width:760px){
   .mb-chat > header.mb-chat-head { height: 48px; padding: 0 7px; }
   .mb-chat .mb-chat-head > .grow { gap: 5px; }
@@ -89,14 +81,42 @@
 .mb-chat .conversation-tabs button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;inset-inline:0;height:2px;background:var(--accent);border-radius:2px}
 .mb-chat .conversation-tabs .count{font-size:11px;line-height:18px;min-width:18px;padding:0 5px;color:var(--violet);background:var(--wash);border-radius:6px;text-align:center}
 .review-pane{flex:1;min-height:0;overflow:auto;padding-inline:clamp(16px,3vw,40px);overscroll-behavior:contain;scroll-padding:16px}
-.review-list{margin:auto;max-width:730px;padding-block:6px 24px}
-.review-list :is(.task-confirm,.mb-action){display:grid;border:0;border-bottom:1px solid var(--edge);box-shadow:none;background:none;border-radius:0;padding:24px 0;margin:0;gap:10px;color:var(--text)}
-.review-list .card-title{font-size:16px;font-weight:650;color:var(--ink)}
-.review-list .card-meta{font-size:12px;color:var(--muted);font-weight:500}
-.review-list .card-dot{display:none}
-.review-list :is(.task-confirm,.mb-action):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.review-history { display: grid; gap: 12px; margin-top: 22px; }
-.review-history h3 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 0; }
+/* The transcript keeps its standalone cards. Reviews share a compact list. */
+.review-list { margin: auto; max-width: 860px; padding: 2px 0 24px; list-style: none; }
+.review-list > li { min-width: 0; padding: 12px 0; overflow-wrap: anywhere; }
+.review-list > li + li { border-top: 1px solid var(--edge); }
+.review-list .task-confirms { margin: 0; gap: 0; }
+.review-list > li :is(.task-confirm, .mb-action, .review-record) {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; border: 0; box-shadow: none;
+  background: none; border-radius: 0; padding: 0; margin: 0; color: var(--text); font-size: 13px; line-height: 1.5;
+}
+.review-list .task-confirm-detail { font-size: 13px; color: var(--muted); margin: 0; }
+.review-list .card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--muted); }
+.review-list .card-meta time, .review-list .review-time { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.review-list .review-time { float: right; }
+.review-list .card-meta .pill { padding: 1px 7px; font-size: 11px; line-height: 18px; }
+.review-list .card-dot { display: none; }
+.review-list :is(.task-confirm,.mb-action):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.review-list > li .card-title, .review-list .task-confirm header strong { font-size: 14px; font-weight: 620; color: var(--ink); }
+.review-list .task-confirm.critical header strong { color: var(--t-red); }
+.review-list .card-actions { gap: 5px 8px; }
+.mb-workspace .review-list :is(.task-confirm,.mb-action) :is(.mb-options,footer) button {
+  min-height: 30px; padding-block: 4px; font-size: 13px; line-height: 1.5; box-shadow: none;
+}
+.review-list details.source-details > summary { min-height: 24px; font-size: 12px; padding: 0; }
+.review-list > li :is(.review-record,.card-unified) {
+  display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px;
+}
+.review-list :is(.review-record,.card-unified) > * { flex: 1 0 100%; min-width: 0; }
+.review-list .review-record > :has(+ details:not([open])),
+.review-list .card-unified > .card-actions { flex: 1 1 12rem; }
+.review-list :is(.review-record,.card-unified) > details[open] > summary { margin-left: auto; }
+.review-list :is(.review-record,.card-unified) > details:not([open]) { flex: 0 0 auto; margin-left: auto; }
+@media (max-width: 600px) {
+  .review-list .review-record > :has(+ details:not([open])) { flex-basis: 9rem; }
+  .review-list > li { padding-block: 10px; }
+  .mb-workspace .review-list .task-confirm .mb-options button { min-height: 34px; }
+}
 .review-record {
   display: grid; gap: 8px; min-width: 0; grid-template-columns: minmax(0, 1fr);
   border: 1px solid var(--edge); background: var(--sheet); border-radius: 12px;
@@ -156,6 +176,8 @@ details.source-details > summary:focus-visible { outline: 2px solid currentColor
 .source-details > summary svg { width: 14px; height: 14px; flex: none; transform: rotate(90deg); }
 @media (prefers-reduced-motion: no-preference) { .source-details > summary svg { transition: transform .15s; } }
 .source-details[open] > summary svg { transform: rotate(-90deg); }
+.source-details[open] > summary > .when-closed,
+.source-details:not([open]) > summary > .when-open { display: none; }
 .source-details[open] > summary { margin-bottom: 4px; }
 .source-body {
   min-width: 0; padding: 10px 12px; background: var(--soft); border-radius: 8px;

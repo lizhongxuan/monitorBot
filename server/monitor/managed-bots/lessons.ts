@@ -4,7 +4,7 @@ import { tellNotice } from "../notice-reminders.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { checkName, INPUTS_CHANGED, type CheckResult } from "./acceptance.ts";
-import { selectionRuleField } from "./selection-input.ts";
+import { effectiveSelection } from "./selection-input.ts";
 import type { Check } from "./spec.ts";
 
 // D6 改进档案 (roles plan), redone for 数据飞轮第四版 §5.4 and 8.3 step 2. Lessons belong to a capability, not to one
@@ -70,15 +70,13 @@ const LABELS: Record<string, string> = {
 /** What an item means, in words for the sub-Bot page. Never names a task's path or value. */
 export const itemLabel = (key: string) => LABELS[key] ?? "验收没通过";
 
-// selectionProblem (selection.ts) names each wrong row with one of these reasons; at most 12 rows are listed.
-// shortcut: read from the verifier's own words because the check result has no structured reasons; give
-// selectionProblem a reason list when selection.ts is next changed.
+// Results frozen before structured failure categories were added only carry a capped Chinese detail.
 const SELECTION_LIST = /^从数据表首条记录算起，/;
-const SELECTION_REASONS: [string, RegExp][] = [
-  [ITEMS.selectionKeep, /错选|漏选/],
-  [ITEMS.selectionReview, /独立核对遗漏|整组核对遗漏|比较列缺失应核对|误送核对/],
-  [ITEMS.selectionIgnore, /应忽略|含原表没有的行标/],
-];
+const SELECTION_REASONS = [
+  ["keep", ITEMS.selectionKeep, /错选|漏选/],
+  ["review", ITEMS.selectionReview, /独立核对遗漏|整组核对遗漏|比较列缺失应核对|误送核对/],
+  ["ignore", ITEMS.selectionIgnore, /应忽略|含原表没有的行标/],
+] as const;
 
 /**
  * Pure: the semantic items an acceptance judged, true when clean. Results are matched to the frozen checks by the
@@ -95,13 +93,19 @@ export function checkItems(checks: readonly Check[], results: readonly CheckResu
     const r = results.find(x => x.name === checkName(c));
     if (!r) continue;
     if (c.kind !== "row_selection") { put(item(c.kind), r.ok); continue; }
-    if (r.ok) { for (const [k] of SELECTION_REASONS) put(k, true); put(ITEMS.selectionOutput, true); continue; }
+    if (r.ok || r.selection) {
+      const failed = r.selection?.failed ?? [];
+      const readable = !failed.includes("output");
+      put(ITEMS.selectionOutput, readable);
+      if (readable) for (const [category, key] of SELECTION_REASONS) put(key, !failed.includes(category));
+      continue;
+    }
     const detail = r.detail ?? "";
     if (!SELECTION_LIST.test(detail)) { put(ITEMS.selectionOutput, false); continue; }
     // The file was read and every row compared: what is not listed was right, unless the list was cut at 12 rows.
     const listed = (detail.match(/第\d+行/g) ?? []).length;
     put(ITEMS.selectionOutput, true);
-    for (const [k, words] of SELECTION_REASONS) {
+    for (const [, k, words] of SELECTION_REASONS) {
       if (words.test(detail)) put(k, false);
       else if (listed < 12) put(k, true);
     }
@@ -120,9 +124,6 @@ export interface RequirementFacts {
   csvHeader?: true;
 }
 
-// The table contract selection.ts accepts. shortcut: a copy of its marker, read-only; use a parser exported from
-// selection-input.ts once it has one for the table (the simple policy line already reads through it).
-const MARKER = /^逐组去重结果[：:]/u;
 // A dedupe asked in plain words, not one that is ruled out ("不用去重", "无需去重", "别去重").
 // shortcut: a word list, only deciding whether the "ask when the column is missing" line goes in (it never fills a value);
 // replace it with the requirement's semantic keys once tasks.ts records them (design 4.3, 5.1).
@@ -130,21 +131,15 @@ const DEDUP_WORDS = /去重|重复的[^。\n]{0,12}只(?:留|保留)|(?:只|仅)
 const NEGATED = /(?:不用|不要|无需|不需要|不必|别|没有?|免|不)\s*$/u;
 
 function ruleColumns(spec: string): string[] | null {
-  const lines = spec.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const start = lines.findLastIndex(l => MARKER.test(l));
-  if (start >= 0) {
-    const header = (lines[start + 1] ?? "").split("|").map(s => s.trim()), n = header.length - 4;
+  const current = effectiveSelection(spec);
+  if (current?.block) {
+    const { header, n, rules } = current.block;
     if (n < 1 || header.slice(n).join("|") !== "比较列|取值|并列序号|缺失范围") return null;
-    const cols: string[] = [];
-    for (const line of lines.slice(start + 2)) {
-      const row = line.split("|").map(s => s.trim());
-      if (row[0] === "行标") break;
-      if (row[n] && !cols.includes(row[n]!)) cols.push(row[n]!);
-    }
+    const cols = [...new Set(rules.map(r => r[n] ?? "").filter(Boolean))];
     return cols.length ? cols : null;
   }
   // R2c (r17b): read as the row check reads it (a hand-over's own last line, then its changes), not the first line.
-  const field = selectionRuleField(spec)?.trim();
+  const field = current?.simple?.terms.field.trim();
   return field ? [field] : null;
 }
 

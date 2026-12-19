@@ -1474,10 +1474,10 @@ export function App() {
         ] : []),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「设置」.
         ...(canChat ? [
-          {id:"mine-settings",title:"设置 · 通用",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、花钱上限",target:()=>{location.hash=mineHash("settings");}},
+          {id:"mine-settings",title:"设置 · 通用",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、系统通知、每日上限",target:()=>{location.hash=mineHash("settings");}},
           {id:"mine-sources",title:"设置 · 数据来源和通知渠道",kind:"设置",detail:"插件、飞书、钥匙",target:()=>{location.hash=mineHash("sources");}},
-          {id:"mine-tools",title:"设置 · 工具",kind:"设置",detail:"不让 moni 用",target:()=>{location.hash=mineHash("tools");}},
-          {id:"mine-prefs",title:"设置 · 偏好",kind:"设置",detail:"记下的偏好",target:()=>{location.hash=mineHash("prefs");}},
+          {id:"mine-tools",title:"设置 · 工具",kind:"设置",detail:"工具权限、子 Bot 可调的接口、登记接口",target:(query?:string)=>{location.hash=mineHash("tools",query && "子 Bot 可调的接口、登记接口".includes(query) ? "endpoints" : undefined);}},
+          {id:"mine-prefs",title:"设置 · 偏好",kind:"设置",detail:"记忆与偏好、称呼、关注、习惯决定、最近删除",target:(query?:string)=>{location.hash=mineHash("prefs",query && "习惯决定".includes(query) ? "habits" : undefined);}},
         ] : []),
         ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && id!=="todo" && (canChat || (id!=="chat" && id!=="tasks")) && (isAdmin||id!=="audit"))
           .map(id=>({id,title:id==="chat"?"Bot 对话":id==="tasks"?"任务":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),

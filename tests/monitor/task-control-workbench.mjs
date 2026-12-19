@@ -79,8 +79,8 @@ try {
       acceptanceEvidence: { revision: 2, verdict: "PASSED", checks: [{ name: "字段齐全", ok: true }, { name: "金额核对", ok: true, detail: "12 条一致" }], checkedAt: iso(-5e3) },
       archived: [{ revision: 1, attempt: 1, reason: "superseded", summary: "旧版缺客户名称列", at: iso(-7200e3) }] }),
     base(6, "依赖检查", "DONE", { summary: "已完成，待验收" }),
-    base(7, "读取网页", "NEEDS_CONFIRM", { confirmation: { id: uid(107), revision: 1, expiresAt: iso(25e3),
-      action: perm(7, "Fetch URL", '{"url":"https://example.com"}') } }),
+    base(7, "检查示例提交", "NEEDS_CONFIRM", { confirmation: { id: uid(107), revision: 1, expiresAt: iso(25e3),
+      action: perm(7, "data_query", '{"source":"example"}') } }),
     // Design round 11: question cards are a title, their options and 「自己写」; a typed choice answers them too.
     base(8, "测试看护", "NEEDS_CONFIRM", { confirmation: { id: uid(108), revision: 1, expiresAt: iso(30 * 60e3), category: "question",
       action: { id: "act-8", turnId: "turn-8", kind: "question", title: "跳过的 2 个用例要算失败吗", detail: "本机测试里有 2 个用例一直被跳过。", options: ["算失败，告诉我", "不算，跳过就行"] } } }),
@@ -185,6 +185,9 @@ try {
   await page.getByRole("button", {name:/^审核与提问/}).click();
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
   await merge.waitFor();
+  const reviewOrder = () => page.locator("#chat-reviews .review-list > li").evaluateAll(rows => rows.map(r => r.dataset.requestedAt));
+  const initialOrder = await reviewOrder();
+  assert.deepEqual(initialOrder, [3,4,7,8,9].map(i => tasks.get(uid(i)).updatedAt));
   assert.match(await merge.getAttribute("class"), /critical/);
   // Design round 11: one title line and the choices in view; action, target and validity under 看原话.
   assert.match(await merge.innerText(), /审核 · 合并代码[\s\S]*合并 feat\/export/);
@@ -194,11 +197,14 @@ try {
   const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
   assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
   const web = page.locator('.task-confirm[data-confirm="' + uid(7) + '"]');
+  assert.match(await web.innerText(), /想使用工具「data_query」/);
+  assert.doesNotMatch(await web.innerText(), /只用这一次|它会换个做法/);
+  assert.ok((await web.boundingBox()).height <= 112);
   await web.locator(".card-raw > summary").click();
   assert.match(await web.locator(".card-raw").innerText(), /目标\s*后端未提供/);
   const skip = page.locator('.task-confirm[data-confirm="' + uid(8) + '"]');
   const cal = page.locator('.task-confirm[data-confirm="' + uid(9) + '"]');
-  assert.match(await skip.innerText(), /澄清[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
+  assert.match(await skip.innerText(), /待回答[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
   // Only the first seven fixtures have a transcript. A task without one opens its detail.
   await merge.getByRole("button", { name: "查看子会话" }).waitFor();
   assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "自己写", "查看任务", "不回答，让它自己定"]);
@@ -225,7 +231,7 @@ try {
   assert.deepEqual(answers[0], { id: uid(3), cid: uid(103), behavior: "allow" });
   // X25: no main-session line, no executor name, after a card is answered.
   assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
-  // A decision in the conversation is the same card under 已处理.
+  // A decision in the conversation keeps its place in the review list.
   await page.getByRole("button", {name:"对话",exact:true}).click();
   await page.locator('#chat-feed [data-confirm="' + uid(4) + '"] [data-answer="deny"]').click();
   await record(104).getByText("已拒绝").waitFor();
@@ -233,8 +239,11 @@ try {
   assert.equal(answers.at(-1).behavior, "deny");
   await page.getByRole("button", {name:/^审核与提问/}).click();
   await plain.waitFor({state:"detached"});
+  const storedReceipt = await record(104).innerText();
   await record(104).locator("summary").click();
   assert.match(await record(104).innerText(), /运行检查脚本[\s\S]*处理于[\s\S]*check\.mjs/);
+  await record(104).locator("summary").press("Enter");
+  assert.equal(await record(104).innerText(), storedReceipt);
   // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
   await cal.getByRole("button", { name: "自己写" }).click();
   const box = cal.getByLabel("自己写回答");
@@ -247,10 +256,15 @@ try {
   await cal.getByRole("button", { name: "提交回答" }).click();
   await cal.waitFor({ state: "detached" });
   assert.match(await record(109).innerText(), /已回答[\s\S]*同步哪个日历[\s\S]*只要工作日历里的会议/);
-  assert.deepEqual(await page.locator(".review-history .review-record").evaluateAll(els => els.map(el => el.dataset.reviewed)), [uid(109), uid(104), uid(103)]);
+  assert.deepEqual(await page.locator("#chat-reviews .review-record").evaluateAll(els => els.map(el => el.dataset.reviewed)), [uid(103), uid(104), uid(109)]);
+  assert.equal(await page.locator("#chat-reviews").getByText("已处理", { exact: true }).count(), 0);
+  assert.deepEqual(await reviewOrder(), initialOrder);
+  assert.equal(await record(109).locator("time").getAttribute("datetime"), tasks.get(uid(9)).reviews[0].createdAt);
+  if (shots) await page.screenshot({ path: shots + "/mixed-reviews.png" });
   assert.deepEqual(answers.at(-1), { id: uid(9), cid: uid(109), behavior: "answer", message: "只要工作日历里的会议" });
   // Expiry: the card turns into "已过期" and cannot be answered (its choices are gone).
   await web.getByText("已过期", { exact: true }).waitFor({ timeout: 30000 });
+  assert.equal(await web.getByText("待审核", { exact: true }).count(), 0);
   assert.equal(await web.getByRole("button", { name: "同意本次" }).count(), 0);
   assert.equal(await web.getByRole("button", { name: "拒绝" }).count(), 0);
   assert.equal(answers.length, 3);
@@ -355,10 +369,46 @@ try {
 
   // A query without a worker transcript belongs on the task rail only.
   tasks.set(uid(10), base(10, "独立查询", "DONE", { owner: { kind: "main", botId: null, name: "moni" }, sessionId: null, updatedAt: iso() }));
+  // Older receipts have no snapshot. One lookup completes while open, the other after closing.
+  const legacy = [110,111].map(i => ({ id: uid(i), revision: 1, behavior: "allow", headline: "操作授权",
+    createdAt: iso((i-115)*60000), decidedAt: iso((i-114)*60000), lookup: true }));
+  tasks.get(uid(4)).reviews.push(...legacy);
+  const requests = [];
+  const delayed = Promise.withResolvers();
+  await page.route("**/tasks/" + uid(4) + "/confirmations/*/review", async route => {
+    const id = route.request().url().split("/").at(-2);
+    requests.push(id);
+    if (id === uid(111)) await delayed.promise;
+    const command = id === uid(110) ? "node /test/check.mjs" : "ls /test/workspace";
+    await route.fulfill({ json: { content: reviewSnapshot(perm(id,"run_command",JSON.stringify({command}))) } });
+  });
   await toChat();
   await page.reload();
   await rail.locator(".task-row").filter({ hasText: "独立查询" }).waitFor();
   assert.equal(await row("独立查询").count(), 0);
+  const receiptState = card => card.evaluate(el => [el.innerText,el.getAttribute("aria-label"),el.offsetHeight]);
+  const first = record(110), second = record(111);
+  await first.waitFor();
+  const before = await Promise.all([receiptState(first),receiptState(second)]);
+  assert.deepEqual(requests, []);
+  await first.locator("summary").click();
+  await first.locator(".source-body").getByText(/运行检查脚本/).waitFor();
+  assert.equal(await first.locator(".card-title").innerText(), "操作授权");
+  assert.match(await first.innerText(), /收起详情[\s\S]*check\.mjs/);
+  await first.locator("summary").press("Enter");
+  assert.deepEqual(await receiptState(first),before[0]);
+  await second.locator("summary").click();
+  await second.getByRole("status").waitFor();
+  await second.locator("summary").click();
+  delayed.resolve();
+  await second.locator(".source-body").getByText("ls /test/workspace").waitFor({state:"attached"});
+  assert.deepEqual(await receiptState(second),before[1]);
+  await second.locator("summary").press("Enter");
+  assert.match(await second.innerText(), /收起详情[\s\S]*ls \/test\/workspace/);
+  await second.locator("summary").click();
+  assert.deepEqual(await Promise.all([receiptState(first),receiptState(second)]), before);
+  assert.deepEqual(requests,legacy.map(r=>r.id));
+  console.log("PASS: opening and closing two old permissions preserves each receipt, including a late response");
   await row("订单导出").click();
   await page.locator("#chat-feed .mb-mine").first().waitFor();
   assert.equal(await page.locator("#chat-feed .sub-brief, #chat-feed .sub-progress").count(), 0);

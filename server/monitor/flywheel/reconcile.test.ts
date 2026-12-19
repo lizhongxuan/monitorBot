@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { reconcile, renderReconciliation, type Facts } from "./reconcile.ts";
 import { childRequestId } from "../dispatch-keys.ts";
+import { requiredSamples } from "./read.ts";
+import { requestDigest } from "../../routes/monitor/shared.ts";
+import type { Suite } from "../managed-bots/activation.ts";
 
 // Synthetic business rows, shaped like what read.ts SELECTs. Hours from T0.
 const T0 = new Date("2026-12-01T00:00:00Z");
@@ -301,6 +304,32 @@ describe("design 5.5 gaps: count and oldest wait", () => {
     const g = reconcile(f).gaps.noTrial;
     expect(g.items.map(i => i.key).sort()).toEqual(["b1 v1", "b2 v2"]);
     expect(g.oldestWaitMs).toBe(LATER.getTime() - at(1).getTime());
+  });
+  it("audits the frozen replacement and rollback without ever requiring the original row data to be replayed", () => {
+    const f = empty();
+    const base = { sampleAt: null, source: null, promptDigest: "p", checksDigest: "c", checkFilesDigest: null,
+      inputs: { state: "none" as const }, why: null, coveredBy: null, equivalentOf: null };
+    const suite: Suite = { policyVersion: 1, verifierVersion: 1, baseVersion: 1, baseEpoch: 1, specHash: "spec", toolsDigest: "t", overBudget: 0, cases: [
+      { ...base, key: "trial", layer: "trial", required: true, replay: "allowed", sampleId: null },
+      { ...base, key: "original", layer: "regression", sampleId: "original", required: false, replay: "forbidden", coveredBy: "derived" },
+      { ...base, key: "derived", layer: "regression", sampleId: "derived", required: true, replay: "allowed", equivalentOf: "original" },
+    ] };
+    const required = requiredSamples(suite, requestDigest(suite));
+    expect(required).toEqual(["derived"]);
+    f.versions = [
+      { botId: "b", capability: "pick", version: 1, status: "ACTIVE", createdAt: at(0), promotedAt: at(8), requiredSamples: [] },
+      { botId: "b", capability: "pick", version: 2, status: "RETIRED", createdAt: at(3), promotedAt: at(6), requiredSamples: required },
+    ];
+    f.samples = ["original", "derived", "later"].map((id, i) => ({ id, capability: "pick", createdAt: at(2 + i * 2) }));
+    f.checkRuns = [1, 2].map(version => ({ botId: "b", version, kind: "trial", sampleId: null, status: "PASSED" }));
+    const missing = () => reconcile(f).gaps.noTrial.items.map(i => i.key);
+    expect(missing()).toEqual(["b v2"]);
+    f.checkRuns.push({ botId: "b", version: 2, kind: "sample", sampleId: "derived", status: "PASSED" });
+    expect(missing()).toEqual([]);
+    f.versions[1]!.requiredSamples = requiredSamples(suite, "changed");
+    expect(missing()).toEqual(["b v2"]);
+    suite.cases.pop();
+    expect(requiredSamples(suite, requestDigest(suite))).toBeNull();
   });
   it("no gap at all reports 0 and no wait", () => {
     expect(reconcile(new World().passed("a").f).gaps.noResult).toEqual({ count: 0, oldestWaitMs: null, items: [] });
