@@ -11,7 +11,7 @@ import type { AppConfig } from "../config.ts";
 import { createMonitorApp } from "../main.ts";
 import { seedLocalFixture } from "../monitor/seed.ts";
 import { MonitorDatabase } from "../monitor/store/database.ts";
-import { applyMigrations } from "../monitor/store/migrations.ts";
+import { applyMigrations, verifyMigrations } from "../monitor/store/migrations.ts";
 import { isDisposableTestDatabaseUrl } from "../monitor/test-database.ts";
 import { agentOptions, installAgent, plist, plistPath, uninstallAgent, type Launchctl } from "./launch-agent.ts";
 import { acquireLock, checkBrowserPort, checkDisk, ensurePostgres, EXIT, LauncherError, readLock, releaseLock, start, upgrade } from "./launcher.ts";
@@ -206,6 +206,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-18 with PostgreSQ
   }, 30_000);
   afterAll(async () => {
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("detects an uninitialized database and a missing update even when the latest version is present", async () => {
+    const isolated = "startup_" + randomUUID().replaceAll("-", "");
+    const p = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + isolated });
+    try {
+      await p.query("CREATE SCHEMA " + isolated);
+      await expect(verifyMigrations(p)).rejects.toThrow("npm run db:migrate");
+      await p.query(`CREATE TABLE schema_migrations AS SELECT * FROM ${schema}.schema_migrations
+        WHERE version <> '091_delivery_snapshots.sql'`);
+      await expect(verifyMigrations(p)).rejects.toThrow("091_delivery_snapshots.sql");
+      await expect(verifyMigrations(pool)).resolves.toBeUndefined();
+    } finally {
+      await p.end();
+      await pool.query("DROP SCHEMA IF EXISTS " + isolated + " CASCADE");
+    }
   });
 
   it("027 turns old chats into read-only legacy sub sessions; reading works, writing and old cards do not, nothing gains rights", async () => {

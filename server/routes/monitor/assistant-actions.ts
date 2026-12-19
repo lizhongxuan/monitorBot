@@ -1,5 +1,6 @@
 import { basename } from "node:path";
-import { acceptTask, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
+import { CHOICE_REPLY } from "../../monitor/task-handoff.ts";
+import { acceptTask, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { handoverPieces, recordSources, withHanded } from "../../monitor/provenance.ts";
@@ -109,7 +110,18 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   const saids=words.map(w=>(items.length>1 ? w.trim().replace(ITEM_NUMBER,"") : w.trim()).replace(HAND_OVER_STARTER,"") || w);
   // R3 P2-4 (r19g S7): the goal was named by the message's first 120 characters (a table in it) and both items by the
   // same first clause. Items get names of their own (as splitDelegation's do) and the goal is named by them.
-  const titles=distinctTitles(saids);
+  const titles=distinctTitles(items.map((item,i)=>{
+    const said=saids[i]!;
+    if (item.kind!=="task") return said;
+    if (item.title && !needsName(item.title)) return item.title;
+    // Older routers supply only the verbatim quote. Bind a choice only to the
+    // immediately preceding unanswered question, never a completed sibling task.
+    if (previous && (needsName(said) || CHOICE_REPLY.test(said))) {
+      const subject=taskTitle(previous.replace(/^你帮我/, ""));
+      return /^(随机|随便)/.test(said) ? "随机"+subject : subject;
+    }
+    return said;
+  }));
   const goal=tasks>1 ? await createGoal(tx,{requestId:key,chatId:row.chat_id,
     title:goalTitle(items.flatMap((item,i)=>item.kind==="task" || item.kind==="watch" ? [titles[i]!] : []))}) : undefined;
   // R3 P2-4: with more than one item, each receipt line says which item it is.
@@ -178,9 +190,16 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       // R3 P2-5: a row rule it cannot read means the task runs on the main Bot's own checks only; the owner hears so now.
       const rows=item.kind==="task" ? selectionForTask(message) : undefined;
       const sourceNote=sources.map(file=>file.name+" 第 "+file.revision+" 版").join("、");
-      // Liveliness v1 (C8): a watch says its interval; the deadline is added below only once its link is saved.
-      lines.push(no(i)+"已接下「"+task.title+"」，"+(sourceNote ? "会用 "+sourceNote+"的副本，保留原文件。" :
-        item.kind==="watch" ? "跑通后每 "+item.minutes+" 分钟检查一次，有变化就提醒你。" : "做好后告诉你。")+
+      const ack=item.kind==="task" && item.ack;
+      const natural=ack && /我/.test(ack) && !/已|正在|接下|授权|批准|同意|拒绝|暂停|取消|发布|外发|上传|发送到|执行中|完成了|做好了/.test(ack);
+      // Liveliness v1 (C8) on release 3a2f46a's wording: a watch also says its interval; the deadline replaces this
+      // line below only once its link is saved (follow-links.ts linkHandOver).
+      const reply=sourceNote ? `我会用 ${sourceNote}的副本来做「${task.title}」，保留原文件。` :
+        item.kind==="watch" ? `我先验证「${task.title}」的检查方式，跑通后每 ${item.minutes} 分钟检查一次，有变化就提醒你。` :
+        natural ? ack : needsName(task.title) ? "我会按刚才说的做，结果放在这里。" :
+        /^随机.*(?:图片|插画|图)$/.test(task.title) ? "那我来挑主题和画风，画好后把图放在这里。" :
+        `我来做「${task.title}」，做好后把结果放在这里。`;
+      lines.push(no(i)+reply+
         (rows && "unread" in rows ? "这件没有逐行核对："+rows.unread+"，做好后请自己核对一下。" : ""));
     }
   }

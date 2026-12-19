@@ -1376,6 +1376,8 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .chat-frame .chat-main .write{border:1px solid var(--line);box-shadow:0 3px 16px #15193709;border-radius:17px;background:var(--surface)}
 .chat-frame .chat-main .write:focus-within{border-color:var(--pick-line);box-shadow:0 0 0 3px var(--lavender)}
 .chat-frame .chat-main .write-area{padding-top:8px}
+.chat-main .read-warning{max-width:730px;margin:0 auto 8px;padding:7px 12px;border-radius:10px;font-size:13px;gap:8px}
+.chat-main .read-warning button{flex:none;min-height:28px}
 .chat-frame .chat-main .back-latest{position:static;transform:none;margin:0 auto 6px;align-self:center}
 .chat-main .write-area:has(.back-latest:not([hidden])){display:flex;flex-direction:column}
 .chat-frame .chat-main .write{width:100%}
@@ -1766,8 +1768,18 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     mainChat().messages.push(['me',MODEL_ERR_ASK,null,null,'10:58'],['bot','','modelErr',['kiro',MODEL_ERR_ANSWER,'10:58']]);
     db.modelErrSeed=true;
   }
-  // 生命感首版：演示路线（周四交代 → 周五异常 → 开场白 → 十点结束）。放在主会话最后，打开就能看到。
+  // 生命感首版：演示路线（周四交代 → 周五异常 → 开场白 → 十点结束）。
   liveSeed();
+  // 一句补充沿用前面的目标。主会话与审核列表指向同一个决定。
+  if(!db.imageSeed){
+    mainChat().messages.push(['me','你帮我生成一张图片',null,null,'11:30'],
+      ['bot','想画什么？也可以让我来选。',null,null,'11:30'],
+      ['me','随机',null,null,'11:31'],
+      ['bot','那我来挑主题和画风，画好后把图放在这里。',null,null,'11:31'],
+      ['bot','','roleCard',['imageCheck'],'11:32']);
+    db.roles.cards.imageCheck={time:'11:32'};
+    db.imageSeed=true;
+  }
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
@@ -2388,6 +2400,7 @@ function roleDecisionList(){
   modal(`待回复 · ${c.total} 件`,`<div class="stack tight">${c.all.map(x=>`<button class="item decision-row" data-do="${x.open}"><span class="sub-dot amber" aria-hidden="true"></span><span class="grow"><strong>${esc(x.title)}</strong><span class="desc" title="${esc(x.place)}">${esc(x.place)}</span></span>${icon('right')}</button>`).join('')||'<small>没有待回复的问题。</small>'}</div>`,btn('完成','close','primary'));
 }
 function roleCardTitle(id){
+  if(id==='imageCheck')return '允许在这台电脑上运行图片检查脚本吗？';
   if(id.startsWith('access'))return toolQuestion(db.roles.cards[id]?.tool);
   if(id==='subask')return '3 条「耗费录入提醒」算不算你要处理的';
   if(ROLE_CHOICES[id])return ROLE_CHOICES[id].title;
@@ -2590,6 +2603,15 @@ function toolQuestion(tool){
   return tool==='api_call'?'允许调用外部网站的接口？':`允许使用「${label}」？`;
 }
 function roleBubble(kind,refs){
+  if(kind==='roleCard'&&refs[0]==='imageCheck'){
+    const c=db.roles.cards.imageCheck;
+    return roleCardShell('imageCheck',c.done?'revoke-card':'blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',
+      c.done?`<p class="picked">${c.done==='yes'?'已允许本次运行':'已拒绝本次运行'}</p>`:
+      `<p class="said">为了核对生成的图片，网页助手想在任务文件夹里运行 check.mjs。脚本可能读写文件。</p>
+       <small>只允许这一次。拒绝后不会运行这条命令，可能无法完成检查。</small>
+       <div class="row tight">${btn('允许运行一次','roleImageCheck:yes','primary compact')}${btn('拒绝运行','roleImageCheck:no','compact')}</div>
+       ${sourceDetails('查看详情','<p>目标为生成一张图片，主题和画风随机。执行命令 <code>node checks/check.mjs</code></p>')}`);
+  }
   if(kind==='roleCard'&&refs[0].startsWith('access')){
     const id=refs[0],c=db.roles.cards[id];
     const [,label,purpose]=MINE_TOOLS.find(([key])=>key===c.tool);
@@ -2678,6 +2700,9 @@ function roleAction(key,id,arg){
   const tell=x=>{const k='t'+(++r.seq);r.tells[k]={time:roleTime(),quiet:true,...x};roleHost.main().messages.push(['bot','','tell',[k]])};
   const done=(sel)=>{save();roleHost.refresh(sel)};
   switch(key){
+    case 'roleImageCheck':
+      if(r.cards.imageCheck.done)return;
+      r.cards.imageCheck.done=id;return done();
     case 'roleDemo':return roleHost.demo?.();
     case 'roleJump':if(dialog.querySelector('.rail'))closeModal();return roleJump(id);
     case 'roleWhy':return roleWhy(id);
@@ -4077,12 +4102,14 @@ function railList(tasks=taskRows(),events=unreadEvents()){
   return events.map(eventRow).filter(x=>[x.title,x.id,x.desc,x.search,x.group].join(' ').toLowerCase().includes(q))
     .map(x=>alertItem(x,true)).join('')||empty(q?'没有符合条件的异常':'没有未查看的异常');
 }
+// ?readFailure=offline 或 ?readFailure=partial。保留上次读到的列表，恢复后一起刷新。
+let readFailure=new URLSearchParams(location.search).get('readFailure');
 function railPanel(drawer=false){
   const tasks=taskRows(),events=unreadEvents(),alerts=ui.railTab==='alerts',search=alerts?'搜索异常':'搜索任务';
   const panel=drawer?'drawer-rows':'rail-rows';
   const tabButton=(id,label,count,hint,active)=>`<button role="tab" data-do="roleRailTab:${id}" aria-controls="${panel}" aria-selected="${active}" tabindex="${active?0:-1}" title="${hint} ${count}" aria-label="${label}，${hint} ${count}">${label}<span class="count">${count}</span></button>`;
   return `<section class="rail-group rail-tasks" aria-label="任务与异常"><div class="between rail-title">
-    <div class="rail-tabs" role="tablist" aria-label="任务与异常">${tabButton('tasks','任务',tasks.filter(r=>r.status==='运行中').length,'运行中',!alerts)}${tabButton('alerts','异常',events.length,'未查看',alerts)}</div>
+    <div class="rail-tabs" role="tablist" aria-label="任务与异常">${tabButton('tasks','任务',readFailure?'—':tasks.filter(r=>r.status==='运行中').length,'运行中',!alerts)}${tabButton('alerts','异常',events.length,'未查看',alerts)}</div>
     ${square(ui.railSearch?'收起搜索':search,ui.railSearch?'close':'search','roleRailSearch')}</div>
     ${ui.railSearch?`<div class="rail-search"><input class="rail-query" type="search" aria-label="${search}" placeholder="${alerts?'搜索未查看的异常':'搜索任务、子 Bot 或状态'}（Esc 收起）" value="${esc(ui.railQ||'')}"></div>`:''}
     <div id="${panel}" role="tabpanel" aria-label="${alerts?'未查看的异常':'任务列表'}" class="bot-menu task-groups task-recent rail-groups">${railList(tasks,events)}</div></section>`;
@@ -4163,7 +4190,7 @@ function chatRuns(t,messages,start,end,tail){
   for(let i=start;i<end;i++){
     const row=messages[i],[who,,kind,refs]=row,id=refs?.[0];
     if(isMain(t)&&kind==='roleCard'){
-      if(id.startsWith('access')&&roleWaiting().includes(id)){
+      if((id.startsWith('access')||roleHost.cardJob(id)||id==='imageCheck')&&roleWaiting().includes(id)){
         put(`<div class="inline-review">${roleBubble(kind,refs).replace('id="role-','id="inline-')}</div>`,'reply');continue;
       }
       if(id==='toolblk'&&messages.some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;
@@ -4211,7 +4238,9 @@ function chatPage(){
       <!-- 每条消息独立核对回执。改写草稿后清除上次拒绝发送的提示，送达情况未知的消息保留重试入口。 -->
     </div></div>
     ${reviews()}
-    <div class="write-area"><button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
+    <div class="write-area">
+      ${readFailure?`<p class="between amber read-warning" role="status"><span>${readFailure==='offline'?'连不上这台电脑上的 MonitorBot。请确认应用已启动，页面会自动重连。':'任务、提醒暂时无法更新，稍后会自动重试。'}</span>${link('立即重试','retryReads')}</p>`:''}
+      <button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
       <div class="composer-line">${square('对话工具与附件','plus','chatTools')}
         <textarea rows="1" id="message" aria-label="给 ${esc(mainBot().name)} 发消息" maxlength="600" placeholder="${placeholder}">${esc(t.input||'')}</textarea>
         <button class="btn primary send-message" title="${db.botDown?'暂存':'发送 · Enter（Shift + Enter 换行）'}" data-do="send">${db.botDown?'暂存':'发送'}</button>
@@ -5837,6 +5866,7 @@ function action(value){
     case 'switchFeed':return showReviews(id==='reviews');
     case 'nav':return navigate(id);
     case 'latest':$('.transcript').scrollTop=$('.transcript').scrollHeight;return;
+    case 'retryReads':readFailure=null;return refreshChat();
     case 'railToggle':if(mobile())return modal('任务与异常',`<div class="rail">${railPanel(true)}</div>`);db.foldRail=!db.foldRail;return refreshChat();
     case 'jobInfo':return jobFor(id)?showChat(subFor(jobFor(id))):toast('任务不存在');
     case 'jobLog':return showJob(id);

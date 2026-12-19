@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { loadConfig, type AppConfig } from "./config.ts";
-import { createPool, verifyAppRole, verifyPostgres18 } from "./db.ts";
+import { createPool, verifyRuntimeDatabase } from "./db.ts";
 import { installAuthentication } from "./monitor/auth.ts";
 import { initializeLocal } from "./monitor/personal.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
@@ -102,8 +102,7 @@ export async function start(): Promise<void> {
   const pool = createPool(config);
   const database = new MonitorDatabase(pool);
   try {
-    await verifyPostgres18(pool);
-    await verifyAppRole(pool, config);
+    await verifyRuntimeDatabase(pool, config);
     if (config.localFixtureAuth) await seedLocalFixture(pool);
     const app = await createMonitorApp({ config, database });
     await app.listen({ host: config.host, port: config.port });

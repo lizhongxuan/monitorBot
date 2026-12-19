@@ -1258,6 +1258,7 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
   const rows = planned?.checks.find(c => c.kind === "row_selection");
   const brief = [description && `说明：${description}`, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
+    planned?.checks.some(c => c.kind === "svg_image") && "图片请写成带有效 viewBox 和图形的独立 SVG。服务端会直接解析图片，不要为此编写或运行检查脚本。",
     planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;

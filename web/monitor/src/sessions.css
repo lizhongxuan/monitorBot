@@ -68,8 +68,8 @@
 .sub-dot[data-tone=gray] { background: #a3acbd; }
 .sub-empty { display: grid; justify-items: center; text-align: center; gap: 6px; padding: 28px 10px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .sub-empty p { color: var(--text); font-weight: 600; }
-.sub-loading, .sub-warning { display: block; padding: 8px 6px; }
-.sub-warning button, .mb-workspace .text-link, .mb-dialog .text-link { color: var(--accent); padding: 0 4px; min-height: 0; }
+.sub-loading { display: block; padding: 8px 6px; }
+.mb-workspace .text-link, .mb-dialog .text-link { color: var(--accent); padding: 0 4px; min-height: 0; }
 .mb-session-tools { display: grid; border-top: 1px solid var(--edge); padding: 10px 0 2px; margin-top: 10px; }
 .mb-workspace .mb-session-tools button { justify-content: flex-start; color: var(--muted); padding-inline: 7px; font-size: 13px; }
 .mb-workspace .mb-session-tools svg { width: 16px; height: 16px; }
@@ -484,6 +484,13 @@
 .card-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); }
 .card-title { font-size: 14px; font-weight: 620; color: var(--ink); line-height: 1.5; }
 .card-said { color: var(--text); }
+.task-confirm .card-effect { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.mb-stream > .task-confirm { min-width: 0; overflow-wrap: anywhere; }
+.mb-stream > .task-confirm .card-title { font-size: 16px; }
+.mb-stream > .task-confirm .card-actions { margin-top: 6px; }
+@media (min-width: 720px) {
+  .mb-stream > :is(.task-confirm, .task-confirm-detail) { margin-left: 36px; }
+}
 .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 :is(.mb-workspace, .task-main) .card-actions .text-link { min-height: 30px; font-weight: 600; }
 .card-raw .task-confirm-detail { color: var(--text); font-size: 13px; }

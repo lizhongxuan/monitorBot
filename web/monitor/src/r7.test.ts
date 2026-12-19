@@ -9,6 +9,14 @@ import { requestIntent } from "../../../server/routes/monitor/demo/request-inten
 import { missingSourceLine } from "../../../server/routes/monitor/demo/chat-demand.ts";
 import { doingLine, stepLine, taskStage } from "./sessions";
 
+it("only abbreviates the known check command, never a compound action or a cut command", () => {
+  const show = (command:string) => describeAction("run_command", JSON.stringify({command}), "图片助手");
+  const check = 'sandbox-exec -f /a/profile.sb node /work/task/../checks/check.mjs 2>&1; echo "EXIT:$?"';
+  expect(show(check).checkScript).toBe("check.mjs");
+  for (const suffix of [" && another", "\nanother", " > out", "$(another)", PREVIEW_CUT])
+    expect(show(check + suffix).checkScript).toBeUndefined();
+});
+
 describe("R7 一件要动手的事也建任务", () => {
   it.each([
     "帮我开发一个五子棋小游戏", "做一个贪吃蛇网页", "写个 Python 脚本把图片批量重命名", "帮我修复登录页的 bug",

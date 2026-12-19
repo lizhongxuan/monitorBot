@@ -94,6 +94,7 @@ export interface TaskView {
   summary: string;
   // R5 line U: what the owner asked for in the current revision (first 1000 characters).
   request: string;
+  objective?: string;
   // Preserve the opening message when later revisions append instructions.
   originalRequest?: string;
   originalBrief?: string;
@@ -267,6 +268,7 @@ export type TaskConfirmationCategory =
 
 // A card bound to one task revision and target; it expires and is used once.
 export interface TaskConfirmation {
+  createdAt?: string;
   id: string;
   revision: number;
   expiresAt: string;

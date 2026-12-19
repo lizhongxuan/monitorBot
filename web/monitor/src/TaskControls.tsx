@@ -1,6 +1,6 @@
 import { SourceDetails } from "./SourceDetails";
 import { useRef, useState } from "react";
-import { Questions, ActionSummary, displayArgs } from "./ChatActionCard";
+import { Questions, displayArgs } from "./ChatActionCard";
 import { describeAction, rawArgs } from "./action-text";
 import { clock } from "./SessionNav";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
@@ -85,11 +85,14 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const a = c.action;
   const question = a.kind === "question";
   const locked = busy || expired;
-  // Design round 11 (roleCard): one title line, the options, 查看子会话; what exactly runs, the target and how long the
-  // card is valid are folded under 看原话. A question keeps its free answer as one more option, 「自己写」.
   const said = !question ? describeAction(a.tool, a.input, exec) : undefined;
-  const headline = question ? a.title : c.explain?.what ?? said!.headline;
-  const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ?? said!.target;
+  const check = !critical && !c.explain && said?.checkScript;
+  const headline = question ? a.title : c.explain?.what ?? (critical ? `允许这次${critical}吗？` : said!.headline);
+  const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
+    (check ? `为了核对「${task.title}」的结果，${exec} 想在本机运行 ${check}。脚本可能读写文件。`
+      : critical && c.target ? c.target : said!.target);
+  const effect = question ? "" : c.explain ? c.explain.impact + " 拒绝后不执行这一步。" :
+    critical ? "只允许本次操作。拒绝后不执行这一步。" : said!.after;
   const facts = c.explain ? <dl className="task-confirm-facts" data-explained="">
       {/* Tool final audit P1-4 (design 9.1): what, why, effect, undo in plain words; the exact call is folded away. */}
       <div><dt>做什么</dt><dd><b>{c.explain.what}</b></dd></div>
@@ -100,18 +103,19 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       {c.target && <SourceDetails className="task-confirm-raw" label="原始参数"><code>{c.target}</code></SourceDetails>}
     </dl> : <dl className="task-confirm-facts">
       <div><dt>{question ? "问题" : "动作"}</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}</>
-        : critical || c.category !== "permission" ? <><code>{a.tool}</code>{a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}</>
-        : <ActionSummary tool={a.tool} input={a.input} who={exec} why={`为了完成「${task.title}」`} />}</dd></div>
-      {/* Review P2-A: a question's "target" is the question again; only operations show one. */}
-      {!question && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
+        : <><code>{a.tool}</code>{a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}
+          {said?.facts.map(f => <p key={f}>{f}</p>)}</>}</dd></div>
+      {!question && !c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
+      <div><dt>任务</dt><dd>{task.receipt} · {exec}</dd></div>
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
     </dl>;
   return <section className={"task-confirm card-unified" + (critical ? " critical" : "")} data-confirm={task.id}
     aria-label={(question ? "澄清 · " : "审核 · ") + headline}>
-    <small className="card-meta"><span className="card-dot" aria-hidden="true" />{question ? "澄清" : critical ? "审核 · " + critical : "审核"} · {clock(task.updatedAt)} · {task.receipt} · {task.title} · {exec}
+    <small className="card-meta"><span className="card-dot" aria-hidden="true" />{question ? "澄清" : critical ? "审核 · " + critical : "审核"} · {clock(c.createdAt ?? task.updatedAt)} · {task.title}
       {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</small>
     <strong className="card-title">{headline}</strong>
     {sub && sub !== headline && <p className="card-said">{sub}</p>}
+    {effect && !expired && <p className="card-effect">{effect}</p>}
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
       : <div className="mb-options card-actions">
@@ -121,8 +125,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
           <button type="button" disabled={locked} aria-expanded={writing} data-answer="write" className={a.options.length ? undefined : "mb-primary"}
             onClick={() => { setWriting(w => !w); requestAnimationFrame(() => box.current?.focus()); }}>自己写</button>
         </> : <>
-          <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : "同意本次"}</button>
-          <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>
+          <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : check ? "允许运行一次" : "同意本次"}</button>
+          <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>{check ? "拒绝运行" : "拒绝"}</button>
         </>}
         {openTask && <button type="button" className="text-link" onClick={openTask}>{task.owner.kind === "sub" && task.sessionId ? "查看子会话" : "查看任务"}</button>}
         {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
@@ -136,6 +140,6 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     {error && <p className="mb-error" role="alert">{error}</p>}
     {expired && <footer><button onClick={dismiss}>知道了</button></footer>}
     {!question && !a.canAllow && <small>这一步的参数不完整，没法核对，只能拒绝。</small>}
-    <SourceDetails className="card-raw" label="看原话">{facts}</SourceDetails>
+    <SourceDetails className="card-raw" label={question ? "看原话" : "查看详情"}>{facts}</SourceDetails>
   </section>;
 }

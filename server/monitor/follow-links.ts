@@ -166,7 +166,8 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
       details: { linkId: saved.id, checkTaskId: check.id, until: saved.until_at.toISOString() } });
     await tx.query("RELEASE SAVEPOINT follow_link");
     const minutes = check.minutes ?? input.items[wi]!.minutes;
-    return { index: wi, line: `已接下「${check.title}」，跑通后到${untilLabel(saved.until_at, said)} 为止每 ${minutes} 分钟检查一次，有变化就提醒你。` };
+    // Merge of release 3a2f46a: the watch receipt is in moni's own words now (我先验证…), not 已接下.
+    return { index: wi, line: `我先验证「${check.title}」的检查方式，跑通后到${untilLabel(saved.until_at, said)} 为止每 ${minutes} 分钟检查一次，有变化就提醒你。` };
   } catch (e) {
     await tx.query("ROLLBACK TO SAVEPOINT follow_link");
     await appendAudit(tx, { action: "follow.link.failed", objectType: "chat", objectId: input.chatId, outcome: "FAILED",

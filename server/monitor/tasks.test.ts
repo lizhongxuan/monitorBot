@@ -45,8 +45,9 @@ const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
 const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monitor-worker" };
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+// Release 3a2f46a adds objective (taskGoal) to every task view; this list was not updated there.
 const taskKeys = ["id", "receipt", "title", "status", "acceptance", "revision", "attempt", "owner", "sessionId",
-  "parentSessionId", "dependsOn", "summary", "request", "createdAt", "updatedAt", "work"].sort();
+  "parentSessionId", "dependsOn", "summary", "request", "objective", "createdAt", "updatedAt", "work"].sort();
 function expectTaskShape(task: TaskView) {
   expect(Object.keys(task).sort()).toEqual(taskKeys);
   expect(TASK_STATUSES).toContain(task.status);
@@ -1568,7 +1569,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       expect(reread.rows[0]).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
       await finishRouting(tx,actor,origin,check,{action:"list"});
       const reply=await finishRouting(tx,actor,origin,await begin("回顾一下"),{action:"chat"});
-      expect(reply?.message).toContain("已接下");
+      // Release 3a2f46a words the receipt in moni's own voice (我来做「…」), no longer 已接下.
+      expect(reply?.message).toContain("我来做「生成一张随机表格」");
       expect(reply?.message).toContain("当前没有进行中或暂停的任务");
       expect(reply?.message).toContain("example.csv");
       expect(reply?.message).not.toContain("private/");

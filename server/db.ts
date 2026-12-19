@@ -1,6 +1,7 @@
 import { Pool } from "pg";
 import type { AppConfig } from "./config.ts";
 import { checkAppRole } from "./monitor/store/app-role.ts";
+import { verifyMigrations } from "./monitor/store/migrations.ts";
 
 export function createPool(config: AppConfig): Pool {
   const pool = new Pool({
@@ -27,4 +28,11 @@ export async function verifyPostgres18(pool: Pool): Promise<void> {
   const result = await pool.query<{ server_version_num: string }>("SHOW server_version_num");
   const version = Number(result.rows[0]?.server_version_num ?? 0);
   if (version < 180_000) throw new Error("PostgreSQL 18 or later is required");
+}
+
+/** Check before accepting requests or claiming jobs, even outside the desktop launcher. */
+export async function verifyRuntimeDatabase(pool: Pool, config: Pick<AppConfig, "nodeEnv">): Promise<void> {
+  await verifyPostgres18(pool);
+  await verifyAppRole(pool, config);
+  await verifyMigrations(pool);
 }

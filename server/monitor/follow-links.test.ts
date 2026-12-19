@@ -260,7 +260,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       "SELECT result_task_id,check_task_id,until_quote,time_zone FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id]);
     expect(links).toEqual([{ result_task_id: pick!.id, check_task_id: watch!.id, until_quote: "明早十点", time_zone: "Asia/Shanghai" }]);
     // Release (flywheel R3 P2-4) numbers each receipt line of a two-item hand-over; the deadline line keeps its number.
-    expect(turn.answer).toBe(`1. 已接下「${pick!.title}」，做好后告诉你。\n2. 已接下「${watch!.title}」，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。`);
+    // Release 3a2f46a words the receipts in moni's own voice; the watch line keeps its interval and deadline.
+    expect(turn.answer).toBe(`1. 我来做「${pick!.title}」，做好后把结果放在这里。\n2. 我先验证「${watch!.title}」的检查方式，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。`);
     // The task page says it too: both tasks of the link.
     expect((await tx(t => getTask(t, watch!.id)))!.follow).toMatchObject({ role: "check", untilLabel: expect.stringMatching(/10:00$/) });
     expect((await tx(t => getTask(t, pick!.id)))!.follow).toMatchObject({ role: "result" });

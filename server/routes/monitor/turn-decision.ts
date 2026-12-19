@@ -1,10 +1,10 @@
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
-import { redactSecrets } from "./shared.ts";
+import { redactSecrets, SECRET } from "./shared.ts";
 import type { TimelineOrder } from "./timeline.ts";
 
 export type WorkItem =
-  | { kind:"task"; quote:string; inputs?:number[] }
+  | { kind:"task"; quote:string; inputs?:number[]; title?:string; ack?:string }
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
   | { kind:"watch"; quote:string; minutes:number }
@@ -15,13 +15,17 @@ const string = (v:unknown, max:number): v is string =>
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,object,scope,from,to,prior,inputs,source}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,object,scope,from,to,prior,inputs,source,title,ack}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
-  if (kind==="task" && size===2) return {kind,quote};
-  if (kind==="task" && size===3 && Array.isArray(inputs) && inputs.length>0 && inputs.length<=16 &&
-      inputs.every(i=>Number.isSafeInteger(i) && i>0) && new Set(inputs).size===inputs.length)
-    return {kind,quote,inputs};
+  if (kind==="task" && size===2+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)) {
+    if (inputs!=null && !(Array.isArray(inputs) && inputs.length>0 && inputs.length<=16 &&
+        inputs.every(i=>Number.isSafeInteger(i) && i>0) && new Set(inputs).size===inputs.length)) return;
+    // Optional presentation only. Never put a paraphrase in quote, sources or the execution spec.
+    const copy = (v:unknown, max:number) => string(v,max) && !SECRET.test(v) && !/[\r\n`{}]|https?:|[\/\\]/i.test(v) ? v.trim() : "";
+    const name=copy(title,24), receipt=copy(ack,100);
+    return {kind,quote,...(inputs ? {inputs} : {}),...(name ? {title:name} : {}),...(receipt ? {ack:receipt} : {})};
+  }
   if (kind==="edit" && size===3 && typeof source==="number" && Number.isSafeInteger(source) && source>0)
     return {kind,quote,source};
   if (kind==="update" && size===3 && typeof target==="number" && Number.isSafeInteger(target) && target>0)

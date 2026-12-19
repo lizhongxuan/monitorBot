@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { DeskItem, matchesEntry, type Entry } from "./WorkViews";
-import { chatApi, MonitorApiError } from "./api";
+import { chatApi, MonitorApiError, MonitorConnectionError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { PendingView } from "./pending-contract";
@@ -32,7 +32,7 @@ export interface SessionData {
   main: SessionView | null;
   mainNativeBot: string | undefined;
   loaded: boolean;
-  warning: string;
+  warning: { tasks: boolean; sessions: boolean; offline: boolean } | null;
   reload: () => void;
   // A command or confirmation answer returned this task: show it now.
   apply: (task: TaskView) => void;
@@ -46,9 +46,8 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
   const [sessions, setSessions] = useState<SessionList>({ main: null, items: [] });
   const [legacy, setLegacy] = useState<ChatSummary[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [warning, setWarning] = useState("");
+  const [warning, setWarning] = useState<SessionData["warning"]>(null);
   const [tick, setTick] = useState(0);
-  const cursor = useRef<string | undefined>(undefined);
   const known = useRef(new Set<string>());
   const tasksRef = useRef<TaskView[]>([]);
   tasksRef.current = tasks;
@@ -79,16 +78,20 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
     const { signal } = controller;
     let timer: number;
     let round = 0;
-    const fail = (e: unknown, text: string) => {
+    let cursor: string | undefined;
+    const fail = (errors: unknown[], issue: NonNullable<SessionData["warning"]>) => {
       if (signal.aborted) return;
-      revoke(e);
-      setWarning(e instanceof MonitorApiError && [401, 403].includes(e.status) ? "" : text);
+      // A successful delta cannot prove a failed session list is current. Retry all sources next round.
+      cursor = undefined;
+      const auth = errors.find(e => e instanceof MonitorApiError && [401, 403].includes(e.status));
+      if (auth) { revoke(auth); setWarning(null); return; }
+      setWarning(issue);
     };
     async function full() {
       const [t, s, l] = await Promise.allSettled([taskApi.changes(undefined, signal), readSessions(signal), readLegacy()]);
       if (signal.aborted) return;
       if (t.status === "fulfilled") {
-        cursor.current = t.value.cursor;
+        cursor = t.value.cursor;
         setTasks(t.value.items);
         setCounts(t.value.counts);
       }
@@ -97,31 +100,38 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
         known.current = new Set(s.value.items.map(i => i.id));
       }
       if (l.status === "fulfilled") setLegacy(l.value);
-      const failed = [t, s, l].find(r => r.status === "rejected") as PromiseRejectedResult | undefined;
-      if (failed) fail(failed.reason, "部分子会话暂时读不到，稍后会自动重试。");
-      else setWarning("");
+      const errors = [t, s, l].flatMap(r => r.status === "rejected" ? [r.reason] : []);
+      if (errors.length) fail(errors, {
+        tasks: t.status === "rejected", sessions: s.status === "rejected" || l.status === "rejected",
+        offline: errors.length === 3 && errors.every(e => e instanceof MonitorConnectionError),
+      });
+      else setWarning(null);
       setLoaded(true);
     }
     let running = false, wanted = false;
-    async function poll() {
+    async function poll(initial = false) {
       if (signal.aborted) return;
       running = true;
+      let readingSessions = false;
       try {
-        if (document.hidden) return;
+        if (!initial && document.hidden) return;
         // Every sixth round rereads everything; otherwise only task changes.
-        if (++round % 6 === 0 && !tasksRef.current.some(t => t.status === "PAUSING") || !cursor.current) { await full(); return; }
-        const next = await taskApi.changes(cursor.current, signal);
+        if (!cursor || (++round % 6 === 0 && !tasksRef.current.some(t => t.status === "PAUSING"))) { await full(); return; }
+        const next = await taskApi.changes(cursor, signal);
         if (signal.aborted) return;
-        cursor.current = next.cursor;
+        cursor = next.cursor;
         if (next.items.length) setTasks(current => mergeTasks(current, next.items));
         setCounts(next.counts);
         if (next.items.some(t => t.sessionId && !known.current.has(t.sessionId))) {
+          readingSessions = true;
           const s = await readSessions(signal);
           if (signal.aborted) return;
           setSessions(s);
           known.current = new Set(s.items.map(i => i.id));
         }
-      } catch (e) { fail(e, "子会话状态暂时读不到，稍后会自动重试。"); }
+      } catch (e) {
+        fail([e], { tasks: !readingSessions, sessions: readingSessions, offline: !readingSessions && e instanceof MonitorConnectionError });
+      }
       finally {
         running = false;
         if (!signal.aborted) timer = window.setTimeout(() => void poll(), wanted ? 0 : next());
@@ -129,16 +139,17 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
       }
     }
     const next = () => tasksRef.current.some(t => t.status === "PAUSING") ? fastPollMs : pollMs;
-    pokeRef.current = () => {
-      if (signal.aborted || !cursor.current) return;
+    const requestPoll = () => {
+      if (signal.aborted) return;
       if (running) { wanted = true; return; }
       window.clearTimeout(timer);
       timer = window.setTimeout(() => void poll(), 0);
     };
-    void full().catch(e => fail(e, "子会话暂时读不到。")).finally(() => {
-      if (!signal.aborted) timer = window.setTimeout(() => void poll(), pollMs);
-    });
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    pokeRef.current = () => { if (cursor) requestPoll(); };
+    const wake = () => { if (!document.hidden && !cursor && !running) requestPoll(); };
+    document.addEventListener("visibilitychange", wake);
+    void poll(true);
+    return () => { controller.abort(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", wake); };
   }, [visible, tick, revision]);
 
   const currentMainId = mainId ?? sessions.main?.id ?? null;
@@ -272,11 +283,8 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
       {alerts ? eventProblem || (entries.length
         ? entries.map(row => <DeskItem key={row.id} row={row} open={openEvent} rail />)
         : <div className="sub-empty"><p>{ui.q.trim() ? "没有符合条件的异常" : "没有未查看的异常"}</p></div>)
-        : <>
-          {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
-          <TaskList rows={tasks.filter(r => matchRow(r, ui.q))} q={ui.q}
-            currentTask={currentTask} openRow={openRow} loaded={data.loaded} />
-        </>}
+        : <TaskList rows={tasks.filter(r => matchRow(r, ui.q))} q={ui.q}
+            currentTask={currentTask} openRow={openRow} loaded={data.loaded && (!data.warning || tasks.length > 0)} />}
     </div>
   </section>;
 }
@@ -324,7 +332,6 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
         <span className="grow"><b>{mainName}</b></span>
         {waiting > 0 && <span className="count amber entry-count" title={waiting + " 件待回复"} aria-hidden="true">{waiting}</span>}
       </button>
-      {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
       {batch && <div className="batch-bar" role="group" aria-label={"这次交办：" + batch.title}>
         <span className="grow" title={batch.title}>{batchLabel(batch)}</span>
         {batch.live > 0 && stopGoal && <button disabled={stopping} onClick={() => void stop(batch.id)}>{stopping ? "正在暂停…" : "全部暂停"}</button>}
@@ -338,7 +345,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       </div>
       {/* Design (subGroups): one list, newest first, no groups and no filter. */}
       <div className="sub-groups">
-        {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
+        {!data.loaded || (data.warning && !shown.length) ? <small role="status" className="sub-loading">正在读取子会话…</small>
           : !shown.length ? <div className="sub-empty"><p>{NO_SESSIONS}</p><small>{onNew && `点上面的 + 可以和 ${mainName} 另开一个会话。`}</small></div>
           : <div className="sub-rows" aria-label="子会话">{shown.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} mainName={mainName} />)}</div>}
       </div>
