@@ -17,6 +17,7 @@ import { mainBotId, reject } from "./tasks.ts";
 import { nativeRefusal } from "./tool-prefs.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
+import { reviewSnapshot } from "./review-history.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
@@ -674,7 +675,8 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND task_id=$5 AND task_revision=$6
         AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
       [user.organizationId, user.projectId, user.userId, confirmationId, taskId, task.revision, pending.id,
-        requestDigest([task.thread_id, sendId, pending.id]), JSON.stringify(body)]);
+        requestDigest([task.thread_id, sendId, pending.id]), JSON.stringify({ ...body, review: reviewSnapshot(pending),
+          ...(pending.kind === "question" && pending.questions ? { grouped: true } : {}) })]);
     if (!used.rowCount) reject(409, "确认已失效、已使用或已过期。");
     const holderSeq = Number(task.holder_seq) + 1;
     await tx.query(`UPDATE monitor_tasks SET holder=NULL,holder_seq=$5,summary='正在提交你的确认' WHERE organization_id=$1 AND project_id=$2

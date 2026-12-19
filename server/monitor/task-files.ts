@@ -9,7 +9,7 @@ import { verifiedFiles } from "./verified-files-sql.ts";
 export type FileCheck = { kind: string; path?: string; columns?: string[] };
 export function checkedPaths(checks: FileCheck[]) {
   return [...new Set(checks.flatMap(c => {
-    if (!["file_exists", "svg_image", "csv_header", "file_contains", "json_field"].includes(c.kind)) return [];
+    if (!["file_exists", "svg_image", "html_element", "csv_header", "file_contains", "json_field"].includes(c.kind)) return [];
     const path = safeRelative(c.path);
     return path && !path.includes("\\") ? [path] : [];
   }))];

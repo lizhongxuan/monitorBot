@@ -95,6 +95,9 @@ try {
   assert.equal(changed.rows[0].n, 1);
   await second.close();
   await decision.waitFor({ state: "hidden" });
+  const approvedBudget = page.locator("#chat-reviews .review-record").filter({ hasText: "同意调到 500 次" });
+  await approvedBudget.waitFor();
+  assert.equal(await approvedBudget.locator("button").count(), 0);
   // The plugin card moves on to its key on the same card (定法 20).
   await plugin.getByRole("button", { name: "同意安装" }).click();
   await plugin.getByLabel("GITHUB_TOKEN").waitFor();
@@ -254,6 +257,12 @@ try {
   await access.waitFor({state:"detached"});
   assert.equal(await tx(t => isOff(t, "api_call")), false);
   await page.locator("#chat-feed").getByText("已允许使用「调外部网站的接口」。").waitFor();
+  await page.reload();
+  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await approvedBudget.waitFor();
+  await page.locator('#chat-reviews [data-reviewed="' + first + '"]').getByText("已拒绝").waitFor();
+  await page.locator("#chat-reviews .review-record").getByText("已允许使用「调外部网站的接口」。").waitFor();
+  await page.getByRole("button", {name:"对话", exact:true}).click();
   // Search opens the same inline panel. A save stays there and survives reloading the direct link.
   await page.getByRole("button", { name: "搜索", exact: true }).click();
   await page.getByPlaceholder(/搜索子会话、事项/).fill("Bot 设置");

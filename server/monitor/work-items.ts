@@ -1,4 +1,5 @@
 import { describeAction } from "../../web/monitor/src/action-text.ts";
+import { legacyTool, reviewedCard, type ReviewRow } from "./review-history.ts";
 import { taskGoal, taskInstruction } from "./task-handoff.ts";
 // 2026-12-17 任务页按工作项（参考 Muse：任务 → 工作项 → 工作项详情）。
 // One read model, from records the server already keeps; nothing here is written and nothing is guessed:
@@ -13,7 +14,7 @@ import type { QueryResultRow } from "pg";
 import type { StoreTransaction } from "./store/types.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import type {
-  TaskStepView, TaskWorkView, WorkGroup, WorkItem, WorkLatest, WorkStatus,
+  TaskConfirmationExplain, TaskStepView, TaskWorkView, WorkGroup, WorkItem, WorkLatest, WorkStatus,
 } from "../../web/monitor/src/task-contract.ts";
 import { stepView } from "./tasks.ts";
 
@@ -74,6 +75,7 @@ type TaskRow = {
   owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
   watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string } | null;
   pending: ChatAction | null; steps: unknown[] | null; step_count: number; ended_at: Date | null;
+  receipts: string[] | null; approval: TaskConfirmationExplain | null;
 };
 type StepsRow = { task_id: string; task_revision: number; attempt: number; managed_bot_id: string | null; steps: unknown[] | null; step_count: number; ended_at: Date };
 
@@ -95,6 +97,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
   const q = <T extends QueryResultRow>(sql: string) => tx.query<T>(sql, keys).then(r => r.rows);
   // One after another: a transaction is one connection (pg warns on queued concurrent queries).
   const tasks = await q<TaskRow>(`SELECT t.id,t.title,t.created_at,t.updated_at,t.status,t.summary,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,t.kind,t.workspace_path,
+        t.native_run->'receipts' AS receipts,t.native_run->'approval' AS approval,
         t.watch_state,t.native_run->'pending' AS pending,${stepsOf("t.native_run->'steps'")} AS steps,${count("t.native_run->'steps'")} AS step_count,
         t.native_run->>'mainTurn' IS NOT NULL AS main_query,
         ${full ? `(SELECT c.answer FROM monitor_chat_turns c WHERE c.organization_id=t.organization_id
@@ -117,10 +120,14 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
   const answers = await q<{ task_id: string; id: string; question: string; answer: string; source_label: string; quote: string; status: string; corrected: string | null;
         created_at: Date; voided_at: Date | null }>(`SELECT task_id,id,question,answer,source_label,quote,status,corrected,created_at,voided_at
       FROM monitor_proxy_answers WHERE ${own} ORDER BY created_at,id`);
-  const cards = await q<{ task_id: string; id: string; task_revision: number; action: string; action_digest: string; state: string; decision: { behavior?: string; message?: string } | null;
-        request: { target?: string } | null; expires_at: Date; created_at: Date; decided_at: Date | null; consumed_at: Date | null; void_reason: string | null }>(
-      `SELECT task_id,id,task_revision,action,action_digest,state,decision,request,expires_at,created_at,decided_at,consumed_at,void_reason
-      FROM monitor_confirmations WHERE ${own} ORDER BY created_at`);
+  const cards = await q<ReviewRow & { task_id: string; action_digest: string; consumed_at: Date | null }>(
+      `SELECT task_id,id,task_revision,action,action_digest,content_digest,state,decision,request,expires_at,created_at,
+        CASE WHEN state='REVOKED' AND decision IS NOT NULL AND decision->>'answeredAt' IS NULL THEN
+          (SELECT a.occurred_at FROM audit_log a WHERE a.organization_id=c.organization_id AND a.project_id=c.project_id
+            AND a.user_id=c.user_id AND a.object_type='task' AND a.object_id=c.task_id::text
+            AND a.action='confirmation.answered' AND a.authorization_ref=c.id::text LIMIT 1)
+          ELSE decided_at END AS decided_at,consumed_at,void_reason
+      FROM monitor_confirmations c WHERE ${own} ORDER BY created_at`);
   const commands = await q<{ task_id: string; id: string; kind: "pause" | "resume" | "revise"; status: string; requested_at: Date; acked_at: Date | null }>(
       `SELECT task_id,id,kind,status,requested_at,acked_at FROM monitor_task_commands WHERE ${own} AND kind<>'revise' ORDER BY requested_at`);
   const blocked = await q<{ task_id: string; id: string; status: string; tool: string | null; created_at: Date }>(`SELECT task_id,id,status,payload->>'tool' AS tool,created_at
@@ -268,7 +275,9 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         ...(a.status === "ACTIVE" ? { proxyId: a.id } : {}) } });
     // 8. Cards put to the owner. A tool permission is the sub-Bot's step; every other card is moni asking (D3: a sub-Bot never asks you itself).
     const now = Date.now();
-    for (const c of of(cards, t.id)) {
+    const taskCards = of(cards, t.id);
+    const oldTool = legacyTool(taskCards, t.receipts, t.revision);
+    for (const c of taskCards) {
       const open = c.state === "PENDING" && c.expires_at.getTime() > now;
       const pending = open && t.pending && t.pending.id === c.action_digest ? t.pending : null;
       if (open && c.action === "rework.extend") {
@@ -278,17 +287,20 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       }
       const state = open ? "open" : c.state === "REVOKED" ? "voided" : c.state === "EXPIRED" || (["PENDING", "APPROVED"].includes(c.state) && c.expires_at.getTime() <= now) ? "expired"
         : c.state === "DENIED" || c.decision?.behavior === "deny" ? "rejected" : "approved";
-      const answered = { approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了", open: "待回复" }[state];
       const topic = CARD_TOPIC[c.action];
+      const review = reviewedCard(c, topic, c.task_revision === t.revision ? oldTool : undefined,
+        c.task_revision === t.revision ? t.approval : null, now);
+      const answered = review?.question ? (review.behavior === "answer" ? "已回答" : "已选择不回答")
+        : { approved: "你同意了", rejected: "你没同意", expired: review ? "同意后已过期" : "过期没答", voided: "作废了", open: "待回复" }[state];
       const permission = pending?.kind === "permission" ? describeAction(pending.tool, pending.input, botName(t.managed_bot_id)) : undefined;
       const ask = pending?.kind === "question" ? pending.title : undefined;
       const title = c.action === "tool.permission" ? (open ? permission?.checkScript ? "等你允许运行检查脚本" : "等你确认这次操作" : "操作授权") : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
-      const reason = c.void_reason ?? (c.decision?.message ? "你答：" + c.decision.message : undefined);
+      const reason = c.void_reason ?? review?.answer;
       const about = c.request?.target ?? (pending?.kind === "question" ? pending.plain ?? firstLine(pending.detail) : permission?.headline ?? "");
       const item: WorkItem = { id: "card:" + c.id, kind: "card", at: iso(open ? c.created_at : c.consumed_at ?? c.decided_at ?? c.created_at),
         status: open ? "ask" : state === "rejected" ? "failed" : "done",
         title: cut(title, 80), line: open ? cut(about, 120) || "在下面直接答" : answered + (reason ? " · " + cut(reason, 80) : ""),
-        detail: { card: { state, ...(reason ? { reason } : {}), ...(open ? { confirmationId: c.id } : {}) } } };
+        detail: { card: { state, ...(reason ? { reason } : {}), ...(open ? { confirmationId: c.id } : {}), ...(review ? { review } : {}) } } };
       (c.action === "tool.permission" ? into(t.owner_kind === "sub" ? t.managed_bot_id : null) : moni).push(item);
     }
     for (const b of of(blocked, t.id)) into(t.owner_kind === "sub" ? t.managed_bot_id : null).push({ id: "blocked:" + b.id, kind: "card", at: iso(b.created_at),

@@ -138,6 +138,19 @@ async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefi
 // never infer the provider or allow a retry from a historical error message alone.
 const legacyLoginFailure = "这一轮没能开始：模型服务没有登录，或者登录已过期。详细记录可以点「上游会话」查看。";
 
+// A short conversational answer is plain text in a dedicated tool-restricted
+// turn. Match both the member and its exact send receipt, never a planner run.
+async function replyStreams(tx:StoreTransaction,id:string) {
+  return (await tx.query<{id:string;thread:string;receipt:string;send:string;queued:boolean;uncertain:boolean}>(`
+    SELECT id,routing->>'thread' AS thread,routing->'run'->>'request' AS receipt,id::text AS send,
+      (routing->'run'->>'uncertain'='true') IS TRUE AS uncertain,
+      (routing->'run'->>'queued'='true') IS TRUE AS queued
+    FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND superseded_by IS NULL
+      AND routing->>'state'='watch' AND routing->>'answerOnly'='true'
+      AND routing->'run'->>'sendId'=id::text AND routing->'run'->>'request' IS NOT NULL
+      AND routing->'run'->>'refuseNative'='true'`,[...owner(tx),id])).rows;
+}
+
 // Only replies published to this conversation are eligible. Planner, review and worker internals never stream.
 async function lookupStreams(tx:StoreTransaction,id:string) {
   return (await tx.query<{id:string;thread:string|null;receipt:string|null;send:string|null;queued:boolean;uncertain:boolean}>(`
@@ -230,6 +243,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         SELECT id FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$5)`, [...owner(tx), chat.botId, id])).rows[0]?.id : undefined;
   const messages: ChatMessage[] = [];
   const active=chat.lookingUp ? await lookupStreams(tx,id) : [];
+  if (chat.routing.length) active.push(...await replyStreams(tx,id));
   const live:NonNullable<ChatDetail["streams"]>=active.map(l=>({id:l.id,queued:l.queued,...(l.uncertain?{uncertain:true}:{})}));
   if(!chat.superseded && chat.status==="WORKING" && chat.run && chat.botId?.startsWith("native:"))
     live.push({id:chat.turnId,...(chat.run.uncertain?{uncertain:true}:{}),queued:!!chat.run.queued || !chat.run.request,progress:chat.run.progress??""});
@@ -249,7 +263,10 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
       continue;
     }
-    messages.push({ id: row.id, role: "USER", ...(row.replyTo ? {replyTo: row.replyTo} : {}), ...(row.quotedEvent ? {quotedEvent:row.quotedEvent} : {}), content: (row.run?.filename ? "附件 · "+row.run.filename+"\n" : row.run?.goal ? "做到完成 · " : "") + row.message, ...(row.run?.receipts?.length?{receipts:row.run.receipts}:{}), ...(row.run?.steps.length?{steps:row.run.steps}:{}), createdAt: row.createdAt });
+    messages.push({ id: row.id, role: "USER", ...(row.replyTo ? {replyTo: row.replyTo} : {}), ...(row.quotedEvent ? {quotedEvent:row.quotedEvent} : {}),
+      content: (row.run?.filename ? "附件 · "+row.run.filename+"\n" : row.run?.goal ? "做到完成 · " : "") + row.message,
+      ...(row.run?.receipts?.length?{receipts:row.run.receipts}:{}), ...(row.run?.reviews?.length ? { reviews: row.run.reviews } : {}),
+      ...(row.run?.steps.length?{steps:row.run.steps}:{}), createdAt: row.createdAt });
     if (row.answer && !active.some(l=>l.id===row.id) && !(chat.status==="WAITING_APPROVAL" && chat.run?.pending && chat.turnId===row.id)) {
       const legacy = row.run && !row.run.startIssue && row.answer === legacyLoginFailure;
       const issue: NativeRun["startIssue"] = legacy ? {detail: "模型服务 · 未登录或登录已过期"} : row.run?.startIssue;
@@ -1030,7 +1047,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         }
       });
     }
-  }, config.learning !== false, config.workspaceRoot) : undefined;
+  }, config.learning !== false, config.workspaceRoot, streams) : undefined;
   const deps = { database, config, streams, ...(concurrent ? {routes:concurrent} : {}) };
   app.addHook("preClose", async () => streams.close());
   let timer: NodeJS.Timeout | undefined, active: Promise<void> | undefined;
@@ -1156,6 +1173,8 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         if(!chat)return null;
         if(!chat.superseded && chat.turnId===request.params.turn && chat.status==="WORKING" && chat.thread && chat.run?.request)
           return {send:chat.turnId,thread:chat.thread,receipt:chat.run.request};
+        if(chat.routing.includes(request.params.turn))
+          return (await replyStreams(tx,chat.id)).find(x=>x.id===request.params.turn);
         return chat.lookingUp ? (await lookupStreams(tx,request.params.id)).find(x=>x.id===request.params.turn) : undefined;
       });
       if(target===null)return reply.code(404).send(errorBody("NOT_FOUND","对话不存在或不可见"));

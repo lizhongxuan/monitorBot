@@ -23,6 +23,7 @@ import {
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
+import { reviewSnapshot } from "../review-history.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
@@ -1575,7 +1576,8 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
     const used = await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$9::jsonb
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND task_id=$5 AND task_revision=$6
         AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
-      [...owner(tx), confirmationId, taskId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]), JSON.stringify(body)]);
+      [...owner(tx), confirmationId, taskId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]),
+        JSON.stringify({ ...body, review: reviewSnapshot(pending) })]);
     if (!used.rowCount) throw Object.assign(new Error("确认已失效、已使用或已过期。"), { statusCode: 409 });
     // Review P0-2: this card is a choice, not a question. Free text would silently end the task and lose
     // the words, so anything but one of the offered options is refused (the transaction rolls back, the card stays open);

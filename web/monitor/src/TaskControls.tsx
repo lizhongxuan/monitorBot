@@ -1,9 +1,10 @@
 import { SourceDetails } from "./SourceDetails";
 import { useRef, useState } from "react";
-import { Questions, displayArgs } from "./ChatActionCard";
+import { Questions, displayArgs, type QuestionRows } from "./ChatActionCard";
 import { describeAction, rawArgs } from "./action-text";
 import { clock } from "./SessionNav";
-import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
+import type { ReviewContent, ReviewReceipt, TaskCommandKind, TaskCommandView, TaskReview, TaskView } from "./task-contract";
+import { taskApi } from "./task-api";
 import { NOT_PROVIDED, acceptanceView, archiveReason, taskControls, type CardModel } from "./task-control";
 
 const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
@@ -68,16 +69,59 @@ export function TokensBlock({ task }: { task: TaskView }) {
 
 const shield = <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z" /><path d="m9 12 2 2 4-5" /></svg>;
 
-export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask }: {
+/** History never mounts an answer form, even if the task is waiting on another card. */
+export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel }: {
+  review: TaskReview | ReviewReceipt; title: string; receipt?: string; taskId?: string; statusLabel?: string;
+}) {
+  const [original, setOriginal] = useState<ReviewContent>();
+  const [lookup, setLookup] = useState("");
+  const content = original ?? r;
+  const loading = "正在核对原始记录…";
+  async function showOriginal() {
+    if (!taskId || !("lookup" in r && r.lookup) || original || lookup === loading) return;
+    setLookup(loading);
+    try {
+      const result = await taskApi.review(taskId, r.id);
+      if ("content" in result) { setOriginal(result.content); setLookup(""); }
+      else setLookup(result.reason);
+    } catch { setLookup("暂时读不到原始记录，请收起后重新展开。"); }
+  }
+  const denied = r.behavior === "deny";
+  const status = statusLabel ?? (r.behavior === "answer" ? "已回答" : denied ? (r.question ? "已选择不回答" : "已拒绝")
+    : "scopeGrant" in r && r.scopeGrant ? "已同意授权" : "已允许一次");
+  const when = (at: string) => new Date(at).toLocaleString("zh-CN", { hour12: false });
+  return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + content.headline}>
+    <div className="card-meta">
+      <span className="pill" data-tone={denied || r.note ? "gray" : "green"}>{status}</span>
+      <span>{title}</span>
+      {r.decidedAt && <time dateTime={r.decidedAt} title={when(r.decidedAt)}>{clock(r.decidedAt)}</time>}
+    </div>
+    <strong className="card-title">{content.headline}</strong>
+    {content.target && content.target !== content.headline && <p>{content.target}</p>}
+    {r.answer && <p className="review-answer">你的回答 · {r.answer}</p>}
+    {r.note && <small>{r.note}</small>}
+    <SourceDetails label="查看详情" onOpen={showOriginal}>
+      {(receipt || content.tool) && <p>{receipt && "revision" in r && <>{receipt} · 第 {r.revision} 版</>}
+        {content.tool && <>{receipt && " · "}<code>{content.tool}</code></>}</p>}
+      <p>提出于 {when(r.createdAt)}<br />{r.decidedAt ? "处理于 " + when(r.decidedAt) : "处理时间未记录"}</p>
+      {lookup ? <p role="status">{lookup}</p> : content.detail && (content.tool && /^(?:bash|shell|execute_bash|run_command|terminal)$/i.test(content.tool)
+        ? <div className="mb-arguments">{displayArgs(content.detail, content.tool)}</div> : <p>{content.detail}</p>)}
+    </SourceDetails>
+  </section>;
+}
+
+export type CardDraft = {text?:string; rows?:QuestionRows};
+export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask, drafts }: {
   model: CardModel; exec: string; mainName: string; busy: boolean; error?: string;
+  drafts: Map<string,CardDraft>;
   answer: (allow: boolean, text?: string) => void; dismiss: () => void;
   /** Absent on the task page: its sub-Bot heading opens the session (one way there per screen). */
   openTask?: () => void;
 }) {
-  const [text, setText] = useState("");
-  const [writing, setWriting] = useState(false);
+  const [text, setText] = useState(() => model.kind === "live" ? drafts.get(model.confirmation.id)?.text ?? "" : "");
+  const [writing, setWriting] = useState(!!text);
   const box = useRef<HTMLTextAreaElement>(null);
-  // X25/H1: an answered card stays in place as 「你答了：…」 (model.label); moni posts no main-session line.
+  if (model.kind === "reviewed") return <ReviewRecord {...model} />;
   if (model.kind === "ended") return <p className="task-confirm-detail">
     「{model.title}」的确认{model.label}。{model.reason}
   </p>;
@@ -89,7 +133,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const check = !critical && !c.explain && said?.checkScript;
   const headline = question ? a.title : c.explain?.what ?? (critical ? `允许这次${critical}吗？` : said!.headline);
   const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
-    (check ? `为了核对「${task.title}」的结果，${exec} 想在本机运行 ${check}。脚本可能读写文件。`
+    (check ? `我想核对${/生成.*(?:图片|插画|图像)/.test(task.title) ? "刚生成的图片" : "「"+task.title+"」的结果"}。脚本运行时可能读写文件。`
       : critical && c.target ? c.target : said!.target);
   const effect = question ? "" : c.explain ? c.explain.impact + " 拒绝后不执行这一步。" :
     critical ? "只允许本次操作。拒绝后不执行这一步。" : said!.after;
@@ -119,7 +163,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
       : <div className="mb-options card-actions">
-        {question ? a.questions ? <Questions key={a.id} questions={a.questions} locked={locked} submit={value=>answer(true,value)}/> : <>
+        {question ? a.questions ? <Questions key={a.id} questions={a.questions} locked={locked} submit={value=>answer(true,value)}
+          initial={drafts.get(c.id)?.rows} onEdit={rows=>drafts.set(c.id,{rows})}/> : <>
           {a.options.map((o, i) => <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} data-option={o} onClick={() => answer(true, o)}>{o}</button>)}
           {/* The free answer stays: 「自己写」 opens the box on the card. */}
           <button type="button" disabled={locked} aria-expanded={writing} data-answer="write" className={a.options.length ? undefined : "mb-primary"}
@@ -133,7 +178,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
         {question && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
       </div>}
     {question && writing && !expired && <div className="card-write">
-      <textarea ref={box} rows={2} aria-label="自己写回答" placeholder="写下你的回答…" maxLength={4000} value={text} disabled={locked} onChange={e => setText(e.target.value)} />
+      <textarea ref={box} rows={2} aria-label="自己写回答" placeholder="写下你的回答…" maxLength={4000} value={text} disabled={locked}
+        onChange={e => { setText(e.target.value); drafts.set(c.id,{text:e.target.value}); }} />
       <div className="mb-line card-write-actions"><button type="button" onClick={() => setWriting(false)} disabled={locked}>收起</button>
         <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>{busy ? "正在提交…" : "提交回答"}</button></div>
     </div>}

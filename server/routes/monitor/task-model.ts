@@ -1,3 +1,4 @@
+import { cardState, type OptionCard } from "../../monitor/adapters/openmausbot/cards.ts";
 import { presentReply, serviceText } from "./assistant-profile.ts";
 import { createHash } from "node:crypto";
 import type { BotTask, TaskActivity, TaskNode } from "../../../web/monitor/src/bot-task.ts";
@@ -153,7 +154,7 @@ export function runs(source:Source, job:Job, allowed:Map<string,Source>): Run[] 
 export interface Line {
   id:string; at:number; kind:string; role:string; turnId?:string; requestMessageId?:string;
   via?:string; turnTerminal?:boolean; turnSucceeded?:boolean; sendId?:string; text?:string;
-  card?:{requestType?:string; answered?:unknown; dismissed?:boolean};
+  parentId?:string; card?:OptionCard;
   tool?:{name?:string; summary?:string; ok?:boolean; input?:string; output?:string; clipped?:boolean;
     step?:{activity?:string;target?:string;detail?:string}};
 
@@ -245,10 +246,15 @@ export function activity(line:Line): TaskActivity[] {
       ...(typeof tool.output==="string"?{output:tool.output}:{}),
       ...(tool.clipped===true?{clipped:true}:{})}];
   }
-  if(line.kind==="options" && line.card?.requestType==="permission"){
-    const {answered,dismissed}=line.card;
-    const label=answered==="allow"?"已授权本次调用":answered==="deny"?"工具请求未获授权":
-      dismissed?"授权请求已关闭":"请求工具授权";
+  if (line.kind==="options" && line.card) {
+    const permission=line.card.requestType==="permission";
+    const label={
+      allow: permission ? "已授权本次调用" : "已同意",
+      deny: permission ? "工具请求未获授权" : "已拒绝",
+      answer: "已回答提问", expired: "请求已过期", stopped: "已停止", undone: "已撤销",
+      dismissed: permission ? "授权请求已关闭" : "请求已关闭",
+      open: permission ? "请求工具授权" : "请求确认",
+    }[cardState(line.card)];
     return [{id,at,label}];
   }
   if (line.kind==="approval") return [{id,at,label:"请求授权"}];

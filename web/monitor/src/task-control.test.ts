@@ -185,12 +185,18 @@ describe("确认卡片", () => {
     expect(o).toMatchObject({ kind: "ended", label: "已失效" });
     expect(o!.kind === "ended" && o!.reason).toContain("后端未提供");
   });
-  it("H1 (X25) 刚答完的卡原地显示「你答了：…」，不另写原因", () => {
-    const answered = (t: TaskView, label: string): [string, SeenCard] =>
-      [t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: 1, confirmation: card("a1"), answered: label }];
-    const done = task("RUNNING", { lastConfirmation: { state: "approved", at: at(9) } });
-    const [o] = confirmCards([done], new Map([answered(done, "Excel")]), now);
-    expect(o).toMatchObject({ kind: "ended", label: "你答了：Excel", reason: "" });
+  it("同一任务的新卡仍可回答，已处理的每张卡按处理时间倒序保留，刷新后不依赖本地记录", () => {
+    const t = task("NEEDS_CONFIRM", { revision: 2, confirmation: card("a3"), reviews: [
+      { id: "a1", revision: 1, createdAt: at(2), decidedAt: at(5), behavior: "answer", question: true, headline: "格式？", answer: "Excel" },
+      { id: "a2", revision: 2, createdAt: at(6), decidedAt: at(7), behavior: "deny", headline: "读取文件" },
+    ] });
+    const seen = new Map(["a1","a2","a3"].map(id => [id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: 1, confirmation: card(id) }]));
+    const cards = confirmCards([t], seen, now);
+    expect(cards).toMatchObject([{ kind: "live", confirmation: { id: "a3" } },
+      { kind: "reviewed", review: { id: "a2", behavior: "deny" } },
+      { kind: "reviewed", review: { id: "a1", headline: "格式？", answer: "Excel" } }]);
+    expect(confirmCards([t], new Map(), now)).toEqual(cards);
+    expect(confirmCards([], seen, now)).toEqual([]);
   });
   it("同意、拒绝和回答的请求体", () => {
     expect(confirmBody(card(), true)).toEqual({ behavior: "allow" });

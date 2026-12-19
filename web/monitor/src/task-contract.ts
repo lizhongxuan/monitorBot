@@ -117,6 +117,8 @@ export interface TaskView {
   // voided card does not just disappear. voided: revoked grant, new revision,
   // reassigned executor or a changed executor request; reason says which. PA-02.
   lastConfirmation?: TaskConfirmationOutcome;
+  /** One read-only receipt per decision, including earlier revisions. */
+  reviews?: TaskReview[];
   // 定法 22: the task stopped on a tool the owner turned off ("做不下去"); its 打开它 / 换个做法 card is this ask.
   toolBlocked?: { askId: string; tool: string };
   // PA-05: the server's independent verdict on the current revision, from
@@ -181,7 +183,7 @@ export interface WorkDetail {
   /** What was raw (a validator's problems, the sub-Bot's own words), folded under 看原话. */
   raw?: string[];
   /** A card: how it was answered (approved / rejected / expired / voided) or, while open, its id. */
-  card?: { state: "open" | "approved" | "rejected" | "expired" | "voided"; reason?: string; confirmationId?: string };
+  card?: { state: "open" | "approved" | "rejected" | "expired" | "voided"; reason?: string; confirmationId?: string; review?: TaskReview };
   /** moni's answer for the sub-Bot: the 不对 action takes this id. */
   proxyId?: string;
   /** Only a recorded tool activity can be looked up. Its native line ID stays server-side. */
@@ -243,9 +245,32 @@ export interface TaskArchivedResult {
   at: string;
 }
 export interface TaskConfirmationOutcome {
+  id?: string;
   state: "approved" | "rejected" | "expired" | "voided";
   reason?: string;
   at: string;
+}
+/** Display fields only. A receipt never carries an executable action or a grant. */
+export interface ReviewContent {
+  headline: string;
+  target?: string;
+  detail?: string;
+  tool?: string;
+}
+export interface ReviewReceipt extends ReviewContent {
+  id: string;
+  createdAt: string;
+  decidedAt: string | null;
+  behavior: TaskConfirmationBody["behavior"];
+  question?: true;
+  answer?: string;
+  note?: string;
+}
+export interface TaskReview extends ReviewReceipt {
+  revision: number;
+  scopeGrant?: true;
+  /** This older card can be matched to a local tool input on demand. */
+  lookup?: true;
 }
 // expand_scope, alert_rule, alert_recipient, code_merge and prod_release are
 // the ALWAYS_CONFIRM classes: never answered automatically.

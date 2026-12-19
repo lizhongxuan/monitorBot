@@ -773,7 +773,10 @@ export async function answerTaskConfirmation(tx: StoreTransaction, taskId: strin
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,clock_timestamp()+make_interval(secs=>$11::double precision/1000))`,
       [...owner(tx), grantId, taskId, task.revision, task.executor, g.kind, JSON.stringify(g.scope), id, g.expiresInMs]);
   } else {
-    await tx.query(`UPDATE monitor_confirmations SET state=$5,decided_at=clock_timestamp(),decision=$6::jsonb WHERE ${scoped} AND id=$4`,
+    // A later revision or reassignment can set decided_at to the time of revocation.
+    // Keep the original decision time with this single-use approval.
+    await tx.query(`UPDATE monitor_confirmations SET state=$5,decided_at=statement_timestamp(),
+      decision=$6::jsonb || jsonb_build_object('answeredAt',statement_timestamp()) WHERE ${scoped} AND id=$4`,
       [...owner(tx), id, allow ? "APPROVED" : "DENIED", JSON.stringify(body)]);
   }
   await appendAudit(tx, { action: grantId ? "grant.created" : "confirmation.answered", objectType: "task", objectId: taskId,

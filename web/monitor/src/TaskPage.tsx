@@ -16,7 +16,7 @@ import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
 import { batchLabel, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
-import { AcceptanceBlock, TokensBlock } from "./TaskControls";
+import { AcceptanceBlock, ReviewRecord, TokensBlock } from "./TaskControls";
 import { SubBotRecord } from "./SubBotRecord";
 
 const ENDED = ["DONE", "FAILED", "CANCELLED"];
@@ -201,7 +201,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
     <h1 className="work-title" tabIndex={-1} ref={heading} aria-label={item.title + "，" + STATUS_TEXT[item.status]}>
       <Mark status={item.status} /><span>{item.title}</span>
     </h1>
-    {showGist && <p className="work-gist">{gist}</p>}
+    {showGist && !d.card?.review && <p className="work-gist">{gist}</p>}
     {item.attempt !== undefined && (item.attempt > 1 || d.outcome || (d.tool && !d.hasCall)) && <dl className="work-facts">
       {item.attempt > 1 && <div><dt>执行</dt><dd>第 {item.attempt} 次</dd></div>}
       {d.tool && !d.hasCall && <div><dt>工具</dt><dd><code>{d.tool}</code></dd></div>}
@@ -215,7 +215,8 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
     {!!d.checks?.length && <Sec title="验收依据"><ul className="work-checks">{d.checks.map((c, i) => <li key={i} data-ok={c.ok}>
       <span>{c.ok ? "通过" : "没过"}</span> · {c.name}{c.detail && <small> · {c.detail}</small>}</li>)}</ul></Sec>}
     {!!d.files?.length && <Sec title="相关文件"><dl className="work-files">{d.files.map(f => <div key={f.label + f.path}><dt>{f.label}</dt><dd><code>{f.path}</code></dd></div>)}</dl></Sec>}
-    {d.card && d.card.state !== "open" && <Sec title="卡的结果"><p>{CARD_TEXT[d.card.state]}{d.card.reason && " · " + d.card.reason}</p></Sec>}
+    {d.card?.review ? <ReviewRecord key={d.card.review.id} review={d.card.review} title={task.title} receipt={task.receipt} taskId={task.id} />
+      : d.card && d.card.state !== "open" && <Sec title="卡的结果"><p>{CARD_TEXT[d.card.state]}{d.card.reason && " · " + d.card.reason}</p></Sec>}
     {!!d.raw?.length && <SourceDetails className="work-raw" label="看原话"><ul>{d.raw.map((r, i) => <li key={i}><code>{r}</code></li>)}</ul></SourceDetails>}
     {d.selfReported && <small>这是子 Bot 自己说的，做没做好以验收为准。</small>}
     {d.proxyId && <ProxyFix id={d.proxyId} question={item.line} name={name} exec={exec} saved={reload} />}

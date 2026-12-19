@@ -1,7 +1,7 @@
 import { request } from "./api";
 import type {
   AcceptTaskBody, AcceptTaskResult, SessionList, SessionView, TaskChanges, TaskCommandBody, TaskCommandResult, TaskCommandView,
-  TaskConfirmationBody, TaskView, TaskWorkView, WorkIoView,
+  ReviewContent, TaskConfirmationBody, TaskView, TaskWorkView, WorkIoView,
 } from "./task-contract";
 import type { GoalStopBody, GoalStopView } from "./ledger-contract";
 
@@ -26,6 +26,8 @@ export const taskApi = {
     request<TaskWorkView>(base + "/tasks/" + id(taskId) + "/work", signal ? { signal } : {}),
   workIo: (taskId: string, item: string, signal?: AbortSignal) =>
     request<WorkIoView>(base + "/tasks/" + id(taskId) + "/work/" + id(item) + "/io", signal ? { signal } : {}),
+  review: (taskId: string, confirmationId: string) =>
+    request<{ content: ReviewContent } | { reason: string }>(base + "/tasks/" + id(taskId) + "/confirmations/" + id(confirmationId) + "/review"),
   commands: (taskId: string, signal?: AbortSignal) =>
     request<{ items: TaskCommandView[] }>(base + "/tasks/" + id(taskId) + "/commands", signal ? { signal } : {}),
   confirm: (taskId: string, confirmationId: string, body: TaskConfirmationBody) =>

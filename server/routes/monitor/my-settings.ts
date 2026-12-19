@@ -38,7 +38,7 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
     const scope = (request: Parameters<typeof requestActor>[0]) => storeScope(requestActor(request));
 
     routes.get("/api/monitor/my-settings", async request => tx(request, t => mySettings(t)));
-    routes.get("/api/monitor/setting-asks", async request => tx(request, async t => ({ items: await listAsks(t) })));
+    routes.get("/api/monitor/setting-asks", async request => tx(request, async t => ({ items: await listAsks(t, { history: true }) })));
 
     routes.post<{ Params: { id: string }; Body: { yes: boolean } }>("/api/monitor/setting-asks/:id/answer", {
       preValidation: strictKeys(["yes"]),

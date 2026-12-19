@@ -26,9 +26,13 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   receipts?: string[];
+  reviews?: ChatReview[];
   steps?: import('./bot-task').TaskActivity[];
   quotedEvent?: {id:string;title:string};
   references?: ChatReference[];
+}
+export type ChatReview = import("./task-contract").ReviewReceipt & {
+  receiptIndex: number;
 }
 export interface ChatSummary {
   pinned?: boolean;

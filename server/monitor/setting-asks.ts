@@ -114,10 +114,12 @@ function view(r: AskRow): SettingAskView {
     manifest: p.manifest ?? null, gapId: r.gap_id, taskId: r.task_id, createdAt: r.created_at.toISOString(), resolvedAt: r.resolved_at?.toISOString() ?? null };
 }
 
-export async function listAsks(tx: StoreTransaction, opts: { open?: boolean } = {}): Promise<SettingAskView[]> {
+export async function listAsks(tx: StoreTransaction, opts: { open?: boolean; history?: boolean } = {}): Promise<SettingAskView[]> {
+  const filter = opts.open ? "status='OPEN'" : opts.history ? "status IN ('OPEN','APPROVED','DECLINED')"
+    : "(status='OPEN' OR resolved_at > clock_timestamp() - interval '2 days')";
   const rows = (await tx.query<AskRow>(`SELECT id, kind, object_key, categories, title, payload, source_words, stage, reason, status, gap_id, task_id, created_at, resolved_at
-      FROM monitor_setting_asks WHERE ${scoped} ${opts.open ? "AND status='OPEN'" : "AND (status='OPEN' OR resolved_at > clock_timestamp() - interval '2 days')"}
-      ORDER BY status<>'OPEN', created_at LIMIT 50`, [...owner(tx)])).rows;
+      FROM monitor_setting_asks WHERE ${scoped} AND ${filter}
+      ORDER BY status<>'OPEN', resolved_at DESC, created_at LIMIT 50`, [...owner(tx)])).rows;
   // Open ones first: past 50 answered asks, a new card must still be listed (it was cut off, oldest first).
   return rows.map(view);
 }
@@ -133,7 +135,7 @@ const close = async (tx: StoreTransaction, id: string, status: "APPROVED" | "DEC
     SET status=$5, stage=$6, reason=$7, resolved_at=clock_timestamp() WHERE ${scoped} AND id=$4
     RETURNING CASE WHEN kind='tool.blocked' THEN payload->>'turnId' END AS turn, task_id AS task`,
     [...owner(tx), id, status, stage, reason])).rows[0];
-  // Chat history outlives the two-day list of recently resolved cards.
+  // Chat history outlives the list of recently resolved cards.
   if (card?.turn && reason) await tx.query(`UPDATE monitor_chat_turns SET answer=$5
     WHERE ${scoped} AND id=$4 AND status='READY' AND answer LIKE '已申请开启「%'`,
     [...owner(tx), card.turn, card.task ? `已选择「${reason}」。` : reason]);

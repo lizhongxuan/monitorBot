@@ -1,4 +1,5 @@
 import { SaxesParser } from "saxes";
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -41,6 +42,7 @@ export function checkName(c: Check): string {
     case "row_selection": return selectionName;
     case "file_exists": return `文件存在 ${c.path}`;
     case "svg_image": return `图片有有效画布和图形（${c.path}）`;
+    case "html_element": return `网页包含 ${c.tag} 元素（${c.path}）`;
     case "csv_header": return `CSV 表头含 ${c.columns.join("、")}（${c.path}）`;
     case "file_contains": return `${c.path} 含“${c.text}”`;
     case "json_field": return `${c.path} 的 ${c.field} = ${JSON.stringify(c.equals)}`;
@@ -472,6 +474,22 @@ function svgProblem(text: string): string | undefined {
   if (!drawn) return "图片里没有图形或文字";
 }
 
+// Parse the page as data. A comment, quoted source sample or empty script
+// cannot establish the presence of an actual script in a generated page.
+function hasElement(text:string, tag:string) {
+  const stack: DefaultTreeAdapterTypes.Node[] = [parse(text)];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if ("tagName" in node && node.tagName === tag && node.namespaceURI === "http://www.w3.org/1999/xhtml") {
+      if (tag !== "script" && tag !== "style") return true;
+      if (tag === "script" && node.attrs.some(a=>a.name==="src" && a.value.trim())) return true;
+      if (node.childNodes.some(n=>"value" in n && n.value.trim())) return true;
+    }
+    if ("childNodes" in node) for (const child of node.childNodes) stack.push(child);
+  }
+  return false;
+}
+
 async function one(workspace: string, c: Check, since: number, reply: string | undefined, options: VerifyOptions): Promise<CheckResult> {
   const name = checkName(c);
   if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name, options);
@@ -490,6 +508,7 @@ async function one(workspace: string, c: Check, since: number, reply: string | u
       return problem ? fail(problem) : pass;
     }
     case "file_exists": return pass;
+    case "html_element": return hasElement(file.text,c.tag) ? pass : fail("网页缺少有效的 " + c.tag + " 元素");
     case "svg_image": {
       const problem = svgProblem(file.text);
       return problem ? fail(problem) : pass;

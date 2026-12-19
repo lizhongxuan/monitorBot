@@ -47,6 +47,10 @@ export function redactSecrets(text: string): string {
     .replace(/((?:密码|口令|密钥|令牌|password|passwd|api[_ -]?key)\s*(?:是|为)?\s*)(?![:：=*])[A-Za-z0-9!@#$%^&*._+-]{4,}/gi, "$1***");
 }
 
+/** Mask quoted JSON fields as well as credentials written in ordinary text. */
+const SECRET_FIELD = /("[\w-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|密码|密钥|令牌)[\w-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
+export const maskToolText = (s: string) => redactSecrets(s.replace(SECRET_FIELD, '$1"***"'));
+
 export async function idempotent(
   tx: StoreTransaction,
   input: { operationType: string; requestId: string; body: unknown },

@@ -211,6 +211,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect((await tx(t => modelBudgetLeft(t))).limit).toBe(500);
     expect(await total()).toBe(before);
     expect((await page()).settings.find(s => s.key === "model.daily_limit")!.last).toMatchObject({ by: "agreed" });
+    await q("UPDATE monitor_setting_asks SET resolved_at=now()-interval '3 days' WHERE id=$1", [card.id]);
+    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ status: "APPROVED", yes: "同意调到 500 次" });
     // A vague ask has no number: nothing to change.
     expect((await moni("setting_change", { key: "model.daily_limit", value: "省点钱", words: "省点钱" })).result!.isError).toBe(true);
   });

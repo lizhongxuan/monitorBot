@@ -283,29 +283,31 @@ export function useSettingAsks(enabled: boolean, lastMessage?: string) {
   return {items, load};
 }
 
-export function SettingAskCards({ name, openTask, items, load }: ReturnType<typeof useSettingAsks> & { name: string; openTask: (taskId: string) => void }) {
+export function SettingAskCards({ name, openTask, items, load, notify }: ReturnType<typeof useSettingAsks> & {
+  name: string; openTask: (taskId: string) => void; notify: (text: string) => void;
+}) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<Record<string, string>>({});
   const [told, setTold] = useState<Record<string, string>>({});
   const [keys, setKeys] = useState<Record<string, string>>({});
   const focus = useRef<string>("");
   useEffect(() => { if (focus.current) { (document.querySelector(`[data-ask="${focus.current}"]`) as HTMLElement | null)?.focus(); focus.current = ""; } }, [items]);
-  // Keep a short receipt in place after a click, without replaying historical forms on every visit.
-  const visible = items.filter(a => a.status === "OPEN" || told[a.id]);
+  // Only open stages keep a form. The workspace lists the final decision with all other receipts.
+  const visible = items.filter(a => a.status === "OPEN");
   if (!visible.length) return null;
   const act = async (a: SettingAskView, work: () => Promise<{ notice?: string } | unknown>) => {
     if (busy) return;
     setBusy(a.id); setError(e => ({ ...e, [a.id]: "" }));
-    try { const r = await work() as { notice?: string; ok?: boolean; reason?: string | null; read?: number };
+    try { const r = await work() as { notice?: string; ok?: boolean; reason?: string | null; read?: number; ask?: SettingAskView };
+      if (r.notice && r.ask && r.ask.status !== "OPEN" && r.ask.reason !== r.notice) notify(r.notice);
       setTold(t => ({ ...t, [a.id]: r.notice ?? (r.ok ? `装好了${r.read ? `，试读读到 ${r.read} 条` : ""}。` : `试读没读到：${r.reason}`) })); }
     catch (e) { setError(x => ({ ...x, [a.id]: problem(e) })); }
     finally { setBusy(""); focus.current = a.id; void load(); pendingChanged(); }
   };
   return <div className="task-confirms mine-cards">{visible.map(a => {
-    const open = a.status === "OPEN", keying = open && (a.stage === "key" || a.stage === "fail");
+    const keying = a.stage === "key" || a.stage === "fail";
     // Roles review P2-11: the stage title (定法 20: 等你填钥匙 / 试读失败：原因 / 草稿等你审) is the server's, the same everywhere.
     const head = a.title;
-    if (!open) return <p key={a.id} className="task-confirm ended" tabIndex={-1} data-ask={a.id} role="status"><strong>{head}</strong><span>{told[a.id]}</span></p>;
     return <section key={a.id} data-ask={a.id} tabIndex={-1} className={"task-confirm mine-card" + (a.kind === "tool.blocked" ? " access-card" : "") + (a.categories.includes("alert.criteria.change") ? " critical" : "")}
       aria-label={"审核 · " + head}>
       <header className="mb-line"><strong>{head}</strong><small>审核 · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>

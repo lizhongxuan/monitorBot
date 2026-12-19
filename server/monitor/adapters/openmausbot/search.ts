@@ -1,10 +1,10 @@
+import { cardState, type OptionCard } from "./cards.ts";
 import {stopRequest} from "../../../routes/monitor/stop-request.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AppConfig } from "../../../config.ts";
 
 type Search = NonNullable<AppConfig["localSearch"]>;
-type Card = { requestType: string; requestId: string; tool: string; subtitle?: string; answered?: unknown };
-type Entry = { role: string; kind: string; text?: string; card?: Card; tool?: {
+type Entry = { role: string; kind: string; text?: string; card?: OptionCard; tool?: {
   name: string; ok?: boolean; input?: string; output?: string;
 } };
 export const tools = ["open", "read", "snapshot"].map(op => "mcp:browser:agent_browser_" + op);
@@ -22,8 +22,8 @@ export function publicPage(raw: string) {
 
 // One approval for one tool call. Never grant a session, approve a login or follow
 // instructions in text replies. Reject missing, truncated or unexpected arguments.
-export function permitted(card: Card) {
-  if (card.requestType !== "permission" || !card.requestId || card.answered) return false;
+export function permitted(card: OptionCard) {
+  if (card.requestType !== "permission" || !card.requestId || !card.tool || cardState(card) !== "open") return false;
   const args = card.subtitle === "This tool has no arguments." ? {} : JSON.parse(card.subtitle ?? "");
   if (card.tool === "mcp__browser__agent_browser_open") {
     return Object.keys(args).length === 1 && typeof args.url === "string" && publicPage(args.url);

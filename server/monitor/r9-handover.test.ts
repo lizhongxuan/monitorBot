@@ -1,4 +1,4 @@
-import { taskInstruction } from "./task-handoff.ts";
+import { taskGoal, taskInstruction } from "./task-handoff.ts";
 import { describe, expect, it } from "vitest";
 import { BARE_REPLY, handoverSpec, ITEM_NUMBER, revisedSpec, TABLE_BACK } from "./tasks.ts";
 import { selectionForTask, UNREAD_RULE } from "./managed-bots/selection-input.ts";
@@ -8,6 +8,14 @@ import { mainInstruction } from "../routes/monitor/native-bots.ts";
 import { redactSecrets, SECRET, SECRET_REFUSED } from "../routes/monitor/shared.ts";
 
 describe("R9: a hand-over carries the conversation, not just the last line", () => {
+  it("shows a useful goal after a short choice and preserves all later edits", () => {
+    const title = "随机生成一张图片";
+    for (const said of ["随机","随便吧","你来选","都行","第二个","可以"]) {
+      const request = revisedSpec(said,2,"加一只小猫");
+      expect(taskGoal(title,request)).toBe(revisedSpec(title,2,"加一只小猫"));
+    }
+    expect(taskGoal(title,"随机生成两张海报，竖版")).toBe("随机生成两张海报，竖版");
+  });
   it("separates legacy planning context from the request and later edits", () => {
     const words = "引用「示例」\n写入表格";
     const full = handoverSpec(words, [{ said: "别的任务", answer: "无关背景".repeat(300) }]);

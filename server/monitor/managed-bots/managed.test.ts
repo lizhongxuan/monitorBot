@@ -2124,6 +2124,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [done] = await settle([t.id]);
       // The answer is the owner's revision 2, checked against criteria planned for it (not the frozen CSV guess).
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2, revision: 2 });
+      expect(done!.reviews).toMatchObject([{ id: asked!.confirmation!.id, revision: 1,
+        headline: "导出成 CSV 还是 JSON？", answer: "JSON", behavior: "answer" }]);
       expect(await q<{ task_revision: number; kind: string }>(`SELECT task_revision,checks->0->>'kind' AS kind FROM monitor_task_acceptance_criteria
         WHERE task_id=$1 ORDER BY task_revision`, [t.id])).toEqual([{ task_revision: 1, kind: "csv_header" }, { task_revision: 2, kind: "file_contains" }]);
       const [spec] = await q<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=2", [t.id]);

@@ -341,6 +341,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(posts.length).toBe(initial);
   });
 
+  it("offers a stream only for the owner's plain answer with its own receipt, never a routing decision",async()=>{
+    const chat=(await send("讲个笑话")).json<ChatDetail>();
+    const id=chat.messages.find(m=>m.role==="USER")!.id;
+    const set=async(answerOnly:boolean,sendId:string,refuseNative:boolean)=>{
+      await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET routing=$2,answer=NULL WHERE id=$1",
+        [id,{state:"watch",answerOnly,thread:"thread",run:{request:"receipt",sendId,refuseNative}}]));
+      return (await get("/"+chat.id)).json<ChatDetail>().streams;
+    };
+    expect(await set(false,id,true)).toBeUndefined();
+    expect(await set(true,"another",true)).toBeUndefined();
+    expect(await set(true,id,false)).toBeUndefined();
+    expect(await set(true,id,true)).toEqual([{id,queued:false}]);
+    expect((await get("/"+chat.id+"/stream/"+id,await login("fixture-operator"))).statusCode).toBe(404);
+    await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET routing=$2,answer='答复' WHERE id=$1",[id,{state:"done",action:"answer"}]));
+  });
+
   it("binds a queued lookup to its own message, then replaces it only with that task's result",async()=>{
     const message="查询演示数据";
     const chat=(await send(message)).json<ChatDetail>();
@@ -726,6 +742,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       lines.splice(-3);
       state="completed";
       expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
+      expect((await poll()).messages[0]?.reviews).toMatchObject([
+        {id:changed.id, behavior:"allow", target:"example.net", receiptIndex:0},
+        {id:again.id, behavior:"deny", receiptIndex:1},
+        {id:third.id, behavior:"deny", receiptIndex:2},
+        {id:question.id, behavior:"answer", answer:"今天", headline:"查询哪天？", receiptIndex:3},
+      ]);
       expect((await poll()).messages.at(-1)?.content).toBe("我先查一下。\n\n答复1 https://example.org/ https://example.net/");
       const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
       expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(400);

@@ -22,7 +22,7 @@ import { ProxyAnswers, TriageCards, TriageLog } from "./RoleCards";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import { REVISE_TOO_LONG, type TaskCommandKind, type TaskCommandView, type TaskView } from "./task-contract";
-import { TaskConfirmCard, TaskControlBar } from "./TaskControls";
+import { ReviewRecord, TaskConfirmCard, TaskControlBar, type CardDraft } from "./TaskControls";
 import { ActivityLine, LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
@@ -269,6 +269,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     try { return JSON.parse(readDraft(scope + "revise")) ?? undefined; } catch { return undefined; }
   });
   const [seen, setSeen] = useState<Map<string, SeenCard>>(() => new Map());
+  // The same question can move between the transcript, review list and task page.
+  // Keep a draft in this workspace only, keyed by the individual confirmation.
+  const [cardDrafts] = useState(() => new Map<string,CardDraft>());
   const [hidden, setHidden] = useState<Set<string>>(() => {
     try { const v = JSON.parse(readDraft(scope + "cardsHidden")); return new Set(Array.isArray(v) ? v.filter(x => typeof x === "string") : []); }
     catch { return new Set(); }
@@ -346,11 +349,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     return () => { stop = true; window.clearInterval(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openTaskId, taskDone]);
-  const cardKey = (m: CardModel) => m.kind === "live" ? m.task.id + "@" + m.confirmation.id : m.taskId + "@ended";
-  // Dismissed per task revision: an ended or expired card stays away, a new live card still shows.
-  const dismissKey = (m: CardModel) => m.kind === "live" ? m.task.id + "#" + m.task.revision : m.taskId + "#" + (taskOf(m.taskId)?.revision ?? 0);
+  const cardKey = (m: CardModel) => m.kind === "reviewed" ? m.review.id : m.kind === "live" ? m.confirmation.id : m.confirmation?.id ?? m.taskId + "@ended";
   const reviewTasks = isMain ? data.tasks : data.tasks.filter(t => t.id === row?.taskId || t.parentSessionId === row?.chatId);
-  const cards = !readOnly ? confirmCards(reviewTasks, seen, now).filter(m => !(hidden.has(dismissKey(m)) && (m.kind === "ended" || m.expired))) : [];
+  const cards = !readOnly ? confirmCards(reviewTasks, seen, now).filter(m => m.kind === "reviewed" || !hidden.has(cardKey(m))) : [];
+  const currentCards = cards.filter(m => m.kind !== "reviewed");
+  const reviewed = cards.filter(m => m.kind === "reviewed");
   const stopped = isMain ? data.tasks.flatMap(t => {
     const reason = t.status === "NEEDS_CONFIRM" && stoppedReason(t.confirmation);
     return reason ? [{ id: t.id, title: t.title, reason, confirmationId: t.confirmation?.id, createdAt: t.updatedAt }] : [];
@@ -945,10 +948,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     setCardError(x => { const copy = { ...x }; delete copy[t.id]; return copy; });
     try {
       const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
-      // H1 (X25): the card turns into 「你答了：…」 in place; moni says nothing and names no executor. The count drops
-      // because the task is no longer NEEDS_CONFIRM; the answered chip stays until dismissed, so it is visible after scroll.
-      const chose = c.action.kind === "question" ? (answer ?? "") : allow ? "同意本次" : "拒绝";
-      setSeen(prev => { const copy = new Map(prev); const s = copy.get(t.id); if (s) copy.set(t.id, { ...s, answered: chose }); return copy; });
+      cardDrafts.delete(c.id);
+      // The returned task contains the recorded decision, including answers from another tab.
       data.apply(next);
     } catch (e) {
       revoke(e);
@@ -964,11 +965,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     }
   }
   function dismissCard(m: CardModel) {
-    const id = m.kind === "live" ? m.task.id : m.taskId;
+    const id = cardKey(m);
     setSeen(prev => { const copy = new Map(prev); copy.delete(id); return copy; });
     setHidden(prev => {
       // shortcut: keeps the latest 200 dismissals; older ones may show again.
-      const next = new Set([...prev, dismissKey(m)].slice(-200));
+      const next = new Set([...prev, id].slice(-200));
       saveDraft(scope + "cardsHidden", JSON.stringify([...next]));
       return next;
     });
@@ -986,17 +987,22 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
 
   // Remember each card shown, so one that disappears can say why.
   useEffect(() => {
+    for (const id of cardDrafts.keys()) {
+      if (!data.tasks.some(t=>t.confirmation?.id===id || t.confirmations?.some(c=>c.id===id))) cardDrafts.delete(id);
+    }
     setSeen(prev => {
-      let next: Map<string, SeenCard> | undefined;
+      const next = new Map(prev);
       for (const t of data.tasks) {
-        const c = t.confirmation;
-        if (!c || stoppedReason(c) || !liveCard(t) || prev.get(t.id)?.confirmation.id === c.id) continue;
-        next ??= new Map(prev);
-        next.set(t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: t.revision, confirmation: c });
+        for (const review of t.reviews ?? []) next.delete(review.id);
+        if (!liveCard(t)) continue;
+        for (const c of t.confirmations ?? (t.confirmation ? [t.confirmation] : [])) {
+          if (stoppedReason(c) || next.has(c.id) || hidden.has(c.id)) continue;
+          next.set(c.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: t.revision, confirmation: c });
+        }
       }
-      return next ?? prev;
+      return next;
     });
-  }, [data.tasks]);
+  }, [data.tasks, hidden]);
   // Tick at the next expiry (and every 30 s for the countdown).
   const liveCards = cards.filter((m): m is Extract<CardModel, { kind: "live" }> => m.kind === "live" && !m.expired);
   useEffect(() => {
@@ -1108,14 +1114,18 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     const timer = setInterval(pollHistory, paused ? 500 : chat.lookingUp ? 1500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [visible, chat, autoWaiting, busy, paused, isMain, readOnly, row?.status, outbound.length, missingDelivery]);
+  const polledTurn = useRef<string | undefined>(undefined);
   useEffect(() => {
     const hydrate = paused && chat?.nativeBot && !chat.pending;
     if (!visible || !chat || (!autoWaiting && !hydrate) || busy || problem) return;
     const rev = sessionRevision.current;
     let cancelled = false;
-    let delay = readOnly ? 5000 : chat.routing?.length ? 180 : chat.nativeBot ? 450 : 3000;
+    // Catch a local reply promptly, then return to normal polling during generation.
+    const latest = chat.routing?.at(-1);
+    let delay = readOnly ? 5000 : latest && latest !== polledTurn.current ? 120 : chat.nativeBot ? 450 : 3000;
     async function poll(current: ChatDetail) {
       if (cancelled || rev !== sessionRevision.current) return;
+      polledTurn.current = latest;
       try {
         const next = !readOnly && !current.nativeBot && current.status === "WORKING"
           ? await chatApi.refresh(current.id) : await chatApi.history(current.id);
@@ -1239,7 +1249,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     if (permission) return askCards([permission]);
     const m = confirmCards(data.tasks, seen, now).find(c => c.kind === "live" && c.task.id === t.id);
     if (!m || m.kind !== "live") return null;
-    return <TaskConfirmCard model={m} exec={t.owner.kind === "main" ? name : t.owner.name} mainName={name} busy={!!cardBusy[t.id]}
+    return <TaskConfirmCard key={cardKey(m)} drafts={cardDrafts} model={m} exec={t.owner.kind === "main" ? name : t.owner.name} mainName={name} busy={!!cardBusy[t.id]}
       {...(cardError[t.id] ? { error: cardError[t.id] } : {})} answer={(allow, answer) => void answerCard(m, allow, answer)}
       dismiss={() => dismissCard(m)} />;
   };
@@ -1303,18 +1313,34 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const renderConfirmation = (m: CardModel) => {
     const id = m.kind === "live" ? m.task.id : m.taskId;
     const t = taskOf(id);
-    return <TaskConfirmCard key={cardKey(m)} model={m} exec={t?.owner.kind === "main" ? name : t?.owner.name ?? "子 Bot"} mainName={name}
+    return <TaskConfirmCard key={cardKey(m)} drafts={cardDrafts} model={m} exec={t?.owner.kind === "main" ? name : t?.owner.name ?? "子 Bot"} mainName={name}
       busy={!!cardBusy[id]} {...(cardError[id] ? { error: cardError[id] } : {})}
       answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
       dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
   };
   const decisions = placeReminders(feedMessages, isMain && !reviewing ? cards.flatMap(m => {
     if (m.kind === "ended" && m.unseen) return [];
-    const createdAt = m.kind === "live" ? m.confirmation.createdAt ?? m.task.updatedAt
-      : seen.get(m.taskId)?.confirmation.createdAt ?? taskOf(m.taskId)?.updatedAt;
+    const createdAt = m.kind === "reviewed" ? m.review.createdAt : m.kind === "live" ? m.confirmation.createdAt ?? m.task.updatedAt
+      : m.confirmation?.createdAt ?? taskOf(m.taskId)?.updatedAt;
     return createdAt ? [{createdAt, model:m}] : [];
   }) : []);
   const inlineDecision = ({model}: {model:CardModel}) => renderConfirmation(model);
+  const chatReview = (review: NonNullable<ChatMessage["reviews"]>[number]) =>
+    <ReviewRecord key={review.id} review={review} title={isMain ? name : row?.title ?? name} />;
+  const settingReview = (a: typeof settings[number]) => {
+    const approved = a.status === "APPROVED";
+    return <ReviewRecord key={a.id} title={a.taskId ? taskOf(a.taskId)?.title ?? "工具权限" : "设置"}
+      statusLabel={a.reason === "换个做法" ? "已选择" : approved ? "已同意" : "已拒绝"}
+      review={{ id: a.id, createdAt: a.createdAt, decidedAt: a.resolvedAt, behavior: approved ? "allow" : "deny",
+        headline: a.title, target: a.reason ?? (approved ? a.yes : a.no),
+        detail: [a.said, ...a.lines.map(l => l.head + l.text)].filter(Boolean).join("\n").replaceAll("moni", name) }} />;
+  };
+  const reviewHistory = reviewing ? [
+    ...reviewed.map(model => ({ at: model.review.decidedAt ?? model.review.createdAt, card: renderConfirmation(model) })),
+    ...feedMessages.flatMap(m => m.reviews?.map(r => ({ at: r.decidedAt ?? r.createdAt, card: chatReview(r) })) ?? []),
+    ...settings.flatMap(a => isMain && (a.status === "APPROVED" || a.status === "DECLINED")
+      ? [{ at: a.resolvedAt ?? a.createdAt, card: settingReview(a) }] : []),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) : [];
   const reports = placeReminders(feedMessages, stopped);
   const report = (item: typeof stopped[number]) => <article className="mb-reply" key={item.id} data-stopped={item.id}>
     <span className="mb-bot"><Icon name="bot" /></span>
@@ -1335,12 +1361,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       openSession={r => { toChat(); if (r.triage) openTriage(); else void openSub(r); }} />
   </main>;
   const askCards = (items: typeof settings) =>
-    <SettingAskCards items={items} load={loadSettings} name={name} openTask={openTaskSession} />;
+    <SettingAskCards items={items} load={loadSettings} name={name} openTask={openTaskSession} notify={text => setNotice({ text })} />;
   const assistantReply = (id: string, content: string) => {
     const ask = inlineAccess.get(id);
     if (!ask) return <MarkdownReply content={content} />;
     if (ask.status === "OPEN") return reviewing ? null : askCards([ask]);
-    return <span role="status">{ask.taskId ? `已选择「${ask.reason ?? ask.yes}」。` : ask.reason ?? content}</span>;
+    return reviewing ? null : settingReview(ask);
   };
   const pendingAction = chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked} who={name}
             respond={choice => {
@@ -1397,7 +1423,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
           <small>{name} · 你的个人助理</small>
-          {isMain && cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 件事待回复。
+          {isMain && taskCardCount > 0 && <p className="task-stale-note" role="status">{taskCardCount} 件事待回复。
             <button className="text-link" onClick={() => showList("ask")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
@@ -1452,10 +1478,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
                   {!/工具没连上|查不到.{0,8}进度/.test(m.content) && "暂时查不到最新进度，可以先"}
                   <button className="text-link" onClick={() => showList()}>打开任务列表</button>
                 </small>}
-                {m.receipts?.map((receipt, i) => <small className="mb-receipt" key={i}>{receipt}</small>)}
+                {m.receipts?.map((receipt, i) => !m.reviews?.some(r => r.receiptIndex === i) && <small className="mb-receipt" key={i}>{receipt}</small>)}
               </div>
               {messageTools(m.content, m.createdAt, authorOf(m), m.role === "USER" && m.id !== activeTask?.id, undefined, m.startIssue ? m.id : undefined)}
             </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !decisions.at[i]?.length && !reports.at[i]?.length)}
+            {!reviewing && m.reviews?.map(chatReview)}
             {m.files?.map((file, index) => <DeliveredFile key={index} id={m.id} index={index} name={file}
               at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m), false, {file:{deliveryId:m.id,index}})} />)}
             {chat && (activeStreams.has(m.id)||m.id===streaming) && (activeStreams.get(m.id)?.uncertain
@@ -1464,7 +1491,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               ? <p className="mb-progress" role="status">已接收，等待执行…</p>
               : <StreamingReply id={chat.id} turn={m.id} name={name} progress={activeStreams.get(m.id)?.progress??(m.id===streaming?chat.liveProgress:undefined)}
                 transcript={transcript} follow={atBottom} />)}
-            {chat?.routing?.includes(m.id) && <p className="mb-progress" role="status">{name} 正在回复…</p>}
+            {chat?.routing?.includes(m.id) && !activeStreams.has(m.id) && <p className="mb-progress" role="status">{name} 正在回复…</p>}
           </Fragment>)}
           {/* Reminders newer than every message come after the conversation (UI P2-6), and only until a newer message arrives. */}
           {decisions.after.map(inlineDecision)}
@@ -1496,9 +1523,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             {/* Only unresolved triage questions need clarification. */}
             <TriageCards count={setTriageCount} openEvent={viewEvent} openRecord={openTriage} changed={()=>setPendingTick(n=>n+1)} />
             {/* D8-D10: moni's own asks (raise a limit, install a plugin, add 飞书, a tool you turned off). */}
-            {askCards(settings.filter(a => a.kind !== "tool.blocked" || (reviewing && a.status === "OPEN")))}
+            {askCards(settings.filter(a => a.status === "OPEN" && (reviewing || a.kind !== "tool.blocked")))}
           </>}
-          {reviewing && cards.length > 0 && <div className="task-confirms">{cards.map(renderConfirmation)}</div>}
+          {reviewing && currentCards.length > 0 && <div className="task-confirms">{currentCards.map(renderConfirmation)}</div>}
+          {reviewHistory.length > 0 && <section className="review-history" aria-label="已处理">
+            <h3>已处理</h3>{reviewHistory.map(item => item.card)}
+          </section>}
           <p className="review-empty">暂时没有需要回复的事项</p>
         </div>
       </div>}

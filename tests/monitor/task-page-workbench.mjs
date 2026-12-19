@@ -20,6 +20,7 @@ import { seedLocalFixture } from "../../server/monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
 import { PLAN_FAILED } from "../../server/monitor/managed-bots/runner.ts";
+import { requestActionConfirmation } from "../../server/monitor/authorization.ts";
 
 process.env.NODE_ENV ||= "test";
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
@@ -41,10 +42,11 @@ try {
   await pool.query("CREATE SCHEMA " + schema);
   await applyMigrations(pool);
   await seedLocalFixture(pool);
-  app = await createMonitorApp({ database, config: {
+  const config = {
     nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
     sessionSecret: randomUUID(), botApiRateLimit: 10, botApiRateWindowMs: 60000,
-  } });
+  };
+  app = await createMonitorApp({ database, config });
   const url = await app.listen({ host: "127.0.0.1", port: 0 });
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
   const context = await browser.newContext({ viewport: { width: 1024, height: 760 } });
@@ -110,9 +112,13 @@ try {
   // 3. Waiting for you: a merge card moni put to you.
   const merge = await accept("把导出改动合并到 main");
   await run(`UPDATE monitor_tasks SET title='合并订单导出改动',status='RUNNING' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [merge.id]);
-  await run(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,request)
-    VALUES ($1,$2,$3,$4,$5,1,'code.merge','d','t',clock_timestamp()+interval '1 hour',$6::jsonb)`, [randomUUID(), merge.id, JSON.stringify({ target: "合并 feat/export 到 main" })]);
+  const confirmMerge = target => database.transaction(scope, tx =>
+    requestActionConfirmation(tx, { taskId: merge.id, action: "code.merge", target }));
+  const firstCard = await confirmMerge("合并 feat/export 到 main");
 
+  // An existing task accepted from a choice may have a good title but only "随机" in its original requirement.
+  const imageTask = await accept("随机");
+  await run("UPDATE monitor_tasks SET title='随机生成一张图片' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4", [imageTask.id]);
   const reader = page.locator(".task-reader");
   const open = async (task, title) => {
     await page.evaluate(id => { location.hash = "#tasks/t/" + id; }, task.id);
@@ -292,6 +298,15 @@ try {
   await head.getByRole("button", { name: "待回复", exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-status")), "ask", "待回复 moves focus to the asking item");
 
+  await open(imageTask, "随机生成一张图片");
+  await head.getByRole("button", {name:"目标",exact:true}).click();
+  await head.locator(".task-info").getByText("随机生成一张图片",{exact:true}).waitFor();
+  const accepted = reader.locator('[data-work="accept"] button');
+  assert.match(await accepted.innerText(),/随机生成一张图片/);
+  await accepted.click();
+  await layer.getByText("随机",{exact:true}).waitFor();
+  await layer.locator(".work-back").click();
+
   // --- widths and schemes ---
   for (const scheme of ["light", "dark"]) for (const width of [360, 760, 1024]) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -323,6 +338,48 @@ try {
   await open(order, "订单导出加客户名称列");
   const anim = await reader.locator(".work-state[data-status=running]").evaluate(el => getComputedStyle(el, "::before").animationName);
   assert.equal(anim, "none", "reduced motion: the running dot does not pulse");
+  // The test app itself is the only loopback origin. These per-use fixture
+  // requests are never consumed and no executor or repository is involved.
+  config.localTaskOrigin = url;
+  const secondCard = await confirmMerge("合并 feat/customer 到 main");
+  await page.goto(url + "/#chat/main");
+  await page.reload();
+  const reviewTab = page.getByRole("button", { name: /^审核与提问/ });
+  await reviewTab.click();
+  const review = page.locator("#chat-reviews");
+  const live = target => review.locator("[data-confirm]").filter({hasText: target});
+  const record = id => review.locator('[data-reviewed="' + id + '"]');
+  await live("feat/export").getByRole("button",{name:"同意本次"}).click();
+  await record(firstCard.id).getByText("已允许一次").waitFor();
+  assert.equal(await review.locator("[data-confirm]").count(), 1);
+  await live("feat/customer").getByRole("button",{name:"拒绝",exact:true}).click();
+  await record(secondCard.id).getByText("已拒绝").waitFor();
+  assert.equal(await reviewTab.locator(".count").count(), 0);
+  await page.reload();
+  await page.locator('#chat-feed [data-reviewed="' + firstCard.id + '"]').waitFor();
+  await reviewTab.click();
+  await record(firstCard.id).waitFor();
+  assert.deepEqual(await review.locator("[data-reviewed]").evaluateAll(els => els.map(el => el.dataset.reviewed)), [secondCard.id,firstCard.id]);
+  assert.match(await record(firstCard.id).innerText(), /已允许一次[\s\S]*feat\/export/);
+  assert.match(await record(secondCard.id).innerText(), /已拒绝[\s\S]*feat\/customer/);
+  assert.equal(await review.locator(".review-history button,.review-history textarea,[data-confirm]").count(), 0);
+  await record(firstCard.id).locator("summary").press("Enter");
+  await record(firstCard.id).getByText(/处理于/).waitFor();
+  for (const [width, scheme] of [[1440,"light"],[360,"dark"]]) {
+    await page.emulateMedia({colorScheme:scheme});
+    await page.setViewportSize({width,height:860});
+    await page.waitForFunction(() => {
+      const pane = document.querySelector("#chat-reviews");
+      return pane && pane.clientWidth > 0 && pane.scrollWidth <= pane.clientWidth + 1;
+    });
+    if (shots) await page.screenshot({ path: shots + "/review-history-" + width + ".png" });
+    const sizes = await review.evaluate(el => [el.scrollWidth, el.clientWidth]);
+    assert.ok(sizes[0] <= sizes[1] + 1, "history fits the panel " + sizes);
+  }
+  await page.setViewportSize({width:1024,height:860});
+  await open(merge, "合并订单导出改动");
+  await reader.locator('[data-open="card:' + secondCard.id + '"]').click();
+  await layer.locator('[data-reviewed="' + secondCard.id + '"]').getByText("已拒绝").waitFor();
   assert.deepEqual(errors, []);
   console.log("PASS: task page never shows the chat page under it (and 异常/监控/系统健康/我的设置 neither), moni's six plan tries with plain reasons, two sub-Bots with attempts counted as the sub-session, card in the asking item, keyboard, 360/760/1024 light and dark, reduced motion");
 } finally {

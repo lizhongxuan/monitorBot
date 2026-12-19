@@ -7,7 +7,7 @@ export const verifiedFiles = `
   WHERE ac.organization_id=v.organization_id AND ac.project_id=v.project_id AND ac.user_id=v.user_id
     AND ac.task_id=v.task_id AND ac.task_revision=v.revision AND ar.attempt=v.result_attempt
     AND v.result_status='DONE' AND ar.verdict='PASSED'
-    AND ac.checks @? '$[*] ? (@.kind == "file_exists" || @.kind == "svg_image" || @.kind == "csv_header" || @.kind == "file_contains" || @.kind == "json_field")'
+    AND ac.checks @? '$[*] ? (@.kind == "file_exists" || @.kind == "svg_image" || @.kind == "html_element" || @.kind == "csv_header" || @.kind == "file_contains" || @.kind == "json_field")'
     -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after its pass is not delivered as done; the result card asks
     -- which one to use. The snapshot is written when the result is told (local-reminders.ts deliveryOf); before that,
     -- chat.ts compares the files itself and readDelivery refuses a file changed after the result.

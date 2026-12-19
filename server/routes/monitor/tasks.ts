@@ -16,10 +16,11 @@ import type { GoalState, GoalStopBody } from "../../../web/monitor/src/ledger-co
 
 // Review P2-2: task changes made by the owner's own command are recorded as actor "person" in task events.
 const person = (t: StoreTransaction) => t.query("SELECT set_config('app.actor','person',true)");
-import { alwaysConfirm, ANSWERED_ALREADY, answeredAlready, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
+import { alwaysConfirm, ANSWERED_ALREADY, answeredAlready, answerTaskConfirmation, cardContentDigest, confirmationAction } from "../../monitor/authorization.ts";
+import { reviewSnapshot } from "../../monitor/review-history.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, native, prefix } from "./native-bots.ts";
-import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { denyRole, errorBody, maskToolText as masked, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { workSources } from "../../../web/monitor/src/work-sources.ts";
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
@@ -29,9 +30,6 @@ import { recordSources } from "../../monitor/provenance.ts";
 
 /** How much of one step's tool input / output the work-item detail shows; the rest is said, and is in the sub-session. */
 export const IO_MAX = 4000;
-// A JSON field named like a secret ("token": "...", "api_key": "...") is masked too (redactSecrets covers 写法 like token=…).
-const SECRET_FIELD = /("[\w-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|密码|密钥|令牌)[\w-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
-const masked = (s: string) => redactSecrets(s.replace(SECRET_FIELD, '$1"***"'));
 /** One upstream line as the detail's tool call: secrets masked, cut at IO_MAX with the cut said. */
 export function ioView(line: Line): WorkIoView {
   const a = activity(line)[0];
@@ -44,35 +42,42 @@ export function ioView(line: Line): WorkIoView {
   if (!a || (!input && !output)) return { available: false, reason: "这一步没有工具调用的参数和返回。" };
   return { available: true, ...(a.tool ? { tool: a.tool } : {}), ...(input ? { input } : {}), ...(output ? { output } : {}) };
 }
-/** Find the step's line in the sub-session thread (newest first, at most 10 pages of 100). */
-export async function stepIo(origin: string, thread: string, line: string): Promise<WorkIoView> {
+/** Search just the member's own thread, newest first, at most 10 pages of 100. */
+async function findLine<T>(origin: string, thread: string, read: (l: Line) => T | undefined) {
   let cursor = "";
   for (let page = 0; page < 10; page++) {
     let got: { messages: Line[]; hasMore?: boolean };
     try { got = await native(origin, "threads/" + thread + "/messages?limit=100" + (cursor ? "&before=" + cursor : "")); }
-    catch { return { available: false, reason: "执行端暂时读不到，稍后再打开这一项。" }; }
-    const hit = got.messages.find(l => validId(l.id) && key(l.id) === line);
-    if (hit) {
-      const preview=ioView(hit);
-      if(!preview.available || preview.tool!=="web_search")return preview;
-      // Only fetch a detail for the exact message found in the authorized thread.
-      let text=hit.tool?.output;
-      if(hit.tool?.clipped){
-        const detail=await native<{output?:unknown}>(origin,"threads/"+thread+"/messages/"+hit.id+"/tool").catch(()=>null);
-        if(typeof detail?.output==="string" && (!text || detail.output.startsWith(text)))text=detail.output;
-      }
-      if(!text)return preview;
-      // The saved output can itself end mid-field. Parse before limiting snippets. Never send full raw tool data.
-      const sources=workSources("web_search",{text:masked(text.slice(0,65536)),cut:0,clipped:true})
-        .filter(s=>s.href.length<=4096).slice(0,40)
-        .map(s=>({...s,title:s.title.slice(0,500),snippet:s.snippet.slice(0,1200)}));
-      return sources.length ? {...preview,sources} : preview;
+    catch { return { reason: "执行端暂时读不到，稍后再打开这一项。" }; }
+    for (const line of got.messages) {
+      if (!validId(line.id)) continue;
+      const hit = read(line);
+      if (hit !== undefined) return { hit };
     }
     const first = got.messages.reduce<Line | undefined>((a, l) => !a || l.at < a.at ? l : a, undefined);
     if (!got.hasMore || !validId(first?.id) || cursor === first.id) break;
     cursor = first.id;
   }
-  return { available: false, reason: "原会话中未找到这次调用的记录。" };
+  return { reason: "原会话中未找到这次调用的记录。" };
+}
+
+export async function stepIo(origin: string, thread: string, line: string): Promise<WorkIoView> {
+  const { hit, reason } = await findLine(origin, thread, l => key(l.id) === line ? l : undefined);
+  if (!hit) return { available: false, reason };
+  const preview = ioView(hit);
+  if (!preview.available || preview.tool !== "web_search") return preview;
+  // Only fetch a detail for the exact message found in the authorized thread.
+  let text = hit.tool?.output;
+  if (hit.tool?.clipped) {
+    const detail = await native<{ output?: unknown }>(origin, "threads/" + thread + "/messages/" + hit.id + "/tool").catch(() => null);
+    if (typeof detail?.output === "string" && (!text || detail.output.startsWith(text))) text = detail.output;
+  }
+  if (!text) return preview;
+  // The saved output can itself end mid-field. Parse before limiting snippets. Never send full raw tool data.
+  const sources = workSources("web_search", { text: masked(text.slice(0, 65536)), cut: 0, clipped: true })
+    .filter(s => s.href.length <= 4096).slice(0, 40)
+    .map(s => ({ ...s, title: s.title.slice(0, 500), snippet: s.snippet.slice(0, 1200) }));
+  return sources.length ? { ...preview, sources } : preview;
 }
 
 type Deps = { config: AppConfig; database: MonitorDatabase };
@@ -216,6 +221,34 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     }));
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
+    // Older native cards stored only the digest. Match the original input to
+    // that exact card and a recorded step, never by time or position alone.
+    routes.get<{ Params: { id: string; confirmationId: string } }>("/api/monitor/tasks/:id/confirmations/:confirmationId/review", {
+      schema: { params: { type: "object", required: ["id", "confirmationId"], properties: { id: uuid, confirmationId: uuid } } },
+    }, async request => {
+      if (!config.localTaskOrigin || !enabled(config, requestActor(request))) return { reason: "暂时无法连接本机助手。" };
+      const rec = await tx(request, async t => (await t.query<{ thread_id: string; digest: string; steps: { id: string }[]; receipts: string[] }>(
+        `SELECT a.thread_id,c.content_digest AS digest,a.native_run->'steps' AS steps,a.native_run->'receipts' AS receipts
+           FROM monitor_tasks a JOIN monitor_confirmations c ON c.organization_id=a.organization_id AND c.project_id=a.project_id
+             AND c.user_id=a.user_id AND c.task_id=a.id AND c.task_revision=a.revision
+          WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.id=$4 AND c.id=$5
+            AND c.action='tool.permission' AND c.state<>'PENDING' AND c.decision IS NOT NULL AND c.content_digest IS NOT NULL`,
+        [t.scope.organizationId, t.scope.projectId, t.scope.userId, request.params.id, request.params.confirmationId])).rows[0]);
+      if (!rec || !validId(rec.thread_id)) return { reason: "没有找到这次操作的原始记录。" };
+      const ids = new Set(rec.steps?.map(s => s.id));
+      const tools = new Set(rec.receipts?.flatMap(r => /^(?:已允许一次|已拒绝) · (.+)$/.exec(r)?.[1] ?? []));
+      if (!ids.size || !tools.size) return { reason: "当时的操作参数未记录。" };
+      const { hit, reason } = await findLine(config.localTaskOrigin, rec.thread_id, l => {
+        if (!ids.has(key(l.id))) return;
+        const input = activity(l)[0]?.input?.trim();
+        if (!input) return;
+        for (const tool of tools) {
+          if (cardContentDigest({ tool, input }) === rec.digest)
+            return reviewSnapshot({ kind: "permission", id: request.params.confirmationId, turnId: "", tool, input, canAllow: false });
+        }
+      });
+      return hit ? { content: hit } : { reason };
+    });
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {
       schema: { params: { type: "object", required: ["id", "confirmationId"], properties: { id: uuid, confirmationId: uuid } },
         body: { type: "object", additionalProperties: false, required: ["behavior"], properties: {

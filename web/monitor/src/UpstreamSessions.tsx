@@ -17,8 +17,10 @@ const ACTIVITY: Record<string, string> = { write: "写文件", edit: "改文件"
 const NAMES: Record<string, string> = { "Tool Load": "加载工具", web_search: "搜索网页", "Fetch URL": "打开网页", "Write File": "写文件", "Read File": "读文件", ask_user: "问你" };
 export const toolLabel = (e: Extract<UpstreamEntry, { kind: "tool" }>) => (e.activity && ACTIVITY[e.activity]) || NAMES[e.name] || e.name;
 export function cardLabel(e: Extract<UpstreamEntry, { kind: "card" }>): string {
-  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "待回复" }[e.answer];
-  return `${e.permission ? "授权" : "确认"} · ${e.title} · ${answer}${e.by === "monitorbot" ? "（MonitorBot 回复）" : e.by === "person" ? "（在助手服务里回复）" : ""}`;
+  const answer = { allow: "已允许", deny: "已拒绝", answer: "已回答", dismissed: "已关闭",
+    expired: "已过期", stopped: "已停止", undone: "已撤销", open: "待回复" }[e.answer];
+  const source = e.by ? { monitorbot: "（MonitorBot 回复）", person: "（在助手服务里回复）", automatic: "（自动处理）" }[e.by] : "";
+  return `${e.permission ? "授权" : e.question ? "提问" : "确认"} · ${e.title} · ${answer}${source}`;
 }
 
 function Entry({ e, bot }: { e: UpstreamEntry; bot: string }) {
@@ -36,7 +38,8 @@ function Entry({ e, bot }: { e: UpstreamEntry; bot: string }) {
         {e.output !== undefined && <><small>输出</small><pre>{e.output || "（空）"}</pre></>}
         {e.clipped && <small>内容太长，只显示前一部分。</small>}
       </SourceDetails>}</li>;
-    case "card": return <li className="up-card" data-answer={e.answer}>{at}<b>{cardLabel(e)}</b></li>;
+    case "card": return <li className="up-card" data-answer={e.answer}>{at}<b>{cardLabel(e)}</b>
+      {e.answerText && <SourceDetails label="查看回答"><pre>{e.answerText}</pre></SourceDetails>}</li>;
     case "note": return <li className="up-note">{at}<span>{e.text}</span></li>;
   }
 }

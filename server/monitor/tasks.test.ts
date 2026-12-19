@@ -1123,6 +1123,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(ok.statusCode, ok.body).toBe(200);
     expect(ok.json()).toMatchObject({ status: "RUNNING" });
     expect(ok.json().confirmation).toBeUndefined();
+    const review = ok.json<TaskView>().reviews?.[0];
+    expect(review).toMatchObject({ id: cid, revision: 1, tool: "shell", target: "npm test", behavior: "allow",
+      createdAt: waiting.confirmation!.createdAt, decidedAt: expect.any(String) });
+    expect((await task(t.id)).reviews).toEqual([review]);
     expect(fake.responds.slice(before)).toEqual([{ requestId: "card-1", behavior: "allow" }]);
     expect((await answer({ behavior: "allow" })).statusCode).toBe(409); // replay
     expect(fake.responds.length).toBe(before + 1);
@@ -1131,9 +1135,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     await tick();
     const second = (await task(t.id)).confirmation!;
     expect(second.id).not.toBe(cid);
+    expect((await task(t.id)).reviews).toEqual([review]);
     await database.transaction(user, tx => tx.query("UPDATE monitor_confirmations SET expires_at=now()-interval '1 second' WHERE id=$1", [second.id]));
     expect((await answer({ behavior: "deny" }, second.id)).statusCode).toBe(409);
+    expect((await task(t.id)).reviews).toEqual([review]);
     expect(fake.responds.length).toBe(before + 1);
+    // Before snapshots, only the authorized thread and the matching digest identify this exact operation.
+    await database.transaction(user, tx => tx.query("UPDATE monitor_confirmations SET decision=decision-'review' WHERE id=$1", [cid]));
+    const lookup = (id: string) => api("GET", "/tasks/" + t.id + "/confirmations/" + id + "/review");
+    expect((await lookup(cid)).json()).toMatchObject({ content: { tool: "shell", target: "npm test" } });
+    expect((await lookup(second.id)).json()).not.toHaveProperty("content");
   });
 
   it("records the main Bot once and never re-derives it from binding order", async () => {
@@ -1319,11 +1330,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     };
     const revised = await running("会被修改的任务");
     await approve(revised.t.id, { path: outside, access: "read" });
+    const release = await database.transaction(user, tx => requestActionConfirmation(tx, {
+      taskId: revised.t.id, action: "production.release", target: "v1.2",
+    }));
+    expect((await answerCard(revised.t.id, release.id)).statusCode).toBe(200);
+    const receipt = (await task(revised.t.id)).reviews!.find(r => r.id === release.id)!;
+    expect(receipt).toMatchObject({ behavior: "allow", target: "v1.2", decidedAt: expect.any(String) });
     const open = (await api("POST", "/grants", { taskId: revised.t.id, kind: "path", scope: { path: outside, access: "write" } })).json().confirmation;
     expect((await command(await task(revised.t.id), "revise", { message: "改需求" })).statusCode).toBe(200);
     expect((await api("GET", "/grants?taskId=" + revised.t.id)).json().items[0]).toMatchObject({ state: "revoked", reason: "任务需求已改为第 2 版" });
     expect((await answerCard(revised.t.id, open.id)).statusCode).toBe(409);
     expect((await task(revised.t.id)).lastConfirmation).toMatchObject({ state: "voided", reason: "任务需求已改为第 2 版" });
+    expect((await task(revised.t.id)).reviews!.find(r => r.id === release.id)).toMatchObject({
+      ...receipt, note: expect.stringContaining("第 2 版"),
+    });
 
     const moved = await running("会被改派的任务");
     await approve(moved.t.id, { path: outside, access: "write" });
@@ -1351,6 +1371,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(await database.transaction(user, tx => consumeActionConfirmation(tx, merge))).toBe(false);
     const fourth = await database.transaction(user, tx => requestActionConfirmation(tx, merge));
     expect((await task(t.id)).confirmation).toMatchObject({ id: fourth.id, category: "code_merge" });
+    expect(new Set((await task(t.id)).reviews?.map(r => r.id)).size).toBe(3);
     expect((await answerCard(t.id, fourth.id)).statusCode).toBe(200);
     // Another branch cannot use it; the approved branch can, once.
     expect(await database.transaction(user, tx => consumeActionConfirmation(tx, { ...merge, branch: "feat/y" }))).toBe(false);
@@ -1568,7 +1589,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       expect(reread.rows[0]).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
       await finishRouting(tx,actor,origin,check,{action:"list"});
       const reply=await finishRouting(tx,actor,origin,await begin("回顾一下"),{action:"chat"});
-      expect(reply?.message).toContain("已接下");
+      expect(reply?.message).toContain('我来做「生成一张随机表格」');
       expect(reply?.message).toContain("当前没有进行中或暂停的任务");
       expect(reply?.message).toContain("example.csv");
       expect(reply?.message).not.toContain("private/");

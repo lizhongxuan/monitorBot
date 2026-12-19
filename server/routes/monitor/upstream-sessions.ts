@@ -15,18 +15,13 @@ import type { BotTask } from "../../../web/monitor/src/bot-task.ts";
 import { enabled } from "./native-bots.ts";
 import { EXECUTOR_RETRY, plainStartError } from "./native-run.ts";
 import { catalog, modelLabel, read, type Task } from "./bot-tasks.ts";
-import { errorBody, requestActor, storeScope } from "./shared.ts";
-import { conclusion, key, stamp, stateOf, taskText, validId } from "./task-model.ts";
+import { cardSource, cardState } from "../../monitor/adapters/openmausbot/cards.ts";
+import { errorBody, maskToolText, requestActor, storeScope } from "./shared.ts";
+import { conclusion, key, stamp, stateOf, taskText, validId, type Line as Message } from "./task-model.ts";
 
 const TEXT_MAX = 20_000;
 const IO_MAX = 6_000;
 const PAGE = 100;
-
-interface Message {
-  id: string; at: number; kind: string; role: string; text?: string; sendId?: string; turnTerminal?: boolean; turnSucceeded?: boolean;
-  tool?: { name?: string; ok?: boolean; input?: string; output?: string; clipped?: boolean; step?: { activity?: string; target?: string; detail?: string } };
-  card?: { title?: string; subtitle?: string; requestType?: string; answered?: unknown; dismissed?: boolean; answeredBy?: { kind?: string } };
-}
 
 const cut = (s: unknown, max: number) => typeof s === "string" ? (s.length > max ? s.slice(0, max) + "…" : s) : undefined;
 
@@ -74,13 +69,14 @@ export function upstreamEntry(m: Message): UpstreamEntry | undefined {
   if (m.kind === "options" && m.card) {
     const c = m.card;
     const permission = c.requestType === "permission";
-    // A permission card names its tool in the subtitle; another card (a schedule to confirm) in its title.
-    const title = cut((permission ? c.subtitle || c.title : c.title || c.subtitle)?.split("\n")[0], 200) || "确认";
-    const answer = c.answered === "allow" ? "allow" : c.answered === "deny" ? "deny" : c.answered !== undefined && c.answered !== null ? "allow"
-      : c.dismissed ? "dismissed" : "open";
-    // loopback: MonitorBot's server answered it (an automatic rule, or the owner's click in MonitorBot).
-    const by = answer === "open" || answer === "dismissed" ? undefined : c.answeredBy?.kind === "loopback" ? "monitorbot" as const : "person" as const;
-    return { ...base, kind: "card", title, permission, answer, ...(by ? { by } : {}) };
+    const question = c.requestType === "question";
+    const subject = (permission || question) ? c.subtitle || c.title : c.title || c.subtitle;
+    const title = cut(maskToolText(subject?.split("\n")[0] ?? ""), 200) || (question ? "提问" : "确认");
+    const answer = cardState(c);
+    const by = ["allow", "deny", "answer"].includes(answer) ? cardSource(c) : undefined;
+    const answerText = answer === "answer" && typeof c.answeredText === "string" ? cut(maskToolText(c.answeredText), IO_MAX) : undefined;
+    return { ...base, kind: "card", title, permission, ...(question ? { question } : {}), answer,
+      ...(answerText ? { answerText } : {}), ...(by ? { by } : {}) };
   }
   if (m.kind === "approval") return { ...base, kind: "card", title: "请求授权", permission: true, answer: "open" };
 }

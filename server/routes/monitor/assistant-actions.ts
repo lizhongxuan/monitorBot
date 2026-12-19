@@ -1,5 +1,4 @@
 import { basename } from "node:path";
-import { CHOICE_REPLY } from "../../monitor/task-handoff.ts";
 import { acceptTask, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
@@ -113,7 +112,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     if (item.title && !needsName(item.title)) return item.title;
     // Older routers supply only the verbatim quote. Bind a choice only to the
     // immediately preceding unanswered question, never a completed sibling task.
-    if (previous && (needsName(said) || CHOICE_REPLY.test(said))) {
+    if (previous && needsName(said)) {
       const subject=taskTitle(previous.replace(/^你帮我/, ""));
       return /^(随机|随便)/.test(said) ? "随机"+subject : subject;
     }

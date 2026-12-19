@@ -238,6 +238,22 @@ describe("independent verifier (PA-05)", () => {
     }
   });
 
+  it("checks real HTML elements and only accepts a repeated CSV header on the same file", async () => {
+    const path = "game.html";
+    const parsed = parsePlan(JSON.stringify({capability:"web",acceptance:{checks:[{kind:"file_contains",path,text:"<script"}]}}));
+    if (!("plan" in parsed)) throw new Error(JSON.stringify(parsed));
+    expect(parsed.plan.checks).toEqual([{kind:"html_element",path,tag:"script"}]);
+    for (const body of ["<!-- <script> -->", "<script></script>", "<script>throw Error()</script>"]) {
+      await writeFile(join(ws,path),body);
+      expect((await verify(ws,parsed.plan.checks,since)).checks[0]?.ok).toBe(body.includes("throw"));
+    }
+    const header: Check = {kind:"csv_header",path:"a.csv",columns:["id","name","age"]};
+    const literal: Check = {kind:"file_contains",path:"a.csv",text:"id,name,age"};
+    expect(guessedTexts([header,literal],"写随机数据")).toEqual([]);
+    expect(guessedTexts([header,{...literal,path:"b.csv"}],"写随机数据")).toHaveLength(1);
+    expect(guessedTexts([header,{...literal,text:"id,name"}],"写随机数据")).toHaveLength(1);
+  });
+
   it("R6: lists the real files under the paths a request names, inside the fixed folder only", async () => {
     const list = await sourceListing(ws, `把 ${join(ws, "reports")} 复制过去，参考 ${join(outside, "secret.csv")} 和 ${ws}/nope。`);
     expect(list.sort()).toEqual([join(ws, "reports", "red.json"), join(ws, "reports", "vitest.json")]);

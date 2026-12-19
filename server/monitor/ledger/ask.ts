@@ -8,6 +8,7 @@ import { appendAudit } from "../store/repositories.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { requestConfirmation } from "../authorization.ts";
+import { reviewSnapshot } from "../review-history.ts";
 import { commandTask, sendIdOf } from "../tasks.ts";
 import { recordSources } from "../provenance.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
@@ -60,7 +61,7 @@ export async function respondAsk(database: MonitorDatabase, user: StoreScope, ta
     const used = await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$9::jsonb
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$5 AND task_id=$4 AND task_revision=$6
         AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
-      [...keys, confirmationId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]), JSON.stringify(body)]);
+      [...keys, confirmationId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]), JSON.stringify({ ...body, review: reviewSnapshot(pending) })]);
     if (!used.rowCount) throw Object.assign(new Error("确认已失效、已使用或已过期。"), { statusCode: 409 });
     const answer = body.behavior === "answer" ? body.message.trim().slice(0, 4000) : NO_ANSWER;
     // Review P1-A: the answer is the owner's own revision (R3: only the owner changes the measure).

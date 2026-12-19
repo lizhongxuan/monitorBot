@@ -9,6 +9,7 @@ import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Pool } from "pg";
 import { createMonitorApp } from "../../server/main.ts";
+import { reviewSnapshot } from "../../server/monitor/review-history.ts";
 import { seedLocalFixture } from "../../server/monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
@@ -132,6 +133,10 @@ try {
       answers.push({ id, cid, ...body });
       if (t.confirmation?.id !== cid || Date.parse(t.confirmation.expiresAt) <= Date.now())
         return route.fulfill({ status: 409, json: { error: { code: "CONFLICT", message: "确认已失效、已使用或已过期。" } } });
+      const c = t.confirmation;
+      (t.reviews ??= []).push({ id: cid, revision: c.revision, createdAt: c.createdAt ?? t.updatedAt, decidedAt: iso(),
+        behavior: body.behavior, answer: body.message, question: c.action.kind === "question" || undefined,
+        ...(c.category === "code_merge" ? { headline: "允许这次合并代码吗？", target: c.target } : reviewSnapshot(c.action)) });
       delete t.confirmation;
       touch(t, { status: "RUNNING", summary: body.behavior === "deny" ? "已拒绝，换个做法" : "正在执行" });
       return route.fulfill({ json: t });
@@ -210,27 +215,39 @@ try {
   await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "同意");
 
   await page.getByRole("button", {name:/^审核与提问/}).click();
-  // X25/H1 (保留): answered once even on a double click; the card turns into 「你答了：…」 in place, no moni line.
+  // Even a double click leaves one read-only receipt and no extra message.
+  const record = i => page.locator('[data-reviewed="' + uid(i) + '"]');
   await merge.getByRole("button", { name: "同意本次" }).dblclick();
-  await page.locator(".task-confirm-detail").getByText("「合并 feat/export」的确认你答了：同意本次。").waitFor();
+  await record(103).getByText("已允许一次").waitFor();
+  assert.match(await record(103).innerText(), /合并 feat\/export[\s\S]*feat\/export → release/);
+  assert.equal(await record(103).locator("button,textarea").count(), 0);
   assert.equal(answers.filter(a => a.id === uid(3)).length, 1);
   assert.deepEqual(answers[0], { id: uid(3), cid: uid(103), behavior: "allow" });
   // X25: no main-session line, no executor name, after a card is answered.
   assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
-  // Deny: turns into 「你答了：拒绝」 in place, no moni line.
+  // A decision in the conversation is the same card under 已处理.
   await page.getByRole("button", {name:"对话",exact:true}).click();
   await page.locator('#chat-feed [data-confirm="' + uid(4) + '"] [data-answer="deny"]').click();
-  await page.locator(".task-confirm-detail").getByText("「随机生成一张图片」的确认你答了：拒绝。").waitFor();
+  await record(104).getByText("已拒绝").waitFor();
+  assert.match(await record(104).innerText(), /随机生成一张图片[\s\S]*运行检查脚本/);
   assert.equal(answers.at(-1).behavior, "deny");
   await page.getByRole("button", {name:/^审核与提问/}).click();
   await plain.waitFor({state:"detached"});
+  await record(104).locator("summary").click();
+  assert.match(await record(104).innerText(), /运行检查脚本[\s\S]*处理于[\s\S]*check\.mjs/);
   // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
   await cal.getByRole("button", { name: "自己写" }).click();
   const box = cal.getByLabel("自己写回答");
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "自己写回答");
   await box.fill("只要工作日历里的会议");
+  await page.getByRole("button", {name:"对话",exact:true}).click();
+  assert.equal(await box.inputValue(), "只要工作日历里的会议");
+  await page.getByRole("button", {name:/^审核与提问/}).click();
+  assert.equal(await box.inputValue(), "只要工作日历里的会议");
   await cal.getByRole("button", { name: "提交回答" }).click();
   await cal.waitFor({ state: "detached" });
+  assert.match(await record(109).innerText(), /已回答[\s\S]*同步哪个日历[\s\S]*只要工作日历里的会议/);
+  assert.deepEqual(await page.locator(".review-history .review-record").evaluateAll(els => els.map(el => el.dataset.reviewed)), [uid(109), uid(104), uid(103)]);
   assert.deepEqual(answers.at(-1), { id: uid(9), cid: uid(109), behavior: "answer", message: "只要工作日历里的会议" });
   // Expiry: the card turns into "已过期" and cannot be answered (its choices are gone).
   await web.getByText("已过期", { exact: true }).waitFor({ timeout: 30000 });

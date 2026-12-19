@@ -9,6 +9,7 @@ import { checkQuote, renderSources, type TaskSource } from "../provenance.ts";
 
 // The MonitorBot tools a sub-Bot version may name in moniTools (its gateway entry serves only these, plus its own task's progress and ledger).
 export const MONI_SUB_TOOLS: readonly string[] = SUB_TOOLS;
+const PAGE_ELEMENTS = new Set(["script", "canvas", "style", "button", "form", "table"]);
 
 // PA-05: the structured sub-Bot spec the main Bot designs, its validation,
 // the acceptance-check vocabulary, and the main Bot's instruction for planning.
@@ -19,6 +20,7 @@ export type Check =
   | import("./selection.ts").SelectionCheck
   | { kind: "file_exists"; path: string }
   | { kind: "svg_image"; path: string }
+  | { kind: "html_element"; path: string; tag: string }
   | { kind: "csv_header"; path: string; columns: string[] }
   | { kind: "file_contains"; path: string; text: string }
   | { kind: "json_field"; path: string; field: string; equals: string | number | boolean }
@@ -30,7 +32,7 @@ export type Check =
   | { kind: "exit_code"; command: string[]; expected?: number; timeoutMs?: number; path?: string }
   // Trials only: the reply of a trial run. Task acceptance never trusts the reply.
   | { kind: "reply_contains"; text: string };
-export const CHECK_KINDS = ["file_exists", "csv_header", "svg_image", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"] as const;
+export const CHECK_KINDS = ["file_exists", "csv_header", "svg_image", "html_element", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"] as const;
 
 export interface ModelChoice { instanceId: string; model: string; intensity?: string }
 export interface SubBotLimits { concurrency: number; maxTokensPerTask: number; reworkBudget: number; idleReclaimMinutes: number }
@@ -152,7 +154,7 @@ export function splitCommand(raw: unknown): unknown {
 
 const COMMAND_KINDS = new Set(["test_report", "exit_code"]);
 // P2-1: at least one check must look at what was produced, not only that a file exists.
-const CONTENT_KINDS = new Set(["csv_header", "svg_image", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"]);
+const CONTENT_KINDS = new Set(["csv_header", "svg_image", "html_element", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"]);
 
 export function validateChecks(raw: unknown, where: string, out: Problems, allowReply: boolean): Check[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 16) { out.push(`${where}: 需要 1 到 16 项检查`); return []; }
@@ -178,6 +180,12 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
         only(c, ["kind", "path"], at, out);
         if (!/\.svg$/i.test(path!)) out.push(`${at}: svg_image 要检查 .svg 图片`);
         else checks.push({ kind: "svg_image", path: path! });
+        break;
+      case "html_element":
+        only(c, ["kind", "path", "tag"], at, out);
+        if (!/\.html?$/i.test(path!) || typeof c.tag !== "string" || !PAGE_ELEMENTS.has(c.tag))
+          out.push(`${at}: html_element 要检查 HTML 文件中的 ${[...PAGE_ELEMENTS].join("、")} 元素`);
+        else checks.push({ kind: "html_element", path: path!, tag: c.tag });
         break;
       case "csv_header": {
         only(c, ["kind", "path", "columns"], at, out);
@@ -216,7 +224,7 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
     }
   });
   if (checks.length && !checks.some(c => CONTENT_KINDS.has(c.kind)))
-    out.push(`${where}: 至少要有一项检查产物内容或运行结果（csv_header、svg_image、file_contains、json_field、test_report、exit_code），不能只有 file_exists`);
+    out.push(`${where}: 至少要有一项检查产物内容或运行结果（csv_header、svg_image、html_element、file_contains、json_field、test_report、exit_code），不能只有 file_exists`);
   return checks;
 }
 
@@ -368,6 +376,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 file_exists{path}、svg_image{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
 生成 SVG 图片时用 {"kind":"svg_image","path":"实际文件名.svg"}，服务端会解析图片，核对 SVG 根元素、命名空间、有效 viewBox 和图形。请在简报中要求写好文件后直接交付，不运行检查命令，无需另写检查脚本。不要用 file_contains 检查格式标记（如 <svg、viewBox、HTML 标签），它只用于用户明确指定的文字。
+网页用 {"kind":"html_element","path":"index.html","tag":"script"} 查元素（可选 ${[...PAGE_ELEMENTS].join("、")}），另核对用户要的实际功能。CSV 表头用 csv_header，不要再用 file_contains 查自己设计的列名。用户只说“可以”且前文没有具体目标时，直接用 ask 问清要做什么，不能创建需求待确认文件。
 至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只查交付的产物里本来就该有的文字（需求要写进产物的值、标题、列名），这段文字要在需求或输入文件里原样出现，不要猜（没读到输入就用检查脚本核对结果本身）。不要让子 Bot 把需求、原表或主人的原话抄进别的文件（如 input.csv、核对说明.md），也不要检查这种抄写：它证明不了结果对不对，抄的格式稍有不同还会扣下正确的结果。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
@@ -668,10 +677,16 @@ export function parsePlan(text: string, quotes?: readonly TaskSource[]): { plan:
   if (!isObject(acc)) out.push("acceptance 必填，含 checks");
   else {
     checks = validateChecks(acc.checks, "acceptance.checks", out, false);
-    // Old planners often ask for XML markers as literal user text. Verify their structure
-    // once per SVG. Never convert arbitrary content, values, or checks on other file types.
+    // Older plans use file_contains for markup. Keep user-specified literals
+    // and arbitrary values intact. Normalize only exact, file-specific tokens.
     const images = new Set<string>();
     checks = checks.flatMap((c): Check[] => {
+      if (c.kind === "file_contains") {
+        if (quotes?.some(q => q.speaker === "user" && q.body.includes(c.text))) return [c];
+        const tag = /^<([a-z]+)>?$/.exec(c.text)?.[1];
+        if (tag && PAGE_ELEMENTS.has(tag) && /\.html?$/i.test(c.path))
+          return [{ kind:"html_element", path:c.path, tag }];
+      }
       if (c.kind !== "svg_image" && !(c.kind === "file_contains" && /\.svg$/i.test(c.path)
           && ["<svg", "</svg>", "xmlns", "viewBox", "http://www.w3.org/2000/svg"].includes(c.text))) return [c];
       if (images.has(c.path)) return [];
@@ -739,8 +754,14 @@ export function guessedTexts(checks: readonly Check[], source: string, files: re
   const NOT_DONE = `通过条件只能是需求要的结果真的做出来了，不能是"没做成"的说法（做不了的事由子 Bot 在汇报里说，服务端会单独记）`;
   return [
     ...checks.flatMap((c, i) => {
-      if (c.kind === "file_contains") return unknown(c.text)
-        ? [`acceptance.checks[${i}]: file_contains 的 text「${c.text.slice(0, 60)}」在需求和输入文件里都没有原样出现。不要猜产物里的文字；${NOT_DONE}。只查需求里写明的文字或结果`] : [];
+      if (c.kind === "file_contains") {
+        if (!unknown(c.text)) return [];
+        // A CSV header repeated as a literal is independently checked on the
+        // first row of this same file. Keep both checks, including column order.
+        if (/\.csv$/i.test(c.path) && !FAILURE_PHRASE.test(c.text) && checks.some(h =>
+          h.kind === "csv_header" && h.path === c.path && h.columns.length > 1 && h.columns.join(",") === c.text)) return [];
+        return [`acceptance.checks[${i}]: file_contains 的 text「${c.text.slice(0, 60)}」在需求和输入文件里都没有原样出现。不要猜产物里的文字；${NOT_DONE}。只查需求里写明的文字或结果`];
+      }
       const found = (c.kind === "exit_code" || c.kind === "test_report" ? c.command.flatMap(literals)
         : c.kind === "json_field" && typeof c.equals === "string" ? [c.equals] : []).find(said);
       return found ? [`acceptance.checks[${i}]: 这项检查在找「${found.slice(0, 40)}」，它在需求和输入文件里都没有原样出现。${NOT_DONE}`] : [];

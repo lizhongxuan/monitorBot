@@ -1388,6 +1388,88 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .inline-review .permission-scope,.review-pane .permission-scope{color:var(--muted);font-size:13px;font-weight:400}
 .inline-review .card-title{font-size:16px}
 .inline-review .said{font-weight:400}
+.review-history{display:grid;gap:12px;margin-top:22px}
+.review-history h3{font-size:14px;color:var(--muted);margin:0}
+.chat-main .review-record{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:15px 17px}
+.review-record .card-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--muted)}
+.review-record .card-title{font-size:15px;color:var(--ink)}
+/* 对话文件。右侧与任务共用位置，窄屏用同一个查看器。 */
+.chat-heading .entry[data-do=files][aria-expanded=true]{background:var(--lavender);color:var(--violet)}
+button.chat-file{max-width:100%;padding:8px 10px;gap:10px;text-align:left;background:var(--surface)}
+button.chat-file:hover,.file-row:hover{background:var(--soft)}
+button.chat-file span{display:grid}
+button.chat-file svg{width:16px;color:var(--muted)}
+.file-kind{flex:none;display:grid;place-items:center;min-width:38px;height:40px;border-radius:8px;font-size:10px;color:var(--violet);background:var(--lavender);padding:4px}
+.file-kind[data-sheet]{background:var(--mint);color:var(--green)}
+.chat-file .file-kind{height:34px}
+#filePanel{margin:0;position:relative;inset:auto;width:100%;max-width:none;min-height:0;max-height:none;background:var(--surface);border:none;border-left:1px solid var(--line);border-radius:0;box-shadow:none;overflow:hidden}
+#filePanel[open]{height:100%;display:flex;flex-direction:column;--gap:clamp(16px,1.65vw,28px)}
+@media(min-width:960px){
+  .chat-layout:has(#filePanel[open]){grid-template-columns:minmax(0,1fr) var(--file-width,min(43vw,640px))}
+  .chat-layout:has(#filePanel[open])>.rail{display:none}
+  .chat-layout:has(#filePanel[open]) .rail-toggle{display:none}
+}
+@media(min-width:1160px){
+  .chat-layout:not(.folded):has(#filePanel[open]){grid-template-columns:var(--left) minmax(0,1fr) var(--file-width,min(40vw,640px))}
+}
+#filePanel [role=separator]{position:absolute;inset:0 auto 0 0;width:6px;cursor:col-resize;touch-action:none;z-index:2}
+#filePanel [role=separator]:is(:hover,:focus-visible,:active){background:var(--lavender)}
+.file-head{flex:none;height:54px;border-bottom:1px solid var(--line);padding:0 var(--gap);gap:6px}
+.file-head h2{font-size:15px;letter-spacing:0}
+.file-head .link{font-size:13px}
+.file-head .link svg{width:15px}
+#filePanel .square.ghost{border:none;background:transparent}
+#filePanel .square.ghost:hover{background:var(--soft)}
+.file-body{padding:18px var(--gap);overflow:auto;overscroll-behavior:contain;flex:1}
+.file-filter{margin:13px 0 5px;gap:5px}
+.file-filter .chip{background:none;color:var(--muted);border-radius:7px;padding:4px 9px;white-space:nowrap}
+.file-filter .chip[aria-pressed=true]{background:var(--lavender);color:var(--violet)}
+.file-row{display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--line)}
+.file-row>button:first-child{justify-content:start;gap:13px;text-align:left;padding:16px 3px;flex:1}
+.file-row small{display:block;margin-top:4px}
+.file-row .file-origin{color:var(--text);font-size:12px;margin-top:2px}
+.file-row .file-pending{color:var(--amber)}
+.file-row strong{font-size:14px}
+.file-star[aria-pressed=true] svg{fill:currentColor;color:var(--amber)}
+.file-footer{border-top:1px solid var(--line);padding:14px var(--gap) max(14px,env(safe-area-inset-bottom));flex:none}
+.file-footer a{text-decoration:none}
+.file-footer .btn.primary{background:var(--violet);border-color:transparent;color:var(--surface)}
+.file-infos{gap:12px;align-items:start}
+.file-infos h3{font-size:17px}
+.file-infos select,.file-filter select{font-size:13px;padding:5px 7px}
+.file-infos select{max-width:112px}
+.file-edit{background:var(--surface-2);border-radius:10px;padding:12px}
+.file-body .file-note{border-radius:8px;background:var(--soft);padding:10px 12px;line-height:1.7;font-size:13px}
+.file-body pre{font:13px/1.8 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);padding:14px;border-radius:10px;margin:0}
+.file-grid{border:1px solid var(--line);border-radius:10px;overflow:auto;max-height:52dvh}
+.file-grid table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;white-space:pre}
+.file-grid th,.file-grid td{padding:11px 13px;text-align:left;border-bottom:1px solid var(--line)}
+.file-grid thead th{background:var(--surface-2);position:sticky;top:0;font-weight:550;color:var(--text)}
+.file-grid th button{gap:5px}
+.file-grid th span{color:var(--muted);font-size:11px}
+.file-grid td[data-num]{text-align:right}
+.file-grid tbody th{color:var(--muted);font-weight:400;font-size:12px;width:32px}
+.file-grid tbody tr:last-child>*{border:none}
+.file-grid tbody tr:hover{background:var(--soft)}
+.file-tools{gap:12px;font-size:13px}
+.file-tools .link{font-weight:450;color:var(--muted)}
+.file-tools .link:hover{color:var(--violet)}
+.file-search{position:relative;display:flex;align-items:center}
+.file-search svg{position:absolute;left:10px;color:var(--muted);width:16px;pointer-events:none}
+.file-search input{padding-left:33px;border-color:var(--line);background:var(--surface-2);font-size:13px}
+.file-hit{outline:2px solid var(--violet);outline-offset:3px;border-radius:10px}
+@media(max-width:959px){
+  #filePanel[open]{position:fixed;inset:0;height:100dvh;width:100%;border:none}
+  #filePanel [role=separator]{display:none}
+  #filePanel button,#filePanel a{min-height:40px}
+  .file-grid th{padding-block:0}
+}
+@media(max-width:540px){
+  .chat-heading .entry[data-do=files]{padding:3px 6px;font-size:12px}
+  .chat-heading .entry[data-do=files] svg{display:none}
+  .file-footer .btn{padding:7px 9px;font-size:13px}
+  .file-head{height:48px}
+}
 </style>
 </head>
 <body>
@@ -1403,6 +1485,8 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 const $=s=>document.querySelector(s);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+  eye:'M2 12Q12 -3 22 12Q12 27 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  star:'M12 2l3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1Z',
   copy:'M9 9h11v12H9zM15 6V3H4v12h2',
   download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   reply:'M10 6 4 12l6 6M4 12h10a6 6 0 0 1 6 6',
@@ -1767,6 +1851,15 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     db.roles.cards.imageCheck={time:'11:32'};
     db.imageSeed=true;
   }
+  // 同一对话里的输入附件与交付结果。样本只在此页面生成。
+  if(!db.orderFilesSeed){
+    const t=mainChat(),id='orders-input';
+    db.files.push({id,chat:t.id,bot:t.bot,name:'订单明细.csv',text:orderSample});
+    (t.attachments??={})[t.messages.length]={id,name:'订单明细.csv'};
+    t.messages.push(['me','这份表里有重复订单吗？把重复的记录单独列出来。',null,null,'11:40'],
+      ['bot','有两个订单号重复了。A102 的两笔金额不同，A105 的金额相同。我把 4 条记录都保留在表里了。','delivery','duplicates','11:41']);
+    db.orderFilesSeed=true;
+  }
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
@@ -2117,6 +2210,7 @@ function upstream(pick=-1){
       +row('','提示','本机助手服务自动重试了一次')+row('bad','提示','这一轮没能开始：没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）')
       +row('','提示','没设上思考强度，MonitorBot 用默认强度把这条消息重发了一次')+row('',esc(s.bot)+' · 回复','OK'):''}
     ${row('','MonitorBot 发给 '+esc(s.bot),main?'帮我开发一个五子棋小游戏':esc(t.brief||subInfo(t).title))}
+    ${row('','提问','要支持哪种对战方式？ · 已回答（MonitorBot 回复）'+sourceDetails('查看回答','<pre>两个人在同一台电脑上玩。</pre>'))}
     ${row('',esc(s.bot)+' · 过程','我来做一个单文件网页版五子棋，大约一两分钟。')}
     ${row('','写文件 · 成功','<code>gomoku.html</code>'+sourceDetails('输入与输出','<pre>{"path":"gomoku.html"}</pre>'))}
     ${row('ok','授权','Write File · 已允许（MonitorBot 回复）')}
@@ -2164,14 +2258,368 @@ function handoffSave(){
   target.main??=t.id;t.title='协作 · '+from.title.slice(0,25);t.from=from.id;t.brief=brief;
   (from.links??=[]).push(t.id);showChat(t);
 }
-function showFiles(){
-  const files=db.files.filter(f=>f.bot===currentBot().id);
-  const jobs=db.jobs.filter(j=>j.bot===currentBot().id&&j.results.length);
-  modal('文件与产物',`<p>${esc(currentBot().name)} · 当前标签页</p><div>
-    ${files.map(f=>`<div class="between pair"><div class="grow"><b>${esc(f.name)}</b><p>${f.text.length} 字符 · ${f.chat}</p></div>${link('预览',`preview:${f.id}`)}</div>`).join('')}
-    ${jobs.map(j=>`<div class="between pair"><div class="grow"><b>${esc(j.title)}</b><p>${j.id} · ${j.results.length} 组结果</p></div>${link('查看结果',`talk:${j.id}`)}</div>`).join('')}
-    ${files.length||jobs.length?'':'<p>暂无附件和任务结果。</p>'}</div><small>支持 32 KB 以内的 TXT、MD、CSV、JSON、LOG。只在本标签页预览与引用，未上传。</small>`,btn('添加附件','attach','primary','plus'));
+// Adapted from OpenMausBot 0.1.198, src/lib/table-helpers.ts and src/components/bot-panel/library-items.ts.
+// Copyright 2026 Milind Soni and OpenMausBot contributors. Apache-2.0, see third_party/OpenMausBot/{LICENSE,NOTICE}.
+// Modified for this offline prototype: selected functions compiled to JavaScript, no module or framework dependencies.
+function tableDelimiter(name) {
+  return /\.csv$/i.test(name) ? "," : /\.tsv$/i.test(name) ? "\t" : null;
 }
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base"});
+const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+function isTableNumber(text) { return NUMBER.test(text.trim());}
+
+const AMOUNT = /^[+-]?[$€£¥₹]?\d{1,3}(?:,?\d{3})*(?:\.\d+)?%?$/;
+/** A cell that reads as a quantity (a plain number, a price, a percentage), so its column lines up on the right. */
+function isTableAmount(text) { return isTableNumber(text) || AMOUNT.test(text.trim());}
+
+function decimalParts(text) {
+  const negative = text.startsWith("-");
+  const [mantissa = "", exponent = "0"] = text.replace(/^[+-]/, "").toLowerCase().split("e");
+  const dot = mantissa.indexOf(".");
+  const decimals = dot < 0 ? 0 : mantissa.length - dot - 1;
+  const digits = mantissa.replace(".", "").replace(/^0+/, "");
+  if (!digits) return { sign: 0, order: 0n, digits: ""};
+  return { sign: negative ? -1 : 1, order: BigInt(exponent) + BigInt(digits.length - decimals), digits: digits.replace(/0+$/, "")};
+}
+
+/** Different floating-point values keep decimal order; equal rounded values need their original decimal digits. */
+function compareTableNumbers(left, right) {
+  const l = Number(left), r = Number(right);
+  if (l < r) return -1;
+  if (l > r) return 1;
+  const a = decimalParts(left.trim()), b = decimalParts(right.trim());
+  if (a.sign !== b.sign) return a.sign - b.sign;
+  if (!a.sign) return 0;
+  const magnitude = a.order < b.order ? -1 : a.order > b.order ? 1
+    : a.digits < b.digits ? -1 : a.digits > b.digits ? 1 : 0;
+  return a.sign * magnitude;
+}
+
+function tableRowOrder(rows, query, sort) {
+  const needle = query.trim().toLocaleLowerCase();
+  const order = rows.flatMap((row, index) => !needle || row.some((cell) => cell.toLocaleLowerCase().includes(needle)) ? [index] : []);
+  if (sort) order.sort((a, b) => {
+    const left = rows[a][sort.column] ?? "", right = rows[b][sort.column] ?? "";
+    if (!left.trim() || !right.trim()) return Number(!left.trim()) - Number(!right.trim()) || a - b;
+    const difference = isTableNumber(left) && isTableNumber(right) ? compareTableNumbers(left, right) : collator.compare(left, right);
+    return difference * (sort.descending ? -1 : 1) || a - b;
+  });
+  return order;
+}
+
+function newestOnce(items, key) {
+  const seen = new Set();
+  return items.sort((a, b) => b.at - a.at).filter((item) => {
+    const id = key(item);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+// 只汇集本对话可见的附件和交付。示例以消息下标模拟稳定的交付 ID，原名不参与分组。
+const orderSample='订单号,城市,金额（元）,更新时间\nA101,杭州,119.00,12-16 08:30\nA102,上海,380.00,12-16 09:00\nA103,苏州,65.00,12-16 09:15\nA102,上海,360.00,12-17 10:12\nA104,成都,186.00,12-17 11:02\nA105,北京,89.00,12-17 13:20\nA105,北京,89.00,12-17 14:50\n';
+function deliveredSample(row){
+  if(row[3]==='duplicates')return {key:'duplicates',name:'重复订单.csv',task:'核对重复订单',text:orderSample.split('\n').filter((_,i)=>[0,2,4,6,7].includes(i)).join('\n')+'\n'};
+  return {key:'random',name:'random.csv',task:'生成随机数据',version:row[3]||1,text:exampleCsv(row)};
+}
+function fileEntries(t=conversation()){
+  const entries=[];
+  chatMessages(t).forEach((row,i)=>{
+    // 不同场景的样例分批插入，按卡上同一天的时间排序，不能按插入顺序判断新旧。
+    const time=row[4]||'时间未知';
+    const meta={i,time,at:/^\d{2}:\d{2}$/.test(time)?Number(time.replace(':','')):0};
+    if(row[2]==='delivery')entries.push({...meta,...deliveredSample(row)});
+    if(row[2]==='notice'&&row[3]?.[0]==='T-RES')entries.push({...meta,key:'merge',name:'result.json',task:'合表 · 按更新时间取最新',text:'{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}'});
+    if(row[2]==='roleCard'&&row[3]?.[0]==='changed'){
+      const choice=db.roles?.changed;
+      entries.push({...meta,key:'checked',name:CHANGED_FILE,task:jobFor(CHANGED_JOB)?.title,checked:true,choice,
+        text:choice==='current'?'{"keep":["X1","X4","X6"],"review":["X3"],"ask":false}':'{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}'});
+    }
+    const id=t.attachments?.[i]?.id;
+    if(id){
+      const file=db.files.find(f=>f.id===id&&f.chat===t.id);
+      entries.push({...meta,at:t.attachments[i].at??meta.at,key:id,name:t.attachments[i].name,text:file?.text,mine:true,task:row[1]});
+    }
+  });
+  for(const [n,file] of db.files.entries()){
+    if(file.chat!==t.id||!file.saved||entries.some(f=>f.key===file.id))continue;
+    entries.push({...file,i:-n-1,key:file.id,at:file.saved,local:true,mine:true});
+  }
+  return entries.map(f=>({...f,...t.fileLabels?.[f.key]}));
+}
+const fileSize=f=>f.text==null?'大小未知':new Intl.NumberFormat('zh-CN').format(new TextEncoder().encode(f.text).length)+' B';
+const fileKind=f=>`<b class="file-kind" ${tableDelimiter(f.name)?'data-sheet':''} aria-hidden="true">${esc(f.name.match(/\.([a-z0-9]{1,5})$/i)?.[1].toUpperCase()||'文件')}</b>`;
+const fileLabel=f=>f.alias?f.alias+(f.name.match(/\.[^.]+$/)?.[0]||''):f.name;
+const fileSource=f=>f.mine?'我添加的':mainName()+' 生成';
+const fileStar=f=>`<button type="button" class="square ghost file-star" data-do="fileStar:${f.i}" aria-pressed="${!!f.star}" aria-label="${f.star?'取消收藏':'收藏'} ${esc(fileLabel(f))}" title="${f.star?'取消收藏':'收藏'}">${icon('star')}</button>`;
+const fileSearch=(id,label,value)=>`<div class="file-search grow">${icon('search')}<input type="search" id="${id}" aria-label="${label}" placeholder="${label}" value="${esc(value)}"></div>`;
+const fileUis=new Map();
+function fileUi(){
+  const key=conversation().id;
+  if(!fileUis.has(key))fileUis.set(key,{q:'',filter:'最近',source:'全部来源',scroll:0});
+  return fileUis.get(key);
+}
+function fileRows(){
+  const u=fileUi(),q=u.q.trim().toLowerCase(),all=fileEntries();
+  const rows=newestOnce(all.slice(),f=>f.key).filter(f=>!!f.archived===(u.filter==='已归档')&&(u.filter!=='收藏'||f.star)
+    &&(u.source==='全部来源'||u.source===fileSource(f))&&[fileLabel(f),f.name,f.task].join(' ').toLowerCase().includes(q));
+  return rows.map(f=>{
+    const n=all.filter(x=>x.key===f.key).length;
+    const sameName=all.some(x=>x.key!==f.key&&fileLabel(x)===fileLabel(f));
+    return `<div class="file-row"><button type="button" data-do="fileOpen:${f.i}">${fileKind(f)}
+      <span class="grow"><strong class="truncate" title="${esc(fileLabel(f))}">${esc(fileLabel(f))}</strong>
+      ${sameName||f.checked?`<span class="file-origin truncate">${esc(f.task||'本机添加')}${f.checked&&!f.choice?'<span class="file-pending"> · 等你决定</span>':''}</span>`:''}
+      <small class="truncate">${esc(fileSource(f))} · ${esc(f.time)}${n>1?' · '+n+' 个版本':''} · ${f.text==null?'仅有记录':fileSize(f)}</small></span>
+      </button>${fileStar(f)}${square('整理 '+esc(fileLabel(f)),'more','fileEdit:'+f.i)}</div>`;
+  }).join('')||empty(q||u.source!=='全部来源'?'没有匹配的文件':u.filter==='收藏'?'点文件旁的星号，方便下次找到。':u.filter==='已归档'?'还没有归档的文件。':'这里会显示你添加的附件和收到的文件。',
+    q||u.source!=='全部来源'?link('清除筛选','fileReset'):u.filter==='最近'?'':link('查看最近文件','fileFilter:最近'));
+}
+function fileLibrary(){
+  const u=fileUi();
+  return `${fileSearch('fileQuery','搜索文件名或任务',u.q)}
+    <div class="row file-filter">${['最近','收藏','已归档'].map(k=>`<button class="chip" aria-pressed="${u.filter===k}" data-do="fileFilter:${k}">${k}</button>`).join('')}
+      <span class="grow"></span>${select('fileSource','文件来源',['全部来源','我添加的',mainName()+' 生成'],u.source)}</div>
+    <p role="alert" id="fileError" class="error"></p><div id="fileRows" aria-live="polite">${fileRows()}</div>`;
+}
+// 单独打开不进入输入框，也不写 sessionStorage。只有显式加入才留副本。
+async function openLocalPreview(input){
+  const file=input.files[0],u=fileUi(),owner=conversation();
+  if(!file)return;
+  input.value='';
+  if(!file.size||file.size>32768||!/\.(txt|csv|tsv|md|json|log)$/i.test(file.name)){
+    $('#fileError').textContent='离线稿支持非空、32 KB 以内的 TXT、CSV、TSV、MD、JSON 和 LOG。';return;
+  }
+  let text;
+  try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer())}catch{}
+  if(!input.isConnected||view!=='chat'||conversation()!==owner)return;
+  if(!text?.trim()||text.includes('\0')){$('#fileError').textContent='无法按 UTF-8 文本读取，请换一份文件。';return}
+  u.temp={name:file.name,text};
+  showFiles(undefined,false,'local');
+}
+// 离线样例只解析有界的小表。格式不明时退回原文，字段始终保留字符串。
+function demoSheet(f){
+  const sep=tableDelimiter(f.name);
+  if(!sep||!f.text)return;
+  const lines=f.text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')+'\n';
+  const records=[];let row=[],cell='',quoted=false,afterQuote=false;
+  for(let i=0;i<lines.length;i++){
+    const c=lines[i];
+    if(quoted){
+      if(c!=='"')cell+=c;
+      else if(lines[i+1]==='"'){cell+='"';i++}
+      else{quoted=false;afterQuote=true}
+    }else if(c===sep||c==='\n'){
+      if(c===sep||row.length||cell||afterQuote)row.push(cell);
+      if(row.length>200)return;
+      if(c==='\n'&&row.length){records.push(row);row=[]}
+      cell='';afterQuote=false;
+    }else if(afterQuote)return;
+    else if(c==='"'){if(cell)return;quoted=true}
+    else cell+=c;
+  }
+  const [headers,...rows]=records;
+  if(!quoted&&headers&&rows.every(r=>r.length===headers.length))return {headers,rows};
+}
+function sheetGrid(){
+  const {sheet:{headers,rows},needle,sort}=fileUi(),order=tableRowOrder(rows,needle,sort);
+  const desc=c=>sort?.column===c?sort.descending?'descending':'ascending':'none';
+  return `<div class="file-grid" tabindex="0" role="region" aria-label="表格预览"><table><thead><tr><th scope="col">#</th>${headers.map((h,c)=>`<th scope="col" aria-sort="${desc(c)}"><button data-do="fileSort:${c}">${esc(h||'第 '+(c+1)+' 列')} <span aria-hidden="true">${desc(c)==='none'?'↕':sort.descending?'↓':'↑'}</span></button></th>`).join('')}</tr></thead>
+    <tbody>${order.slice(0,100).map(i=>`<tr><th scope="row">${i+1}</th>${rows[i].map(v=>`<td ${isTableAmount(v)?'data-num':''}>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <small role="status">${needle?'匹配 '+order.length+' 行，共 ':''}${rows.length} 行数据 · ${headers.length} 列${order.length>100?' · 仅显示前 100 行':''} · 首行为表头</small>`;
+}
+function fileDetail(f){
+  const u=fileUi(),versions=fileEntries().filter(x=>x.key===f.key).reverse();
+  u.sheet=demoSheet(f);
+  const version=versions.length>1?`<select aria-label="切换版本" id="fileVersion">${versions.map((v,j)=>`<option value="${v.i}" ${v.i===f.i?'selected':''}>第 ${v.version} 版${j?'':' · 最新'}</option>`).join('')}</select>`:'';
+  const editor=`<div class="stack tight file-edit"><label>显示名<input id="fileAlias" maxlength="60" placeholder="${esc(f.name.replace(/\.[^.]+$/,''))}" value="${esc(f.alias||'')}"></label>
+    <small>留空恢复原名。整理对所有版本生效，原文件和历史消息不变。</small>
+    <div class="row">${link(f.archived?'移回最近':'归档','fileArchive')}<span class="grow"></span>${btn('取消','fileCancel','compact')}${btn('保存','fileRename','compact primary')}</div></div>`;
+  return `<div class="stack">
+    <div class="line file-infos">${fileKind(f)}<div class="grow"><h3>${esc(fileLabel(f))}</h3>
+      <small>${u.draft==='local'?'仅本次查看':f.draft?'待发送':esc(fileSource(f))+' · '+esc(f.time)} · ${fileSize(f)}${f.archived?' · 已归档':''}</small></div>${version}</div>
+    ${f.alias?`<small>原名 · ${esc(f.name)}</small>`:''}
+    ${!f.draft?`<div class="row file-tools">${f.local?'<small>本机添加</small>':f.checked?esc(f.task):link('查看原消息','fileLocate')}${link('整理','fileEdit:'+f.i)}<span class="grow"></span>${fileStar(f)}</div>`:''}
+    ${f.checked?`<div class="file-note">${f.choice==='current'?'你选了现在这份，内容未经核对。':f.choice==='passed'?'你选了通过验收的那份。':'文件在验收后被改过。这里显示通过验收的那份。 '+link('去决定用哪份','fileDecide')}</div>`:''}
+    ${u.edit?editor:''}
+    ${u.note?`<div class="file-note" role="status">${esc(u.note)} ${u.undo?link('撤回','fileUndo'):''}</div>`:''}
+    ${f.text==null?empty('仅保留了附件名。请从原消息核对，再重新选择文件。'):
+      u.sheet?`<div class="line">${u.raw?'<span class="grow"></span>':fileSearch('fileNeedle','在表格中查找',u.needle)}${link(u.raw?'看表格':'看原文','fileRaw')}</div>`:
+      tableDelimiter(f.name)?'<small>无法可靠分列，已显示原文。</small>':''}
+    ${u.sheet&&!u.raw?`<div id="fileGrid" class="stack tight">${sheetGrid()}</div>`:f.text!=null?`<pre tabindex="0">${esc(f.text)}</pre>`:''}
+  </div>`;
+}
+const fileNarrow=matchMedia('(max-width:959px)');
+function fileWidth(value){
+  const panel=$('#filePanel'),layout=panel.parentElement;
+  const max=Math.max(360,layout.clientWidth-$('.bot-nav').offsetWidth-390);
+  const width=Math.min(max,Math.max(360,value));
+  layout.style.setProperty('--file-width',width+'px');
+  const splitter=panel.querySelector('[role=separator]');
+  splitter.setAttribute('aria-valuemax',max);
+  splitter.setAttribute('aria-valuenow',width);
+}
+function paneFile(){
+  const u=fileUi();
+  if(u.draft==='local')return u.temp;
+  return u.draft?db.files.find(f=>f.id===u.draft&&f.chat===conversation().id):fileEntries().find(f=>f.i===u.i);
+}
+function paintFiles(focus='#fileHeading'){
+  const panel=$('#filePanel'),u=fileUi(),entry=paneFile(),f=u.draft&&entry?{...entry,draft:true}:entry;
+  const download=f&&f.text!=null&&!f.draft?`<a class="btn compact" download="${esc(f.name)}" href="data:application/octet-stream,${encodeURIComponent(f.text)}">${icon('download')}下载原件</a>`:'';
+  const last=!!f&&!f.draft&&f.text!=null;
+  panel.innerHTML=`<div role="separator" tabindex="0" aria-label="调整文件栏宽度" aria-orientation="vertical" aria-valuemin="360"></div>
+    <div class="line file-head">${f?`<button class="link" data-do="fileBack">${icon('left')}文件列表</button>`:icon('folder')}
+      <h2 id="fileHeading" tabindex="-1" class="grow">${f?`<span class="sr-only">${esc(fileLabel(f))}</span>`:'对话文件'}</h2>
+      ${f?'':link('打开本机文件','filePick')+'<input hidden id="filePicker" type="file" accept=".csv,.tsv,.txt,.md,.json,.log">'}
+      ${square('关闭文件栏','close','fileClose')}</div>
+    <div class="file-body">${f?fileDetail(f):fileLibrary()}</div>
+    ${u.draft==='local'?`<div class="file-footer between"><small>加入后仅在本标签页保留副本</small>${btn('加入对话文件','fileKeep','primary','plus')}</div>`:
+      last?`<div class="file-footer between">${download}${f.checked&&!f.choice?'':btn(f.local?'附加到输入框':'引用这一版','fileQuote','primary','reply')}</div>`:''}`;
+  panel.setAttribute('aria-label',f?'查看 '+fileLabel(f):'对话文件');
+  $('.chat-heading [data-do=files]').setAttribute('aria-expanded','true');
+  if(!panel.open){
+    if(fileNarrow.matches)panel.showModal();else panel.show();
+    panel.oncancel=e=>{e.preventDefault();closeFiles()};
+  }
+  if(!fileNarrow.matches)fileWidth(ui.filesWidth||Math.min(innerWidth*.41,640));
+  if(!f)$('.file-body').scrollTop=u.scroll;
+  if(focus)($(focus)||$('#fileHeading')).focus({preventScroll:true});
+}
+function showFiles(i,edit=false,draft=''){
+  if(dialog.open)closeModal();
+  if(view!=='chat')navigate('chat');
+  const u=fileUi(),feed=$('.transcript');
+  if(!$('#filePanel').open||!document.activeElement.closest('#filePanel')){
+    u.opener=document.activeElement;
+    u.scrollY=feed.scrollTop;
+  }
+  if($('#fileRows')){u.scroll=$('.file-body').scrollTop;u.from=i}
+  if(draft!=='local')delete u.temp;
+  u.sheet=null;
+  Object.assign(u,{open:true,i,edit,draft,note:'',undo:null,raw:false,needle:'',sort:null});
+  paintFiles(edit?'#fileAlias':i==null&&!draft?'#fileQuery':'#fileHeading');
+  if(u.opener?.closest('.transcript'))u.opener.scrollIntoView({block:'nearest'});
+  u.after=feed.scrollTop;
+}
+function closeFiles(){
+  const u=fileUi(),feed=$('.transcript');
+  u.open=false;delete u.temp;u.sheet=null;
+  if($('#fileRows'))u.scroll=$('.file-body').scrollTop;
+  const keep=Math.abs(feed.scrollTop-u.after)<2;
+  $('#filePanel').close();
+  $('#filePanel').replaceChildren();
+  $('.chat-heading [data-do=files]').setAttribute('aria-expanded','false');
+  if(keep)feed.scrollTop=u.scrollY;
+  (u.opener?.isConnected?u.opener:$('.chat-heading [data-do=files]')).focus({preventScroll:true});
+  u.opener=null;
+}
+function previewFile(id){
+  const f=fileEntries().find(x=>x.key===id);
+  if(f)return showFiles(f.i);
+  if(conversation().attachment===id)showFiles(undefined,false,id);
+}
+function fileAction(key,id){
+  const u=fileUi(),t=conversation(),f=paneFile();
+  const labels=t.fileLabels??={};
+  const selected=fileEntries().find(x=>x.i===Number(id));
+  switch(key){
+    case 'fileOpen':return showFiles(Number(id));
+    case 'fileEdit':return showFiles(Number(id),true);
+    case 'fileClose':return closeFiles();
+    case 'fileBack':{
+      showFiles();
+      return $(`#fileRows [data-do="fileOpen:${u.from}"]`)?.focus({preventScroll:true});
+    }
+    case 'fileDecide':closeFiles();return roleJump('changed');
+    case 'filePick':return $('#filePicker').click();
+    case 'fileKeep':{
+      const n=db.files.length;
+      db.files.push({...u.temp,saved:Date.now(),id:'F'+(n+1),bot:t.bot,chat:t.id,time:now()});
+      if(!save()){db.files.pop();u.note='存储空间不足，未加入对话文件。';return paintFiles()}
+      Object.assign(u,{filter:'最近',source:'全部来源',q:'',scroll:0});
+      showFiles(-n-1);u.note='已加入对话文件，未发送。';return paintFiles();
+    }
+    case 'fileFilter':u.filter=id;u.scroll=0;return paintFiles(`[data-do="fileFilter:${id}"]`);
+    case 'fileReset':u.q='';u.source='全部来源';u.scroll=0;return paintFiles('#fileQuery');
+    case 'fileStar':{
+      const meta=labels[selected.key]??={};
+      meta.star=!meta.star;save();
+      if($('#fileRows'))$('#fileRows').innerHTML=fileRows();
+      else $('.file-star').outerHTML=fileStar({...selected,star:meta.star});
+      ($(`[data-do="fileStar:${id}"]`)||$('#fileQuery')).focus({preventScroll:true});return;
+    }
+    case 'fileCancel':u.edit=false;return paintFiles(`[data-do="fileEdit:${f.i}"]`);
+    case 'fileRename':case 'fileArchive':case 'fileUndo':{
+      const old=labels[f.key]||{};
+      if(key==='fileUndo'){
+        labels[f.key]={...old,...u.undo};u.undo=null;u.note='已撤回。';
+      }else{
+        u.undo=key==='fileArchive'?{archived:old.archived}:{alias:old.alias};
+        if(key==='fileArchive'){
+          labels[f.key]={...old,archived:!f.archived};
+          u.note=f.archived?'已移回最近。':'已归档，原消息仍可打开。';
+        }else{
+          const alias=$('#fileAlias').value.trim().replace(/\.[^.]+$/,(ext)=>f.name.endsWith(ext)?'':ext);
+          labels[f.key]={...old,alias};
+          u.note=alias?'已更新显示名。':'已恢复原名。';
+        }
+      }
+      u.edit=false;save();return paintFiles();
+    }
+    case 'fileRaw':u.raw=!u.raw;return paintFiles('[data-do=fileRaw]');
+    case 'fileSort':{
+      const column=Number(id),sort=u.sort;
+      u.sort=sort?.column!==column?{column,descending:false}:sort.descending?null:{column,descending:true};
+      const left=$('.file-grid').scrollLeft;
+      $('#fileGrid').innerHTML=sheetGrid();$('.file-grid').scrollLeft=left;
+      return $(`[data-do="fileSort:${id}"]`).focus({preventScroll:true});
+    }
+    case 'fileLocate':{
+      closeFiles();showReviews(false);
+      const need=chatMessages(t).length-f.i;
+      if(need>shownMessages){shownMessages=need;render()}
+      const target=$(`[data-msg="file-${f.i}"] .chat-file`)||$(`[data-msg="${f.i}"]`);
+      if(!target)return toast('找不到原消息，文件仍可从「文件」打开。');
+      if(!target.matches('button'))target.tabIndex=-1;
+      target.focus({preventScroll:true});target.scrollIntoView({block:'center'});
+      target.classList.add('file-hit');setTimeout(()=>target.classList.remove('file-hit'),2200);return;
+    }
+    case 'fileQuote':{
+      if(t.attachment||t.goalMode||t.eventRef||t.replyTo){
+        u.note='输入框已有附件、引用或目标。先保留这份草稿，处理后再引用文件。';return paintFiles();
+      }
+      if(f.local){closeFiles();t.attachment=f.key;return refreshChat(true)}
+      if(fileNarrow.matches)closeFiles();
+      return action('messageQuote:'+f.i+':file');
+    }
+  }
+}
+document.addEventListener('pointerdown',e=>{
+  const el=e.target.closest('#filePanel [role=separator]');
+  if(!el)return;
+  el.setPointerCapture(e.pointerId);
+  el.onpointermove=ev=>{if(el.hasPointerCapture(ev.pointerId))fileWidth($('#filePanel').getBoundingClientRect().right-ev.clientX)};
+  el.onlostpointercapture=()=>{ui.filesWidth=$('#filePanel').offsetWidth;saveUi()};
+});
+document.addEventListener('keydown',e=>{
+  if(e.isComposing||!$('#filePanel[open]')||dialog.open)return;
+  if(e.key==='Escape'&&e.target.closest('#filePanel')){
+    e.preventDefault();e.stopImmediatePropagation();return fileUi().edit?fileAction('fileCancel'):closeFiles();
+  }
+  if(e.target.id==='fileAlias'&&e.key==='Enter'){e.preventDefault();return fileAction('fileRename')}
+  if(e.target.matches('#filePanel [role=separator]')&&['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();fileWidth($('#filePanel').offsetWidth+(e.key==='ArrowLeft'?40:-40));
+    ui.filesWidth=$('#filePanel').offsetWidth;saveUi();
+  }
+});
+window.addEventListener('resize',()=>{
+  const panel=$('#filePanel[open]');
+  if(!panel)return;
+  if(panel.matches(':modal')!==fileNarrow.matches){panel.close();paintFiles()}
+  else if(!fileNarrow.matches)fileWidth(ui.filesWidth||Math.min(innerWidth*.41,640));
+});
 async function attachLocal(input){
   const file=input.files[0],t=conversation();input.value='';
   if(!file)return;
@@ -2183,12 +2631,7 @@ async function attachLocal(input){
   const id=`F${db.files.length+1}`;
   db.files.push({id,chat:t.id,bot:t.bot,name:file.name,text});t.attachment=id;refreshChat(true);
 }
-function previewFile(id){
-  const file=db.files.find(f=>f.id===id&&f.bot===currentBot().id);
-  if(!file)return;
-  modal(file.name,`<pre class="attachment">${esc(file.text)}</pre><p>示例仅将附件作为对话引用，不作为已核验的告警证据。</p>`,
-    btn('关闭','close')+btn('引用到对话',`cite:${id}`,'primary'));
-}
+
 // The offline examples use headings, bullet lists, emphasis and inline code.
 function demoReply(text){
   const inline=line=>esc(line).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
@@ -2387,7 +2830,7 @@ function roleDecisionList(){
   modal(`待回复 · ${c.total} 件`,`<div class="stack tight">${c.all.map(x=>`<button class="item decision-row" data-do="${x.open}"><span class="sub-dot amber" aria-hidden="true"></span><span class="grow"><strong>${esc(x.title)}</strong><span class="desc" title="${esc(x.place)}">${esc(x.place)}</span></span>${icon('right')}</button>`).join('')||'<small>没有待回复的问题。</small>'}</div>`,btn('完成','close','primary'));
 }
 function roleCardTitle(id){
-  if(id==='imageCheck')return '允许在这台电脑上运行图片检查脚本吗？';
+  if(id==='imageCheck')return '允许在这台电脑上运行检查脚本吗？';
   if(id.startsWith('access'))return toolQuestion(db.roles.cards[id]?.tool);
   if(id==='subask')return '3 条「耗费录入提醒」算不算你要处理的';
   if(ROLE_CHOICES[id])return ROLE_CHOICES[id].title;
@@ -2425,8 +2868,17 @@ function conversationTabs(){
 }
 function reviews(){
   const ids=reviewIds();
+  const history=isMain(conversation())?[
+    db.roles.cards.imageCheck?.done?roleBubble('roleCard',['imageCheck']):'',
+    ...(db.mine?MINE_CARDS.filter(id=>!mineWaiting().includes(id)).map(id=>{
+      const choice=id==='plugin'?mineStage():db.mine[id];
+      const result=({yes:'已同意',no:'已拒绝',on:'已允许开启',quit:'先不装',skip:'先不建',built:'已启用'})[choice]||'换个做法';
+      return `<section class="review-record"><div class="card-meta">${result} · 设置</div><strong class="card-title">${esc(MINE_TITLES[id])}</strong></section>`;
+    }):[])
+  ].join(''):'';
   return `<div class="scroll review-pane" id="chat-reviews" tabindex="0" aria-label="审核与提问" hidden><div class="review-list">
-    ${ids.map(id=>roleBubble('roleCard',[id])).join('')||empty('暂时没有需要回复的事项')}</div></div>`;
+    ${ids.map(id=>roleBubble('roleCard',[id])).join('')}
+    ${history?`<section class="review-history"><h3>已处理</h3>${history}</section>`:ids.length?'':empty('暂时没有需要回复的事项')}</div></div>`;
 }
 // 直接打字回答：只认卡上选项的说法。只有 1 张卡时直接答；2 张以上先问答的是哪一张。
 const ROLE_CHOICES={
@@ -2592,9 +3044,14 @@ function toolQuestion(tool){
 function roleBubble(kind,refs){
   if(kind==='roleCard'&&refs[0]==='imageCheck'){
     const c=db.roles.cards.imageCheck;
-    return roleCardShell('imageCheck',c.done?'revoke-card':'blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',
-      c.done?`<p class="picked">${c.done==='yes'?'已允许本次运行':'已拒绝本次运行'}</p>`:
-      `<p class="said">为了核对生成的图片，网页助手想在任务文件夹里运行 check.mjs。脚本可能读写文件。</p>
+    if(c.done)return `<section class="review-record" id="role-imageCheck">
+      <div class="card-meta"><span class="pill ${c.done==='yes'?'green':'gray'}">${c.done==='yes'?'已允许一次':'已拒绝'}</span>随机生成一张图片 · ${esc(c.doneAt||'处理时间未知')}</div>
+      <strong class="card-title">${roleCardTitle('imageCheck')}</strong>
+      <p>check.mjs</p>
+      ${sourceDetails('查看详情',`<p>${esc(c.time)} 提出 · 网页助手</p><p>核对刚生成的图片。脚本运行时可能读写文件。</p><code>node checks/check.mjs</code>`)}
+    </section>`;
+    return roleCardShell('imageCheck','blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',
+      `<p class="said">我想核对刚生成的图片。脚本运行时可能读写文件。</p>
        <small>只允许这一次。拒绝后不会运行这条命令，可能无法完成检查。</small>
        <div class="row tight">${btn('允许运行一次','roleImageCheck:yes','primary compact')}${btn('拒绝运行','roleImageCheck:no','compact')}</div>
        ${sourceDetails('查看详情','<p>目标为生成一张图片，主题和画风随机。执行命令 <code>node checks/check.mjs</code></p>')}`);
@@ -2689,7 +3146,7 @@ function roleAction(key,id,arg){
   switch(key){
     case 'roleImageCheck':
       if(r.cards.imageCheck.done)return;
-      r.cards.imageCheck.done=id;return done();
+      r.cards.imageCheck.done=id;r.cards.imageCheck.doneAt=now();return done();
     case 'roleDemo':return roleHost.demo?.();
     case 'roleJump':if(dialog.querySelector('.rail'))closeModal();return roleJump(id);
     case 'roleWhy':return roleWhy(id);
@@ -3235,11 +3692,12 @@ function bubble(t,row,i){
   const end=html.lastIndexOf('</');
   const message=html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
   if(row[2]!=='delivery')return message;
-  const csv=exampleCsv(row);
+  const f=deliveredSample(row),csv=f.text;
   return message+`<article class="chat-bubble file-message" data-msg="file-${i}">
-    <div class="chat-file"><b aria-hidden="true">CSV</b><span>random.csv</span></div>
+    <button type="button" class="chat-file" data-do="fileOpen:${i}" title="查看 ${esc(f.name)}">
+      ${fileKind(f)}<span>${esc(f.name)}<small>${f.version?'第 '+f.version+' 版 · ':''}${fileSize(f)}</small></span>${icon('eye')}</button>
     <div class="msg-tools">${time}
-      <a class="file-action" href="data:text/csv;charset=utf-8,${encodeURIComponent(csv)}" download="random.csv">${icon('download')}下载</a>
+      <a class="file-action" href="data:text/csv;charset=utf-8,${encodeURIComponent(csv)}" download="${esc(f.name)}">${icon('download')}下载</a>
       <button type="button" title="引用消息" aria-label="引用消息" data-do="messageQuote:${i}:file">${icon('reply')}</button>
     </div></article>`;
 }
@@ -3269,7 +3727,7 @@ function messageBody(t,[who,text,kind,refs],i){
   if(kind==='notice'){
     const result=refs?.[0]==='G-0'?'周报素材已整理好，共 5 条完成项、2 条风险。明天的日历没能同步到待办。我没有日历访问权限，下载文件夹里也没找到导出的 .ics 文件。':text;
     // 飞轮 S1：单件结果带上通过验收的产物，在主会话里一点就能打开。
-    const files=refs?.[1]?.length?`<div class="row tight">${refs[1].map(f=>link('打开 '+f,'result:'+f)).join('')}</div>`:'';
+    const files=refs?.[1]?.length?`<div class="row tight">${refs[1].map(f=>link('打开 '+f,'fileOpen:'+i)).join('')}</div>`:'';
     return `<div class="chat-bubble"><div class="bubble">${esc(result)}${files}</div></div>`;
   }
   const quote=kind==='eventQuote'&&incident(refs[0]);
@@ -3870,6 +4328,7 @@ function botHeading(){
   const left=conversationTabs();
   return `<div class="line grow">${side}${left}</div>
     <div class="actions">
+      <button type="button" class="entry" data-do="files" aria-expanded="false" aria-controls="filePanel">${icon('folder')}文件</button>
       ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看详情':db.foldRail?'展开详情栏':'收起详情栏','panel','railToggle')}</span></div>`;
 }
 function quickResults(text){
@@ -3881,7 +4340,7 @@ function quickResults(text){
     ...db.events.map(e=>[e.title,`${eventRow(e).desc} · ${e.id}`,`roleAnomaly:${e.id}`]),
     ...db.bots.map(b=>[b.name,b.sub?'子 Bot 信息':'主 Bot 设置','botMenu:pick']),
     ['主会话',mainBot().name,'main'],['子会话','查看全部子会话','tasks'],
-    ['技能与应用','操作','skills'],['文件与产物','操作','files'],['Bot 设置','设置','mineBotSettings'],
+    ['技能与应用','操作','skills'],['对话文件','操作','files'],['Bot 设置','设置','mineBotSettings'],
     // 定法 21：搜「设置」「巡检」「飞书」「钥匙」都能进「设置」对应那一区。
     ['设置 · 通用','巡检间隔、多久查一次、安静时段、花钱上限','roleMineOpen:set-patrol'],
     ['设置 · 数据来源和通知渠道','GitHub、灵基、飞书 · 插件和钥匙','roleMineOpen:plugin'],
@@ -4015,7 +4474,7 @@ function chatRuns(t,messages,start,end,tail){
   for(let i=start;i<end;i++){
     const row=messages[i],[who,,kind,refs]=row,id=refs?.[0];
     if(isMain(t)&&kind==='roleCard'){
-      if((id.startsWith('access')||roleHost.cardJob(id)||id==='imageCheck')&&roleWaiting().includes(id)){
+      if(id==='imageCheck'||((id.startsWith('access')||roleHost.cardJob(id))&&roleWaiting().includes(id))){
         put(`<div class="inline-review">${roleBubble(kind,refs).replace('id="role-','id="inline-')}</div>`,'reply');continue;
       }
       if(id==='toolblk'&&messages.some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;
@@ -4070,7 +4529,7 @@ function chatPage(){
         <button class="btn primary send-message" title="${db.botDown?'暂存':'发送 · Enter（Shift + Enter 换行）'}" data-do="send">${db.botDown?'暂存':'发送'}</button>
       </div>
     </div>${blank?starters():''}</div></section>
-    <aside class="panel scroll rail" aria-label="任务与异常">${railPanel()}</aside></div>`;
+    <aside class="panel scroll rail" aria-label="任务与异常">${railPanel()}</aside><dialog id="filePanel" aria-label="对话文件"></dialog></div>`;
 }
 function refreshChat(focus=false){
   closeModal();save();render();
@@ -4194,19 +4653,21 @@ function sendMessage(value){
     if(!text||db.botDown||file||t.goalMode)return fail(db.botDown?'Bot 暂不可用，引用和草稿已保留。':!text?'请输入回复。':'请先移除附件或退出「做到完成」。');
     reviewing=false;
     const r=t.replyTo;
-    const csv=r.file&&exampleCsv(messages[Number(r.file.deliveryId)]).trim();
-    const answer=r.file?'random.csv 有 2 行数据、'+csv.split('\n')[0].split(',').length+' 列。\n\n'+csv
+    const fileRef=r.file&&fileEntries(t).find(f=>f.i===Number(r.file.deliveryId));
+    const table=fileRef&&demoSheet(fileRef);
+    const answer=fileRef?fileRef.mine?'已引用你添加的「'+fileRef.name+'」。这是离线演示，未提交给模型。':
+      table?fileRef.name+' 有 '+table.rows.length+' 行数据、'+table.headers.length+' 列。\n\n'+fileRef.text.trim():fileRef.text
       :r.calendar&&jobFor('JOB-7')?.state==='失败'?calendarFollowUp(text):null;
     const response=answer||(/模型每天最多调用/.test(r.text)&&/\d/.test(text)
       ?`你说的是每天最多调用模型 ${text.match(/\d+/)[0]} 次吗？`
       :`收到，你在回复「${r.text.slice(0,32)}${r.text.length>32?'…':''}」。这是离线演示，未实际执行。`);
     delete t.replyTo;t.input='';
     messages.push(['me',text,'replyTo',r],['bot',response]);
-    if(r.file){
+    if(fileRef&&!fileRef.mine){
       const time=now();
       db.jobs.unshift({id:`JOB-${db.jobs.length+1}`,agent:true,mainQuery:true,origin:t.id,bot:currentBot().id,
-        title:'查看 random.csv',goal:text,config:{condition:text},state:'已完成',done:'已完成',seen:true,updatedAt:Date.now(),
-        results:[],log:[[time,'收到请求'],[time,'读取已交付的 random.csv'],[time,'文件内容已返回原会话']]});
+        title:'查看 '+fileRef.name,goal:text,config:{condition:text},state:'已完成',done:'已完成',seen:true,updatedAt:Date.now(),
+        results:[],log:[[time,'收到请求'],[time,'读取已交付的 '+fileRef.name],[time,'文件内容已返回原会话']]});
     }
     return showDemoReply(messages);
   }
@@ -4222,7 +4683,7 @@ function sendMessage(value){
     (t.queued??=[]).push(text);if(value==null)t.input='';return refreshChat(true);
   }
   if(file){
-    (t.attachments??={})[messages.length]={id:file.id,name:file.name};delete t.attachment;
+    (t.attachments??={})[messages.length]={id:file.id,name:file.name,at:Date.now()};delete t.attachment;
     if(!text){messages.push(['me','已添加附件'],['bot','附件保留在当前对话，请说明要核对的条件。']);return refreshChat(true)}
   }
   if(!text)return fail('请输入消息。');
@@ -4358,6 +4819,7 @@ function render(keep=false){
       latestButton.hidden=transcript.hidden||transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<100;
     });
     if($('#chat-reviews'))showReviews(reviewing);
+    if(fileUi().open)paintFiles(null);
     else reviewing=false;
     $('.bot-nav .sub-row[aria-current]')?.scrollIntoView({block:'nearest'});
   }
@@ -4381,6 +4843,7 @@ function readRoute(){
   const choices={tasks:['all','ask','run','pause','done'],desk:['todo','events'],monitors:['rules','requests','gaps','catalog'],health:['overview','notifications','audit']};
   if(!key||key==='chat'){
     navigate('chat',validatingHome&&!db.chats.some(t=>t.id===section)?undefined:section,'',false);
+    if(id==='files'){rememberRoute(true);showFiles()}
     return;
   }
   if(key==='tasks'){
@@ -5675,6 +6138,7 @@ function account(){
 function action(value){
   if(/^role[A-Z]/.test(value))return roleAction(...value.split(':'));
   const [key,id,arg,kind]=value.split(':'),e=incident(id),m=monitor(id);
+  if(/^file[A-Z]/.test(key))return fileAction(key,id);
   const g=db.gaps.find(x=>x.id===id);
   switch(key){
     case 'botTab':return selectBotTab(id);
@@ -5764,7 +6228,7 @@ function action(value){
     case 'useSkill':return start(id);
     case 'handoff':return handoff();
     case 'handoffSave':return handoffSave();
-    case 'files':return showFiles();
+    case 'files':return $('#fileRows')?closeFiles():showFiles();
     case 'goalMode':conversation().goalMode=!conversation().goalMode;return refreshChat(true);
     case 'showFrame':{
       const t=conversation(),id=`F${db.files.length+1}`;
@@ -5773,12 +6237,15 @@ function action(value){
     }
     case 'attach':closeModal();return $('#localFile').click();
     case 'preview':return previewFile(id);
-    // 飞轮 S1/S6：结果卡上的「打开」打开通过验收的那份，不是文件夹里之后可能被改过的那份。
-    case 'result':return modal(id,`<pre class="attachment">{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}</pre><p>这是通过验收的那份。验收后文件夹里的文件要是又被改了，结果会写「验收后被改过」，不按完成交给你，这一份照样能打开。</p>`,btn('关闭','close'));
-    case 'cite':conversation().attachment=id;return refreshChat(true);
+    case 'result':{
+      const file=fileEntries().find(f=>f.checked&&f.name===id);
+      if(file)return showFiles(file.i);
+      return modal(id,'<pre class="attachment">{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}</pre><p>这是通过验收的那份。</p>',btn('关闭','close'));
+    }
     case 'detach':delete conversation().attachment;return refreshChat(true);
     case 'messageQuote':{
-      const t=conversation(),row=chatMessages(t)[Number(id)],text=arg==='file'?'文件：random.csv':messageText(Number(id));
+      const t=conversation(),row=chatMessages(t)[Number(id)],f=arg==='file'&&fileEntries(t).find(x=>x.i===Number(id));
+      const text=f?'文件：'+f.name+(f.version?' · 第 '+f.version+' 版':''):messageText(Number(id));
       if(!text)return;
       const dest=t;
       const chars=Array.from(text);
@@ -5865,7 +6332,7 @@ function action(value){
     case 'pair-entry':return modal('连接这台电脑',`<p>在已授权的浏览器中，点击「这台电脑」里的「授权新浏览器」。</p>
       <label>配对码<input inputmode="numeric" maxlength="8" placeholder="输入 8 位配对码"></label>`,btn('返回','pair-demo')+btn('完成预览','close','primary'));
     case 'reset':return modal('重置示例？','<p>将清除本标签页的演示记录、输入和审核进度，恢复初始场景。</p>',btn('取消','close')+btn('确认重置','resetSave','primary'));
-    case 'resetSave':db=initial();initChats();work=null;save();return navigate('chat');
+    case 'resetSave':fileUis.clear();db=initial();initChats();work=null;save();return navigate('chat');
     case 'close':return closeModal();
     case 'modalBack':return modalBack?.();
     case 'caseTab':{
@@ -6004,6 +6471,9 @@ function searchChats(el){
   chatHistory(0,el.value);$('#findChat').focus();$('#findChat').setSelectionRange(cursor,cursor);
 }
 document.addEventListener('change',ev=>{
+  if(ev.target.id==='filePicker')return openLocalPreview(ev.target);
+  if(ev.target.id==='fileVersion'){showFiles(Number(ev.target.value));$('#fileVersion').focus();return}
+  if(ev.target.id==='fileSource'){fileUi().source=ev.target.value;$('#fileRows').innerHTML=fileRows();return}
   if(ev.target.id==='unreadOnly'){
     tab=ev.target.checked?'todo':'events';
     const index=queueRows().findIndex(x=>x.id===selected);
@@ -6029,6 +6499,8 @@ document.addEventListener('change',ev=>{
 document.addEventListener('input',ev=>{
   const el=ev.target;
   if(el.classList.contains('sub-search')&&!ev.isComposing){ui.q=el.value;saveUi();return refreshSide()}
+  if(el.id==='fileQuery'){fileUi().q=el.value;$('#fileRows').innerHTML=fileRows();return}
+  if(el.id==='fileNeedle'){fileUi().needle=el.value;if($('#fileGrid'))$('#fileGrid').innerHTML=sheetGrid();return}
   if(el.id==='findItem'){drawerQuery=el.value;drawerLimit=10;return refreshDrawer()}
   if(el.id==='reason'&&el.dataset.identity){db.returnDrafts[el.dataset.identity]=el.value;save()}
   if(el.id==='quick')return quickResults(el.value);

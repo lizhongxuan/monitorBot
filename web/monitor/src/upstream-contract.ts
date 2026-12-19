@@ -25,7 +25,9 @@ export type UpstreamEntry =
   | { id: string; at: number; kind: "reply"; text: string; final: boolean; failed?: boolean }
   | { id: string; at: number; kind: "tool"; name: string; activity?: string; target?: string; ok?: boolean; input?: string; output?: string; clipped?: boolean }
   /** answer: what happened to a confirmation card; by: who answered it. */
-  | { id: string; at: number; kind: "card"; title: string; permission: boolean; answer: "allow" | "deny" | "dismissed" | "open"; by?: "monitorbot" | "person" }
+  | { id: string; at: number; kind: "card"; title: string; permission: boolean; question?: boolean;
+      answer: "allow" | "deny" | "answer" | "dismissed" | "expired" | "stopped" | "undone" | "open";
+      answerText?: string; by?: "monitorbot" | "person" | "automatic" }
   | { id: string; at: number; kind: "note"; text: string };
 
 export interface UpstreamTranscript {

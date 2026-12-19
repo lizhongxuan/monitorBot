@@ -1,4 +1,5 @@
 import {stopRequest} from "./stop-request.ts";
+import { reviewAnswer, reviewSnapshot } from "../../monitor/review-history.ts";
 import {questionSet,answerSet} from "../../../web/monitor/src/question-set.ts";
 import { timelineFormat, orderTimeline, type TimelineOrder } from "./timeline.ts";
 import { appendItem, publicItem } from "./chat-text.ts";
@@ -6,6 +7,7 @@ import { requestDigest } from "./shared.ts";
 import type { ChatAction, ChatDecision, ChatAttachment } from "../../../web/monitor/src/chat-contract.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
+import { cardState, cardText as text, permissionContent } from "../../monitor/adapters/openmausbot/cards.ts";
 import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
@@ -31,6 +33,7 @@ export interface NativeRun {
   respondingAt?:number;
   handled?:string[];
   receipts?:string[];
+  reviews?:import("../../../web/monitor/src/chat-contract.ts").ChatReview[];
   // Final review P0-1: the sendId of this turn's one resend at the default thinking level.
   fallback?:string;
   since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string; queued?:boolean;
@@ -43,9 +46,7 @@ export interface NativeRun {
   order?:TimelineOrder;
   newsOrder?:TimelineOrder } // Older in-flight lookups.
 export const THREAD_BUSY="该会话仍在处理上一条消息，请稍后再试。";
-type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number};parentId?:string;card?:Omit<Parameters<typeof permitted>[0],"tool"> & {
-  questionRequest?:unknown; tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
-};tool?:{input?:string}};
+type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number} };
 export type Call = {
   keepProgress?: boolean;
   // Routing and chat prompts may include past turns and tool descriptions.
@@ -84,11 +85,11 @@ export function browserPermission(lines:Entry[],kiro:boolean,publicLookup=false)
   const last=lines.at(-1);
   const card=last?.card;
   if(!card||last?.kind!=="options"||last.role!=="bot"||card.requestType!=="permission"||
-     !card.requestId||card.answered)return false;
+     !card.requestId||cardState(card)!=="open")return false;
   try {
     if(!card.tool)return false;
     const namedRead=["Fetch URL","web_search"].includes(card.tool);
-    if(!namedRead && (!kiro||card.tool!=="tool"))return permitted({...card,tool:card.tool});
+    if(!namedRead && (!kiro||card.tool!=="tool"))return permitted(card);
     if(lines.filter(l=>l.card?.requestType==="permission"&&!l.card.answered).length!==1)return false;
     const parent=lines.at(-2);
     if(!parent||parent.kind!=="activity"||parent.role!=="bot"||parent.id!==last.parentId||
@@ -149,14 +150,13 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   const last=lines.at(-1), card=last?.card;
   const questions=card?.requestType==="question" ? questionSet(card.questionRequest) : undefined;
   if(!last || last.kind!=="options" || last.role!=="bot" || !card ||
-      typeof card.requestId!=="string" || !card.requestId || card.answered || card.expired ||
-      card.stopped || card.dismissed || Object.keys(card).some(k=>(k.endsWith("Request")&&!(k==="questionRequest"&&questions))||k==="lendingLift"))return;
+      typeof card.requestId!=="string" || !card.requestId || cardState(card)!=="open" ||
+      Object.keys(card).some(k=>(k.endsWith("Request")&&!(k==="questionRequest"&&questions))||k==="lendingLift"))return;
   const parent=lines.find(l=>l.id===last.parentId);
   const activity=parent?.role==="bot" && parent.kind==="activity" && parent.requestMessageId===last.requestMessageId
     ? parent.tool : undefined;
   const id=requestDigest([thread,turnId,profile.id,profile.instanceId,profile.model,profile.intensity,last.id,last.parentId,card,
     activity?.name,activity?.input,activity?.clipped]);
-  const text=(x:unknown)=>typeof x==="string" && !x.includes("\0") && x.length<=16384 ? x.trim() : "";
   if(card.requestType==="question"){
     const title=text(card.title), detail=text(card.subtitle);
     if(questions && (questions.length>1 || questions[0]!.multiSelect || !questions[0]!.custom || questions[0]!.optional))
@@ -180,19 +180,16 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   // R5 merge (real base, kiro-cli): a shell card is generic ("tool") and the activity's name is the command cut
   // to ~80 characters, so it never matched the card and every shell card asked. The activity's step says it is a
   // command and its input holds the full command; the card must show exactly that command to be answerable.
-  const shell=generic && activity?.step?.activity==="command" ? commandOf(activity.input) : undefined;
+  const {tool,input,shell}=permissionContent(card,activity);
   if(shell!==undefined){
-    const input=text(activity!.input);
     // R6 (real base): kiro cuts the card's subtitle to 200 characters, so a longer command never matched and even the
     // owner's "同意" was refused (409). A cut subtitle must be exactly the first 200 characters of the command.
     const shown=text(card.subtitle), full=shell.trim();
-    return {kind:"permission",id,turnId,tool:"run_command",input,
+    return {kind:"permission",id,turnId,tool,input,
       canAllow:!!input && !!shell && !activity!.clipped && (shown===full || (shown.length===KIRO_SUBTITLE_MAX && full.startsWith(shown)))};
   }
   if(generic && !activity && WRITE_ACTIVITY.test(text(card.subtitle)))return unlinkedWrite(lines,text(card.subtitle),id,turnId);
-  const tool=text(activity?.name) || (generic?text(card.subtitle):text(card.tool));
   if(!tool)return;
-  const input=text(activity?.input) || (!generic?text(card.subtitle):"");
   // R7: a cut input is answerable only as a write whose whole path is still there (the cut is in its content).
   const cut=input.endsWith(PREVIEW_CUT) && !(WRITE_ACTIVITY.test(tool) && previewWritePath(input));
   const canAllow=!!input && !cut && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
@@ -217,7 +214,7 @@ function reviewAction(lines:Entry[],id:string,turnId:string):ChatAction {
   const window=lines.slice(from,-1).filter(mine);
   const writes=window.filter(l=>l.kind==="activity" && WRITE_ACTIVITY.test(String(l.tool?.name??"").trim()));
   const cards=window.filter(l=>l.kind==="options" && WRITE_ACTIVITY.test(String(l.card?.subtitle??"").trim()));
-  const allowed=(c:Entry)=>typeof c.card?.answered==="string" && /^allow/.test(c.card.answered);
+  const allowed=(c:Entry)=>c.card && cardState(c.card)==="allow";
   // With parallel writes a card may hang off the previous card (see unlinkedWrite): each such allowed card stands
   // for one write that has no card of its own.
   const unlinked=writes.filter(w=>!cards.some(c=>c.parentId===w.id)).length;
@@ -243,12 +240,6 @@ function unlinkedWrite(lines:Entry[],name:string,id:string,turnId:string):ChatAc
   return {kind:"permission",id,turnId,tool:"write_file",input:JSON.stringify({paths:paths.filter(Boolean)}),canAllow};
 }
 
-/** The "command" string of a shell activity's JSON input, "" when it has none, undefined when the input is not JSON. */
-function commandOf(input:unknown):string|undefined {
-  if(typeof input!=="string")return;
-  try{ const v=JSON.parse(input) as {command?:unknown}; return typeof v?.command==="string" ? v.command : ""; }catch{ return; }
-}
-
 /**
  * R7 (user run, kiro-cli): kiro marks its first text ("我来做一个五子棋……大约一两分钟") as the turn's reply and
  * then starts its tools. When a write was then denied (and rolled back) or failed and the Bot never said
@@ -258,7 +249,7 @@ export function unfinishedAfter(lines:readonly Entry[],final:Entry|undefined):st
   if(!final)return;
   const after=lines.slice(lines.indexOf(final)+1).filter(l=>l.role==="bot");
   if(after.some(l=>l.kind==="text" && typeof l.text==="string" && l.text.trim()))return;
-  if(after.some(l=>l.kind==="options" && typeof l.card?.answered==="string" && !/^allow/.test(l.card.answered)))
+  if(after.some(l=>l.kind==="options" && l.card && cardState(l.card)==="deny"))
     return "这件事没有做完：有一步操作被拒绝了，已经做的改动可能被撤回。";
   // A failure it recovered from is not the end; only the last step failing is.
   // K4 (real base): a read-only gateway lookup (task_progress, ledger_query …) the Bot ran after its answer is
@@ -805,6 +796,14 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       const receipt=foreign?"不是这个 Bot 能用的工具，已自动拒绝":switchedOff?`${switchedOff}，已自动拒绝`:broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
       const note=outsideSearch ? "已拒绝超出公开查询范围的操作" : receipt+" · "+(action.kind==="permission"?action.tool:action.title);
       if(!outsideSearch || !run.receipts?.includes(note)) run.receipts=[...run.receipts??[],note];
+      // Only an acknowledged owner decision in a chat gets a receipt here.
+      // Tasks have their own versioned confirmation record. Automatic refusals stay plain notes.
+      if (decision && out.claim && !out.task && run.receipts && open) {
+        run.reviews = [...run.reviews ?? [], { ...reviewSnapshot(action), id: action.id,
+          createdAt: new Date(open.at).toISOString(), decidedAt: new Date().toISOString(), receiptIndex: run.receipts.length - 1,
+          behavior: decision.behavior, ...(action.kind === "question" ? { question: true } : {}),
+          ...(decision.behavior === "answer" ? { answer: reviewAnswer(decision.message, action.kind === "question" && !!action.questions) } : {}) }];
+      }
     }
     return {...partial,status:"WORKING",answer:null};
   }

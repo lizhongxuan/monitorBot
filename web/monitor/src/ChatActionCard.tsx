@@ -8,7 +8,7 @@ export function displayArgs(input:string,tool:string) {
   const modeNames:Record<string,string>={selective:"按关键词提取",full:"读取全文",summary:"提取摘要"};
   try {
     const data=JSON.parse(input);
-    const labels:Record<string,string>={url:"网址",mode:"模式",query:"搜索词",searchPhrase:"检索词",command:"命令",path:"路径"};
+    const labels:Record<string,string>={url:"网址",mode:"模式",query:"搜索词",searchPhrase:"检索词",command:"命令",path:"路径",cwd:"运行位置",workdir:"运行位置",working_directory:"运行位置"};
     if(data && typeof data==="object" && !Array.isArray(data) && Object.keys(data).length &&
       Object.keys(data).every(key=>Object.hasOwn(labels,key) && typeof data[key]==="string")){
       return <dl>{Object.entries<string>(data).map(([key,value])=>
@@ -34,13 +34,19 @@ export function ActionSummary({tool,input,who,why}:{tool:string; input:string; w
   </div>;
 }
 
-export function Questions({questions,locked,submit}:{questions:Question[];locked:boolean;submit:(value:string)=>void}){
-  const [rows,setRows]=useState(()=>questions.map(()=>({picked:[] as string[],other:""})));
+export type QuestionRows = {picked:string[];other:string}[];
+export function Questions({questions,locked,submit,initial,onEdit}:{questions:Question[];locked:boolean;submit:(value:string)=>void;
+  initial?:QuestionRows|undefined;onEdit?:(rows:QuestionRows)=>void}){
+  const [rows,setRows]=useState(()=>initial ?? questions.map(()=>({picked:[] as string[],other:""})));
   const value=JSON.stringify(rows.map(({picked,other})=>other.trim()?[...picked,other.trim()]:picked));
   return <div className="mb-questions">
     {questions.map((q,i)=>{
       const row=rows[i]!;
-      const change=(picked:string[],other:string)=>setRows(prev=>prev.map((r,j)=>j===i?{picked,other}:r));
+      const change=(picked:string[],other:string)=>{
+        const next=rows.map((r,j)=>j===i?{picked,other}:r);
+        setRows(next);
+        onEdit?.(next);
+      };
       return <fieldset key={i} disabled={locked}>
         <legend>{q.question}{q.multiSelect?"（可多选）":""}{q.optional?"（选填）":""}</legend>
         <div className="mb-options">{q.options.map(({label,description})=>{

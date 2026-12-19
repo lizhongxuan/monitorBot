@@ -95,6 +95,20 @@
 .review-list .card-meta{font-size:12px;color:var(--muted);font-weight:500}
 .review-list .card-dot{display:none}
 .review-list :is(.task-confirm,.mb-action):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.review-history { display: grid; gap: 12px; margin-top: 22px; }
+.review-history h3 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 0; }
+.review-record {
+  display: grid; gap: 8px; min-width: 0; grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--edge); background: var(--sheet); border-radius: 12px;
+  padding: 15px 17px; overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.6;
+}
+.review-record .card-meta { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; }
+.review-record time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.review-record .card-title { font-size: 15px; }
+.review-record p { margin: 0; white-space: pre-wrap; }
+.review-record .source-body { display: grid; gap: 6px; }
+.review-record .review-answer { color: var(--ink); }
+@media (min-width: 720px) { .mb-stream > .review-record { margin-left: 36px; } }
 .activity-log{margin:4px 0 12px;min-width:0}
 .activity-log h4{display:flex;align-items:center;gap:12px;margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
 .activity-log h4:after{content:"";height:1px;background:var(--edge);flex:1}

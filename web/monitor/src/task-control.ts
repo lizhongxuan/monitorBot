@@ -6,7 +6,7 @@ import { MonitorApiError } from "./api";
 import { readDraft, saveDraft } from "./draft-storage";
 import type {
   TaskCommandBody, TaskCommandKind, TaskCommandResult, TaskCommandView, TaskConfirmation, TaskConfirmationBody,
-  TaskConfirmationCategory, TaskView,
+  TaskConfirmationCategory, TaskReview, TaskView,
 } from "./task-contract";
 
 export interface Control { enabled: boolean; label: string }
@@ -152,12 +152,12 @@ export function timeLeft(expiresAt: string, now: number) {
   return { expired: false, text: left + "（" + at + " 前有效）" };
 }
 
-// `answered` is set in this tab the moment the owner answers the card (H1): the card then shows 「你答了：…」 in place,
-// so it is still visible after it scrolls off, without any moni message.
-export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation; answered?: string }
+// Temporary context for cards that expire or disappear without an owner decision.
+export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation }
 export type CardModel =
   | { kind: "live"; task: TaskView; confirmation: TaskConfirmation; critical: string | null; expired: boolean; left: string }
-  | { kind: "ended"; taskId: string; title: string; receipt: string; label: string; reason: string; critical: string | null; unseen?: true };
+  | { kind: "ended"; taskId: string; title: string; receipt: string; label: string; reason: string; critical: string | null; unseen?: true; confirmation?: TaskConfirmation }
+  | { kind: "reviewed"; taskId: string; title: string; receipt: string; review: TaskReview };
 
 const outcome: Record<NonNullable<TaskView["lastConfirmation"]>["state"], string> = {
   approved: "已同意", rejected: "已拒绝", expired: "已过期", voided: "已作废",
@@ -179,41 +179,48 @@ export function stoppedReason(c?: TaskConfirmation): string | undefined {
 export const liveCard = (t: TaskView | undefined): boolean => !!t?.confirmation &&
   (t.confirmations ?? [t.confirmation]).some(c => !stoppedReason(c) && (t.status === "NEEDS_CONFIRM" || !!(c.category && CRITICAL[c.category])));
 
-// Live cards come from TaskView.confirmation. A card that was on screen and
-// then went away stays as an "ended" card with its reason until dismissed.
-// A NEEDS_CONFIRM task without a live card also says why it cannot be answered.
+// An answer belongs to one confirmation, even when the same task is asking
+// another question. Only open cards are actionable. History survives reloads.
 export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now: number): CardModel[] {
   const out: CardModel[] = [];
   const byId = new Map(tasks.map(t => [t.id, t]));
+  const history = new Map<string, Extract<CardModel, { kind: "reviewed" }>>();
+  const current = new Set<string>();
   for (const t of tasks) {
+    for (const review of t.reviews ?? [])
+      history.set(review.id, { kind: "reviewed", taskId: t.id, title: t.title, receipt: t.receipt, review });
     if (!liveCard(t)) continue;
     // Retest N9: list every open card for the task, not only the first; each is answerable on its own.
     for (const c of t.confirmations ?? (t.confirmation ? [t.confirmation] : [])) {
-      if (stoppedReason(c)) continue;
+      if (stoppedReason(c) || history.has(c.id)) continue;
+      current.add(c.id);
       const left = timeLeft(c.expiresAt, now);
       out.push({ kind: "live", task: t, confirmation: c, critical: (c.category && CRITICAL[c.category]) ?? null, expired: left.expired, left: left.text });
     }
   }
-  const ended = (taskId: string, title: string, receipt: string, category: TaskConfirmationCategory | undefined, label: string, reason: string, unseen?: true) =>
-    out.push({ kind: "ended", taskId, title, receipt, label, reason, critical: (category && CRITICAL[category]) ?? null, ...(unseen ? { unseen } : {}) });
+  const known = new Set<string>();
   for (const s of seen.values()) {
     const t = byId.get(s.taskId);
-    if (liveCard(t)) continue; // still live, or replaced by a newer live card
-    const last = t?.lastConfirmation;
-    // H1 (X25): the owner just answered it here — show 「你答了：…」 in place, no reason, no moni line.
-    if (s.answered) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "你答了：" + s.answered, "");
-    else if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
-    else if (t && t.revision > s.revision) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已作废", `需求已更新为第 ${t.revision} 版，旧确认不能再用。`);
-    else if (Date.parse(s.confirmation.expiresAt) <= now) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已过期", "过期的确认不能再用。");
-    else ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已失效", "这张确认已不能使用，原因" + NOT_PROVIDED + "。");
+    if (!t || current.has(s.confirmation.id) || history.has(s.confirmation.id)) continue;
+    known.add(t.id);
+    const category = s.confirmation.category;
+    const ended = (label: string, reason: string) => out.push({ kind: "ended", ...s, label, reason, critical: (category && CRITICAL[category]) ?? null });
+    const last = t.lastConfirmation;
+    if (last && (!last.id || last.id === s.confirmation.id)) ended(outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
+    else if (t.revision > s.revision) ended("已作废", `需求已更新为第 ${t.revision} 版，旧确认不能再用。`);
+    else if (Date.parse(s.confirmation.expiresAt) <= now) ended("已过期", "过期的确认不能再用。");
+    else ended("已失效", "这张确认已不能使用，原因" + NOT_PROVIDED + "。");
   }
   // Waiting for the user but no card to answer, and none seen in this tab.
   for (const t of tasks) {
-    if (t.status !== "NEEDS_CONFIRM" || t.confirmation || seen.has(t.id)) continue;
+    if (t.status !== "NEEDS_CONFIRM" || t.confirmation || known.has(t.id)) continue;
     const last = t.lastConfirmation;
-    ended(t.id, t.title, t.receipt, undefined, last ? outcome[last.state] : "已失效",
-      (last ? lastReason(last, "") : "") || "这张确认已过期或已作废，原因" + NOT_PROVIDED + "。任务仍在等待，可以在主会话里请主 Bot 重新发起。", true);
+    if (last?.id && history.has(last.id)) continue;
+    out.push({ kind: "ended", taskId: t.id, title: t.title, receipt: t.receipt, critical: null, unseen: true,
+      label: last ? outcome[last.state] : "已失效", reason: (last ? lastReason(last, "") : "") || "这张确认已过期或已作废，原因" + NOT_PROVIDED + "。任务仍在等待，可以在主会话里请主 Bot 重新发起。" });
   }
+  out.push(...[...history.values()].sort((a, b) =>
+    Date.parse(b.review.decidedAt ?? b.review.createdAt) - Date.parse(a.review.decidedAt ?? a.review.createdAt)));
   return out;
 }
 

@@ -133,7 +133,7 @@ interface TaskRow {
   confirmation: { id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: { target?: string } | null } | null;
   confirmations: { id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: { target?: string } | null }[] | null;
   pending: ChatAction | null;
-  last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
+  last_confirmation: { id: string; state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
   kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; original_request: string | null; original_brief: string | null; result_chat_id: string | null; brief: string | null;
@@ -220,8 +220,8 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
       AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
       AND ((t.status='NEEDS_CONFIRM' AND c.request IS NULL AND c.action_digest=t.native_run->'pending'->>'id') OR c.request IS NOT NULL)) AS confirmations,
-  (SELECT jsonb_build_object('state',l.state,'reason',l.reason,'at',l.at) FROM (
-     SELECT CASE WHEN c.state='REVOKED' THEN 'voided'
+  (SELECT jsonb_build_object('id',l.id,'state',l.state,'reason',l.reason,'at',l.at) FROM (
+     SELECT c.id, CASE WHEN c.state='REVOKED' THEN 'voided'
                  WHEN c.state='EXPIRED' OR (c.state IN ('PENDING','APPROVED') AND c.expires_at<=clock_timestamp()) THEN 'expired'
                  WHEN c.state='DENIED' OR c.decision->>'behavior'='deny' THEN 'rejected' ELSE 'approved' END AS state,
             CASE WHEN c.state='REVOKED' THEN coalesce(c.void_reason,'确认已作废')
@@ -245,12 +245,14 @@ function taskView(row: TaskRow, mainName: string): TaskView {
   const brief = scopedBrief(row.brief);
   const originalBrief = scopedBrief(row.original_brief);
   const request = taskInstruction(row.request);
+  const objective = taskGoal(row.title, request);
   return {
     id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
-    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request, objective: taskGoal(row.title, request),
+    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request,
+    ...(objective !== request ? { objective } : {}),
     ...(row.result_chat_id ? { resultSessionId: row.result_chat_id } : {}),
     ...(row.original_request ? { originalRequest: taskInstruction(row.original_request) } : {}),
     ...(originalBrief ? { originalBrief: originalBrief.slice(0, 4000) } : {}),
@@ -265,7 +267,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     // approval facts (native_run->approval), the native card its pending action. `confirmation` stays the first.
     ...((row.confirmations ?? []).length > 1 ? { confirmations: (row.confirmations ?? [])
       .flatMap(c => { const one = oneConfirmation(c, row.pending, c.request ? row.approval : null); return one ? [one] : []; }) } : {}),
-    ...(row.last_confirmation ? { lastConfirmation: { state: row.last_confirmation.state,
+    ...(row.last_confirmation ? { lastConfirmation: { id: row.last_confirmation.id, state: row.last_confirmation.state,
       ...(row.last_confirmation.reason ? { reason: row.last_confirmation.reason } : {}),
       at: new Date(row.last_confirmation.at).toISOString() } } : {}),
     ...(row.kind === "monitor" ? { monitor: monitorView(row)! } : {}),
@@ -322,6 +324,8 @@ async function withWork(tx: StoreTransaction, views: TaskView[], mainName: strin
     const w = work.get(v.id);
     if (w?.latest?.line && v.status === "FAILED" && /^主 Bot 6 次都没排出能执行的安排/.test(v.summary)) v.summary = w.latest.line;
     if (w) v.work = { total: w.total, ...(w.latest ? { latest: w.latest } : {}) };
+    const reviews = w?.groups.flatMap(g => g.items.flatMap(i => i.detail?.card?.review ?? []));
+    if (reviews?.length) v.reviews = reviews;
   }
 }
 

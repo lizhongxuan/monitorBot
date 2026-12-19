@@ -1,8 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
+import { casualReply } from "./concurrent-messages.ts";
 
 describe("concurrent main Bot decisions", () => {
+  it("restricts instant replies to safe greetings and explicit recent names", () => {
+    const history=[{said:"你叫我小光",answer:"好的，小光。"}];
+    expect(casualReply("我是谁？",history,false)).toEqual({answer:"你让我叫你小光。"});
+    expect(casualReply("你好！",[],false)).toEqual({answer:"你好！"});
+    expect(casualReply("我是谁？",history,true)?.answer).toBeUndefined();
+    expect(casualReply("我是谁？",[...history,{said:"别这样叫我了"}],false)?.answer).toBeUndefined();
+    expect(casualReply("我是谁？",[{said:"叫我起床",answer:"几点叫你起床？"}],false)?.answer).toBeUndefined();
+    expect(casualReply("你好",[{said:"给文件取个名字",clarifying:true}],false)).toBeUndefined();
+    expect(casualReply("你给我讲个笑话",history,false)).toEqual({model:true});
+    for (const message of ["你好，查一下新闻", "把笑话写到 a.txt","可以","随机","同意","我现在有哪些任务？"])
+      expect(casualReply(message,history,false)).toBeUndefined();
+  });
+
+  it("keeps title and reply presentation separate from the required exact quote and permitted inputs", () => {
+    const item = {kind:"task",quote:"随机",title:"随机生成一张图片",ack:"我来挑主题。"};
+    const decode=(extra:object)=>readChoice(JSON.stringify({action:"work",items:[{...item,...extra}]}));
+    expect(decode({inputs:[1]})).toMatchObject({items:[{...item,inputs:[1]}]});
+    expect(decode({allow:true})).toBeUndefined();
+    expect(decode({title:"/private/name",ack:"a".repeat(101)})).toEqual({action:"work",items:[{kind:"task",quote:"随机"}]});
+    expect(bindWork([{...item,kind:"task"}],"生成一张图片")).toBe(false);
+  });
   it("allows only a typed read plan, never an execution override", () => {
     for (const action of ["lookup", "refine"]) {
       expect(readChoice(JSON.stringify({action, order:"asc"}))).toEqual({action,order:"asc"});
