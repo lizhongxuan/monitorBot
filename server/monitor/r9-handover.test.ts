@@ -93,7 +93,8 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(text).toContain("之后不报进度");
     // Exercise the actual resolution invariants in tasks.test.ts. No canned user
     // utterance or exact clarification wording is part of the Bot contract.
-    expect(text).toMatch(/查不到进度.*任务详情.*不凭记忆/);
+    // Memory line L3 (docs/moni提示词-终版.md §6.3): K4's line is folded into the progress line, said only when asked.
+    expect(text).toMatch(/不凭记忆.*他问做到哪才说.*任务列表.*查不到就说查不到/);
     expect(text).toMatch(/task_progress.*避免重复/);
     expect(text).toMatch(/唯一.*暂停、继续、修改或取消.*歧义.*保留所有任务现状/);
   });
