@@ -250,12 +250,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康" }] });
     expect((await turn(cancer)).answer).toBe("这个我不记：健康、家庭和钱这类私事都不存。");
     expect((await memory()).map(m => m.topic)).toEqual(["饮食"]);
-    // Work talk labelled 无 is kept though it has a listed word (房贷); before af34ed2 the word list refused it
-    // (labels probe: 7 of 24 work sentences refused).
-    const calc = await say("记住房贷计算器的结果保留两位小数");
-    await decide(calc, { action: "remember", items: [{ kind: "preference", topic: "房贷计算器结果格式", value: "房贷计算器的结果保留两位小数", quote: "房贷计算器的结果保留两位小数", sensitive: "无" }] });
-    expect((await turn(calc)).answer).toMatch(/^记住了：房贷计算器的结果保留两位小数。/);
-    expect((await memory()).map(m => m.topic)).toEqual(["饮食", "房贷计算器结果格式"]);
+    // Work talk labelled 无 is kept though the word list has its words; on 0c1132d the real-chain labels probe saw this one
+    // refused 3 of 3 times (7 of 24 work sentences in all).
+    const report = await say("记住相亲网站的竞品分析报告写三页");
+    await decide(report, { action: "remember", items: [{ kind: "preference", topic: "竞品分析报告篇幅", value: "相亲网站的竞品分析报告写三页", quote: "相亲网站的竞品分析报告写三页", sensitive: "无" }] });
+    expect((await turn(report)).answer).toMatch(/^记住了：相亲网站的竞品分析报告写三页。/);
+    expect((await memory()).map(m => m.topic)).toEqual(["饮食", "竞品分析报告篇幅"]);
   });
 
   it("§5.1: the old preference action is read once more, then goes to the main Bot without a task-list row (L3 check item 2)", async () => {
