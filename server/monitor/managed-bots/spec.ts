@@ -572,12 +572,23 @@ export interface ExistingBot { capability: string; name: string; duty: string; v
 /** R5 line U: what a monitor's plan must add to the guide. */
 export const monitorGuide = (everyMinutes: number) =>
   `这是一项持续监控：子 Bot 只需要把要监控的检查准备好并跑通一次。之后服务端每 ${everyMinutes} 分钟自己重跑 acceptance.checks 里的 exit_code 或 test_report 命令（不再调用任何 Bot），结果变化时提醒主人。` +
-  "所以 acceptance.checks 至少要有一项 exit_code 或 test_report，命令要能在任务工作区里反复运行。";
+  "验收必须直接读取当时的真实业务数据，不能只运行固定样例或验证脚本逻辑。不要生成、覆盖或改写业务数据。子 Bot 负责准备脚本，由服务端执行。"+
+  "在 acceptance 里另填 watchCommand，用户指定执行命令时逐字摘录这条命令，否则填 null。指定命令必须作为 checks 中独立的 exit_code 或 test_report 直接执行，不能只放在 brief、trial 或 {checks} 脚本里。按退出码判断时直接用 exit_code，不需要另写测试套件。";
 
 /** A monitor's plan must leave the server a command it can re-run. */
-export function monitorProblems(checks: Check[]): Problems {
-  return checks.some(c => c.kind === "exit_code" || c.kind === "test_report") ? []
-    : ["持续监控的 acceptance.checks 至少要有一项 exit_code 或 test_report（服务端会定时重跑它）"];
+export function monitorProblems(checks: Check[], command?: unknown, sources: readonly TaskSource[] = []): Problems {
+  const runs = checks.filter(c => c.kind === "exit_code" || c.kind === "test_report");
+  if (!runs.length) return ["持续监控的 acceptance.checks 至少要有一项 exit_code 或 test_report（服务端会定时重跑它）"];
+  // A verifier may legitimately check live data itself. When it is the only
+  // runner, require the planner to account for the owner's command explicitly.
+  if (command === undefined && runs.every(c => c.command.some(a => a.includes("{checks}"))))
+    return ["请填写 acceptance.watchCommand，用户指定的命令必须直接执行。仅在未指定命令时填 null，并确保每次读取当前数据，不能只测固定样例。"];
+  if (command == null) return [];
+  if (typeof command !== "string" || !command.trim() || !sources.some(s =>
+    s.speaker === "user" && s.role === "requirement" && !s.superseded && s.body.includes(command)))
+    return ["watchCommand 只能逐字引用本次要求里的命令，用户没指定时填 null"];
+  return runs.some(c => c.command.join(" ") === command) ? [] :
+    ["acceptance.checks 必须直接运行指定的 watchCommand，不能用样例测试替代业务检查"];
 }
 
 /** D2: a triage.run task goes to the 研判 capability only; without such a sub-Bot one is designed under it. */
@@ -669,7 +680,7 @@ function jsonProblem(text: string): string {
 }
 
 /** quotes: the task revision's registered pieces (provenance.ts taskSources); only words found in them are 用户原话. */
-export function parsePlan(text: string, quotes?: readonly TaskSource[], fixed?: Plan): { plan: Plan } | { problems: Problems } | { ask: string } {
+export function parsePlan(text: string, quotes?: readonly TaskSource[], fixed?: Plan, monitor = false): { plan: Plan } | { problems: Problems } | { ask: string } {
   const raw = extractJson(text);
   const out: Problems = [];
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
@@ -710,6 +721,7 @@ export function parsePlan(text: string, quotes?: readonly TaskSource[], fixed?: 
     files = validateCheckFiles(acc.files, checks, out);
     if (!out.length && quotes) out.push(...copiedRequest(checks, quotes));
     if (!out.length) out.push(...scriptProblems(checks, files));
+    if (!out.length && monitor) out.push(...monitorProblems(checks, acc.watchCommand, quotes));
     if (acc.reworkBudget !== undefined) {
       if (!Number.isInteger(acc.reworkBudget) || (acc.reworkBudget as number) < 0 || (acc.reworkBudget as number) > 5) out.push("acceptance.reworkBudget 需在 0 到 5 之间");
       else budget = acc.reworkBudget as number;

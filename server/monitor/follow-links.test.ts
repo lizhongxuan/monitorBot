@@ -19,7 +19,7 @@ import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/review-fixture.ts";
 import { readChoice, type Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob, threadTokens } from "./managed-bots/runner.ts";
-import { DRAFT_WITHHELD, CHECK_UNAVAILABLE, endWatchIfDue, excerptOf, explicitUntil, factLine, factOf, followLimitLine, followStates, FOLLOW_LIMIT, ONCE_LIMIT, TOLD_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
+import { DRAFT_WITHHELD, CHECK_UNAVAILABLE, endWatchIfDue, excerptOf, explicitUntil, factLine, factOf, followLimitLine, followStates, taskFollow, sameGuard, FOLLOW_LIMIT, ONCE_LIMIT, TOLD_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -228,6 +228,31 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
   }
   const reminders = (scope = user) => tx(t => listReminders(t), scope).then(l => l.items);
   const fresh = async () => { chat = await tx(t => createMainBotSession(t, randomUUID())); await q("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1", [chat, "native:" + origin + "/bots/dev"]); };
+
+  it("waits only for this hand-over's first verification and guards the recommendation before it is delivered", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    const read = () => tx(t => taskFollow(t, pick!.id, true));
+    expect(await read()).toEqual({ pending: true, line: "", baseline: {} });
+    expect(await tx(t => taskFollow(t, watch!.id))).toEqual({ line: "", baseline: {} });
+    expect(await tx(t => taskFollow(t, pick!.id), other)).toEqual({ line: "", baseline: {} });
+    await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,
+      watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','private diagnostic')
+      WHERE id=$1`, [watch!.id]);
+    const first = await read();
+    expect(first.line).toContain("已通过");
+    expect(first.line).not.toContain("private diagnostic");
+    expect(Object.values(first.baseline)).toMatchObject([{ ok: true, run: 1 }]);
+    expect((await tx(t => followStates(t, { chatId: chat })))[0]?.active).toBe(false);
+    await q(`UPDATE monitor_tasks SET watch_state=watch_state||'{"runs":2,"changeRun":1}'::jsonb WHERE id=$1`, [watch!.id]);
+    expect(sameGuard((await read()).baseline, first.baseline)).toBe(true);
+    const alert = await run(watch!.id, false);
+    expect((await reminders()).find(r => r.id === alert)?.impact).toBeUndefined();
+    expect(sameGuard((await read()).baseline, first.baseline)).toBe(false);
+    expect((await read()).line).toContain("未通过");
+    await q("UPDATE monitor_follow_links SET until_at=clock_timestamp()-interval '1 minute' WHERE check_task_id=$1", [watch!.id]);
+    expect(await read()).toEqual({ line: "", baseline: {} });
+  });
 
   it("7.2 #1 / 1b: one sentence hands over the pick and a watch with 明早十点: one link, and only then the reply says until when", async () => {
     await fresh();
@@ -817,6 +842,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const receipt=await take();
     expect(receipt.answer).toContain("沿用");
     const [pick]=await tasksOf(receipt.id);
+    const ready=await tx(t=>taskFollow(t,pick!.id));
+    expect(ready.pending).toBeUndefined();
+    expect(Object.values(ready.baseline)).toMatchObject([{ ok:true,run:1 }]);
+    expect(ready.line).toContain("已通过");
     await deliver(pick!.id,check!.id);
     expect((await tx(t=>getTask(t,pick!.id)))?.follow).toMatchObject({existing:true,role:"result"});
     expect((await tx(t=>getTask(t,check!.id)))?.follow).toBeUndefined();

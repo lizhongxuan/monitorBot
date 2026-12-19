@@ -38,8 +38,11 @@ describe("P0-2 sandbox profile", () => {
     expect(text).toContain('(allow file-write* (subpath "/w/root/task-1")');
     expect(text).not.toContain('(subpath "/w/root")');
     // Retest ⑩: the task's own folder is the only writable subpath (TMPDIR points here); the whole system temp is not.
-    expect(text).not.toContain("/private/tmp");
-    expect(text).not.toContain("/private/var/folders");
+    // A worktree in /tmp also has a literal .env read denial there.
+    const grants = text.match(/\(allow file-write\*[^\n]*\n[^\n]*/g);
+    expect(grants).toHaveLength(1);
+    expect(grants![0]).not.toContain("/private/tmp");
+    expect(grants![0]).not.toContain("/private/var/folders");
     expect(text).toContain('(literal "/dev/null")');
     expect(text.indexOf('(deny file-write* (subpath "/s/profiles"))')).toBeGreaterThan(text.indexOf("(allow file-write*"));
     expect(text).toContain("(deny file-read* (literal " + JSON.stringify(join(process.cwd(), ".env")) + "))");
@@ -288,6 +291,29 @@ describe.skipIf(!sandboxAvailable())("P0-2 sandbox on this computer", () => {
   });
   afterAll(() => rm(base, { recursive: true, force: true }));
 
+  it("keeps temporary checks and reports writable and private to this run, then removes them", async () => {
+    const run = await runSandboxed(home, [process.execPath, "-e", `
+      const fs = require("node:fs");
+      const tmp = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "probe-"));
+      fs.writeFileSync(process.argv[1], "passed");
+      process.stdout.write(tmp);
+    `, "{report}"], { dir });
+    expect(run).toMatchObject({ sandboxed: true, exitCode: 0, report: "passed" });
+    if ("stdout" in run) {
+      expect(run.stdout.startsWith(join(home, ".moni-check-"))).toBe(true);
+      expect(existsSync(run.stdout)).toBe(false);
+    }
+    expect(readdirSync(home).some(file => file.startsWith(".moni-check-"))).toBe(false);
+  });
+
+  it("does not read a report link with the worker's permissions", async () => {
+    const outside = join(base, "unrelated.txt");
+    await writeFile(outside, "unrelated");
+    const run = await runSandboxed(home, [process.execPath, "-e",
+      'require("node:fs").symlinkSync(process.argv[1], process.argv[2])', outside, "{report}"], { dir });
+    expect(run).toMatchObject({ sandboxed: true, exitCode: 0, report: null });
+  });
+
   it("lets a command write its folder and nothing else, with no network", async () => {
     expect(await runSandboxed(home, ["/bin/sh", "-c", "echo ok > inside.txt"], { dir })).toMatchObject({ exitCode: 0 });
     expect(existsSync(join(home, "inside.txt"))).toBe(true);
@@ -311,7 +337,18 @@ describe.skipIf(!sandboxAvailable())("P0-2 sandbox on this computer", () => {
   it("R6 P0-3: cannot read home (~/.ssh, the repo's .env), cannot start open or osascript, can still run node", async () => {
     const secret = join(homedir(), ".ssh");
     expect(await runSandboxed(home, ["/bin/ls", secret], { dir })).not.toMatchObject({ exitCode: 0 });
-    expect(await runSandboxed(home, ["/bin/cat", join(process.cwd(), "package.json")], { dir })).not.toMatchObject({ exitCode: 0 });
+    // Model the configured workspace explicitly even when this checkout
+    // lives outside the user's home (e.g. in a disposable worktree).
+    const root = process.env.MONITOR_WORKSPACE_ROOT;
+    try {
+      process.env.MONITOR_WORKSPACE_ROOT = process.cwd();
+      const manifest = join(process.cwd(), "package.json");
+      expect(existsSync(manifest)).toBe(true);
+      expect(await runSandboxed(home, ["/bin/cat", manifest], { dir })).toMatchObject({ sandboxed: true, exitCode: 1 });
+    } finally {
+      if (root === undefined) delete process.env.MONITOR_WORKSPACE_ROOT;
+      else process.env.MONITOR_WORKSPACE_ROOT = root;
+    }
     expect(await runSandboxed(home, ["/usr/bin/open", "-a", "Calculator"], { dir })).not.toMatchObject({ exitCode: 0 });
     expect(await runSandboxed(home, ["/usr/bin/osascript", "-e", "return 1"], { dir })).not.toMatchObject({ exitCode: 0 });
     expect(await runSandboxed(home, [process.execPath, "-e", "require('fs').writeFileSync('n.txt','1')"], { dir })).toMatchObject({ exitCode: 0 });

@@ -4564,6 +4564,7 @@ Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
   const L=db.live||{},late=L.fri==='late',mid=L.fri==='mid',linked=L.thu==='ok',ask=linked?LIVE_ASK:LIVE_ASK_NODL;
   const items=[
     W('moni','12/17 16:20','done','收到你的请求',ask,{text:'你在主会话周四 16:20 说：\n「'+ask+'」'}),
+    ...(linked?[W('moni','12/17 16:21','done','等待首次检查结果','拿到检查结果后再挑流程')]:[]),
     W('moni','12/17 16:23','done','跑了退款、查单测试 · 都通过','挑流程那一项',{text:'退款：5 个用例都通过，含审批这一步。\n查单：4 个用例都通过。'}),
     W('moni','12/17 16:24','done','建议演示退款，已告诉你','能多展示一步审批',{text:LIVE_RESULT}),
     W('moni','12/17 16:30','done','「'+LIVE_WATCH+'」跑通了，开始定时检查',linked?'到明天 10:00 为止，每 5 分钟一次':'每 5 分钟一次，没写截止',

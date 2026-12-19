@@ -67,6 +67,26 @@ node tests/monitor/flywheel-e2e/verify.mjs "$base"/*
 
 `node tests/monitor/flywheel-e2e/summarize.mjs <输出目录>...` 出证据表；`node tests/monitor/flywheel-e2e/keep-record.mjs <输出目录> <名字>` 把一次运行（令牌已遮掉）留到 `record-20261218/<名字>`。
 
+## 退款审批监控与文件交付
+
+单独运行 `scripts/follow-business.mjs`。沿用上面的本地 OpenMausBot、测试中继和浏览器配置，要求本机能使用 macOS 命令沙箱。每个场景会调用真实模型，使用独立数据库和工作区。只在监控自己的任务目录中原子替换合成订单 `refund.json`，不使用生产订单，也不向主会话上传文件。脚本只读查询数据库，不插入任务、验收、检查或提醒，不快进时钟。
+
+```sh
+umask 077
+npm run build
+export OMB_SOURCE="$HOME/Desktop/bot-project/OpenMausBot" FLYA_MODEL=deepseek-flash
+base=$(mktemp -d /tmp/moni-business.XXXXXXXX)
+node --env-file=.env scripts/follow-business.mjs "$base/deadline"
+node --env-file=.env scripts/follow-business.mjs "$base/late" --late
+node --env-file=.env scripts/follow-business.mjs "$base/reuse" --reuse
+```
+
+- 默认场景中，由子 Bot 编写检查脚本和建议。监控每分钟运行，先撤销审批，再恢复，重启 Worker 后把退款金额改成超过实付，再次恢复。核对两次异常、两次恢复、原提醒的影响说明、展示回执和实际到期。检查时段不应增加模型请求。两份文件都从主会话点击下载，核对工作区、独立验收和下载内容的 SHA-256。
+- `--late` 用测试栈的代理暂缓展示子 Bot 的完成回执。草稿写完后恢复订单，等定时复验通过再放行回执。任务应暂停，草稿保留，不能发布交付卡或启动自动返工。
+- `--reuse` 先启用独立检查，另发一条消息交代演示。取消演示后，原检查继续，恢复仍有提醒。
+
+只有进程成功退出且输出 `PASS` 才算跑完。每个输出目录保存 `business.json` 和实际下载的文件。中途失败也会留下部分记录。日志、模型调用记录、测试库和文件仅供本机核对，不要提交或外发。
+
 ## 跑完以后
 
 每次运行在 `pids.txt` 末尾写一行 `kept stopped cluster /tmp/flya-XXXXXX/pg (database flya_e2e_test)`。集群已经停了，里面只有这次运行的合成数据。确认后由主人删掉对应的 `/tmp/flya-XXXXXX` 目录。

@@ -19,6 +19,22 @@ describe("sub-Bot spec (PA-05)", () => {
     trial: { prompt: "在 {workspace} 写 a.csv", checks: [{ kind: "csv_header", path: "a.csv", columns: ["订单号"] }] },
   };
 
+  it("cannot substitute fixture tests for the owner's recurring command", () => {
+    const sources = [{ role: "requirement", speaker: "user", body: "定时执行 node check.mjs" }] as TaskSource[];
+    const frozen = { kind: "test_report", command: ["node", "--test", "{checks}/sample.mjs"] };
+    const direct = { kind: "exit_code", command: ["node", "check.mjs"] };
+    const plan = (watchCommand: unknown, live = false, words = sources) => parsePlan(JSON.stringify({
+      capability: "live-check", acceptance: { watchCommand, checks: live ? [frozen, direct] : [frozen],
+        files: [{ name: "sample.mjs", content: "import test from 'node:test'; test('sample', () => {});" }] },
+    }), words, undefined, true);
+    expect(plan(undefined)).toMatchObject({ problems: [expect.stringContaining("watchCommand")] });
+    expect(plan("node check.mjs")).toMatchObject({ problems: [expect.stringContaining("直接运行")] });
+    expect(plan("node check.mjs", true)).toMatchObject({ plan: { checks: [frozen, direct] } });
+    for (const changed of [{ speaker: "assistant" }, { role: "quote" }, { superseded: true }])
+      expect(plan("node check.mjs", true, [{ ...sources[0], ...changed } as TaskSource])).toHaveProperty("problems");
+    expect(plan(null, false, [])).toHaveProperty("plan");
+  });
+
   it("a redesign takes only an executor, preserving the exact file, address, access and check scripts", () => {
     const fixed = { title: "核对只读配置", capability: "old-config", subBot: good, brief: "要做什么：核对目标地址，严禁扩权",
       reworkBudget: 1, files: [{ name: "check.mjs", content: "import assert from 'node:assert/strict'; assert.ok(process.argv[2])" }], checks: [

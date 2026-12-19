@@ -47,7 +47,7 @@ import { inputInstructions, type TaskInput } from "../task-inputs.ts";
 import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -987,10 +987,12 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const task = await loadTask(tx, p.taskId);
     if (!current(task, p, "QUEUED")) return;
     if (task!.kind==="monitor" && await expireWatch(tx,p.taskId,deps.learning)) return;
-    return { task: task!, main: await mainProfile(tx, origin) };
+    const follow = task!.kind === "task" ? await taskFollow(tx, p.taskId) : undefined;
+    return { task: task!, main: await mainProfile(tx, origin), follow };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
-  const { task, main } = ctx;
+  const { task, main, follow } = ctx;
+  if (follow?.pending) return wait(deps, user, job, 3_000, "等待首次检查结果", p);
   if (!main) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "没有可用的主 Bot，无法安排子 Bot", "QUEUED")
     : wait(deps, user, job, 5_000, "等待主 Bot 连接", p);
   // 1. The main Bot plans this revision. Round n > 0 is a redesign after the sub-Bot of round n-1 failed its trial.
@@ -1020,16 +1022,16 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
-      (fixed ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId, fixed)) : rowCheckNote(task.kind, task.spec)),
+      (fixed ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId, fixed)) : rowCheckNote(task.kind, task.spec)) +
+      (follow?.line ? follow.line + " 检查结论会由服务端在执行时另附给执行者。按来源区分用户提供的背景与实测范围，brief 和验收条件不得写死检查结论或预选方案。" : ""),
     parse: async text => {
-      const parsed = parsePlan(text, quotes, fixed);
+      const parsed = parsePlan(text, quotes, fixed, task.kind === "monitor");
       if ("problems" in parsed) return parsed;
       if ("ask" in parsed) return { ok: parsed };
       // R9 + 2026-12-17: the main Bot always names the task from its content; the first clause of the message is only a draft.
       if (!parsed.plan.title) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
       if ((task.spec.startsWith(REQUEST_START) || parsed.plan.brief) && !scopedBrief(parsed.plan.brief))
         return { problems: ["请单独写出当前任务的 brief，保留必要的要求和验收条件，不能转发主会话记录。"] };
-      if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
       if (parsed.plan.checks.some(c => "path" in c && task.file_inputs.some(i => !i.edit && i.path === c.path)))
         return { problems: ["输入副本不能作为新任务的交付物，请验收本次新生成的文件。"] };
       // D2: 例外研判 goes to the triage capability only (the server checks it; the brief alone is not enough).

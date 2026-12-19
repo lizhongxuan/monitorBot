@@ -1,12 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import {
+  closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync,
+  realpathSync, renameSync, rmSync, writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 
 // P0-2 / P0-3: tests and builds that run code written by a sub-Bot run inside
 // macOS sandbox-exec. The profile lets the process write only the task's own
-// folder and the temporary directories, gives it no network, and (R6 P0-3)
+// folder (including its private temporary directory), gives it no network, and (R6 P0-3)
 // no file contents under the home folder or the fixed folder except the task
 // folder, the toolchains on PATH and the task's frozen check files. It cannot
 // start `open`/`osascript`/`launchctl`, send Apple Events, reach LaunchServices,
@@ -161,6 +164,26 @@ const MAX_OUTPUT = 1024 * 1024;
 /** Name of the report file a test runner is told to write (`--outputFile`), inside the run's own temporary folder. */
 export const REPORT_FILE = "moni-report.json";
 
+// The task controls this path. The unsandboxed worker must not follow
+// links, block on pipes, or allocate an unbounded report.
+function readSandboxReport(path: string): string | null {
+  try {
+    if (realpathSync.native(path) !== path) return null;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 20 * MAX_OUTPUT) return null;
+      const data = Buffer.alloc(stat.size);
+      for (let offset = 0; offset < data.length;) {
+        const n = readSync(fd, data, offset, data.length - offset, offset);
+        if (!n) return null;
+        offset += n;
+      }
+      return data.toString("utf8");
+    } finally { closeSync(fd); }
+  } catch { return null; }
+}
+
 // R6 P2-14: every run is its own process group, killed as a whole on timeout,
 // abort (lease lost) and when this process exits, so no child is left running.
 const groups = new Set<number>();
@@ -180,7 +203,8 @@ export async function runSandboxed(taskHome: string, argv: string[], options: { 
   if (!profile && !sandboxFallback()) return { unavailable: "这台电脑没有可用的沙箱（sandbox-exec）" };
   if (!argv[0]) return { unavailable: "命令为空" };
   if (options.signal?.aborted) return { unavailable: "任务已不归这次检查处理" };
-  const home = mkdtempSync(join(tmpdir(), "moni-check-"));
+  // The profile deliberately denies writes to the shared OS temp directory.
+  const home = mkdtempSync(join(taskHome, ".moni-check-"));
   const reportPath = join(home, REPORT_FILE);
   const wantsReport = argv.some(a => a.includes("{report}"));
   const args0 = argv.map(a => a.replaceAll("{report}", reportPath));
@@ -205,11 +229,7 @@ export async function runSandboxed(taskHome: string, argv: string[], options: { 
       child.on("error", e => { end(); fail(e); });
       child.on("close", code => { end(); done({ exitCode: code, stdout, stderr, timedOut, sandboxed: !!profile, ...(aborted ? { aborted } : {}) }); });
     });
-    if (wantsReport) {
-      let report: string | null = null;
-      try { report = readFileSync(reportPath, "utf8").slice(0, 20 * MAX_OUTPUT); } catch { /* not written */ }
-      run.report = report;
-    }
+    if (wantsReport) run.report = readSandboxReport(reportPath);
     return run;
   } finally {
     rmSync(home, { recursive: true, force: true });

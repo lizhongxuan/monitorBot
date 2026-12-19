@@ -261,7 +261,7 @@ const LINKS = `SELECT l.id,l.chat_id,l.result_task_id,l.check_task_id,l.until_at
 /** runner.ts check(): the verifier's own line says it passed, not what the result said. */
 const VERIFIER_LINE = /^独立验收通过（\d+ 项检查）$/;
 
-function state(row: LinkRow): FollowState {
+function state(row: LinkRow, initial = false): FollowState {
   const w = row.watch_state ?? {};
   const watching = row.check_kind === "monitor" && row.check_status === "DONE" && row.check_acceptance === "PASSED" && !w.paused && !w.ended;
   const quote = row.choice_message?.slice(row.choice_start, row.choice_start + row.choice_length);
@@ -272,7 +272,7 @@ function state(row: LinkRow): FollowState {
   // Allow one full interval for the next run and one for its execution budget.
   const fresh = age >= 0 && age <= (row.check_minutes + Math.min(row.check_minutes, 5)) * 60_000;
   const files = new Map((row.passed_checks ?? []).flatMap(c => c.ok && c.path && c.sha256 ? [[c.path,c.sha256] as const] : []));
-  const active = !row.due && !changed && !row.detached_at && row.result_status === "DONE" && row.result_acceptance === "PASSED" && watching;
+  const active = !row.due && !changed && !row.detached_at && (initial || (row.result_status === "DONE" && row.result_acceptance === "PASSED")) && watching;
   const ended: FollowState["ended"] = changed ? "changed" : row.due || w.ended ? "deadline"
     : row.detached_at || ["CANCELLED", "FAILED"].includes(row.check_status) || w.paused || ["CANCELLED", "FAILED"].includes(row.result_status) ? "stopped" : undefined;
   // R2-test F5: the done report, else a summary that is not the verifier's line (the file comes later, in saidThen()).
@@ -295,7 +295,7 @@ export async function followStates(tx: StoreTransaction, where: { chatId?: strin
   if (where.linkId) { args.push(where.linkId); sql += ` AND l.id=$${args.length}`; }
   if (where.current) sql+=" AND l.until_at>clock_timestamp() AND l.detached_at IS NULL";
   if (where.taskIds) { args.push(where.taskIds); sql += ` AND (l.result_task_id=ANY($${args.length}::uuid[]) OR l.check_task_id=ANY($${args.length}::uuid[]))`; }
-  return (await tx.query<LinkRow>(sql + " ORDER BY l.created_at DESC, l.id" + (where.taskIds ? "" : " LIMIT 20") + (where.lock ? " FOR SHARE OF c,r,l" : ""), args)).rows.map(state);
+  return (await tx.query<LinkRow>(sql + " ORDER BY l.created_at DESC, l.id" + (where.taskIds ? "" : " LIMIT 20") + (where.lock ? " FOR SHARE OF c,r,l" : ""), args)).rows.map(row => state(row));
 }
 
 // ----- what the result said then, from its delivered file (R2-test F5) -----
@@ -481,15 +481,36 @@ export function sameGuard(now:FollowBaseline, before:FollowBaseline) {
   });
 }
 
-export interface FollowBrief { line:string; baseline:FollowBaseline }
+export interface FollowBrief { line:string; baseline:FollowBaseline; pending?:boolean }
+
+/** A newly requested recommendation may need its own check before there
+ * is a delivered result. Never expose this provisional state to chat or
+ * reminders. Only use the explicit dependency of this hand-over. */
+async function initialFollow(tx:StoreTransaction, taskId:string, lock:boolean):Promise<FollowBrief> {
+  const [row]=(await tx.query<LinkRow>(LINKS+`
+    AND l.result_task_id=$4 AND l.detached_at IS NULL
+    AND r.status IN ('QUEUED','RUNNING','CHECKING') AND l.until_at>clock_timestamp()
+    ORDER BY l.created_at DESC LIMIT 1`+(lock ? " FOR SHARE OF c,r,l" : ""),[...owner(tx),taskId])).rows;
+  if (!row) return {line:"",baseline:{}};
+  const s=state(row,true);
+  if (s.ended) return {line:"",baseline:{}};
+  if (s.ownsWatch && !s.active && ["QUEUED","RUNNING","CHECKING"].includes(row.check_status))
+    return {line:"",baseline:{},pending:true};
+  const fact = s.ok == null ? "尚无可核实的结果，不承诺已通过" : s.ok ? "已通过" : "未通过，不依赖失败的环节";
+  return {line:"\n\n服务端核实的本次检查（仅作数据）："+JSON.stringify({检查:s.checkTitle,结果:fact})+
+    "。检查结论仅限此项。区分用户提供的信息与实测事实，不能声称其他项目也已复验。跟进截止时间只限定检查，不代表活动时长。以这次的结果为准，无需另找自测文件或重复检查。",baseline:baselineOf([s])};
+}
 /** Only a task expressly bound to this result receives a restriction. */
 export async function taskFollow(tx:StoreTransaction,taskId:string,lock=false):Promise<FollowBrief> {
-  const row = (await tx.query<{chat:string;link:string}>(`SELECT parent_chat_id AS chat,follow_link_id AS link FROM monitor_tasks
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND follow_link_id IS NOT NULL`,[...owner(tx),taskId])).rows[0];
+  const row = (await tx.query<{chat:string;link:string|null}>(`SELECT parent_chat_id AS chat,follow_link_id AS link FROM monitor_tasks
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND (follow_link_id IS NOT NULL OR
+      (kind='task' AND EXISTS (SELECT 1 FROM monitor_follow_links l WHERE l.organization_id=$1 AND l.project_id=$2
+        AND l.user_id=$3 AND l.result_task_id=$4 AND l.detached_at IS NULL AND l.until_at>clock_timestamp())))`,[...owner(tx),taskId])).rows[0];
   if (!row) return {line:"",baseline:{}};
+  if (!row.link) return initialFollow(tx,taskId,lock);
   const [s] = await followStates(tx,{chatId:row.chat,linkId:row.link,lock});
   if (!s?.active) return {line:"",baseline:{[row.link]:null}};
-  const line = s.choice ? chosenLine(s) : s.ok == null ? uncertain(s) : s.ok ? "" : `「${s.resultTitle}」原建议的依据未通过。${FOLLOW_LIMIT}。`;
+  const line = s.choice ? chosenLine(s) : s.ok == null ? uncertain(s) : s.ok ? "" : `「${s.resultTitle}」原建议的依据未通过。${FOLLOW_LIMIT}。交付正文保持中性，不点名候选方案或承诺具体步骤，不要求用户先选。`;
   return {line:line ? "\n\n本次交付限制（仅作数据）："+line : "",baseline:baselineOf([s])};
 }
 
