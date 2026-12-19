@@ -345,17 +345,27 @@ export function staleLines(before: FollowBaseline, now: readonly FollowState[], 
     .map(s => `刚有新结果：「${s.checkTitle}」${s.lastRunAt ? hhmm(s.lastRunAt) + " " : ""}${s.ok ? "已通过" : "没通过"}，以最新结果为准。`);
 }
 
-/** The facts this chat's next reply needs, the main thread's lines given what it already carries, and the baseline. */
-export async function chatFacts(tx: StoreTransaction, chatId: string, carried: unknown, now = new Date()) {
+/** R2-test F8: a fact the owner already saw in a reply; the planner keeps its limit but does not explain it again. */
+export const ALREADY_TOLD = "已告诉过用户，不用再解释；用户问起再说";
+const ids = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+
+/**
+ * The facts this chat's next reply needs, the main thread's lines given what it already carries (`carried`), the
+ * planner's facts marked with what the owner was already told (`known`, R2-test F8), and the baseline. `digest` is
+ * both what the main thread carries and what the owner knows once this reply reaches them.
+ * shortcut: a digest is link ids, so a check that recovered and failed again with no reply in between counts as told;
+ * keep the failing run's start in it if that shows up on the real chain.
+ */
+export async function chatFacts(tx: StoreTransaction, chatId: string, carried: unknown, known: unknown = [], now = new Date()) {
   const states = await followStates(tx, { chatId });
   const told = await saidThen(states.filter(failing).slice(0, MAX_FACTS));
-  const before = Array.isArray(carried) ? carried.filter((x): x is string => typeof x === "string") : [];
+  const before = ids(carried), seen = ids(known);
   // The main thread keeps what it was told: a failure goes once; when it recovers, that goes once too (review P1-6).
   const digest = told.map(s => s.id).sort();
   const main = [...told.filter(s => !before.includes(s.id)).map(s => factLine(s, now)),
     ...states.filter(s => before.includes(s.id) && !digest.includes(s.id) && s.active && s.ok === true).map(s => recoveredLine(s, now))];
   return {
-    planner: told.length ? { 有效依据: told.map(s => factOf(s, now)) } : {},
+    planner: told.length ? { 有效依据: told.map(s => ({ ...factOf(s, now), ...(seen.includes(s.id) ? { 提示: ALREADY_TOLD } : {}) })) } : {},
     main, digest, baseline: baselineOf(states),
   };
 }

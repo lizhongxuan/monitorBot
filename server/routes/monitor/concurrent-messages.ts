@@ -218,8 +218,10 @@ async function complete(tx: StoreTransaction, actor: Actor, row: Row, result: st
   const {answer,filePreview,failed} = typeof result === "string" ? {answer:result} : result;
   const viewedFile = action==="file" ? (row.reply_to?.file ? row.reply_to : row.routing.viewedFile) : undefined;
   const fileFailed = action==="file" ? !!failed : undefined;
+  // R2-test F8: the planner's own answer or question reached the owner, so what it was given counts as told.
+  const told = (action==="answer" || action==="clarifying") && row.routing.facts?.told ? {facts:{told:row.routing.facts.told}} : {};
   await tx.query(`UPDATE monitor_chat_turns SET routing=$5,answer=$6,version=version+1,updated_at=clock_timestamp()
-    WHERE ${scoped} AND id=$4`,[...owner(tx),row.id,{state:"done",inspections:row.routing.inspections,action,taskId,order,rechecked:row.routing.rechecked,filePreview,viewedFile,fileFailed},answer]);
+    WHERE ${scoped} AND id=$4`,[...owner(tx),row.id,{state:"done",inspections:row.routing.inspections,action,taskId,order,rechecked:row.routing.rechecked,filePreview,viewedFile,fileFailed,...told},answer]);
   if (viewedFile) await syncMainQuery(tx,row.id);
   await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),row.chat_id]);
   await appendAudit(tx,actor,{action:"chat.routing.finished",objectType:"chat",objectId:row.chat_id,
@@ -650,7 +652,7 @@ export async function planningMessage(tx:StoreTransaction,row:Row):Promise<strin
   // With no reply material (main session busy, a linked task, a hand-over) the facts still go into the prompt data
   // under their own key (review P1-7).
   const facts=route.semantic && !route.review ? await replyFacts(tx,{chatId:row.chat_id,turnId:row.id,message:row.message}) : undefined;
-  if (facts) route.facts={baseline:facts.baseline};
+  if (facts) route.facts={baseline:facts.baseline,told:facts.planner.told};
   const reply=!facts || facts.planner.answer ? await replyContext(tx,row,targets,facts?.planner.facts) : undefined;
   const tasks=route.semantic && !route.review ? await conversationTasks(tx,row.chat_id) : undefined;
   if (tasks) route.taskDigest=requestDigest(tasks);

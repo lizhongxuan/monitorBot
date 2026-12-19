@@ -16,7 +16,7 @@ import { claimJobs } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import { commandTask, createMainBotSession, enqueueWatch, getTask, TASK_WATCH } from "./tasks.ts";
 import { listReminders, markReminderRead } from "./local-reminders.ts";
-import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/concurrent-messages.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
 import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder } from "./follow-links.ts";
@@ -407,7 +407,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     let id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
     expect((await q<{ facts: unknown }>("SELECT routing->'facts' AS facts FROM monitor_chat_turns WHERE id=$1", [id]))[0]!.facts)
-      .toEqual({ carried: { live: [] }, thread: "th-lv1", baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: true } } });
+      .toEqual({ carried: { live: [] }, thread: "th-lv1", told: { live: [] }, baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: true } } });
     await run(watch!.id, false);
     const planner = (await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "m" }))).planner;
     expect(planner.answer).toBe(true);
@@ -431,6 +431,63 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await run(watch!.id, false);
     id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("没通过");
+  });
+
+  // R2-test F8 (full-1..3): the planner got the same fact every round, so each version of the opening explained the risk
+  // again. Like the main thread it now knows what the owner was already told: a round whose reply reached the owner
+  // (the planner's own answer or question, a main-thread chat reply) records it per provider, and the next rounds get
+  // the fact marked as told. A new failure is new again; a round that showed nothing (a hand-over) told nothing.
+  it("R2-test F8: once the owner was told a failure, the planner gets it marked 已告诉过, until the check changes", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    const link = (await tx(t => followStates(t, { chatId: chat })))[0]!.id;
+    const TOLD = "已告诉过用户，不用再解释；用户问起再说";
+    // One planner round as the router runs it: the planner's message (planningMessage), then its choice (finishRouting).
+    const round = (message: string, choice: Choice) => tx(async t => {
+      const { routingId } = await beginRouting(t, actor, { chat, bot: "dev", message, semantic: true, primary: true,
+        targets: [], requestId: randomUUID(), digest: "a".repeat(64) });
+      const data = JSON.parse((await planningMessage(t, (await readPending(t, routingId))!))!.split("\n").at(-1)!) as
+        { 答复资料?: { 有效依据?: Record<string, string>[] }; 有效依据?: Record<string, string>[] };
+      await finishRouting(t, actor, origin, routingId, choice, true);
+      return { id: routingId, fact: (data.答复资料?.有效依据 ?? data.有效依据)?.[0] };
+    });
+    const answer = (text: string) => ({ action: "answer", text }) as Choice;
+    await run(watch!.id, false);
+    // 1. First told: the whole fact, no mark. The round's answer reached the owner: it is recorded per provider.
+    let r = await round("帮我写一下十点的开场白。", answer("开场白……退款审批测试没通过，我先没写死路线。"));
+    expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: FOLLOW_LIMIT });
+    expect(r.fact).not.toHaveProperty("提示");
+    expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [link] });
+    // 2. The next versions: the same fact, marked as told (the limit still holds), so it is not explained again.
+    for (const said of ["再短一点。", "开头加一句谢谢大家来。"]) {
+      r = await round(said, answer("好的，改好了。"));
+      expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: FOLLOW_LIMIT, 提示: TOLD });
+    }
+    // 3. Recovered: no fact at all; failing again is a new failure, told in full.
+    await run(watch!.id, true);
+    r = await round("口气再轻松一点。", answer("好。"));
+    expect(r.fact).toBeUndefined();
+    await run(watch!.id, false);
+    // A hand-over shows the owner no fact: its round tells nothing, so the next round still gets the whole fact.
+    r = await round("帮我写个提纲，存成 f8.md。", { action: "work", items: [{ kind: "task", quote: "帮我写个提纲，存成 f8.md。" }] } as Choice);
+    expect(r.fact).not.toHaveProperty("提示");
+    r = await round("开场白再改一版。", answer("改好了，退款审批测试又没通过。"));
+    expect(r.fact).not.toHaveProperty("提示");
+    r = await round("再改一版。", answer("改好了。"));
+    expect(r.fact).toMatchObject({ 提示: TOLD });
+    // 4. A main-thread chat reply tells the owner too (chat.ts's revise callback records it with the thread's digest).
+    await run(watch!.id, true);
+    await round("好。", answer("好。"));
+    await run(watch!.id, false);
+    r = await round("照这个再写一版。", { action: "chat" } as Choice);
+    expect(r.fact).not.toHaveProperty("提示");
+    await tx(t => withReplyFacts(t, { chatId: chat, turnId: r.id, message: "照这个再写一版。" }, "照这个再写一版。"));
+    expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [link] });
+    r = await round("短一点。", answer("好。"));
+    expect(r.fact).toMatchObject({ 提示: TOLD });
+    // P2-11 still holds: the words for the model name no server and no 主人.
+    expect(JSON.stringify(r.fact)).not.toMatch(/服务端|主人/);
   });
 
   it("review P2-12: what the main thread carries is kept with its thread; another thread is told again", async () => {
@@ -511,7 +568,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const id = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "你好", semantic: true, primary: true,
       targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
     const f = await tx(t => replyFacts(t, { chatId: chat, turnId: id, message: "你好" }));
-    expect(f).toEqual({ planner: { facts: {}, answer: true }, main: { lines: [], carried: { live: [] }, thread: null }, baseline: { live: {} } });
+    expect(f).toEqual({ planner: { facts: {}, answer: true, told: { live: [] } }, main: { lines: [], carried: { live: [] }, thread: null }, baseline: { live: {} } });
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "你好" }, "你好"))).toBe("你好");
     expect(PROVIDERS.map(p => [p.name, !!p.strict])).toEqual([["live", false]]);
   });

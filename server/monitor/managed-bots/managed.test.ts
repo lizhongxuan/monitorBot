@@ -2826,6 +2826,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // The revise callback tells the thread only what changed: the same facts are not sent twice.
       const again = await send("[lv1接线] 再写短一点");
       expect(again.sent).not.toContain(FOLLOW_LIMIT);
+      // R2-test F8: the quoted reply told the owner, so the planner's next round has the fact marked as told.
+      const { ALREADY_TOLD } = await import("../follow-links.ts");
+      const plannerSaw = fake.messages.filter(m => m.text.includes('"新消息":"[lv1接线] 再写短一点"')).at(-1)!.text;
+      expect(plannerSaw).toContain(`"提示":"${ALREADY_TOLD}"`);
+      expect(plannerSaw).toContain(FOLLOW_LIMIT);
       // The check's result changes right after a baseline is kept: by the revise callback ([lv1翻转], the check passes)
       // or by inspect() before the planner is asked ([lv1答], it fails again).
       await pool.query(`CREATE FUNCTION ${schema}.lv1_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
