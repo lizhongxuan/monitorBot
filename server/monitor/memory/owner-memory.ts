@@ -7,7 +7,7 @@ import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { assistantName } from "../tasks.ts";
 import { forgetSources } from "../proxy-answer.ts";
-import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, PRIVATE_ITEMS, preferencesFor, refusalOf, useOf, view, writeItem,
+import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameOf, PRIVATE_ITEMS, preferencesFor, refusalOf, useOf, view, writeItem,
   type Refusal, type Row, type Source } from "./preferences.ts";
 
 export { PRIVATE_ITEMS };
@@ -57,7 +57,7 @@ const text = (raw: unknown, max: number) => typeof raw === "string" && raw.trim(
 
 function savedOf(r: Row, before?: string): Saved {
   const name = r.kind === "name";
-  const now = name ? core(r.value) : r.value, was = before === undefined ? undefined : name ? core(before) : before;
+  const now = name ? nameOf(r.value) : r.value, was = before === undefined ? undefined : name ? nameOf(before) : before;
   return { id: r.id, kind: r.kind, topic: r.topic, value: r.value, project: r.subject_project, ...(before !== undefined ? { replaced: before } : {}),
     reply: name ? `好，以后叫你${now}。` : `记住了：${now}。`,
     receipt: was !== undefined ? `改了 · ${labelOf(r)}：${was} → ${now} · 撤回` : `记住了 · ${labelOf(r)}：${now} · 撤回`, key: changeKey(r) };
@@ -141,6 +141,9 @@ export async function purgeForgotten(tx: StoreTransaction, now: Date = new Date(
     AND (id=ANY($4::uuid[]) OR EXISTS (SELECT 1 FROM unnest($5::text[]) w WHERE strpos(t.message,w)>0 OR strpos(coalesce(t.answer,''),w)>0))`,
     [...owner(tx), gone.map(g => g.turn_id).filter(Boolean), words]);
   await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id=ANY($4::uuid[])`, [...owner(tx), gone.map(g => g.id)]);
+  // L1a re-check §3: a revoke of the item kept its value to put it back; nothing can be put back now, so only its label stays.
+  for (const r of gone) await tx.query(`UPDATE monitor_revocations SET what=$5, before_value='{}'::jsonb, after_value='{"purged":true}'::jsonb
+    WHERE ${scoped} AND object_type='preference' AND object_id=$4`, [...owner(tx), r.id, `已清掉的「${labelOf(r)}」`]);
   for (const r of gone) await appendAudit(tx, { action: "memory.preference.purged", objectType: "preference", objectId: r.id, outcome: "SUCCEEDED",
     details: { kind: r.kind } });
   return gone.length;
@@ -191,7 +194,7 @@ export async function recall(tx: StoreTransaction): Promise<{ lines: string[]; c
       count(*) FILTER (WHERE status='candidate')::int AS candidate FROM monitor_preferences WHERE ${scoped}`, [...owner(tx), FORGET_DAYS])).rows[0]!;
   const rows = await active(tx);
   const order = { name: 0, preference: 1, focus: 2 } as const;
-  const lines = rows.sort((a, b) => order[a.kind] - order[b.kind]).map(r => r.kind === "name" ? `称呼：${core(r.value)}`
+  const lines = rows.sort((a, b) => order[a.kind] - order[b.kind]).map(r => r.kind === "name" ? `称呼：${nameOf(r.value)}`
     : r.kind === "focus" ? `关注：${r.topic}` : `${r.topic}：${r.value}${r.subject_project ? `（${r.subject_project}）` : ""}`);
   return { lines, counts };
 }
@@ -241,7 +244,7 @@ export async function ownerCard(tx: StoreTransaction, { project = "" }: { projec
     .sort((a, b) => (b.project === project ? 1 : 0) - (a.project === project ? 1 : 0) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, CARD_PREFS);
   const forgotten = (await tx.query<Pick<Row, "kind" | "topic">>(`SELECT kind,topic FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
     ORDER BY forgotten_at DESC LIMIT 50`, owner(tx))).rows;
-  const card: OwnerCard = { 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: core(name.value).slice(0, NAME_CHARS) } : {}), 偏好: [],
+  const card: OwnerCard = { 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: nameOf(name.value).slice(0, NAME_CHARS) } : {}), 偏好: [],
     关注: items.filter(p => p.kind === "focus").sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, MAX_FOCUS).map(p => p.topic), 已忘掉: [...new Set(forgotten.map(labelOf))].slice(0, 10) };
   const fill = (n: number) => {
     const kept = new Set(ranked.slice(0, n));

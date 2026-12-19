@@ -30,12 +30,34 @@ UPDATE monitor_preferences SET
   use = CASE WHEN (topic || ' ' || value) ~ '(吃|喝|饮食|睡|运动|健身|作息)' THEN '生活'
     WHEN (topic || ' ' || value) ~* '(格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板)' THEN '交付'
     ELSE '说话' END,
-  sensitive = (topic || ' ' || value) ~ '(过敏|病|药|怀孕|孩子.{0,4}学校|工资|收入|存款|欠款|贷款|体检|医院)';
--- One name per member: the newest of the name-like topics.
-UPDATE monitor_preferences p SET kind = 'name' FROM (
-  SELECT DISTINCT ON (organization_id, project_id, user_id) id FROM monitor_preferences
-   WHERE topic ~ '(称呼|叫法|名字)' ORDER BY organization_id, project_id, user_id, updated_at DESC) n
+  -- D6: the same list as preferences.ts PRIVATE (health, family, money; work words like 药品 or 收入 only said of the owner).
+  sensitive = (topic || ' ' || value) ~ ('过敏|生病|病了|病情|病史|患有|确诊|糖尿病|高血压|心脏病|抑郁症|焦虑症|怀孕|孕期|体检|住院|手术|看病|就医|吃药|服药|处方药|在吃.{0,6}药'
+    || '|(?:孩子|儿子|女儿|小孩|宝宝|老婆|老公|妻子|丈夫|爱人|父母|爸妈|爸爸|妈妈).{0,8}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|医院)'
+    || '|离婚|婚姻|分居|家暴'
+    || '|房贷|车贷|月供|(?:我|我们家|家里)(?:的)?.{0,2}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|欠债|负债|借款|余额)');
+
+-- A name as it was said, by the same two patterns as preferences.ts nameOf: 李老板 of 称呼主人为「李老板」 or 叫主人李老板,
+-- 王总 of 主人叫王总.
+CREATE FUNCTION pg_temp.name_of(v text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(nullif(btrim(coalesce(substring(btrim(v) from '[「“"『]([^」”"』]+)[」”"』]'),
+    regexp_replace(regexp_replace(btrim(v),
+      '^(?:请|以后|今后|往后)?(?:都|就)?(?:(?:称呼|叫|喊)(?:主人|用户|我|您)?(?:为|作|做)?|(?:主人|用户|我|您)(?:的)?(?:称呼|名字)?(?:就)?(?:是|为|叫)?|(?:称呼|名字)(?:是|为)?)[:：[:space:]]*', ''),
+      '(?:吧|就行|就好|就可以)?[。．.!！~～[:space:]]*$', ''))), ''), btrim(v))
+$$;
+-- One name per member (L1a re-check §1): the newest of the name-like topics is the name. The older ones are names too,
+-- forgotten now (7 days to put back, like any forget), and the one just before it goes into its previous_value when that
+-- is empty: no second name stays active, and none is dropped unseen.
+WITH named AS (
+  SELECT id, organization_id, project_id, user_id, value,
+         row_number() OVER (PARTITION BY organization_id, project_id, user_id ORDER BY updated_at DESC, id DESC) AS n
+    FROM monitor_preferences WHERE topic ~ '(称呼|叫法|名字)')
+UPDATE monitor_preferences p SET kind = 'name', value = pg_temp.name_of(p.value),
+    previous_value = CASE WHEN n.n = 1 THEN coalesce(pg_temp.name_of(p.previous_value), pg_temp.name_of(o.value)) ELSE pg_temp.name_of(p.previous_value) END,
+    status = CASE WHEN n.n = 1 THEN 'active' ELSE 'forgotten' END,
+    forgotten_at = CASE WHEN n.n = 1 THEN NULL ELSE clock_timestamp() END
+  FROM named n LEFT JOIN named o ON o.organization_id = n.organization_id AND o.project_id = n.project_id AND o.user_id = n.user_id AND o.n = 2
  WHERE p.id = n.id;
+DROP FUNCTION pg_temp.name_of(text);
 ALTER TABLE monitor_preferences FORCE ROW LEVEL SECURITY;
 
 -- One active value per topic and project; a forgotten or candidate row of the same topic may sit beside it.
@@ -50,11 +72,19 @@ CREATE INDEX monitor_preferences_forgotten ON monitor_preferences (forgotten_at)
 -- put back (owner-memory.ts forgottenTurns finds it by the item); the 7-day cleanup stamps it here before the item goes.
 ALTER TABLE monitor_chat_turns ADD COLUMN forgotten_at timestamptz;
 
--- §5.2 / §7: the audit trail keeps ids and kinds, not the owner's words. The app role may only append to audit_log
--- (store/app-role.ts), so the rows written before this are cleaned here, once: the main Bot's saves lose their
--- `source` (the owner's sentence), and a proxy answer's silent notice keeps its source label without the excerpt.
+-- §5.2 / §7: the audit trail keeps ids and kinds, not the owner's words or values. The app role may only append to
+-- audit_log (store/app-role.ts), so the rows written before this are cleaned here, once: the main Bot's saves lose their
+-- `source` (the owner's sentence); a preference's save, change, delete and revoke lose its topic and value; a proxy
+-- answer's silent notice keeps its source label (偏好「结果格式」, as new ones write it) without the excerpt.
 ALTER TABLE audit_log NO FORCE ROW LEVEL SECURITY;
 UPDATE audit_log SET details = details - 'source' WHERE action = 'memory.preference.by_moni' AND details ? 'source';
+UPDATE audit_log SET details = details - 'topic' - 'value'
+ WHERE action IN ('memory.preference.created', 'memory.preference.updated', 'memory.preference.deleted') AND (details ? 'topic' OR details ? 'value');
+UPDATE audit_log SET details = details - 'before' - 'after'
+ WHERE action = 'revoke.applied' AND object_type = 'preference' AND (details ? 'before' OR details ? 'after');
+UPDATE audit_log SET details = jsonb_set(details, '{detail}', to_jsonb(regexp_replace(details->>'detail', '(\n出处：偏好「[^」\n]*」)「.*$', '\1')))
+ WHERE action = 'notice.silent' AND details->>'event' = 'MONI_ANSWERED' AND details->>'detail' ~ '\n出处：偏好「[^」\n]*」「';
 UPDATE audit_log SET details = jsonb_set(details, '{detail}', to_jsonb(regexp_replace(details->>'detail', '(\n出处：[^「\n]*)「.*$', '\1')))
- WHERE action = 'notice.silent' AND details->>'event' = 'MONI_ANSWERED' AND details->>'detail' ~ '\n出处：[^\n]*「';
+ WHERE action = 'notice.silent' AND details->>'event' = 'MONI_ANSWERED' AND details->>'detail' ~ '\n出处：[^「\n]*「'
+   AND details->>'detail' !~ '\n出处：偏好「';
 ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
