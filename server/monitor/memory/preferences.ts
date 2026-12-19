@@ -23,7 +23,8 @@ const view = (r: Row): PreferenceView => ({ id: r.id, topic: r.topic, value: r.v
   createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString() });
 
 export async function listPreferences(tx: StoreTransaction): Promise<{ items: PreferenceView[] }> {
-  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} ORDER BY updated_at DESC,id DESC LIMIT 200`, owner(tx));
+  // Memory line L1 (migration 101): a forgotten row stays 7 days to be put back, and nothing reads it.
+  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 200`, owner(tx));
   return { items: rows.rows.map(view) };
 }
 
@@ -33,9 +34,9 @@ export async function listPreferences(tx: StoreTransaction): Promise<{ items: Pr
  * not sit next to 甲's 「报表：Excel」). project '' (none confirmed) gives the general ones only, never another project's.
  */
 export async function preferencesFor(tx: StoreTransaction, project = ""): Promise<PreferenceView[]> {
-  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND subject_project IN ('',$4)
+  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND p.status='active' AND subject_project IN ('',$4)
       AND NOT (p.subject_project='' AND $4<>'' AND EXISTS (SELECT 1 FROM monitor_preferences o WHERE o.organization_id=p.organization_id
-        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic))
+        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic AND o.status='active'))
     ORDER BY subject_project DESC,topic LIMIT 200`, [...owner(tx), project]);
   return rows.rows.map(view);
 }
@@ -48,7 +49,7 @@ export async function savePreference(tx: StoreTransaction, body: PreferenceBody,
   const row = (await tx.query<Row & { inserted: boolean }>(
     `INSERT INTO monitor_preferences AS p (organization_id,project_id,user_id,id,subject_project,topic,value,source)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-     ON CONFLICT (organization_id,project_id,user_id,subject_project,topic)
+     ON CONFLICT (organization_id,project_id,user_id,subject_project,topic) WHERE status='active'
      DO UPDATE SET value=EXCLUDED.value,source=EXCLUDED.source,updated_at=clock_timestamp(),
        previous_value=CASE WHEN p.value IS DISTINCT FROM EXCLUDED.value THEN p.value ELSE p.previous_value END
      RETURNING p.*,(xmax=0) AS inserted`, [...owner(tx), randomUUID(), project, topic, value, source])).rows[0]!;
@@ -58,12 +59,12 @@ export async function savePreference(tx: StoreTransaction, body: PreferenceBody,
 }
 
 export async function updatePreference(tx: StoreTransaction, id: string, patch: PreferencePatch): Promise<PreferenceView> {
-  const current = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id])).rows[0]
+  const current = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND id=$4 AND status='active' FOR UPDATE`, [...owner(tx), id])).rows[0]
     ?? fail(404, "偏好不存在或已删除。");
   const topic = patch.topic === undefined ? current.topic : clean(patch.topic, 100, "偏好名称");
   const value = patch.value === undefined ? current.value : clean(patch.value, 500, "偏好内容");
   const project = patch.project === undefined ? current.subject_project : clean(patch.project, 200, "适用项目", true);
-  const clash = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND subject_project=$4 AND topic=$5 AND id<>$6`,
+  const clash = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active' AND subject_project=$4 AND topic=$5 AND id<>$6`,
     [...owner(tx), project, topic, id])).rowCount;
   if (clash) fail(409, "同一项目下已有同名偏好。");
   // D5: keep the value before this change so "不对" can put it back.

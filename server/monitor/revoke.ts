@@ -44,7 +44,7 @@ interface Change {
 
 async function preferenceChanges(tx: StoreTransaction): Promise<Change[]> {
   const rows = (await tx.query<{ id: string; topic: string; value: string; previous_value: string | null; source: string; updated_at: Date }>(
-    `SELECT id, topic, value, previous_value, source, updated_at FROM monitor_preferences WHERE ${scoped}
+    `SELECT id, topic, value, previous_value, source, updated_at FROM monitor_preferences WHERE ${scoped} AND status='active'
      ORDER BY updated_at DESC LIMIT 20`, owner(tx))).rows;
   // A preference never decides an alert, so taking it back never changes one.
   return rows.map((r) => ({
