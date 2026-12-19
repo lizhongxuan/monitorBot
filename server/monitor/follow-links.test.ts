@@ -49,6 +49,15 @@ describe("explicitUntil: only one time the owner wrote counts", () => {
     expect(explicitUntil("明早十点演示", "明早十点演示", at("2026-12-18T01:30:00"))).toBeUndefined();
     expect(explicitUntil("明早十点演示", "明早十点演示", at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at("2026-12-19T10:00:00").toISOString());
   });
+  // Conductor, 2026-12-19: one night rule for every way of saying a morning of 明天, with no date written.
+  it.each([["明天十点演示"], ["明天上午十点演示"], ["明早十点演示"]])("night rule: %s said at 01:30 promises nothing, at 05:30 it is tomorrow 10:00", text => {
+    expect(explicitUntil(text, text, at("2026-12-18T01:30:00"))).toBeUndefined();
+    expect(explicitUntil(text, text, at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at("2026-12-19T10:00:00").toISOString());
+  });
+  it("night rule: an afternoon or evening of 明天 said at night is still clear", () => {
+    expect(explicitUntil("明天下午三点演示", "明天下午三点演示", at("2026-12-18T01:30:00"))?.at.toISOString()).toBe(at("2026-12-19T15:00:00").toISOString());
+    expect(explicitUntil("明晚八点演示", "明晚八点演示", at("2026-12-18T01:30:00"))?.at.toISOString()).toBe(at("2026-12-19T20:00:00").toISOString());
+  });
   it("review P1-4: a time outside the follow-up sentence counts only when that sentence says 前/之前/为止 of an event", () => {
     const until = (message: string, quote: string) => explicitUntil(message, quote, thu)?.at.toISOString();
     // The demo: 「开场前」 points at the one event time of the message.
