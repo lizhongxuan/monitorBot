@@ -1240,9 +1240,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // The upstream threads behind this session: the main chat's own, or a task's planning, trial and work threads.
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
     : row?.taskId ? { task: row.taskId } : row?.chatId ? { chat: row.chatId } : undefined;
-  // Review #11/I: the 审核与提问 count reads the one 待回复 split (total − monitors), not the hand-kept waitingCount
-  // that drifts from it; waitingCount is the fallback until the first /pending read returns.
-  const liveCount = isMain ? (pending ? reviewableCount(pending) : waitingCount) : taskCardCount + Number(!!chat?.pending);
+  const liveCount = isMain ? waitingCount : taskCardCount + Number(!!chat?.pending);
+  // Review #11/I: the 审核与提问 badge number reads the one 待回复 split (total − monitors), not the hand-kept
+  // waitingCount that drifts from it; waitingCount is the fallback until the first /pending read returns. Only the
+  // badge count changes source — the composer's empty-home placeholder still turns on liveCount as before.
+  const reviewBadge = isMain ? (pending ? reviewableCount(pending) : waitingCount) : liveCount;
   const newestRevoke = revokeCards.find(c => c.status === "OPEN")?.id;
   useEffect(() => {
     if (!isMain || !newestRevoke || chat?.messages.at(-1)?.content !== REVOKE_PROMPT) return;
@@ -1348,7 +1350,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {!readOnly ? <span className="conversation-tabs" role="group" aria-label={isMain ? "主会话视图" : "子会话视图"}>
             <button aria-pressed={!reviewing} aria-controls="chat-feed" onClick={() => setReviewOpen(false)}>对话</button>
             <button aria-pressed={reviewing} aria-controls="chat-reviews" onClick={() => setReviewOpen(true)}>
-              审核与提问{liveCount > 0 && <span className="count" aria-live="polite">{liveCount}</span>}
+              审核与提问{reviewBadge > 0 && <span className="count" aria-live="polite">{reviewBadge}</span>}
             </button>
           </span>
             : <>
