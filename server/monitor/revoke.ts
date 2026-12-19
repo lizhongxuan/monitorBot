@@ -8,7 +8,7 @@ import { rollback as rollbackBot } from "./managed-bots/runner.ts";
 const UNREADABLE = ["source", "samples"];
 const AUTH = "authorization";
 import { correctProxyAnswer } from "./proxy-answer.ts";
-import { changeKey, FORGET_DAYS, labelOf, type Row } from "./memory/preferences.ts";
+import { changeKey, FORGET_DAYS, labelOf, restoreForgotten, type Row } from "./memory/preferences.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
@@ -379,7 +379,7 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
   if (change.changeClass !== "result_preserving" && !confirm) fail(409, `撤回${CLASS_HEAD[change.changeClass] ?? "会改告警结果"}，需要你确认。`);
   let trial: string | undefined;
   if (change.type === "preference") {
-    if (change.after.restored) await unforget(tx, change.objectId);
+    if (change.after.restored) await restoreForgotten(tx, change.objectId);
     const restored = change.after.restored ? { rowCount: 1 } : change.after.deleted
       ? await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id = $4 AND status = 'active'`, [...owner(tx), change.objectId])
       // updated_at is kept: the revoke is not a new change of its own (定法 13). shortcut: chat_id/turn_id stay those of
@@ -425,17 +425,6 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     notice: `已改答案：${String(change.after.answer)}。原来替你答的已作废，子 Bot 按新答案重做这一步。` };
   return { revocationId: id, what: change.what, changeClass: change.changeClass, ...(trial ? { trial } : {}),
     notice: `已撤回：${change.what}。${change.type === "combination" ? "这条监控先停止自动修理，等你恢复。" : ""}${trial ? "先试读一次，读到了才接上。" : ""}撤错了可以点「恢复」。` };
-}
-
-/** Memory L1: put a forgotten item back, unless a name or the same topic was said after it (one active of each). */
-async function unforget(tx: StoreTransaction, id: string): Promise<void> {
-  const r = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND id = $4 AND status = 'forgotten' FOR UPDATE`, [...owner(tx), id])).rows[0]
-    ?? fail(409, "这一项已经没有了，不能恢复。");
-  const newer = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status = 'active' AND id <> $4
-      AND (${r.kind === "name" ? "kind = 'name'" : "subject_project = $5 AND topic = $6"})`,
-    r.kind === "name" ? [...owner(tx), id] : [...owner(tx), id, r.subject_project, r.topic])).rowCount;
-  if (newer) fail(409, `「${labelOf(r)}」后来又记了新的，要换回原来的就先忘掉新的。`);
-  await tx.query(`UPDATE monitor_preferences SET status = 'active', forgotten_at = NULL WHERE ${scoped} AND id = $4`, [...owner(tx), id]);
 }
 
 /** D4 for a monitor's cadence: is `seconds` slower than its source keeps its data fresh? */
