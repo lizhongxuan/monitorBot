@@ -29,44 +29,45 @@ function clean(raw: unknown, max: number, what: string, optional = false): strin
 // name when it is said to be one (kind "name": the planner, the page's name field) or when its topic is the word itself.
 export const NAME_TOPIC_SOURCE = "^(?:主人|用户|我)?(?:的)?(?:称呼|名字|叫法|姓名|昵称)$";
 const NAME_TOPIC = new RegExp(NAME_TOPIC_SOURCE);
-// D6: health (illness and treatment, long-term conditions), family (marriage, partners, children's school) and money
-// (losing a job, debts, the owner's own income). The planner tags what these miss (MemoryItem.sensitive). Said with work
-// words (表, 报表, 模板, 排班, …) and of no person (我, 家人, 孩子, …), it is work talk: 手术室排班表, 失业率报表.
-// shortcut: a word list is a backstop and misses new ways of saying things; the settings page has only this.
+// D6, third re-check: a private item is what the planner's tag says (MemoryItem.sensitive, by meaning: 健康, 家庭, 钱, or
+// 无). These words are only the backstop for an item with no tag (the settings page, an old call), and then a hit is
+// refused: the page would rather refuse a work note that names an illness (手术室排班表) than keep a private one. No word
+// lets an item through any more (the 表 of 表哥 did). By kind: illness, treatment and long-term conditions; marriage,
+// partners, children and relatives, pregnancy and birth; losing a job, debts and the owner's own pay.
+// shortcut: a word list misses new ways of saying things; on the settings page it is all there is.
 export const PRIVATE_SOURCES = {
-  health: "癌|肿瘤|化疗|放疗|透析|痛风|哮喘|过敏|糖尿病|高血压|高血脂|心脏病|中风|抑郁|焦虑症|失眠|怀孕|孕期|流产|住院|手术|看病|就医|看医生|复查|确诊|患有"
-    + "|得了.{0,6}(?:病|症|炎)|生病|病了|病情|病史|吃药|服药|处方药|在吃.{0,6}药|体检|胃炎|肠炎|肝炎|肺炎|关节炎|鼻炎",
-  family: "离婚|婚姻|分居|分开住|分手|出轨|家暴|再婚|前妻|前夫|相亲"
-    + "|(?:孩子|儿子|女儿|小孩|宝宝).{0,10}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|补习|考试|高考|中考)"
-    + "|(?:老婆|老公|妻子|丈夫|爱人|父母|爸妈|我爸|我妈|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|岳父|岳母|公公|婆婆).{0,10}(?:生日|工作|单位|吵架|关系|身体|去世|过世)",
-  money: "失业|下岗|被裁|裁员了|丢了工作|没了工作|手头.{0,2}紧|缺钱|没钱|欠钱|欠债|借钱|负债|破产|房贷|车贷|月供|网贷|月入"
-    + "|欠.{0,6}(?:信用卡|网贷|钱|债|万)|信用卡.{0,4}(?:欠|还|账单)|(?:我|我们家|家里)(?:的)?.{0,2}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|借款|余额)",
-  work: "表|报表|模板|格式|文件|字段|sheet|excel|csv|排班|清单|名单|系统|数据",
-  person: "我|自己|本人|家里|家人|老婆|老公|妻子|丈夫|爱人|孩子|儿子|女儿|小孩|宝宝|爸|妈|父亲|母亲|爷爷|奶奶|外公|外婆|男朋友|女朋友",
+  health: "癌|肿瘤|白血病|化疗|放疗|透析|痛风|哮喘|过敏|糖尿病|高血压|高血脂|心脏病|搭桥|支架|中风|脑梗|心梗|抑郁|焦虑症|失眠|乙肝|甲亢|新冠|阿尔茨海默|帕金森"
+    + "|住院|住进.{0,4}(?:医院|病房|ICU|重症)|ICU|重症|急诊|抢救|手术|开刀|看病|就医|看医生|心理医生|复查|确诊|患有|生病|病了|病情|病史|吃药|服药|处方药|在吃.{0,6}药|体检"
+    + "|(?:得了|患了|查出了?|染上了?).{0,8}(?:病|症|炎|癌|瘤|新冠|流感|感冒|发烧|结石|结节|梗|疹)|胃炎|肠炎|肝炎|肺炎|关节炎|鼻炎",
+  family: "离婚|婚姻|分居|分开住|分手|出轨|家暴|再婚|前妻|前夫|相亲|备孕|怀孕|孕期|流产|坐月子|月子|试管|生了.{0,2}(?:孩子|二胎|三胎|宝宝|儿子|女儿)|二胎|三胎|产假"
+    + "|(?:孩子|儿子|女儿|小孩|宝宝).{0,10}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|补习|考试|高考|中考|家长会|开学|升学)"
+    + "|(?:老婆|老公|妻子|丈夫|爱人|父母|爸妈|我爸|我妈|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|岳父|岳母|公公|婆婆|表哥|表姐|表弟|表妹|堂哥|堂姐|堂弟|堂妹"
+    + "|舅舅|姑姑|姨妈|叔叔|伯伯|侄子|侄女|外甥|孙子|孙女|哥哥|姐姐|弟弟|妹妹|老人|长辈|亲戚).{0,10}(?:生日|工作|单位|吵架|关系|身体|去世|过世|结婚|离婚|住院|生病)",
+  money: "失业|下岗|被裁|裁员了|丢了工作|没了工作|手头.{0,2}紧|缺钱|没钱|很穷|太穷|穷了|欠钱|欠债|借钱|负债|破产|房贷|车贷|月供|网贷|助学贷款|学贷|年终奖|月入"
+    + "|欠.{0,6}(?:信用卡|网贷|钱|债|万)|信用卡.{0,4}(?:欠|还|账单)|(?:我(?!们)|我们家|家里)(?:的)?.{0,8}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|借款|余额)",
 } as const;
-const PRIVATE = new RegExp([PRIVATE_SOURCES.health, PRIVATE_SOURCES.family, PRIVATE_SOURCES.money].join("|"));
-const WORK_TALK = new RegExp(PRIVATE_SOURCES.work, "i"), OF_A_PERSON = new RegExp(PRIVATE_SOURCES.person);
-/** The three kinds of private item the planner may tag an item with (D6). */
-export const SENSITIVE = ["健康", "家庭", "钱"] as const;
-export type Sensitive = typeof SENSITIVE[number];
-// A name as it was said: 李老板 of 称呼主人为「李老板」 or 叫主人李老板, 王总 of 主人叫王总, 周老师 of 希望被称为周老师.
-export const NAME_LEAD_SOURCE = "^(?:请|以后|今后|往后|希望|想要|想)?(?:你|大家)?(?:都|就|能|被)?(?:(?:称呼|叫|喊)(?:主人|用户|我|您)?(?:为|作|做)?"
-  + "|(?:称|管)(?:主人|用户|我|您)(?:为|作|做|叫)?|(?:主人|用户|我|您)(?:的)?(?:称呼|名字)?(?:就)?(?:是|为|叫)?|(?:称呼|名字)(?:是|为)?|(?:称为|称作|叫做|叫作))[:：\\s]*";
+const PRIVATE = new RegExp(Object.values(PRIVATE_SOURCES).join("|"));
+/** The planner's reading of an item (D6): one of the three kinds of private item, or 无. Every planner item carries one. */
+export const SENSITIVITIES = ["健康", "家庭", "钱", "无"] as const;
+export type Sensitivity = typeof SENSITIVITIES[number];
+// A name is what follows the last word that brings it in (叫我, 称我为, 被称为, 管我叫, 叫他…), whatever subject or
+// modal comes before (主人, 用户, 你可以, 让我); a note in brackets and a closing 吧 / 就好 are not part of it.
+export const NAME_NOTE_SOURCE = "[（(][^）)]*[）)]";
+export const NAME_INTRO_SOURCE = "^.*(?:称呼主人为|称呼我为|被称呼为|称呼为|被称为|称我为|称为|称作|叫做|叫作|管我叫|叫主人|叫我|叫他|叫她|喊我|名字是|名字叫|我是|称呼|叫)[:：\\s]*";
+export const NAME_TAIL_SOURCE = "(?:吧|就行|就好|就可以|啦|呀|哦|啊|嘛)?[。．.!！~～\\s]*$";
 const NAME_QUOTED = /[「“"『]([^」”"』]+)[」”"』]/;
-const NAME_LEAD = new RegExp(NAME_LEAD_SOURCE);
-const NAME_TAIL = /(?:吧|就行|就好|就可以)?[。．.!！~～\s]*$/;
+const NAME_NOTE = new RegExp(NAME_NOTE_SOURCE, "g"), NAME_INTRO = new RegExp(NAME_INTRO_SOURCE), NAME_TAIL = new RegExp(NAME_TAIL_SOURCE);
 export function nameOf(value: string): string {
   const said = value.trim();
-  return (said.match(NAME_QUOTED)?.[1] ?? said.replace(NAME_LEAD, "").replace(NAME_TAIL, "")).trim() || said;
+  return (said.match(NAME_QUOTED)?.[1] ?? said.replace(NAME_NOTE, "").replace(NAME_INTRO, "").replace(NAME_TAIL, "")).trim() || said;
 }
 const LIFE = /吃|喝|饮食|睡|运动|健身|作息/;
 const DELIVERY = /格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板/i;
 const text = (topic: string, value: string) => topic + " " + value;
 export const isName = (topic: string) => NAME_TOPIC.test(topic.trim());
-export const isPrivate = (topic: string, value: string) => {
-  const t = text(topic, value);
-  return PRIVATE.test(t) && !(WORK_TALK.test(t) && !OF_A_PERSON.test(t));
-};
+/** Whether the backstop's words are in it (health, family, money). */
+export const privateWords = (topic: string, value: string) => PRIVATE.test(text(topic, value));
+export const isPrivate = privateWords;
 const USES: readonly MemoryUse[] = ["交付", "说话", "生活"];
 const useIn = (raw: unknown): MemoryUse | undefined => USES.find(u => u === raw);
 /** Where a preference applies (design §3 `use`): unsure is 说话, which never leaves the conversation. */
@@ -106,15 +107,31 @@ function secretNumber(all: string): boolean {
     return CARD_WORDS.test(all) || (!ORDER_WORDS.test(all) && (d.length === 15 || chinaId(d) || luhn(d)));
   });
 }
-// A phone, an email or a street address of someone else (别人的数据, by the server, not the model). Said in chat it counts
-// unless the owner says it is theirs (我的…); typed on the settings page it counts only when it names someone (小陈的手机).
-const CONTACT = /(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|(?<!\d)0\d{2,3}-\d{7,8}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:住址|地址|住在|家住|家在)[^。，,；;]{0,20}?(?:路|街|号|区|市|省|县|村|小区|栋|单元|室)/;
-const OWN_CONTACT = /我(?:的|家)?(?:手机|电话|号码|邮箱|地址|住址)|我(?:住在|家住|家在)/;
-// L1a second re-check §3: whose a contact is, in any of the usual ways of saying it: 小陈的手机, 小陈手机, 小陈住在…, 同事小李
-// 家住…. The words just before it name the owner (我的, 我家), a role of theirs (公司, 工作, 收件, 常用) or someone else.
-const WHOSE = /([\u4e00-\u9fa5]{1,4})(?:手机|电话|号码|邮箱|地址|住址|微信|住在|家住|家在)/g;
-const OWN_WHO = /(?:我|我们|自己|本人|我家|家里|家庭|公司|单位|办公室?|工作|常用|默认|收件|发件|联系|通知|备用|手机|电话|号码|邮箱|微信|主人)的?$/;
-const someoneElse = (s: string) => [...s.matchAll(WHOSE)].some(m => !OWN_WHO.test(m[1]!));
+// L1a third re-check §2.3: a contact is known by its shape (a mobile or landline number, an email, a street address with
+// its 路/街/号/弄 or 小区/栋/室), whoever it belongs to. It is kept only when it is clearly the owner's: said with 我的, 本人,
+// 我家, 我住在…, or a use of the owner's own (发票, 报销, 收货, 收件, 快递, 公司, 工作, 常用, 备用… just before the kind of
+// contact). Each contact is judged by the words from the sentence start (or the contact before it) up to its end; anything
+// else is someone else's (别人的数据) or unsure, and is refused.
+const CONTACT_SHAPES = new RegExp([
+  "(?<!\\d)(?:\\+?86[ -]?)?1[3-9]\\d[ -]?\\d{4}[ -]?\\d{4}(?!\\d)",
+  "(?<!\\d)0\\d{2,3}[- ]\\d{7,8}(?!\\d)",
+  "[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+",
+  "[\\u4e00-\\u9fa5]{2,}(?:路|街|大道|大街|巷|弄|胡同)\\s*\\d+\\s*(?:号|弄)",
+  "[\\u4e00-\\u9fa5]{2,}(?:小区|花园|公寓|大厦|苑|村)\\s*\\d+\\s*(?:栋|幢|号楼|单元|室|号)",
+  "\\d+\\s*(?:栋|幢|号楼)\\s*\\d+\\s*(?:单元|室)",
+].join("|"), "g");
+const THE_OWNERS = /(?:我|本人|自己)(?:的)?(?:手机|电话|号码|号|邮箱|地址|住址|微信)|我家|(?:我|本人)(?:住在|住|家住|家在)|(?:寄|送|发)(?:到|给)我|(?:发票|报销|收货|收件|快递|邮寄|寄件|发件|公司|单位|办公室?|工作|常用|备用|默认|通知)(?:的)?(?:手机|电话|号码|邮箱|地址|住址)/;
+const SENTENCE_END = /[。！？!?\n；;]/g;
+function strangersContact(said: string): boolean {
+  let from = 0;
+  for (const m of said.matchAll(CONTACT_SHAPES)) {
+    const ends = [...said.slice(0, m.index).matchAll(SENTENCE_END)];
+    const start = Math.max(from, ends.length ? ends.at(-1)!.index! + 1 : 0);
+    if (!THE_OWNERS.test(said.slice(start, m.index + m[0].length))) return true;
+    from = m.index + m[0].length;
+  }
+  return false;
+}
 // Not a standing wish (the owner's words only): a guess, a question, this one time.
 const GUESS = /假如|假设|如果我是|要是我是|假装|比如说?我是|万一我是/;
 const QUESTION_END = /[?？]\s*$|[吗呢][。!！~\s]*$/;
@@ -126,13 +143,15 @@ const LASTING = /以后|今后|往后|每次|一直|一律|从今|开始|总是|
 
 /**
  * The do-not-remember list over one item; the owner's words (quote) also decide a guess, a question and a one-off.
- * onPage: the owner typed it on the settings page themselves (a contact counts only when it names someone else).
+ * A contact is judged on the owner's words when there are some, else on the page's 「topic：value」. tag: the planner's
+ * reading (D6): one of the three kinds is refused under B, 无 is kept whatever words it has; no tag, the backstop decides.
  */
-export function refusalOf(topic: string, value: string, quote = "", onPage = false): Refusal | undefined {
+export function refusalOf(topic: string, value: string, quote = "", _onPage = false, tag?: Sensitivity): Refusal | undefined {
   const all = [topic, value, quote].join("\n");
   if (SECRET.test(all) || secretNumber(all)) return "secret";
-  if (CONTACT.test(all) && (someoneElse(all) || (!(onPage && !quote) && !OWN_CONTACT.test(all)))) return "contact";
-  if (PRIVATE_ITEMS === "refuse" && isPrivate(topic, value + " " + quote)) return "private";
+  // A contact in the value that the owner's words do not carry is not theirs to vouch for: refused.
+  if (strangersContact(quote || `${topic}：${value}`) || (quote && [...value.matchAll(CONTACT_SHAPES)].some(m => !quote.includes(m[0])))) return "contact";
+  if (PRIVATE_ITEMS === "refuse" && (tag ? tag !== "无" : privateWords(topic, value + " " + quote))) return "private";
   if (!quote) return undefined;
   if (GUESS.test(quote)) return "guess";
   if (QUESTION_END.test(quote) && !POLITE_END.test(quote) && (!STANDING.test(quote) || ASKS.test(quote))) return "question";
