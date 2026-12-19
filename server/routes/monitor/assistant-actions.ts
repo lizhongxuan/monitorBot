@@ -106,7 +106,9 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   const saids=words.map(w=>(items.length>1 ? w.trim().replace(ITEM_NUMBER,"") : w.trim()).replace(HAND_OVER_STARTER,"") || w);
   // R3 P2-4 (r19g S7): the goal was named by the message's first 120 characters (a table in it) and both items by the
   // same first clause. Items get names of their own (as splitDelegation's do) and the goal is named by them.
-  const titles=distinctTitles(saids);
+  // Review #3/G (real base D5, kiro): when this message answers a clarification, the task title comes from the original
+  // request being clarified (previous), not the one-word answer ("保留两位小数"); the brief still carries both via history.
+  const titles=distinctTitles(previous && items.length===1 ? [previous] : saids);
   const goal=tasks>1 ? await createGoal(tx,{requestId:key,chatId:row.chat_id,
     title:goalTitle(items.flatMap((item,i)=>item.kind==="task" || item.kind==="watch" ? [titles[i]!] : []))}) : undefined;
   // R3 P2-4: with more than one item, each receipt line says which item it is.
