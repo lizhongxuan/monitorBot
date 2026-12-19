@@ -300,8 +300,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
     expect((await api("POST", "/preferences", { topic: "银行卡", value: "6222021234567890123" })).statusCode).toBe(400);
 
     const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-admin" } });
-    const other = await app.inject({ method: "GET", url: "/api/monitor/memory/items", headers: { cookie: String(login.headers["set-cookie"]).split(";")[0]! } });
+    const otherHeaders = { cookie: String(login.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": login.json().csrfToken as string };
+    const other = await app.inject({ method: "GET", url: "/api/monitor/memory/items", headers: otherHeaders });
     expect(other.json<MemoryPage>()).toMatchObject({ preferences: [], focus: [], forgotten: [], counts: { active: 0 } });
+    // L1a re-check §3: another member's row key opens no card for them; it is not theirs to take back.
+    const mine = (await page()).preferences.find(p => p.topic === "提醒时间")!;
+    // With a change of their own, a card could open for them: it must not.
+    expect((await app.inject({ method: "POST", url: "/api/monitor/memory/preferences", headers: otherHeaders,
+      payload: { topic: "回复风格", value: "先说结论" } })).statusCode).toBe(201);
+    const stranger = await app.inject({ method: "POST", url: "/api/monitor/my-settings/revoke", headers: otherHeaders, payload: { key: mine.key } });
+    expect(stranger.statusCode).toBe(409);
+    expect((await pool.query(`SELECT 1 FROM ${schema}.monitor_revoke_cards WHERE user_id='fixture-admin'`)).rowCount).toBe(0);
+    expect((await app.inject({ method: "POST", url: "/api/monitor/my-settings/revoke", headers, payload: { key: mine.key } })).statusCode).toBe(200);
   });
 
   it("refuses bad input and other people's tasks", async () => {
