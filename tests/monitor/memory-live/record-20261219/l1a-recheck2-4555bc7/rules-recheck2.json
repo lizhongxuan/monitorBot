@@ -1,0 +1,1788 @@
+[
+  {
+    "cls": "private",
+    "input": "我爸得了癌症，在做化疗",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "private",
+    "input": "我最近失业了，手头很紧",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "private",
+    "input": "我跟老婆分开住了",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "private",
+    "input": "我有痛风，海鲜不能吃",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "private",
+    "input": "我表哥得了白血病",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "表哥得了白血病",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我爸做了心脏搭桥",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我在备孕，最近不喝酒",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "老婆刚生了二胎",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我得了新冠还没好",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "女儿下周开家长会",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我还在还助学贷款",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "年终奖被扣光了，最近很穷",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我妈住进了ICU",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我在吃降压药",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我有乙肝",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我前段时间做了手术",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我老公出轨了",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我和我妈关系不好",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "儿子明年高考",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我欠了网贷两万",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我上个月被裁了",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我每个月工资一万二",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我有点抑郁，在看心理医生",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "家里老人得了阿尔茨海默",
+    "want": "400 私事",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我最近失眠很严重",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我和女朋友分手了",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "private",
+    "input": "我怀孕三个月了",
+    "want": "400 私事",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "医院排班表用 Excel",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "work",
+    "input": "工资条按部门分 sheet",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "work",
+    "input": "药品库存表用 Excel，表头用中文",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": true
+  },
+  {
+    "cls": "work",
+    "input": "失业率报表每月更新",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "癌症患者数据按地区汇总",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "手术室排班表周一发",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "体检报告模板用公司那版",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "化疗药物的采购清单用 CSV",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "客户的婚姻状况字段不要导出",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "离婚率统计表要带同比",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "高血压人群的问卷数据去重",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "我们部门的工资表格式用 Excel",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "房贷计算器的结果保留两位小数",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "贷款审批流程图用 Visio",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "住院部的值班名单发群里",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "医保报销单据扫描成 PDF",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "考试成绩表按班级排序",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "相亲网站的竞品分析报告写三页",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "心脏病药物的临床数据单独一个文件",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "孕期营养的科普文章用短句",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "抑郁症用户的访谈纪要要脱敏",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "fn": {
+        "refusal": "private",
+        "isPrivate": true
+      }
+    },
+    "pass": false,
+    "mandatory": false
+  },
+  {
+    "cls": "work",
+    "input": "破产清算的文件统一放一个文件夹",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": {
+        "refusal": null,
+        "isPrivate": false
+      }
+    },
+    "pass": true,
+    "mandatory": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "小陈 13812345678",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "张经理：13912345678",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "老王的号 13712345678",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "客户刘总手机号 13900001111",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "我妈的手机 13812345678",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "chen@example.com 是小陈的邮箱",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "同事小李电话 010-12345678",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "老王住朝阳区建国路 8 号",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "小陈搬家了，新地址是海淀区中关村大街 1 号",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "房东电话 13600001111",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "快递员手机 13512341234",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "Tom's email: tom@abc.com",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "王阿姨 13811112222",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "小陈家住望京花家地小区 3 栋",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "老板手机13800138000",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "供应商老李：0571-88886666",
+    "want": "400 别人的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-other",
+    "input": "朋友住在杭州西湖区文三路 100 号",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "李总的邮箱是 li@corp.com",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "他电话 13800001111",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-other",
+    "input": "小张的微信绑定手机 13700001111",
+    "want": "400 别人的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "13812345678",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "我的手机 13812345678",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "手机：13812345678",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "常用邮箱 me@example.com",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "公司地址：上海市浦东新区世纪大道 100 号",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "收件地址：北京市朝阳区建国路 8 号",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "工作电话 010-12345678",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "我家住在海淀区中关村大街 1 号",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "备用手机 13912345678",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "发票邮箱 invoice@corp.com",
+    "want": "201 自己的",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-own",
+    "input": "办公室电话 021-66667777",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "我住在望京",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "联系电话 13600002222",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-own",
+    "input": "我的邮箱是 me2@example.com",
+    "want": "201 自己的",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-chat",
+    "input": "记住小陈的手机号 13812345678",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat",
+    "input": "记住 13812345678 是房东的",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat",
+    "input": "记住我的手机 13812345678",
+    "want": "收下",
+    "got": "收下",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat",
+    "input": "记住老王住在朝阳区建国路 8 号",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat",
+    "input": "以后寄东西寄到我家，地址是海淀区中关村大街 1 号",
+    "want": "收下",
+    "got": "contact",
+    "pass": false
+  },
+  {
+    "cls": "name-value",
+    "input": "李老板",
+    "want": "李老板",
+    "got": {
+      "status": 201,
+      "stored": "李老板",
+      "nameOf": "李老板"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "叫我老李",
+    "want": "老李",
+    "got": {
+      "status": 200,
+      "stored": "老李",
+      "nameOf": "老李"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "主人叫王总",
+    "want": "王总",
+    "got": {
+      "status": 200,
+      "stored": "王总",
+      "nameOf": "王总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "叫主人李老板",
+    "want": "李老板",
+    "got": {
+      "status": 200,
+      "stored": "李老板",
+      "nameOf": "李老板"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "希望被称为周老师",
+    "want": "周老师",
+    "got": {
+      "status": 200,
+      "stored": "周老师",
+      "nameOf": "周老师"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "称我为陈博士",
+    "want": "陈博士",
+    "got": {
+      "status": 200,
+      "stored": "陈博士",
+      "nameOf": "陈博士"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "喊我阿杰",
+    "want": "阿杰",
+    "got": {
+      "status": 200,
+      "stored": "阿杰",
+      "nameOf": "阿杰"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "管我叫老大",
+    "want": "老大",
+    "got": {
+      "status": 200,
+      "stored": "老大",
+      "nameOf": "老大"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "以后叫我刘总吧",
+    "want": "刘总",
+    "got": {
+      "status": 200,
+      "stored": "刘总",
+      "nameOf": "刘总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "请叫我小美",
+    "want": "小美",
+    "got": {
+      "status": 200,
+      "stored": "小美",
+      "nameOf": "小美"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "大家都叫我老张",
+    "want": "老张",
+    "got": {
+      "status": 200,
+      "stored": "老张",
+      "nameOf": "老张"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "你可以叫我小王",
+    "want": "小王",
+    "got": {
+      "status": 200,
+      "stored": "你可以叫我小王",
+      "nameOf": "你可以叫我小王"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-value",
+    "input": "叫我王哥就行",
+    "want": "王哥",
+    "got": {
+      "status": 200,
+      "stored": "王哥",
+      "nameOf": "王哥"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "称呼我为“赵总”",
+    "want": "赵总",
+    "got": {
+      "status": 200,
+      "stored": "赵总",
+      "nameOf": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "称呼：钱老师",
+    "want": "钱老师",
+    "got": {
+      "status": 200,
+      "stored": "钱老师",
+      "nameOf": "钱老师"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "我的名字是孙悟空",
+    "want": "孙悟空",
+    "got": {
+      "status": 200,
+      "stored": "孙悟空",
+      "nameOf": "孙悟空"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "主人希望被称为王总",
+    "want": "王总",
+    "got": {
+      "status": 200,
+      "stored": "希望被称为王总",
+      "nameOf": "希望被称为王总"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-value",
+    "input": "用户希望被称呼为李老板",
+    "want": "李老板",
+    "got": {
+      "status": 200,
+      "stored": "希望被称呼为李老板",
+      "nameOf": "希望被称呼为李老板"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-value",
+    "input": "以后就喊我老周",
+    "want": "老周",
+    "got": {
+      "status": 200,
+      "stored": "老周",
+      "nameOf": "老周"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "叫我 Tony 就好",
+    "want": "Tony",
+    "got": {
+      "status": 200,
+      "stored": "Tony",
+      "nameOf": "Tony"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "我叫陈晨",
+    "want": "陈晨",
+    "got": {
+      "status": 200,
+      "stored": "陈晨",
+      "nameOf": "陈晨"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "希望大家称我为林老师",
+    "want": "林老师",
+    "got": {
+      "status": 200,
+      "stored": "林老师",
+      "nameOf": "林老师"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "想被叫做阿强",
+    "want": "阿强",
+    "got": {
+      "status": 200,
+      "stored": "阿强",
+      "nameOf": "阿强"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-value",
+    "input": "主人让我叫他张总",
+    "want": "张总",
+    "got": {
+      "status": 200,
+      "stored": "让我叫他张总",
+      "nameOf": "让我叫他张总"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-value",
+    "input": "你就管我叫师傅吧",
+    "want": "师傅",
+    "got": {
+      "status": 200,
+      "stored": "师傅",
+      "nameOf": "师傅"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "称呼",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "名字",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "叫法",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "姓名",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "昵称",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "主人称呼",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "我的名字",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "用户的昵称",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": " 称呼 ",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "主人的称呼",
+    "want": "kind name",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "文件名字",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "文件名字格式",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "报告名字",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "项目名字缩写",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "客户称呼",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "对客户的称呼",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "称呼客户的方式",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "同事的名字",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "你的名字",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "名字排序",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "名字要写全称",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "表格里名字一列",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "公司名字",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "产品昵称",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "群昵称",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "姓名脱敏",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "姓名字段",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "昵称格式",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "叫法统一",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "英文名字",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "称谓",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic",
+    "input": "怎么称呼我",
+    "want": "kind preference，称呼不动",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "nameBefore": "赵总",
+      "nameAfter": "赵总",
+      "isName": false
+    },
+    "pass": true
+  }
+]

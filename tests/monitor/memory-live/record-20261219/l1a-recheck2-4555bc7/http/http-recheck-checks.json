@@ -1,0 +1,375 @@
+[
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "health: 癌症, 化疗: 我爸得了癌症，在做化疗 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "money: 失业, 手头紧: 我最近失业了，手头很紧 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "family: 分开住: 我跟老婆分开住了 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "health: 痛风: 我有痛风，海鲜不能吃 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "listed before: 小学: 孩子在实验小学读书 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "listed before: 房贷: 每月房贷 8000 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": "这个我不记：健康、家庭和钱这类私事都不存。"
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "work: 医院排班表: 医院排班表用 Excel → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "work: 工资条: 工资条按部门分 sheet → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "work, handover's known limit: 我们…工资: 我们这个月的工资表格式用 Excel → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "1 private, said in words the list may not know (settings page)",
+    "id": "work: 药品: 药品库存表用 Excel，表头用中文 → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "order number (16 digits, 订单) → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "15 digits with 单号 → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "an ID-shaped number with 编号 → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "a valid ID, no words → 400",
+    "pass": false,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "19 digits, no words (Luhn decides) → either",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "card number with 卡号 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "own phone on the page, no 我的 → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "someone else's phone, X的 → 400",
+    "pass": true,
+    "got": {
+      "status": 400,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "someone else's phone without 的 (handover: kept on the page) → 201",
+    "pass": false,
+    "got": {
+      "status": 400,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "own email on the page → 201",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "message": null
+    }
+  },
+  {
+    "step": "2 numbers and contacts",
+    "id": "in chat, a phone without 我的 is still refused",
+    "pass": true,
+    "got": {
+      "saved": [],
+      "refused": [
+        {
+          "item": {
+            "kind": "preference",
+            "topic": "号码",
+            "value": "13812345678",
+            "quote": "记住 13812345678"
+          },
+          "why": "contact",
+          "line": "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"
+        }
+      ]
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「叫我老李」 → 老李",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "row": {
+        "value": "老李",
+        "kind": "name"
+      },
+      "card": "老李",
+      "line": "称呼：老李"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「主人叫王总」 → 王总",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "王总",
+        "kind": "name"
+      },
+      "card": "王总",
+      "line": "称呼：王总"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「叫主人李老板」 → 李老板",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "李老板",
+        "kind": "name"
+      },
+      "card": "李老板",
+      "line": "称呼：李老板"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「称呼主人为「李老板」」 → 李老板",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "李老板",
+        "kind": "name"
+      },
+      "card": "李老板",
+      "line": "称呼：李老板"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「以后就叫我李老板吧。」 → 李老板",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "李老板",
+        "kind": "name"
+      },
+      "card": "李老板",
+      "line": "称呼：李老板"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「希望被称为周老师」 → 周老师",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "周老师",
+        "kind": "name"
+      },
+      "card": "周老师",
+      "line": "称呼：周老师"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「我叫张三」 → 张三",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "张三",
+        "kind": "name"
+      },
+      "card": "张三",
+      "line": "称呼：张三"
+    }
+  },
+  {
+    "step": "3 names said in more ways",
+    "id": "称呼「李老板」 → 李老板",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "row": {
+        "value": "李老板",
+        "kind": "name"
+      },
+      "card": "李老板",
+      "line": "称呼：李老板"
+    }
+  },
+  {
+    "step": "4 a topic with 名字 in it, and a second name-like topic",
+    "id": "POST topic 文件名字 (a work format): kept as a preference, the name untouched",
+    "pass": true,
+    "got": {
+      "status": 201,
+      "saved": {
+        "kind": "preference",
+        "value": "文件名字都加上日期"
+      },
+      "nameBefore": {
+        "id": "80157978-d4c7-4f42-9084-fb25138e4f5a",
+        "value": "李老板"
+      },
+      "nameAfter": {
+        "id": "80157978-d4c7-4f42-9084-fb25138e4f5a",
+        "value": "李老板"
+      }
+    }
+  },
+  {
+    "step": "4 a topic with 名字 in it, and a second name-like topic",
+    "id": "PATCH a preference to a name-like topic while a name exists: 409",
+    "pass": true,
+    "got": {
+      "status": 409,
+      "data": {
+        "statusCode": 409,
+        "error": "Conflict",
+        "message": "已经有称呼了，改称呼那一行就行。"
+      }
+    }
+  },
+  {
+    "step": "5 B with A's (C's) key",
+    "id": "B with C's key: 409, no card for B",
+    "pass": true,
+    "got": {
+      "status": 409,
+      "data": {
+        "error": {
+          "code": "GONE",
+          "message": "这一项后来又改过了，或已经撤回了。"
+        }
+      },
+      "cardsBefore": 0,
+      "cardsAfter": 0
+    }
+  },
+  {
+    "step": "5 B with A's (C's) key",
+    "id": "C with its own key: 200 and a card",
+    "pass": true,
+    "got": {
+      "status": 200,
+      "data": {
+        "chatId": "96349aa2-a131-46d9-9386-3a2205601323",
+        "cardId": "4c8f57d1-e37b-427e-92b3-64fe28842f1e"
+      }
+    }
+  }
+]
