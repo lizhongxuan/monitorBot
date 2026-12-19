@@ -237,7 +237,8 @@ export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Parti
   // Final verify P2-4: passed, but the sub-Bot said it could not do it. Counted apart, as goalBatches and the rail do.
   if (saidNotDone(row)) return { label: "子 Bot 说没做成", tone: "red", group: "done", rank: 7.5 };
   const m = row.monitor;
-  if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
+  // R3 N3: what monitoring finds is 异常, the same word as the check's reminder.
+  if (m?.watching) return m.lastOk === false ? { label: "监控 · 异常", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
   if (m && row.status === "PAUSED") return { ...statusMeta.PAUSED, label: "监控已暂停" };
   return statusMeta[row.status];
