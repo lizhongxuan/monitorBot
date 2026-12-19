@@ -1,12 +1,31 @@
 // PA-08: explicit preferences and repeated decisions (/api/monitor/memory/*).
 
+/** Memory line L1 (design §2.1, §3): how to call the owner (one), how things are done, what the owner follows (≤5). */
+export type MemoryKind = "name" | "preference" | "focus";
+/** Where a preference applies: 交付 (handed-over work carries it), 说话 (how moni talks), 生活 (chat only). */
+export type MemoryUse = "交付" | "说话" | "生活";
+
 export interface PreferenceView {
   id: string;
   topic: string;
   value: string;
   /** "" applies to every project. */
   project: string;
-  source: "settings" | "chat";
+  /** chat: the owner said it; settings: typed on the page; records: the owner clicked 〔记下〕 on a counted topic. */
+  source: "settings" | "chat" | "records";
+  kind: MemoryKind;
+  use: MemoryUse;
+  /** D6: a private item; it never reaches a sub-Bot or a proxy answer. */
+  sensitive: boolean;
+  /** forgotten: kept 7 days so it can be put back, read by no prompt. */
+  status: "active" | "candidate" | "forgotten";
+  /** The owner's own words and where they were said (§7); none for the settings page. */
+  quote?: string;
+  chatId?: string;
+  turnId?: string;
+  /** The value this one replaced (撤回 puts it back). */
+  previousValue?: string;
+  forgottenAt?: string;
   createdAt: string;
   updatedAt: string;
 }

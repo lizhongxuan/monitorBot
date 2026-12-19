@@ -19,6 +19,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "session.main.created": "建立主会话", "assistant.rename": "主 Bot 改名", "assistant.main_bot.recorded": "记下主 Bot",
   "bot.create": "创建主 Bot", "bot.edit": "修改主 Bot", "bot.bind": "绑定主 Bot",
   "memory.preference.created": "新增偏好", "memory.preference.updated": "修改偏好", "memory.preference.deleted": "删除偏好",
+  "memory.preference.forgotten": "忘掉记住的事",
   "memory.decision.recorded": "记下你的决定", "memory.decision.delegated": "按习惯代办", "memory.decision.forgotten": "忘记习惯决定",
   "managed_bot.designed": "设计子 Bot", "managed_bot.created": "创建子 Bot", "managed_bot.reclaimed": "回收闲置子 Bot",
   "managed_bot.version.promoted": "启用子 Bot 新版本", "managed_bot.version.rejected": "子 Bot 新版本未通过试跑",

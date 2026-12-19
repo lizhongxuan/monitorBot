@@ -859,8 +859,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   });
 
   it("memory line L3: the plan and the sub-Bot's first message carry the owner's delivery preferences, nothing private; the sub-Bot runs with memory off", async () => {
-    for (const [topic, value] of [["表头", "表头用中文"], ["饮食", "不吃香菜"], ["健康", "对花生过敏"], ["称呼", "称呼主人为「李老板」"]] as const)
+    for (const [topic, value] of [["表头", "表头用中文"], ["饮食", "不吃香菜"], ["称呼", "称呼主人为「李老板」"]] as const)
       await database.transaction(user, tx => savePreference(tx, { topic, value, project: "" }));
+    // L1, D6 B: a private item is no longer kept; one kept before (sensitive), even marked 交付, still stays out.
+    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source,use,sensitive)
+      VALUES ($1,$2,$3,$4,'健康','对花生过敏','chat','交付',true)`, [ORG, PROJECT, USER, randomUUID()]));
     plans.set("[长期要求]", () => ({ capability: "standing-req", subBot: spec("standing-req"),
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
     const t = await accept("[长期要求] 导出订单");

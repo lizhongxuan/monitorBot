@@ -24,7 +24,7 @@ const ctx = (history: DecisionRecord[], extra: object = {}) => ({ action: { kind
 
 describe("PA-08 chat wiring (R4 integration)", () => {
   const pref = (topic: string, value: string, project = ""): PreferenceView =>
-    ({ id: randomUUID(), topic, value, project, source: "settings", createdAt: "", updatedAt: "" });
+    ({ id: randomUUID(), topic, value, project, source: "settings", kind: "preference", use: "说话", sensitive: false, status: "active", createdAt: "", updatedAt: "" });
   it("adds saved preferences after the message, never before it, and answers 'what do you remember' from them", () => {
     expect(withPreferences("导出订单", [])).toBe("导出订单");
     const sent = withPreferences("导出订单", [pref("报表格式", "CSV"), pref("时区", "CST", "orders")]);

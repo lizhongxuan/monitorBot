@@ -46,6 +46,10 @@ CREATE UNIQUE INDEX monitor_preferences_one_name ON monitor_preferences (organiz
   WHERE kind = 'name' AND status = 'active';
 CREATE INDEX monitor_preferences_forgotten ON monitor_preferences (forgotten_at) WHERE status = 'forgotten';
 
+-- §5.2: a turn that said something the owner had moni forget is masked for the planner while the item can still be
+-- put back (owner-memory.ts forgottenTurns finds it by the item); the 7-day cleanup stamps it here before the item goes.
+ALTER TABLE monitor_chat_turns ADD COLUMN forgotten_at timestamptz;
+
 -- §5.2 / §7: the audit trail keeps ids and kinds, not the owner's words. The app role may only append to audit_log
 -- (store/app-role.ts), so the rows written before this are cleaned here, once: the main Bot's saves lose their
 -- `source` (the owner's sentence), and a proxy answer's silent notice keeps its source label without the excerpt.

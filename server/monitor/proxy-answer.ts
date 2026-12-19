@@ -11,7 +11,6 @@ import { ALWAYS_CONFIRM, type AlwaysConfirmAction } from "./authorization.ts";
 import type { AnswerSource, ProxiedAnswer } from "./managed-bots/spec.ts";
 import { listDecisions } from "./memory/decisions.ts";
 import { preferencesFor } from "./memory/preferences.ts";
-import { isName, isPrivate, useOf } from "./memory/owner-memory.ts";
 import { tellNotice } from "./notice-reminders.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
@@ -66,8 +65,8 @@ export async function answerSources(tx: StoreTransaction, target: AnswerFor): Pr
   const project = subjectProjectOf(pieces);
   if (citable(pieces).length) out.push({ kind: "spec", id: "spec", label: "你交代任务时的原话", text: renderSources(pieces, 4000).text, pieces,
     ...(target.asked ? { asked: target.asked } : {}) });
-  // Memory line L3 (design §4): no name, no life habit and no private item (D6) answers for the owner to a sub-Bot.
-  for (const p of (await preferencesFor(tx, project)).filter(p => !isName(p.topic) && !isPrivate(p.topic, p.value) && useOf(p.topic, p.value) !== "生活").slice(0, 30))
+  // Memory line L3 (design §4): no name, no focus, no life habit and no private item (D6) answers for the owner to a sub-Bot.
+  for (const p of (await preferencesFor(tx, project)).filter(p => p.kind === "preference" && !p.sensitive && p.use !== "生活").slice(0, 30))
     out.push({ kind: "preference", id: p.id, label: `偏好「${cut(p.topic, 60)}」`, text: `${p.topic}：${p.value}` });
   // Only what decisions.ts already decides on the owner's behalf ('auto': three same answers, never ALWAYS_CONFIRM),
   // and only the decisions of this task's project: every pattern names one, so an unknown project borrows none. Memory
