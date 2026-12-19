@@ -1,0 +1,62 @@
+{
+  "purged": 1,
+  "row": [],
+  "valueIn": {
+    "audit_log": [],
+    "monitor_revocations": []
+  },
+  "quoteIn": {
+    "audit_log": 0,
+    "monitor_revocations": 0
+  },
+  "http": [
+    {
+      "path": "/api/monitor/my-settings/revoke",
+      "body": {
+        "key": "preference:d762f6eb-e3db-47e0-bcdc-308045bf8003:1797660500656"
+      },
+      "status": 200,
+      "data": {
+        "chatId": "e20b85a3-d5ed-435f-9525-53db79fa6698",
+        "cardId": "12cee561-e2dc-4366-94a7-3a8008f154f3"
+      }
+    },
+    {
+      "path": "/api/monitor/revoke-cards/12cee561-e2dc-4366-94a7-3a8008f154f3/revoke",
+      "body": {
+        "key": "preference:d762f6eb-e3db-47e0-bcdc-308045bf8003:1797660500656"
+      },
+      "status": 200,
+      "data": {
+        "revocationId": "463b1806-6fff-4e68-bf67-47e15fd6bc18",
+        "what": "记住「列宽」：表格列宽都调到 20",
+        "changeClass": "result_preserving",
+        "notice": "已撤回：记住「列宽」：表格列宽都调到 20。撤错了可以点「恢复」。"
+      }
+    },
+    {
+      "path": "/api/monitor/revocations/463b1806-6fff-4e68-bf67-47e15fd6bc18/restore",
+      "body": {},
+      "status": 200,
+      "data": {
+        "notice": "已恢复：记住「列宽」：表格列宽都调到 20。"
+      }
+    },
+    {
+      "path": "/api/monitor/memory/items/d762f6eb-e3db-47e0-bcdc-308045bf8003/forget",
+      "body": {},
+      "status": 200,
+      "data": {
+        "forgotten": {
+          "id": "d762f6eb-e3db-47e0-bcdc-308045bf8003",
+          "kind": "preference",
+          "topic": "列宽",
+          "value": "表格列宽都调到 20",
+          "project": "",
+          "label": "列宽",
+          "key": "preference:d762f6eb-e3db-47e0-bcdc-308045bf8003:forgot:1797660500686"
+        }
+      }
+    }
+  ]
+}

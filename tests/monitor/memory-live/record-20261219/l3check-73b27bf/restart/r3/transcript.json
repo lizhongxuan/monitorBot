@@ -1,0 +1,87 @@
+[
+  {
+    "label": "call",
+    "said": "你叫我李老板",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，李老板。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "你叫我李老板",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 4,
+      "sent": 128,
+      "turn": 399,
+      "answer": 5306,
+      "tasks": 5307
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "restart",
+    "restart": true,
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "askMain",
+    "said": "我叫什么？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "李老板，您让我叫您李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 3,
+      "sent": 43,
+      "turn": 293,
+      "answer": 1697,
+      "tasks": 1697
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "askNew",
+    "said": "我叫什么？",
+    "chat": "new:01763b2e",
+    "status": "READY",
+    "answer": "李老板，您叫李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 290,
+      "field": 293,
+      "sent": 318,
+      "turn": 571,
+      "answer": 1973,
+      "tasks": 1973
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

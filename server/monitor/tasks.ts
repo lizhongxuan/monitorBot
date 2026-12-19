@@ -11,6 +11,7 @@ import {
   type TaskWorkView,
 } from "../../web/monitor/src/task-contract.ts";
 import { workFor } from "./work-items.ts";
+import { followView, WATCH_ENDED } from "./follow-links.ts";
 import { revisionBase, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
@@ -159,16 +160,18 @@ const GOAL_COLUMN = `,(SELECT jsonb_build_object('id',g.id,'title',g.title,'tota
      AND r.user_id=t.user_id AND r.task_id=t.id AND r.task_revision=t.revision AND r.attempt=t.attempt) AS report`;
 
 /** What the last watch run of a monitor found (monitor_tasks.watch_state). */
-export interface WatchState { runs: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string }
+// Liveliness v1: ended = the time the owner wrote has passed (follow-links.ts endWatchIfDue); the checks stopped for good.
+export interface WatchState { runs: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
 
 function monitorView(row: Pick<TaskRow, "kind" | "watch_every_minutes" | "watch_state" | "status" | "acceptance">): TaskView["monitor"] {
   if (row.kind !== "monitor") return undefined;
   const w = row.watch_state ?? { runs: 0 };
+  const watching = row.status === "DONE" && row.acceptance === "PASSED" && !w.paused && !w.ended;
   return { everyMinutes: row.watch_every_minutes ?? DEFAULT_WATCH_MINUTES,
-    watching: row.status === "DONE" && row.acceptance === "PASSED" && !w.paused, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}),
+    watching, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}), ...(w.ended ? { ended: true } : {}),
     ...(w.lastRunAt ? { lastRunAt: w.lastRunAt } : {}), ...(typeof w.lastOk === "boolean" ? { lastOk: w.lastOk } : {}),
     ...(w.lastDetail ? { lastDetail: w.lastDetail.slice(0, 300) } : {}),
-    ...(w.nextAt && row.status === "DONE" && !w.paused ? { nextAt: w.nextAt } : {}) };
+    ...(w.nextAt && watching ? { nextAt: w.nextAt } : {}) };
 }
 
 type AcceptanceCheckView = NonNullable<TaskView["acceptanceEvidence"]>["checks"][number];
@@ -309,6 +312,16 @@ export async function getTask(tx: StoreTransaction, id: string): Promise<TaskVie
     FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND thread_tokens IS NOT NULL ORDER BY at DESC LIMIT 1`, [...owner(tx), id])).rows[0];
   if (meter) view.tokens = { used: meter.used, budget: meter.budget, left: Math.max(0, meter.budget - meter.used), estimated: meter.estimated };
   await withWork(tx, [view], await assistantName(tx));
+  // Liveliness v1: the follow-up this task is part of, and whether it still holds (follow-links.ts).
+  const follow = await followView(tx, id);
+  if (follow) view.follow = follow;
+  // Review P2-9: past the owner's time the check has ended, even before its next run writes it (endWatchIfDue).
+  // shortcut: only this page; the task list (monitorView) says so once that run has ended it, within one interval.
+  if (follow?.role === "check" && follow.ended === "deadline" && view.monitor?.watching) {
+    const { nextAt: _next, ...monitor } = view.monitor;
+    view.monitor = { ...monitor, watching: false, ended: true };
+    view.summary = WATCH_ENDED;
+  }
   return view;
 }
 
@@ -322,7 +335,7 @@ async function withWork(tx: StoreTransaction, views: TaskView[], mainName: strin
   const work = await workFor(tx, views.map(v => v.id), mainName, false);
   for (const v of views) {
     const w = work.get(v.id);
-    if (w?.latest?.line && v.status === "FAILED" && /^主 Bot 6 次都没排出能执行的安排/.test(v.summary)) v.summary = w.latest.line;
+    if (w?.latest?.line && v.status === "FAILED" && /^(主 Bot )?6 次都没排出能执行的安排/.test(v.summary)) v.summary = w.latest.line;
     if (w) v.work = { total: w.total, ...(w.latest ? { latest: w.latest } : {}) };
     const reviews = w?.groups.flatMap(g => g.items.flatMap(i => i.detail?.card?.review ?? []));
     if (reviews?.length) v.reviews = reviews;
@@ -671,7 +684,10 @@ interface LockedTask { revision: number; holder_seq: string; status: TaskStatus;
  */
 /** A monitor whose first run passed and whose checks the server keeps re-running. */
 const watching = (t: Pick<LockedTask, "kind" | "status" | "acceptance" | "watch_state">) =>
-  t.kind === "monitor" && t.status === "DONE" && t.acceptance === "PASSED" && !t.watch_state?.paused;
+  t.kind === "monitor" && t.status === "DONE" && t.acceptance === "PASSED" && !t.watch_state?.paused && !t.watch_state?.ended;
+/** watching() in SQL over the monitor_tasks alias `t` (R2-test F7: such a task is still at work, though DONE). */
+export const watchingSql = (t: string) => `(${t}.kind='monitor' AND ${t}.status='DONE' AND ${t}.acceptance='PASSED'
+  AND coalesce(${t}.watch_state->>'paused','false')='false' AND coalesce(${t}.watch_state->>'ended','')='')`;
 
 /** The next watch run of a monitor (one job per task revision and holder). */
 export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
@@ -926,7 +942,8 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       await set(`revision=$6,acceptance='NONE',status='PAUSING',summary='需求已更新，正在停止旧版本的执行'`, [revision]);
       await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision, holderSeq, attempt: task.attempt, commandId, then: "revise" });
     } else {
-      await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行',watch_state=watch_state-'paused'`, [revision]);
+      // Liveliness v1: the owner's change also lifts an ended check (its deadline was the old requirement's).
+      await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行',watch_state=watch_state-'paused'-'ended'`, [revision]);
       await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1,
         ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) }, 0, TASK_COMMAND_PRIORITY);
     }

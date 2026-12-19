@@ -116,6 +116,10 @@
 .activity-line>svg{width:16px;height:16px;margin-top:3px;color:var(--muted)}
 .activity-line[data-kind=alert]>svg{color:var(--t-red)}
 .activity-line[data-kind=restored]>svg{color:var(--t-green)}
+/* Liveliness v1: a local check's failure is called 异常; this member's own line under it reads as plain text. */
+.activity-line .mb-problem{display:inline-block;margin-right:6px;padding:0 6px;border:1px solid var(--t-red);border-radius:6px;color:var(--t-red);font-size:11.5px;font-weight:600;line-height:1.5}
+.activity-line .mb-impact{margin:2px 0 0;color:var(--text)}
+.task-follow{margin:2px 0 0;color:var(--muted);font-size:13px;line-height:1.6}
 .activity-line>time{font-size:12px;font-variant-numeric:tabular-nums;line-height:22px;color:var(--muted)}
 .activity-line .message-tools{position:absolute;top:6px;bottom:auto;left:auto;right:0;background:var(--sheet);border-radius:6px}
 .activity-line:is(:hover,:focus-within)>time{visibility:hidden}

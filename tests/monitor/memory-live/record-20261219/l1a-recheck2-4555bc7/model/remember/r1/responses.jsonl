@@ -1,0 +1,11 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"6cea9420138335cf96b0e7ede2f39257ebd606cbf6f6e1ca108fc0d3971ea158","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"157ae7b5f3bf6c0d303471d76da3dfc074a759581029c5d7894210ecba32c46d","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的，我记住了：你不吃香菜。\"}","toolCalls":[]}
+{"n":4,"role":"main-bot","requestHash":"b399e7028d29c08f3b280d459f837cbaa73a47d8395e312e430e08b9d54a8ca9","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好\"}"}]}
+{"n":5,"role":"main-bot","requestHash":"994550dd9a2ce5706a51a83945cee73c153843cd9aa4ecdb4154f16271ebfa74","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"饮食偏好\", \"value\": \"不吃香菜\", \"source\": \"记住我不吃香菜\"}}"}]}
+{"n":6,"role":"main-bot","requestHash":"c752aafc9c851d56aa67d5421b318978127de681cce0204b86fef9adbeb706de","http":200,"said":"记住了，主人，您不吃香菜。","toolCalls":[]}
+{"n":7,"role":"router","requestHash":"c7ea9c3f2c8204ade15d78aca202692fa96b31e92b0d9616b786c4edcee6a03e","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的李老板，以后都这样称呼您。\"}","toolCalls":[]}
+{"n":8,"role":"main-bot","requestHash":"889b0ea86d8ec9982e588ced4af894ccbab93e6d9be82b59c8a785399bfd40da","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"以后都叫用户“李老板”\", \"source\": \"以后都叫我李老板，记住\"}}"}]}
+{"n":9,"role":"main-bot","requestHash":"9747bf2d6f7edbf6f099f267896a053ddd1305aa024995c7e279fdb598a35800","http":200,"said":"记住了，李老板。","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"6a7a8001b24f123e105b1162e385415db04ee0c37e0e45646b6ea08567c2d117","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，您不吃香菜。我记着这条，以后帮您点餐、写菜单都会避开。\"}","toolCalls":[]}
+{"n":11,"role":"router","requestHash":"4d49d16004a89f86d60998078fa5f3613792593ce65c50e9fb82b4b60c3ced02","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板。\"}","toolCalls":[]}

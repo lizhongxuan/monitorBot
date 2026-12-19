@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { acceptTask, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { handoverPieces, recordSources, withHanded } from "../../monitor/provenance.ts";
@@ -14,10 +14,14 @@ import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requireRoles, SECRET } from "./shared.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
+import { linkHandOver } from "../../monitor/follow-links.ts";
+import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
 
 export interface Candidate {
   id:string; revision:number; title:string; receipt:string; status:string; summary:string; spec:string;
   linked?:boolean;
+  /** R2-test F7: a check still re-running though DONE (concurrent-messages.ts activeTargets); the planner sees WATCHING. */
+  watching?:boolean|null;
   confirmation?:string;
   question?:{ title:string; options:string[] };
 }
@@ -188,8 +192,10 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       const sourceNote=sources.map(file=>file.name+" 第 "+file.revision+" 版").join("、");
       const ack=item.kind==="task" && item.ack;
       const natural=ack && /我/.test(ack) && !/已|正在|接下|授权|批准|同意|拒绝|暂停|取消|发布|外发|上传|发送到|执行中|完成了|做好了/.test(ack);
+      // Liveliness v1 (C8) on release 3a2f46a's wording: a watch also says its interval; the deadline replaces this
+      // line below only once its link is saved (follow-links.ts linkHandOver).
       const reply=sourceNote ? `我会用 ${sourceNote}的副本来做「${task.title}」，保留原文件。` :
-        item.kind==="watch" ? `我先验证「${task.title}」的检查方式。` :
+        item.kind==="watch" ? `我先验证「${task.title}」的检查方式，跑通后每 ${item.minutes} 分钟检查一次，有变化就提醒你。` :
         natural ? ack : needsName(task.title) ? "我会按刚才说的做，结果放在这里。" :
         /^随机.*(?:图片|插画|图)$/.test(task.title) ? "那我来挑主题和画风，画好后把图放在这里。" :
         `我来做「${task.title}」，做好后把结果放在这里。`;
@@ -197,6 +203,9 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
         (rows && "unread" in rows ? "这件没有逐行核对："+rows.unread+"，做好后请自己核对一下。" : ""));
     }
   }
+  // Liveliness v1: one task and one watch with a time the owner wrote: the result depends on the check until then.
+  const follow=await linkHandOver(tx,{turnId:row.id,chatId:row.chat_id,message:row.message,items,ids});
+  if (follow) lines[follow.index]=no(follow.index)+follow.line;
   return {answer:lines.join("\n"),refs,ids};
 }
 
@@ -207,22 +216,36 @@ const SPLIT_KIND={task:"task",watch:"monitor",monitor:"demand",update:"task",edi
 async function sourceTurns(tx:StoreTransaction,chat:string,id:string,limit:number):Promise<HandoverTurn[]> {
   if (!limit) return [];
   const s=tx.scope;
+  // Memory L2: a task's recorded sources never copy a forgotten item either (same rows, same order as the brief).
+  const hidden=await masked(tx,chat);
   return (await tx.query<HandoverTurn>(`SELECT message AS said,answer,id,version,true AS settled FROM monitor_chat_turns
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
       AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4)
       AND superseded_by IS NULL AND message IS NOT NULL AND status='READY'
       AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT $6`,
-    [s.organizationId,s.projectId,s.userId,chat,id,limit])).rows.reverse();
+    [s.organizationId,s.projectId,s.userId,chat,id,limit])).rows.reverse()
+    .map(t=>t.id && hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
 }
 
 export async function previousMessages(tx:StoreTransaction,chat:string,id:string,onlyMissing=false) {
   return (await recentConversation(tx,chat,id,onlyMissing)).messages;
 }
 
+/** Memory L2 (design §5.2): what a turn that said something now forgotten reads as, wherever a model gets the history. */
+export const FORGOTTEN_TURN = "（这句说的事你让我忘了）";
+/**
+ * The turns of this chat to mask (L1 forgottenTurns). It throws on a database error, and so does the caller: a history
+ * that might still carry a forgotten item is never sent (design §11.3, required).
+ */
+async function masked(tx:StoreTransaction,chat:string) {
+  return new Set(await forgottenTurns(tx,chat));
+}
+
 export async function recentConversation(tx:StoreTransaction,chat:string,id:string,onlyMissing=false) {
   const s=tx.scope;
-  const rows=await tx.query<{said:string;answer:string|null;clarifying:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
-    SELECT message AS said,answer,native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
+  const hidden=await masked(tx,chat);
+  const rows=await tx.query<{id:string;said:string;answer:string|null;clarifying:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
+    SELECT id,message AS said,answer,native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
       (routing->>'action'='clarifying' AND length(message)<=600 AND seq=(
         SELECT max(seq) FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
           AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5))) AS clarifying FROM monitor_chat_turns
@@ -232,7 +255,7 @@ export async function recentConversation(tx:StoreTransaction,chat:string,id:stri
       AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT 6`,
     [s.organizationId,s.projectId,s.userId,chat,id]);
   // Decisions handled locally do not exist in the native model's thread.
-  const history=rows.rows.reverse();
+  const history=rows.rows.reverse().map(t=>hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
   const start=onlyMissing ? history.findLastIndex(t=>t.in_thread)+1 : 0;
   const messages=history.slice(start).map(({said,answer,clarifying})=>({
     ...(clarifying ? {clarifying:true} : {}),
@@ -250,14 +273,17 @@ export async function conversationTasks(tx:StoreTransaction,chat:string) {
   const s=tx.scope;
   const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null}>(`
     WITH scoped AS (
-      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,t.status IN ('DONE','FAILED','CANCELLED') AS ended
+      -- R2-test F7: a check still re-running is not over though DONE (the planner read it as ended and found nothing to stop).
+      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,
+        t.status IN ('DONE','FAILED','CANCELLED') AND NOT ${watchingSql("t")} AS ended,
+        CASE WHEN ${watchingSql("t")} THEN 'WATCHING' ELSE t.status END AS shown
       FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
         AND (t.parent_chat_id=$4 OR (t.chat_id=$4 AND t.owner_kind='sub'))
     ), ranked AS (
       SELECT *,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
     )
-    SELECT t.title,t.status,t.ended,files.checks FROM ranked t
+    SELECT t.title,t.shown AS status,t.ended,files.checks FROM ranked t
     JOIN monitor_task_revisions v ON v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=t.id AND v.revision=t.revision
     LEFT JOIN LATERAL (${verifiedFiles}) files ON t.status='DONE'

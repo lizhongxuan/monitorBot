@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppConfig } from "../config.ts";
 import { createMonitorApp } from "../main.ts";
 import { savePreference } from "./memory/preferences.ts";
+import { forget, ownerCard, remember, type MemoryItem } from "./memory/owner-memory.ts";
+import { liveChanges, openRevokeCard, restoreRevocation, revokeChange } from "./revoke.ts";
 import { seedLocalFixture } from "./seed.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
@@ -120,4 +122,54 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D5 revoke on the loc
     const chat = (await call("GET", `/chats/${main}`)).json<{ messages: Array<{ role: string; content: string }> }>();
     expect(chat.messages.filter(m => m.content === REVOKE_PROMPT).length).toBe(before);
   });
+
+  // Opens cards without a 不对 in the chat, so it runs after the test above that counts both.
+  it("memory L1: a forget is on the card for 7 days and taking it back puts the item back; a remembered item comes back whole", async () => {
+    const turn = randomUUID();
+    const keep = (message: string, items: Omit<MemoryItem, "contact">[]) =>
+      tx(t => remember(t, { items: items.map(i => ({ ...i, contact: "无" as const })), chatId: main, turnId: turn, message, by: "chat" }));
+    const open = async (pin: string) => {
+      const id = (await tx(t => openRevokeCard(t, { chatId: main, turnId: turn, pin })))!;
+      return (await cards()).find(c => c.id === id)!;
+    };
+    const name = (await keep("你叫我李老板", [{ kind: "name", topic: "称呼", value: "李老板", quote: "你叫我李老板" }])).saved[0]!;
+    const forgot = await tx(t => forget(t, { topic: "称呼", quote: "忘掉我的称呼", chatId: main, turnId: turn }));
+    const gone = "forgotten" in forgot ? forgot.forgotten[0]! : undefined;
+    // The forget is a change of its own, named by its kind, never by the old value.
+    let card = await open(gone!.key);
+    const item = card.items.find(i => i.key === gone!.key)!;
+    expect(item.what).toBe("忘掉「称呼」");
+    expect(card.items.map(i => i.what).join("\n")).not.toContain("李老板");
+    expect(card.picked).toBe(gone!.key);
+    const taken = await tx(t => revokeChange(t, card.id, gone!.key, false));
+    expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBe("李老板");
+    // Not listed again; 恢复 forgets it again.
+    expect((await tx(liveChanges)).map(c => c.key)).not.toContain(gone!.key);
+    await tx(t => restoreRevocation(t, taken.revocationId, false));
+    expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBeUndefined();
+    // A forget is not put back over a name said after it.
+    const again = await tx(liveChanges);
+    const forgetAgain = again.find(c => c.objectId === name.id)!;
+    expect(forgetAgain.what).toBe("忘掉「称呼」");
+    await keep("叫我王总", [{ kind: "name", topic: "称呼", value: "王总", quote: "叫我王总" }]);
+    card = await open(forgetAgain.key);
+    await expect(tx(t => revokeChange(t, card.id, forgetAgain.key, false))).rejects.toMatchObject({ statusCode: 409 });
+    // Past 7 days a forget is not on the card any more.
+    await tx(t => t.query("UPDATE monitor_preferences SET forgotten_at=clock_timestamp()-interval '8 days' WHERE id=$1", [name.id]));
+    expect((await tx(liveChanges)).map(c => c.objectId)).not.toContain(name.id);
+
+    // 撤回 right after 记住 takes it out; 恢复 brings back its kind, use, project and where it was said.
+    const diet = (await keep("我不吃香菜", [{ kind: "preference", topic: "饮食", value: "不吃香菜", quote: "我不吃香菜" }])).saved[0]!;
+    card = await open(diet.key);
+    const out = await tx(t => revokeChange(t, card.id, diet.key, false));
+    expect(await value("饮食")).toBeUndefined();
+    await tx(t => restoreRevocation(t, out.revocationId, false));
+    expect((await pool.query(`SELECT kind,use,subject_project,chat_id,turn_id,status FROM ${schema}.monitor_preferences WHERE id=$1`, [diet.id])).rows[0])
+      .toEqual({ kind: "preference", use: "生活", subject_project: "", chat_id: main, turn_id: turn, status: "active" });
+    // The owner's words stay out of the revocations and the audit trail (§7).
+    const copies = await pool.query<{ t: string }>(`SELECT before_value::text || after_value::text AS t FROM ${schema}.monitor_revocations
+      UNION ALL SELECT details::text FROM ${schema}.audit_log WHERE action LIKE 'revoke.%' OR action LIKE 'memory.%'`);
+    for (const words of ["你叫我李老板", "我不吃香菜", "叫我王总"]) expect(copies.rows.map(r => r.t).join("\n")).not.toContain(words);
+  });
+
 });

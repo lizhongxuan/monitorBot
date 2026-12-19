@@ -4,6 +4,8 @@ import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, enqueueJob } from "../store/repositories.ts";
 import { expireTemporaryBots } from "./handlers.ts";
 import { sweepInvestigations } from "../investigations.ts";
+import { dropOldOutputs } from "../../routes/monitor/planner-output.ts";
+import { purgeForgotten } from "../memory/owner-memory.ts";
 
 // The tool line's timed work, run by the worker every few seconds (database only, no model call):
 // - design 6.11 / audit P1-9: a rule or collector moni paused is resumed at its deadline and the owner is told;
@@ -168,10 +170,14 @@ async function ageConfigs(tx: StoreTransaction, now: Date) {
 export async function toolSweep(database: MonitorDatabase, projectScope: StoreScope, { learning, now = new Date() }: { learning: boolean; now?: Date }) {
   const members = (await database.transaction(projectScope, tx => tx.query<{ userId: string }>(`SELECT user_id AS "userId" FROM project_memberships
     WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`, [projectScope.organizationId, projectScope.projectId]))).rows;
-  const out = { pauses: 0, approvals: 0, archived: 0, stale: 0, expired: 0, investigated: 0, fellBack: 0 };
+  const out = { pauses: 0, approvals: 0, archived: 0, stale: 0, expired: 0, investigated: 0, fellBack: 0, purged: 0 };
   for (const { userId } of members) {
     await database.transaction({ ...projectScope, userId }, async tx => {
       out.pauses += await endPauses(tx, now);
+      // Memory line L1 (§5.2): what the owner had moni forget is deleted after 7 days.
+      out.purged += await purgeForgotten(tx, now);
+      // Also expire planner outputs in chats the member never reopens.
+      await dropOldOutputs(tx);
       out.approvals += await expireApprovals(tx, now);
       out.expired += await expireTemporaryBots(tx, now, learning);
       const inv = await sweepInvestigations(tx, now);

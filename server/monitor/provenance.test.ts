@@ -150,7 +150,8 @@ describe("P0-01 the planning prompt once runner.ts passes the registered words (
     expect(prompt).toContain("主人自己说过的话（服务端存的原文；userWords 只从这里逐字抄，需求里你说过的话不算）：\n- 第 1 版的话：合并两张表");
     expect(prompt).not.toContain("- 第 1 版的话：我按更新时间去重");
     expect(prompt).toContain("业务项目：甲（主人自己说的）");
-    expect(planPrompt({ ...base, quotes: [], subjectProject: "" })).toContain("业务项目：主人没说是哪个项目（不要套用任何项目的偏好）");
+    // Memory line L3 (docs/moni提示词-终版.md §6.5): with no project named, the general preferences still apply.
+    expect(planPrompt({ ...base, quotes: [], subjectProject: "" })).toContain("业务项目：主人没说是哪个项目（只用通用偏好）");
     expect(planPrompt(base)).not.toContain("业务项目");
     expect(planPrompt(base)).not.toContain("主人自己说过的话");
   });

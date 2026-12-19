@@ -1,0 +1,279 @@
+{
+ "a": "/tmp/flyc-l1a/schema-release-547274f.json",
+ "b": "/tmp/flyc-l1a/schema-upgraded.json",
+ "differences": 28,
+ "lines": [
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_chat_turns",
+    "column_name": "forgotten_at",
+    "data_type": "timestamp with time zone",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "chat_id",
+    "data_type": "uuid",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "forgotten_at",
+    "data_type": "timestamp with time zone",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "kind",
+    "data_type": "text",
+    "is_nullable": "NO",
+    "column_default": "'preference'::text"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "previous_quote",
+    "data_type": "text",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "quote",
+    "data_type": "text",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "sensitive",
+    "data_type": "boolean",
+    "is_nullable": "NO",
+    "column_default": "false"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "status",
+    "data_type": "text",
+    "is_nullable": "NO",
+    "column_default": "'active'::text"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "turn_id",
+    "data_type": "uuid",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "use",
+    "data_type": "text",
+    "is_nullable": "NO",
+    "column_default": "'说话'::text"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "columns",
+   "row": {
+    "table_name": "monitor_preferences",
+    "column_name": "used_at",
+    "data_type": "timestamp with time zone",
+    "is_nullable": "YES",
+    "column_default": null
+   }
+  },
+  {
+   "only": "schema-release-547274f.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_source_check",
+    "def": "CHECK ((source = ANY (ARRAY['settings'::text, 'chat'::text])))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_forgotten_at",
+    "def": "CHECK (((status = 'forgotten'::text) = (forgotten_at IS NOT NULL)))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_kind_check",
+    "def": "CHECK ((kind = ANY (ARRAY['name'::text, 'preference'::text, 'focus'::text])))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_kind_not_null",
+    "def": "NOT NULL kind"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_previous_quote_check",
+    "def": "CHECK (((previous_quote IS NULL) OR ((char_length(btrim(previous_quote)) >= 1) AND (char_length(btrim(previous_quote)) <= 300))))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_quote_check",
+    "def": "CHECK (((quote IS NULL) OR ((char_length(btrim(quote)) >= 1) AND (char_length(btrim(quote)) <= 300))))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_sensitive_not_null",
+    "def": "NOT NULL sensitive"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_source_check",
+    "def": "CHECK ((source = ANY (ARRAY['settings'::text, 'chat'::text, 'records'::text])))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_status_check",
+    "def": "CHECK ((status = ANY (ARRAY['active'::text, 'candidate'::text, 'forgotten'::text])))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_status_not_null",
+    "def": "NOT NULL status"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_use_check",
+    "def": "CHECK ((use = ANY (ARRAY['交付'::text, '说话'::text, '生活'::text])))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "constraints",
+   "row": {
+    "t": "monitor_preferences",
+    "conname": "monitor_preferences_use_not_null",
+    "def": "NOT NULL use"
+   }
+  },
+  {
+   "only": "schema-release-547274f.json",
+   "part": "indexes",
+   "row": {
+    "tablename": "monitor_preferences",
+    "indexname": "monitor_preferences_topic",
+    "indexdef": "CREATE UNIQUE INDEX monitor_preferences_topic ON public.monitor_preferences USING btree (organization_id, project_id, user_id, subject_project, topic)"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "indexes",
+   "row": {
+    "tablename": "monitor_preferences",
+    "indexname": "monitor_preferences_forgotten",
+    "indexdef": "CREATE INDEX monitor_preferences_forgotten ON public.monitor_preferences USING btree (forgotten_at) WHERE (status = 'forgotten'::text)"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "indexes",
+   "row": {
+    "tablename": "monitor_preferences",
+    "indexname": "monitor_preferences_one_name",
+    "indexdef": "CREATE UNIQUE INDEX monitor_preferences_one_name ON public.monitor_preferences USING btree (organization_id, project_id, user_id) WHERE ((kind = 'name'::text) AND (status = 'active'::text))"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "indexes",
+   "row": {
+    "tablename": "monitor_preferences",
+    "indexname": "monitor_preferences_topic",
+    "indexdef": "CREATE UNIQUE INDEX monitor_preferences_topic ON public.monitor_preferences USING btree (organization_id, project_id, user_id, subject_project, topic) WHERE (status = 'active'::text)"
+   }
+  },
+  {
+   "only": "schema-upgraded.json",
+   "part": "migrations",
+   "row": {
+    "version": "101_owner_memory.sql"
+   }
+  }
+ ]
+}

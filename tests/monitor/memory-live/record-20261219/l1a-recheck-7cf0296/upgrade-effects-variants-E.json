@@ -1,0 +1,49 @@
+{
+  "ownerCard": {
+    "你的名字": "moni",
+    "主人的称呼": "文件名字都加上日期",
+    "偏好": [],
+    "关注": [],
+    "已忘掉": [
+      "称呼"
+    ]
+  },
+  "ownerCardProject": {
+    "你的名字": "moni",
+    "主人的称呼": "文件名字都加上日期",
+    "偏好": [],
+    "关注": [],
+    "已忘掉": [
+      "称呼"
+    ]
+  },
+  "brief": [],
+  "briefProject": [],
+  "recall": {
+    "lines": [
+      "称呼：文件名字都加上日期"
+    ],
+    "counts": {
+      "active": 1,
+      "name": 1,
+      "preference": 0,
+      "focus": 0,
+      "forgotten": 1,
+      "candidate": 0
+    }
+  },
+  "proxySources": [],
+  "forgetName": {
+    "forgotten": [
+      {
+        "id": "e1000000-0000-4000-8000-000000000002",
+        "kind": "name",
+        "topic": "文件名字",
+        "value": "文件名字都加上日期",
+        "project": "",
+        "label": "称呼",
+        "key": "preference:e1000000-0000-4000-8000-000000000002:forgot:1797660417637"
+      }
+    ]
+  }
+}

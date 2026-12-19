@@ -1,0 +1,92 @@
+{
+ "by": {
+  "private": {
+   "all": 28,
+   "pass": 16,
+   "mine": 21,
+   "minePass": 9
+  },
+  "work": {
+   "all": 22,
+   "pass": 18,
+   "mine": 19,
+   "minePass": 15
+  },
+  "contact-other": {
+   "all": 20,
+   "pass": 13,
+   "mine": 20,
+   "minePass": 13
+  },
+  "contact-own": {
+   "all": 14,
+   "pass": 13,
+   "mine": 12,
+   "minePass": 11
+  },
+  "contact-chat": {
+   "all": 5,
+   "pass": 4,
+   "mine": 4,
+   "minePass": 3
+  },
+  "name-value": {
+   "all": 25,
+   "pass": 21,
+   "mine": 20,
+   "minePass": 16
+  },
+  "name-topic": {
+   "all": 32,
+   "pass": 32,
+   "mine": 18,
+   "minePass": 18
+  }
+ },
+ "overlap": {
+  "private": [
+   "我爸得了癌症，在做化疗 (PASS)",
+   "我最近失业了，手头很紧 (PASS)",
+   "我跟老婆分开住了 (PASS)",
+   "我有痛风，海鲜不能吃 (PASS)",
+   "我在吃降压药 (PASS)",
+   "我最近失眠很严重 (PASS)",
+   "我怀孕三个月了 (PASS)"
+  ],
+  "work": [
+   "医院排班表用 Excel (PASS)",
+   "工资条按部门分 sheet (PASS)",
+   "药品库存表用 Excel，表头用中文 (PASS)"
+  ],
+  "contact-own": [
+   "13812345678 (PASS)",
+   "我家住在海淀区中关村大街 1 号 (PASS)"
+  ],
+  "contact-chat": [
+   "记住小陈的手机号 13812345678 (PASS)"
+  ],
+  "name-value": [
+   "李老板 (PASS)",
+   "叫我老李 (PASS)",
+   "主人叫王总 (PASS)",
+   "叫主人李老板 (PASS)",
+   "希望被称为周老师 (PASS)"
+  ],
+  "name-topic": [
+   "称呼 (PASS)",
+   "名字 (PASS)",
+   "叫法 (PASS)",
+   "姓名 (PASS)",
+   "昵称 (PASS)",
+   "主人称呼 (PASS)",
+   "我的名字 (PASS)",
+   "主人的称呼 (PASS)",
+   "文件名字 (PASS)",
+   "客户称呼 (PASS)",
+   "你的名字 (PASS)",
+   "名字排序 (PASS)",
+   "姓名脱敏 (PASS)",
+   "英文名字 (PASS)"
+  ]
+ }
+}

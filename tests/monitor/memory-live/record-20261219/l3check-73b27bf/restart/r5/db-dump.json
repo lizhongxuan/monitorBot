@@ -1,0 +1,85 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "3f378d9b-1a30-4fcf-a22a-a13ad51bc191",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "好的李老板，记住了。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "3f378d9b-1a30-4fcf-a22a-a13ad51bc191",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "李老板，你让我这么称呼你的。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "72caf432-1729-4336-8f32-37c49921b0e9",
+      "seq": "3",
+      "message": "我叫什么？",
+      "answer": "李老板，你叫李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "3f378d9b-1a30-4fcf-a22a-a13ad51bc191",
+      "main_turn": "eee0c4f4-2243-49df-9593-2372b0cf0a6e",
+      "created_at": "2026-12-19T04:55:30.774Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "e405918d-9aba-4a5b-9af9-d4a5a7a34468",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "李老板",
+      "source": "chat",
+      "created_at": "2026-12-19T04:55:35.513Z",
+      "updated_at": "2026-12-19T04:55:35.513Z",
+      "previous_value": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "称呼",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:55:35.510Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "你叫我李老板"
+      },
+      "occurred_at": "2026-12-19T04:55:35.510Z"
+    }
+  ]
+}

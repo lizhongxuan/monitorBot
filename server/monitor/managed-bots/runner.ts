@@ -10,7 +10,7 @@ import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
-import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { bindings, driverKindOf, engines, gatewayServer, memoryOff, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
 import { versionTools } from "../tools/handlers.ts";
 import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
@@ -21,9 +21,11 @@ import {
   authorizationContext, evaluate, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
+import { briefPreferences } from "../memory/owner-memory.ts";
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
+import { endWatchIfDue, followLimitLine, watchReminder } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
@@ -40,12 +42,12 @@ import {
 import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask, selectionRuleWords, selectionTable } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
-import { PLANNER_SOUL, plannerOf } from "./planner.ts";
+import { PLANNER_SOUL, plannerOf, routerOf } from "./planner.ts";
 import { inputInstructions, type TaskInput } from "../task-inputs.ts";
 import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -566,7 +568,7 @@ export { PLANNER_SOUL, plannerOf };
 
 /** Only retire a scoped planner after its final state is durable. Never delete a shared or repurposed Bot. */
 export async function retirePlanner(origin:string, main:Binding, profile:Binding, thread?:string|null) {
-  if(!thread || profile.id===plannerOf(main).id || profile.id===main.id)return;
+  if(!thread || profile.id===plannerOf(main).id || profile.id===routerOf(main).id || profile.id===main.id)return;
   try {
     const bot=await verifyUpstream(origin,profile,thread,"check");
     if(bot.tasks.some(t=>t.busy || (t.threadId!==thread && t.threadId!==bot.mainThreadId)))return;
@@ -574,18 +576,27 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
   } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
 }
 
-/** Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict. */
-export async function ensurePlanner(origin: string, p: Binding) {
+/**
+ * Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict.
+ * soul: PLANNER_SOUL for dispatch plans (plannerOf), ROUTER_SOUL for routing (routerOf); it must be the profile's own.
+ */
+export async function ensurePlanner(origin: string, p: Binding, soul: string = PLANNER_SOUL) {
+  // A soul the profile does not expect would make a Bot verify refuses on every turn: refuse it before creating anything.
+  if (createHash("sha256").update(soul).digest("hex") !== p.managed?.soulHash)
+    throw Object.assign(new Error("规划助手的设定和登记的不一致"), { statusCode: 400 });
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
-  const settings = { name: p.name, soul: PLANNER_SOUL, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
+  const settings = { name: p.name, soul, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
   try {
+    // Memory line L3: memoryEnabled is not a create setting (OpenMausBot answers 400); it is PATCHed off once made.
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode !== 409) throw e;
     await verifyUpstream(origin, p, null, "check");
+    return;
   }
+  await memoryOff(origin, p.id);
 }
 
 async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
@@ -840,10 +851,13 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database } = deps;
   const p = payloadOf(job);
   const user = { ...scope, userId: p.userId };
-  const live = (t: TaskRow | undefined) => current(t, p, "DONE") && t!.kind === "monitor" && t!.acceptance === "PASSED" && !t!.watch_state?.paused;
+  const live = (t: TaskRow | undefined) => current(t, p, "DONE") && t!.kind === "monitor" && t!.acceptance === "PASSED" && !t!.watch_state?.paused
+    && !t!.watch_state?.ended;
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!live(task)) return;
+    // Liveliness v1 (review P0-2): past the time the owner wrote, the check stops before its commands run again.
+    if (await endWatchIfDue(tx, p.taskId)) return;
     const criteria = (await tx.query<CriteriaRow>(`SELECT checks,workspace_path,task_revision,frozen_inputs,check_files FROM monitor_task_acceptance_criteria
       WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     return criteria && { task: task!, criteria };
@@ -877,10 +891,10 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
     if (prev?.lastOk === ok) return;
     // The result changed: one reminder, named after the task (PA-15 RESULT reminders carry the task).
+    const reminder = watchReminder(p.taskId, p.revision, runs, locked!.title, ok);
     await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
       VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
-      [randomUUID(), ...owner(tx), `watch:${p.taskId}:r${p.revision}:${runs}`, p.taskId, p.revision,
-        `${locked!.title.slice(0, 260)} · ${ok ? "已恢复正常" : "发现问题"}`, detail]);
+      [randomUUID(), ...owner(tx), reminder.dedupeKey, p.taskId, p.revision, reminder.title, detail]);
     await appendAudit(tx, { action: "task.watch.changed", objectType: "task", objectId: p.taskId, outcome: ok ? "SUCCEEDED" : "FAILED",
       details: { revision: p.revision, runs, ok } });
   });
@@ -962,6 +976,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       quotes, subjectProject: subjectProjectOf(quotes),
+      // Memory line L3: the same list the sub-Bot's brief gets (managedBrief), so the brief and the checks agree.
+      preferences: await database.transaction(user, tx => briefPreferences(tx, subjectProjectOf(quotes))),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
@@ -1016,11 +1032,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if (!within(checked.spec.folder, workspace!)) return { problems: ["subBot.folder 必须包含任务工作区 " + workspace] };
       return { ok: { plan: parsed.plan, spec: checked.spec, selection: selected } };
     } });
-  if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p)
+  if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "正在安排怎么做", p)
     : (planned.offlineMs ?? 0) > STALL_LIMIT_MS ? failTask(deps, user, job, p, STALLED, "QUEUED") : wait(deps, user, job, 10_000, OFFLINE_WAIT, p);
   if (planned.state === "failed") {
     if (!planned.reason.startsWith(PLANNER_REFUSED)) {
-      const summary = planned.exhausted ? "主 Bot " + PLAN_FAILED : interruptedPlan(planned.reason);
+      const summary = planned.exhausted ? PLAN_FAILED : interruptedPlan(planned.reason);
       return failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
     }
     const summary = planned.reason + "。这不是说法的问题：在「Bot 设置」里给主 Bot 换个模型，或检查本机助手服务，然后回主对话重试。";
@@ -1095,9 +1111,9 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // P1-1: a creator that stopped (paused, failed, revised away, deleted) hands creation to a waiting task.
     const mine = claim.creator_task_id === p.taskId || await database.transaction(user, tx => takeOverCreation(tx, claim.id, p.taskId));
     if (!mine) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "等待子 Bot 试跑超时", "QUEUED")
-      : wait(deps, user, job, 3_000, "子 Bot 正在创建和试跑", p);
+      : wait(deps, user, job, 3_000, "正在准备执行", p);
     const driven = await driveVersion(deps, user, claim.id, 1, p.taskId);
-    if (driven === "pending") return wait(deps, user, job, 2_000, "子 Bot 已创建，正在试跑", p);
+    if (driven === "pending") return wait(deps, user, job, 2_000, "正在试跑", p);
     if (driven !== "passed") {
       // P1-1: every failure frees the capability, so the next task can design it again.
       // R6z (real base): a trial check the main Bot guessed ("notes 含 判断") failed S2 for good. The main Bot now
@@ -1107,8 +1123,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         await creationFailed(tx, claim.id, driven.failed);
         if (again) await newPlan(tx, p.taskId, p.revision, "assign", round + 1, 1, null);
       });
-      return again ? wait(deps, user, job, 1_000, "子 Bot 试跑未通过，主 Bot 正在重新设计", p)
-        : failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
+      return again ? wait(deps, user, job, 1_000, "试跑未通过，正在重新安排", p)
+        : failTask(deps, user, job, p, "试跑未通过，未派活。" + driven.failed, "QUEUED");
     }
   }
   return bind(deps, user, job, p, claim.id, undefined, "交给子 Bot");
@@ -1265,11 +1281,17 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const judged = rows && description ? selectionTable(spec) : undefined;
   const table = judged && !judged.split("\n").every(l => description!.includes(l.trim())) ? `\n\n需求里的表（服务端原样附上，按它选行）：\n${judged}` : "";
   const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
+  // Memory line L3 (design §4): the owner's delivery preferences for this task's business project, picked by the server
+  // as for the plan; no name, focus, life habit or private item (D6).
+  const standing = await briefPreferences(tx, subjectProjectOf(await taskSources(tx, taskId, revision)));
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
     (brief ? `\n\n${brief}\n` : "") + table +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
+    (standing.length ? `\n\n${OWNER_REQUIREMENTS_BRIEF}\n${standing.map(l => "- " + l).join("\n")}` : "") +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
+    // Liveliness v1: only while a result of this chat depends on a check that is not passing; the spec text is unchanged.
+    await followLimitLine(tx, taskId) +
     (description ? amendment : `\n\n需求：\n${requirement}`);
   return { message, manifest: lessons.manifest };
 }
@@ -1426,8 +1448,9 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7,
             watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail',$8::text,'nextAt',$9::text)
           WHERE ${where} RETURNING holder_seq`, [...key, `首次检查通过，之后每 ${every} 分钟自动检查一次`, watchDetail(recorded.checks), nextAt]);
-        if (moved.rows[0]) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
-          attempt: task.attempt }, every * 60_000);
+        // Liveliness v1 (review P2-11): a check that passed only after the owner's deadline is not scheduled at all.
+        if (moved.rows[0] && !await endWatchIfDue(tx, p.taskId)) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision,
+          holderSeq: Number(moved.rows[0].holder_seq), attempt: task.attempt }, every * 60_000);
         return;
       }
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7 WHERE ${where}`,
@@ -1463,7 +1486,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     }
     if (rework < allowed) {
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='QUEUED',acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$7
-        WHERE ${where} RETURNING holder_seq`, [...key, `验收未通过（${why}），主 Bot 正在安排返工`]);
+        WHERE ${where} RETURNING holder_seq`, [...key, `验收未通过（${why}），正在安排返工`]);
       if (moved.rows[0]) await enqueueManaged(tx, TASK_IMPROVE, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
         attempt: task.attempt, round: rework + 1, ...(blocked ? { note: blocked.why.slice(0, 1000) } : {}) });
       return;
@@ -1882,7 +1905,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         models: [{ ...v.spec.model }] });
       return "problems" in checked ? checked : { ok: r.improvement };
     } });
-  if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
+  if (planned.state === "pending") return wait(deps, user, job, 2_000, "正在分析漏检并安排改进", p);
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
   const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
   // D6 / 飞轮 P0-02: the rework letter stays with this rework (reworkNote below). The capability's record gets the failed

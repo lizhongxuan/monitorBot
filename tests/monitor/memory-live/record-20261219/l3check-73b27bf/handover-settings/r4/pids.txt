@@ -1,0 +1,8 @@
+omb 96423 /tmp/flyl-R66dE0/omb-home
+server 96803 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+worker 96804 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+kept results of 1 tasks
+reconciled reconcile
+reconciled reconcile-matured
+kept stopped cluster /tmp/flyl-R66dE0/pg (database flyl_memory_test)
+stopped all 2026-12-19T04:54:29.856Z

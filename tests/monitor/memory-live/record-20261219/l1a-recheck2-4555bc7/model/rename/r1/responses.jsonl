@@ -1,0 +1,12 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"ee75478a0fef984de05225718b7bcd2289c57b0e08b39b19aed3c984f8576f31","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"1449cabccffbe96a15dfd89cdb49b1b2c36cb892019ed2f03ba83b846d7fb5b7","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的，李老板。\"}","toolCalls":[]}
+{"n":4,"role":"main-bot","requestHash":"fdd58d2ba296306c807993398be805cc7cbd82568fbe5267466f9810d4939759","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好 称呼\"}"}]}
+{"n":5,"role":"main-bot","requestHash":"b9239cfaa7b6f53b13d71ed111127595620fecf06802810b97c3849e1f150592","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"称呼主人为“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":6,"role":"main-bot","requestHash":"dafbdf6ed34bc147fdfc34c38403a1b57f6291ba7fc3b5e1752fc81da9d4e1a4","http":200,"said":"好的李老板，记住了。","toolCalls":[]}
+{"n":7,"role":"router","requestHash":"4d748968df1bd33574b4966390d30fb1763641db6425c7a79de9964d066d0940","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板。\"}","toolCalls":[]}
+{"n":8,"role":"router","requestHash":"502eacb84db74f5f0e5a292d0ca43258fe03be6464acb6aeae21313b03111615","http":200,"said":"{\"action\":\"preference\",\"content\":\"称呼：王总（用户姓王，以后称呼王总）\"}","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"ca53f08560271106152df6aa1616e3a278cbdedeb510549506d1ac118602d559","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的王总，以后我就这么称呼您，之前记下的称呼也一并更正了。\"}","toolCalls":[]}
+{"n":10,"role":"main-bot","requestHash":"01625d608da2620ba4f11cc626251616fdccb02df1ac6cda860fdcd71bbe82cd","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"source\": \"其实我姓王，以后叫我王总\", \"topic\": \"称呼\", \"value\": \"王总（本姓王，之前说的李老板作废）\"}}"}]}
+{"n":11,"role":"main-bot","requestHash":"4368b2b1303d1c0b54f43777c2fa0c8ad05218856ce1c7f02bf86453ed5fd9d2","http":200,"said":"好的王总，已经改过来了。","toolCalls":[]}
+{"n":12,"role":"router","requestHash":"924d609c0a7b99d6e9333af8e7dd56a9ca15d418f505309f392c56663d4b5244","http":200,"said":"{\"action\":\"answer\",\"text\":\"王总。\"}","toolCalls":[]}

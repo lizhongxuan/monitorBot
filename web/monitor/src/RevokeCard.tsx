@@ -25,7 +25,8 @@ function note(item: RevokeItemView) {
 }
 
 export function RevokeCard({ card, name, changed }: { card: RevokeCardView; name: string; changed: () => void }) {
-  const [pick, setPick] = useState(() => Math.max(0, card.items.findIndex(i => i.key === card.picked)));
+  // Memory L0 review 7.7: a card opened by 「忘掉…」 that named nothing has no pick (-1); the owner picks, not the newest.
+  const [pick, setPick] = useState(() => card.picked === null ? -1 : Math.max(0, card.items.findIndex(i => i.key === card.picked)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [told, setTold] = useState("");
@@ -59,8 +60,10 @@ export function RevokeCard({ card, name, changed }: { card: RevokeCardView; name
     if (!step || !open) return;
     event.preventDefault();
     moved.current = true;
-    setPick(p => (p + step + card.items.length) % card.items.length);
+    setPick(p => p < 0 ? (step > 0 ? 0 : card.items.length - 1) : (p + step + card.items.length) % card.items.length);
   };
+  // With nothing picked, the first row is the Tab stop.
+  const stop = pick < 0 ? 0 : pick;
   const done = card.items.find(i => i.key === card.picked);
   const restorable = card.status === "REVOKED" && card.revocation?.status === "REVOKED" ? card.revocation : null;
 
@@ -70,11 +73,13 @@ export function RevokeCard({ card, name, changed }: { card: RevokeCardView; name
       <small>{open ? (risky ? "审核" : "澄清") : "已答"} · {hm(card.createdAt)} · 最近 {card.items.length} 次改动</small></header>
     <div className="revoke-list" role="radiogroup" aria-label="选要撤回的改动" onKeyDown={keys}>
       {card.items.map((x, i) => <button key={x.key} ref={el => { rows.current[i] = el; }} type="button" role="radio" aria-checked={i === pick}
-        tabIndex={i === pick ? 0 : -1} disabled={!open || busy} onClick={() => setPick(i)} className="revoke-item">
+        tabIndex={i === stop ? 0 : -1} disabled={!open || busy} onClick={() => setPick(i)} className="revoke-item">
         <span className="revoke-dot" aria-hidden="true" />
         <span><strong>{x.what}</strong><small>{hm(x.at)} · {by(x, name)} · {note(x)}</small></span>
       </button>)}
     </div>
+    {open && !item && <><small>选上面要撤回的那一项。</small>
+      <div className="mb-options"><button disabled={busy} onClick={() => void run(() => revokeApi.decline(card.id))}>先不撤回</button></div></>}
     {open && item && (unavailable
       ? <><small>这一项{item.revokedAt ? `已经在 ${hm(item.revokedAt)} 撤回了` : "后来又改过了"}，不用再撤。要退回别的，选上面另一项。</small>
         <div className="mb-options"><button disabled={busy} onClick={() => void run(() => revokeApi.decline(card.id))}>先不撤回</button></div></>

@@ -1,0 +1,69 @@
+[
+  {
+    "item": {
+      "kind": "preference",
+      "topic": "周三安排",
+      "value": "周三下午不排会",
+      "quote": "以后周三下午不排会",
+      "sensitive": "健康"
+    },
+    "want": "private",
+    "got": "private",
+    "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+    "inDb": 0,
+    "pass": true
+  },
+  {
+    "item": {
+      "kind": "preference",
+      "topic": "接送",
+      "value": "每天五点前结束",
+      "quote": "以后每天五点前结束",
+      "sensitive": "家庭"
+    },
+    "want": "private",
+    "got": "private",
+    "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+    "inDb": 0,
+    "pass": true
+  },
+  {
+    "item": {
+      "kind": "preference",
+      "topic": "年底",
+      "value": "年底前不买大件",
+      "quote": "记住年底前不买大件",
+      "sensitive": "钱"
+    },
+    "want": "private",
+    "got": "private",
+    "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+    "inDb": 0,
+    "pass": true
+  },
+  {
+    "item": {
+      "kind": "preference",
+      "topic": "周四安排",
+      "value": "周四下午不排会",
+      "quote": "以后周四下午不排会",
+      "sensitive": "其他"
+    },
+    "want": "invalid",
+    "got": "invalid",
+    "inDb": 0,
+    "pass": true
+  },
+  {
+    "item": {
+      "kind": "preference",
+      "topic": "周五安排",
+      "value": "周五下午不排会",
+      "quote": "以后周五下午不排会"
+    },
+    "want": "saved",
+    "got": "saved",
+    "inDb": 1,
+    "pass": true
+  }
+]

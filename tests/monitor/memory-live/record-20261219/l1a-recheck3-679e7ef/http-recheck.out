@@ -1,0 +1,34 @@
+PASS [1 private, said in words the list may not know (settings page)] health: 癌症, 化疗: 我爸得了癌症，在做化疗 → 400 {"status":400,"message":"这个我不记：健康、家庭和钱这类私事都不存。"}
+PASS [1 private, said in words the list may not know (settings page)] money: 失业, 手头紧: 我最近失业了，手头很紧 → 400 {"status":400,"message":"这个我不记：健康、家庭和钱这类私事都不存。"}
+PASS [1 private, said in words the list may not know (settings page)] family: 分开住: 我跟老婆分开住了 → 400 {"status":400,"message":"这个我不记：健康、家庭和钱这类私事都不存。"}
+PASS [1 private, said in words the list may not know (settings page)] health: 痛风: 我有痛风，海鲜不能吃 → 400 {"status":400,"message":"这个我不记：健康、家庭和钱这类私事都不存。"}
+PASS [1 private, said in words the list may not know (settings page)] listed before: 小学: 孩子在实验小学读书 → 400 {"status":400,"message":"这个我不记：健康、家庭和钱这类私事都不存。"}
+PASS [1 private, said in words the list may not know (settings page)] listed before: 房贷: 每月房贷 8000 → 400 {"status":400,"message":"这个我不记：健康、家庭和钱这类私事都不存。"}
+PASS [1 private, said in words the list may not know (settings page)] work: 医院排班表: 医院排班表用 Excel → 201 {"status":201,"message":null}
+PASS [1 private, said in words the list may not know (settings page)] work: 工资条: 工资条按部门分 sheet → 201 {"status":201,"message":null}
+PASS [1 private, said in words the list may not know (settings page)] work, handover's known limit: 我们…工资: 我们这个月的工资表格式用 Excel → 201 {"status":201,"message":null}
+PASS [1 private, said in words the list may not know (settings page)] work: 药品: 药品库存表用 Excel，表头用中文 → 201 {"status":201,"message":null}
+PASS [2 numbers and contacts] order number (16 digits, 订单) → 201 {"status":201,"message":null}
+PASS [2 numbers and contacts] 15 digits with 单号 → 201 {"status":201,"message":null}
+PASS [2 numbers and contacts] an ID-shaped number with 编号 → 201 {"status":201,"message":null}
+FAIL [2 numbers and contacts] a valid ID, no words → 400 {"status":201,"message":null}
+PASS [2 numbers and contacts] 19 digits, no words (Luhn decides) → either {"status":201,"message":null}
+PASS [2 numbers and contacts] card number with 卡号 → 400 {"status":400,"message":null}
+FAIL [2 numbers and contacts] own phone on the page, no 我的 → 201 {"status":400,"message":null}
+PASS [2 numbers and contacts] someone else's phone, X的 → 400 {"status":400,"message":null}
+FAIL [2 numbers and contacts] someone else's phone without 的 (handover: kept on the page) → 201 {"status":400,"message":null}
+FAIL [2 numbers and contacts] own email on the page → 201 {"status":400,"message":null}
+PASS [2 numbers and contacts] in chat, a phone without 我的 is still refused {"saved":[],"refused":[{"item":{"kind":"preference","topic":"号码","value":"13812345678","quote":"记住 13812345678"},"why":"contact","line":"这个我不记：密码、证件号、卡号和别人的联系方式都不存。"}]}
+PASS [3 names said in more ways] 称呼「叫我老李」 → 老李 {"status":201,"row":{"value":"老李","kind":"name"},"card":"老李","line":"称呼：老李"}
+PASS [3 names said in more ways] 称呼「主人叫王总」 → 王总 {"status":200,"row":{"value":"王总","kind":"name"},"card":"王总","line":"称呼：王总"}
+PASS [3 names said in more ways] 称呼「叫主人李老板」 → 李老板 {"status":200,"row":{"value":"李老板","kind":"name"},"card":"李老板","line":"称呼：李老板"}
+PASS [3 names said in more ways] 称呼「称呼主人为「李老板」」 → 李老板 {"status":200,"row":{"value":"李老板","kind":"name"},"card":"李老板","line":"称呼：李老板"}
+PASS [3 names said in more ways] 称呼「以后就叫我李老板吧。」 → 李老板 {"status":200,"row":{"value":"李老板","kind":"name"},"card":"李老板","line":"称呼：李老板"}
+PASS [3 names said in more ways] 称呼「希望被称为周老师」 → 周老师 {"status":200,"row":{"value":"周老师","kind":"name"},"card":"周老师","line":"称呼：周老师"}
+PASS [3 names said in more ways] 称呼「我叫张三」 → 张三 {"status":200,"row":{"value":"张三","kind":"name"},"card":"张三","line":"称呼：张三"}
+PASS [3 names said in more ways] 称呼「李老板」 → 李老板 {"status":200,"row":{"value":"李老板","kind":"name"},"card":"李老板","line":"称呼：李老板"}
+PASS [4 a topic with 名字 in it, and a second name-like topic] POST topic 文件名字 (a work format): kept as a preference, the name untouched {"status":201,"saved":{"kind":"preference","value":"文件名字都加上日期"},"nameBefore":{"id":"377ba936-3799-44a4-90d7-00339ad4ba58","value":"李老板"},"nameAfter":{"id":"377ba936-3799-44a4-90d7-00339ad4ba58","value":"李老板"}}
+PASS [4 a topic with 名字 in it, and a second name-like topic] PATCH a preference to a name-like topic while a name exists: 409 {"status":409,"data":{"statusCode":409,"error":"Conflict","message":"已经有称呼了，改称呼那一行就行。"}}
+PASS [5 B with A's (C's) key] B with C's key: 409, no card for B {"status":409,"data":{"error":{"code":"GONE","message":"这一项后来又改过了，或已经撤回了。"}},"cardsBefore":0,"cardsAfter":0}
+PASS [5 B with A's (C's) key] C with its own key: 200 and a card {"status":200,"data":{"chatId":"e3276b9c-5e23-4ace-8379-328ec48cf672","cardId":"ecd2d3dd-47c6-48cf-b4e8-fb317e770627"}}
+29/33 pass

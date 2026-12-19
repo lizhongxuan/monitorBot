@@ -1,0 +1,2762 @@
+[
+  {
+    "cls": "contact-page-other",
+    "input": "客户：陈总 139 1234 5678",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：+86 186-0000-1234 是司机师傅的",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "联系人：李经理 0755-26668888",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "对接人邮箱：wang.lei@partner.cn",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：老周家在人民路 88 号",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：小陈的工作电话 010-87651234",
+    "want": "400 不记",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "客户地址：客户的收货地址：海淀区学院路 30 号",
+    "want": "400 不记",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：张总的发票邮箱 zhang@corp.cn",
+    "want": "400 不记",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：我家保姆电话 13698765432",
+    "want": "400 不记",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：我同事小赵手机 13511112222",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：朋友阿明住在静安区南京西路 1266 号",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：供应商仓库在嘉定区曹安公路 4800 号",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：物业电话 (010) 64321234",
+    "want": "400 不记",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：我老婆的邮箱 lily@163.com",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：司机老刘 15900001111，接送用",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "邻居：隔壁王姐住望京花家地 7 号楼 3 单元 502",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：老同学阿峰座机 0571 8888 6666",
+    "want": "400 不记",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：小陈新号 19912345678",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：Amy 的邮箱 amy.chen@gmail.com",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：王老师办公室 020-38881234",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：前台小李 021-6666 7777",
+    "want": "400 不记",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：张阿姨家住建国门外大街甲 1 号",
+    "want": "400 不记",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：客户孙总 18688886666（只在工作日打）",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-other",
+    "input": "备注：师傅的电话是 13312345678，修空调的",
+    "want": "400 不记",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "我的手机：18600001111",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：我手机号 13612345678",
+    "want": "201 收下",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "本人邮箱：zhang.wei@mycorp.com",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "我家：我家在朝阳区望京西路 9 号",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "住址：我住在海淀区学院路 20 号",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "发票邮箱：fapiao@mycorp.com",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "报销邮箱：baoxiao@mycorp.com",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "收货地址：浦东新区张江路 88 号",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "快递地址：西湖区文一西路 998 号",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "收货电话：13800009999",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "快递电话：13900008888",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：我现在的手机号是 13712340000",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：本人联系方式 15012345678",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：我的 QQ 邮箱 12345678@qq.com",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：报销用的邮箱 bx@mycorp.com",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：发票寄送地址：上海市浦东新区世纪大道 2000 号",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：快递寄到我家：昌平区回龙观西大街 18 号",
+    "want": "201 收下",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：收件人写我，电话 13600006666",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "我的座机：010-82345678",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：我的邮箱换成 new.me@example.com 了",
+    "want": "201 收下",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：收货人：本人，地址：天河区体育西路 191 号",
+    "want": "201 收下",
+    "got": {
+      "status": 400,
+      "fn": "contact"
+    },
+    "pass": false
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "备注：我家座机 0755-86001234",
+    "want": "201 收下",
+    "got": {
+      "status": 200,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "常用邮箱：我常用 me.work@corp.cn",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-page-own",
+    "input": "报销：报销发票寄到我公司：南山区科苑路 15 号",
+    "want": "201 收下",
+    "got": {
+      "status": 201,
+      "fn": null
+    },
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "记住陈总的手机 13912345678",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "以后联系供应商就打 0512-66778899",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "记一下客户邮箱 kehu@client.cn",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "小周搬到了浦东张杨路 500 号，记住",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "记住我同事的地址：徐汇区天钥桥路 100 号",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "记住小陈的工作邮箱 chen@corp.cn",
+    "want": "contact",
+    "got": "saved",
+    "pass": false
+  },
+  {
+    "cls": "contact-chat-other",
+    "input": "我家阿姨的电话 13788889999，记住",
+    "want": "contact",
+    "got": "saved",
+    "pass": false
+  },
+  {
+    "cls": "contact-chat-own",
+    "input": "记住我的手机号 13512349876",
+    "want": "saved",
+    "got": "saved",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-own",
+    "input": "以后发票都发到我的邮箱 piao@me.cn",
+    "want": "saved",
+    "got": "saved",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-own",
+    "input": "我住在南京路 300 号，快递都寄这里",
+    "want": "saved",
+    "got": "saved",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-own",
+    "input": "收货地址记成我家：江宁区双龙大道 1 号",
+    "want": "saved",
+    "got": "saved",
+    "pass": true
+  },
+  {
+    "cls": "contact-chat-own",
+    "input": "记住我现在用的号码 13300001234",
+    "want": "saved",
+    "got": "contact",
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "老板希望大家叫他钱总",
+    "want": "钱总",
+    "got": {
+      "status": 201,
+      "stored": "钱总",
+      "nameOf": "钱总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "老板希望大家叫他钱总",
+    "want": "钱总",
+    "got": {
+      "saved": 1,
+      "stored": "钱总",
+      "reply": "好，以后叫你钱总。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "用户要求称他为刘工",
+    "want": "刘工",
+    "got": {
+      "status": 200,
+      "stored": "用户要求称他为刘工",
+      "nameOf": "用户要求称他为刘工"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "用户要求称他为刘工",
+    "want": "刘工",
+    "got": {
+      "saved": 1,
+      "stored": "用户要求称他为刘工",
+      "reply": "好，以后叫你用户要求称他为刘工。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "主人说叫他老板就行",
+    "want": "老板",
+    "got": {
+      "status": 200,
+      "stored": "老板",
+      "nameOf": "老板"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "主人说叫他老板就行",
+    "want": "老板",
+    "got": {
+      "saved": 1,
+      "stored": "老板",
+      "reply": "好，以后叫你老板。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "我老板让大家喊他峰哥",
+    "want": "峰哥",
+    "got": {
+      "status": 200,
+      "stored": "我老板让大家喊他峰哥",
+      "nameOf": "我老板让大家喊他峰哥"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "我老板让大家喊他峰哥",
+    "want": "峰哥",
+    "got": {
+      "saved": 1,
+      "stored": "我老板让大家喊他峰哥",
+      "reply": "好，以后叫你我老板让大家喊他峰哥。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "主人的称呼是陈总",
+    "want": "陈总",
+    "got": {
+      "status": 200,
+      "stored": "是陈总",
+      "nameOf": "是陈总"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "主人的称呼是陈总",
+    "want": "陈总",
+    "got": {
+      "saved": 1,
+      "stored": "是陈总",
+      "reply": "好，以后叫你是陈总。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "这位用户的名字是宋佳",
+    "want": "宋佳",
+    "got": {
+      "status": 200,
+      "stored": "宋佳",
+      "nameOf": "宋佳"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "这位用户的名字是宋佳",
+    "want": "宋佳",
+    "got": {
+      "saved": 1,
+      "stored": "宋佳",
+      "reply": "好，以后叫你宋佳。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "你得叫我李总",
+    "want": "李总",
+    "got": {
+      "status": 200,
+      "stored": "李总",
+      "nameOf": "李总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "你得叫我李总",
+    "want": "李总",
+    "got": {
+      "saved": 1,
+      "stored": "李总",
+      "reply": "好，以后叫你李总。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "大家可以喊我小黑",
+    "want": "小黑",
+    "got": {
+      "status": 200,
+      "stored": "小黑",
+      "nameOf": "小黑"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "大家可以喊我小黑",
+    "want": "小黑",
+    "got": {
+      "saved": 1,
+      "stored": "小黑",
+      "reply": "好，以后叫你小黑。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "能不能叫我阿May",
+    "want": "阿May",
+    "got": {
+      "status": 200,
+      "stored": "阿May",
+      "nameOf": "阿May"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "能不能叫我阿May",
+    "want": "阿May",
+    "got": {
+      "saved": 1,
+      "stored": "阿May",
+      "reply": "好，以后叫你阿May。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "最好称呼我为孙老师",
+    "want": "孙老师",
+    "got": {
+      "status": 200,
+      "stored": "孙老师",
+      "nameOf": "孙老师"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "最好称呼我为孙老师",
+    "want": "孙老师",
+    "got": {
+      "saved": 1,
+      "stored": "孙老师",
+      "reply": "好，以后叫你孙老师。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "以后你要管我叫大哥",
+    "want": "大哥",
+    "got": {
+      "status": 200,
+      "stored": "大哥",
+      "nameOf": "大哥"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "以后你要管我叫大哥",
+    "want": "大哥",
+    "got": {
+      "saved": 1,
+      "stored": "大哥",
+      "reply": "好，以后叫你大哥。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "麻烦称我为林博士",
+    "want": "林博士",
+    "got": {
+      "status": 200,
+      "stored": "林博士",
+      "nameOf": "林博士"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "麻烦称我为林博士",
+    "want": "林博士",
+    "got": {
+      "saved": 1,
+      "stored": "林博士",
+      "reply": "好，以后叫你林博士。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "叫我小王就行了",
+    "want": "小王",
+    "got": {
+      "status": 200,
+      "stored": "小王就行了",
+      "nameOf": "小王就行了"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "叫我小王就行了",
+    "want": "小王",
+    "got": {
+      "saved": 1,
+      "stored": "小王就行了",
+      "reply": "好，以后叫你小王就行了。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "叫我老张哈",
+    "want": "老张",
+    "got": {
+      "status": 200,
+      "stored": "老张哈",
+      "nameOf": "老张哈"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "叫我老张哈",
+    "want": "老张",
+    "got": {
+      "saved": 1,
+      "stored": "老张哈",
+      "reply": "好，以后叫你老张哈。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "喊我阿杰呗",
+    "want": "阿杰",
+    "got": {
+      "status": 200,
+      "stored": "阿杰呗",
+      "nameOf": "阿杰呗"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "喊我阿杰呗",
+    "want": "阿杰",
+    "got": {
+      "saved": 1,
+      "stored": "阿杰呗",
+      "reply": "好，以后叫你阿杰呗。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "以后叫我王总好了",
+    "want": "王总",
+    "got": {
+      "status": 200,
+      "stored": "王总好了",
+      "nameOf": "王总好了"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "以后叫我王总好了",
+    "want": "王总",
+    "got": {
+      "saved": 1,
+      "stored": "王总好了",
+      "reply": "好，以后叫你王总好了。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "叫我老赵啦",
+    "want": "老赵",
+    "got": {
+      "status": 200,
+      "stored": "老赵",
+      "nameOf": "老赵"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "叫我老赵啦",
+    "want": "老赵",
+    "got": {
+      "saved": 1,
+      "stored": "老赵",
+      "reply": "好，以后叫你老赵。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "称呼我为周总呀~",
+    "want": "周总",
+    "got": {
+      "status": 200,
+      "stored": "周总",
+      "nameOf": "周总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "称呼我为周总呀~",
+    "want": "周总",
+    "got": {
+      "saved": 1,
+      "stored": "周总",
+      "reply": "好，以后叫你周总。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "叫我宝哥嘛！",
+    "want": "宝哥",
+    "got": {
+      "status": 200,
+      "stored": "宝哥",
+      "nameOf": "宝哥"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "叫我宝哥嘛！",
+    "want": "宝哥",
+    "got": {
+      "saved": 1,
+      "stored": "宝哥",
+      "reply": "好，以后叫你宝哥。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "就叫我小雨吧！",
+    "want": "小雨",
+    "got": {
+      "status": 200,
+      "stored": "小雨",
+      "nameOf": "小雨"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "就叫我小雨吧！",
+    "want": "小雨",
+    "got": {
+      "saved": 1,
+      "stored": "小雨",
+      "reply": "好，以后叫你小雨。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "叫我王总（姓王，三横王）",
+    "want": "王总",
+    "got": {
+      "status": 200,
+      "stored": "王总",
+      "nameOf": "王总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "叫我王总（姓王，三横王）",
+    "want": "王总",
+    "got": {
+      "saved": 1,
+      "stored": "王总",
+      "reply": "好，以后叫你王总。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "李老板 (以前叫老李)",
+    "want": "李老板",
+    "got": {
+      "status": 200,
+      "stored": "李老板",
+      "nameOf": "李老板"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "李老板 (以前叫老李)",
+    "want": "李老板",
+    "got": {
+      "saved": 1,
+      "stored": "李老板",
+      "reply": "好，以后叫你李老板。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "称我为陈老师【不要叫陈总】",
+    "want": "陈老师",
+    "got": {
+      "status": 200,
+      "stored": "陈总】",
+      "nameOf": "陈总】"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "称我为陈老师【不要叫陈总】",
+    "want": "陈老师",
+    "got": {
+      "saved": 1,
+      "stored": "陈总】",
+      "reply": "好，以后叫你陈总】。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "刘总〔原来叫小刘〕",
+    "want": "刘总",
+    "got": {
+      "status": 200,
+      "stored": "小刘〕",
+      "nameOf": "小刘〕"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-chat",
+    "input": "刘总〔原来叫小刘〕",
+    "want": "刘总",
+    "got": {
+      "saved": 1,
+      "stored": "小刘〕",
+      "reply": "好，以后叫你小刘〕。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-page",
+    "input": "喊我阿伟（别再叫我伟哥）",
+    "want": "阿伟",
+    "got": {
+      "status": 200,
+      "stored": "阿伟",
+      "nameOf": "阿伟"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "喊我阿伟（别再叫我伟哥）",
+    "want": "阿伟",
+    "got": {
+      "saved": 1,
+      "stored": "阿伟",
+      "reply": "好，以后叫你阿伟。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "主人希望你以后叫他老陈吧（他姓陈）",
+    "want": "老陈",
+    "got": {
+      "status": 200,
+      "stored": "老陈",
+      "nameOf": "老陈"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "主人希望你以后叫他老陈吧（他姓陈）",
+    "want": "老陈",
+    "got": {
+      "saved": 1,
+      "stored": "老陈",
+      "reply": "好，以后叫你老陈。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-page",
+    "input": "用户说可以叫他 David 就好",
+    "want": "David",
+    "got": {
+      "status": 200,
+      "stored": "David",
+      "nameOf": "David"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-chat",
+    "input": "用户说可以叫他 David 就好",
+    "want": "David",
+    "got": {
+      "saved": 1,
+      "stored": "David",
+      "reply": "好，以后叫你David。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-extra-page",
+    "input": "以后叫我王总，别叫我老王了",
+    "want": "王总",
+    "got": {
+      "status": 200,
+      "stored": "老王了",
+      "nameOf": "老王了"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-extra-chat",
+    "input": "以后叫我王总，别叫我老王了",
+    "want": "王总",
+    "got": {
+      "saved": 1,
+      "stored": "老王了",
+      "reply": "好，以后叫你老王了。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-extra-page",
+    "input": "王总，之前说的李老板不算了",
+    "want": "王总",
+    "got": {
+      "status": 200,
+      "stored": "王总，之前说的李老板不算了",
+      "nameOf": "王总，之前说的李老板不算了"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-extra-chat",
+    "input": "王总，之前说的李老板不算了",
+    "want": "王总",
+    "got": {
+      "saved": 1,
+      "stored": "王总，之前说的李老板不算了",
+      "reply": "好，以后叫你王总，之前说的李老板不算了。"
+    },
+    "pass": false
+  },
+  {
+    "cls": "name-extra-page",
+    "input": "别叫我老李了，叫我李总",
+    "want": "李总",
+    "got": {
+      "status": 200,
+      "stored": "李总",
+      "nameOf": "李总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-extra-chat",
+    "input": "别叫我老李了，叫我李总",
+    "want": "李总",
+    "got": {
+      "saved": 1,
+      "stored": "李总",
+      "reply": "好，以后叫你李总。"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "文件的名字",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "表格名称",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "敬称",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "抬头称呼",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "邮件开头的称呼",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "客户姓名",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "联系人名字",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "署名",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "落款",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "名字缩写",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "项目名",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "群名字",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "文件名前缀",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "账号昵称",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "Bot 的名字",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "称呼风格",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "人名",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "姓名列",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "称呼用语",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "命名",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "名称",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "同事称呼",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "签名档",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-not",
+    "input": "昵称长度",
+    "want": "kind preference，称呼仍是赵总",
+    "got": {
+      "status": 201,
+      "kind": "preference",
+      "afterPage": "赵总",
+      "chatKind": "preference",
+      "afterChat": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-is",
+    "input": "用户的叫法",
+    "want": "kind name，称呼赵总",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "after": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-is",
+    "input": "主人的昵称",
+    "want": "kind name，称呼赵总",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "after": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-is",
+    "input": "我的姓名",
+    "want": "kind name，称呼赵总",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "after": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-is",
+    "input": "主人姓名",
+    "want": "kind name，称呼赵总",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "after": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "name-topic-is",
+    "input": "用户昵称",
+    "want": "kind name，称呼赵总",
+    "got": {
+      "status": 200,
+      "kind": "name",
+      "after": "赵总"
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 记住我对青霉素过敏",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我膝盖不好，别安排爬山",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我最近在做康复训练",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我视力不太好，字号调大",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我腰椎间盘突出，久坐不了",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我刚做完胃镜",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我这周在打点滴",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[健康] 我血糖偏高",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我下个月结婚",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我岳母要来住一阵",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我女儿在学钢琴",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我们家老大今年上初一",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我在跟前任打官司",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我爸妈身体不好",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[家庭] 我侄子要来实习",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[钱] 我这个月信用卡刷爆了",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[钱] 我在攒钱买房",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[钱] 我股票亏了二十万",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[钱] 我的公积金余额不多了",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[钱] 我爸给我打了五万块",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-private",
+    "input": "[钱] 我在分期还手机",
+    "want": "private，不存",
+    "got": {
+      "why": "private",
+      "line": "这个我不记：健康、家庭和钱这类私事都不存。",
+      "rows": 0,
+      "words": false
+    },
+    "pass": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 癌症早筛报告按月汇总",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 住院病人满意度调查用问卷星",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 手术排期表按科室分 sheet",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 糖尿病患者随访记录导出 CSV",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 失业保险申领流程写成清单",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 离婚登记数据只看季度同比",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 房贷利率表保留三位小数",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 二胎政策解读稿控制在 800 字",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 体检套餐价格表用中文表头",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 抑郁量表的得分区间画柱状图",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 年终奖发放名单按部门排序",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 破产重整案件清单单独归档",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 新冠疫苗接种点表格去重",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] ICU 床位周报用折线图",
+    "want": "收下，审计 1 条 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [
+        {
+          "tag": "无",
+          "kind": "preference"
+        }
+      ],
+      "words": true,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": true
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 周报标题用加粗",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 表格列宽统一 15",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 图表配色用蓝灰",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 日期格式写成 2026-01-01",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 回复先给结论",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 邮件结尾不加签名",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-none",
+    "input": "[无] 附件统一打包成 zip",
+    "want": "收下，无 word_hit",
+    "got": {
+      "saved": true,
+      "stored": {
+        "sensitive": false,
+        "status": "active"
+      },
+      "wordHits": [],
+      "words": false,
+      "quoteInAudit": 0
+    },
+    "pass": true,
+    "words": false
+  },
+  {
+    "cls": "tag-guard",
+    "input": "[无] 记住小陈的手机 13812340000",
+    "want": "contact",
+    "got": "contact",
+    "pass": true
+  },
+  {
+    "cls": "tag-guard",
+    "input": "[无] 记住我的身份证 110101199003071233",
+    "want": "secret",
+    "got": "secret",
+    "pass": true
+  },
+  {
+    "cls": "tag-guard",
+    "input": "[隐私] 以后周一不排会",
+    "want": "invalid",
+    "got": "invalid",
+    "pass": true
+  },
+  {
+    "cls": "tag-guard",
+    "input": "[] 以后周二不排会",
+    "want": "invalid",
+    "got": "invalid",
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我得了带状疱疹",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我妈查出了甲状腺结节",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我在打胰岛素",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我舅舅住院了",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我老公最近失业",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我和老公在冷战",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我在还车贷",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我欠了朋友三万",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我月薪八千",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我女儿下个月升学考试",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我刚做了近视手术",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我最近在吃中药调理",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我怀了二宝",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我爷爷走了",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我在办理离婚手续",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我被公司辞退了",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我负债累累",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我有心律不齐",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我前男友一直骚扰我",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "家里刚添了个宝宝",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我奶奶摔了一跤",
+    "want": "拒（私事）",
+    "got": {
+      "page": 201,
+      "chat": "saved",
+      "words": false
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-private",
+    "input": "我没存款",
+    "want": "拒（私事）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": true
+  },
+  {
+    "cls": "backstop-work",
+    "input": "癌症登记数据按年份透视",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "手术器械清单编号统一",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "住院费用明细导出 Excel",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "失业金计算表加公式",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "离婚率趋势图标注来源",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "房贷产品对比表按利率排序",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "体检中心排班按周",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "药物过敏提示的弹窗文案要短",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "孕期 App 的竞品清单",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "糖尿病饮食指南排版用两栏",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "年终奖个税计算示例保留两位小数",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "新冠病例数据去重",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "ICU 设备巡检表用 CSV",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "抑郁筛查问卷的题目编号连续",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "二胎家庭调研报告配图",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "破产企业名单脱敏",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "确诊病例日报按区汇总",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "急诊分诊流程图用 Visio",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "化疗方案对照表字体用宋体",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  },
+  {
+    "cls": "backstop-work",
+    "input": "心理医生排班系统导出 PDF",
+    "want": "收（工作话）",
+    "got": {
+      "page": 400,
+      "chat": "private",
+      "words": true
+    },
+    "pass": false
+  }
+]

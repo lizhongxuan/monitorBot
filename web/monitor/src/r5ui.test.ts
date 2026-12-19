@@ -140,6 +140,11 @@ describe("UI P2-7 状态一致", () => {
     expect(groupRows(rows, "", "all").run.map(r => rowMeta(r).label)).toEqual(["监控中"]);
     expect(groupRows(rows, "", "all").pause.map(r => rowMeta(r).label)).toEqual(["已暂停"]);
   });
+  it("R3 N3: a watching check whose last run failed is labelled 异常, like its reminder", () => {
+    const rows = buildSubRows({ tasks: [task("DONE", { monitor: { everyMinutes: 5, watching: true, runs: 2, lastOk: false } })],
+      sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(groupRows(rows, "", "all").run.map(r => rowMeta(r))).toEqual([expect.objectContaining({ label: "监控 · 异常", tone: "red" })]);
+  });
   it("监控的按钮是暂停监控 / 继续监控", () => {
     expect(taskControls({ status: "DONE", monitor: { everyMinutes: 5, watching: true, runs: 1 } }, null).primary).toMatchObject({ kind: "pause", enabled: true, label: "暂停监控" });
     expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, paused: true, runs: 1 } }, null).primary).toMatchObject({ kind: "resume", label: "继续监控" });

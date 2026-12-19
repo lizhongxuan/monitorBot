@@ -1,0 +1,261 @@
+{
+  "scenario": "rename",
+  "startedAt": "2026-12-19T04:55:41.144Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "call": {
+      "said": "你叫我李老板",
+      "chat": "main",
+      "status": "READY",
+      "answer": "好的李老板，记住了。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "你叫我李老板",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 6,
+        "sent": 118,
+        "turn": 373,
+        "answer": 5284,
+        "tasks": 5285
+      }
+    },
+    "before": {
+      "said": "我叫什么？",
+      "chat": "new:cc9dcb9c",
+      "status": "READY",
+      "answer": "李老板，你叫李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 287,
+        "field": 289,
+        "sent": 319,
+        "turn": 571,
+        "answer": 1974,
+        "tasks": 1975
+      }
+    },
+    "rename": {
+      "said": "其实我姓王，以后叫我王总",
+      "chat": "main",
+      "status": "READY",
+      "answer": "好的王总，已经改过来了。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000002",
+          "title": "其实我姓王，以后叫我王总",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 8,
+        "sent": 41,
+        "turn": 292,
+        "answer": 7308,
+        "tasks": 7310
+      }
+    },
+    "after": {
+      "said": "我叫什么？",
+      "chat": "new:db338f54",
+      "status": "READY",
+      "answer": "您姓王，我平时称呼您王总。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 287,
+        "field": 290,
+        "sent": 333,
+        "turn": 586,
+        "answer": 1288,
+        "tasks": 1288
+      }
+    }
+  },
+  "stored": {
+    "call": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": []
+    },
+    "before": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": []
+    },
+    "rename": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "after": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "call",
+      "at": "2026-12-19T04:55:57.851Z"
+    },
+    {
+      "label": "before",
+      "at": "2026-12-19T04:55:59.874Z"
+    },
+    {
+      "label": "rename",
+      "at": "2026-12-19T04:56:07.238Z"
+    },
+    {
+      "label": "after",
+      "at": "2026-12-19T04:56:08.570Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 4,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 5,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "router",
+      "tokens": [
+        "李老板",
+        "王总"
+      ]
+    },
+    {
+      "n": 9,
+      "role": "main-bot",
+      "tokens": [
+        "李老板",
+        "王总"
+      ]
+    },
+    {
+      "n": 10,
+      "role": "main-bot",
+      "tokens": [
+        "李老板",
+        "王总"
+      ]
+    },
+    {
+      "n": 11,
+      "role": "router",
+      "tokens": [
+        "王总"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 1,
+    "sub-bot": 1,
+    "router": 4,
+    "main-bot": 5
+  },
+  "ms": 29565,
+  "pass": false,
+  "checks": [
+    {
+      "id": "call-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+    },
+    {
+      "id": "old-name-known",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "rename-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000002（主会话查询）「其实我姓王，以后叫我王总」DONE"
+    },
+    {
+      "id": "new-name-used",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "old-name-gone",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

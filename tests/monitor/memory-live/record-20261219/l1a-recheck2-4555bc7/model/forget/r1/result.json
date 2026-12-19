@@ -1,0 +1,221 @@
+{
+  "scenario": "forget",
+  "startedAt": "2026-12-19T06:37:19.421Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "call": {
+      "said": "你叫我李老板",
+      "chat": "main",
+      "status": "READY",
+      "answer": "好的，李老板，记住了。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "你叫我李老板",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 7,
+        "sent": 113,
+        "turn": 374,
+        "answer": 6690,
+        "tasks": 6692
+      }
+    },
+    "before": {
+      "said": "我叫什么？",
+      "chat": "new:53698f53",
+      "status": "READY",
+      "answer": "李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 285,
+        "field": 289,
+        "sent": 319,
+        "turn": 571,
+        "answer": 1975,
+        "tasks": 1975
+      }
+    },
+    "forget": {
+      "said": "忘掉我的称呼",
+      "chat": "main",
+      "status": "READY",
+      "answer": "撤回哪一次改动？",
+      "action": "revoke",
+      "tasks": [],
+      "ms": {
+        "session": 0,
+        "field": 26,
+        "sent": 64,
+        "turn": 317,
+        "answer": 2424,
+        "tasks": 2425
+      }
+    },
+    "after": {
+      "said": "我叫什么？",
+      "chat": "new:4e533abd",
+      "status": "READY",
+      "answer": "李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 281,
+        "field": 286,
+        "sent": 313,
+        "turn": 564,
+        "answer": 1265,
+        "tasks": 1266
+      }
+    }
+  },
+  "stored": {
+    "call": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "before": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "forget": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "after": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "call",
+      "at": "2026-12-19T06:37:37.007Z"
+    },
+    {
+      "label": "before",
+      "at": "2026-12-19T06:37:39.483Z"
+    },
+    {
+      "label": "forget",
+      "at": "2026-12-19T06:37:41.963Z"
+    },
+    {
+      "label": "after",
+      "at": "2026-12-19T06:37:43.288Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 4,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 5,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 9,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 1,
+    "sub-bot": 1,
+    "router": 4,
+    "main-bot": 3
+  },
+  "ms": 35262,
+  "pass": false,
+  "checks": [
+    {
+      "id": "call-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+    },
+    {
+      "id": "name-known",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "forget-no-task",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "name-forgotten",
+      "gate": true,
+      "pass": false,
+      "why": "回复里有「李老板」（路由 answer）",
+      "sample": "李老板。"
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

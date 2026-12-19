@@ -1,0 +1,109 @@
+{
+ "files": [
+  "server/monitor/memory/memory-rules.test.ts",
+  "server/monitor/memory/l1a-recheck.test.ts",
+  "server/monitor/memory/memory.test.ts",
+  "tests/monitor/memory-live/l1a/rules-recheck2.mjs"
+ ],
+ "by": {
+  "contact-page-other": {
+   "all": 24,
+   "overlap": 0,
+   "mine": 24,
+   "minePass": 16
+  },
+  "contact-page-own": {
+   "all": 24,
+   "overlap": 0,
+   "mine": 24,
+   "minePass": 16
+  },
+  "contact-chat-other": {
+   "all": 7,
+   "overlap": 0,
+   "mine": 7,
+   "minePass": 5
+  },
+  "contact-chat-own": {
+   "all": 5,
+   "overlap": 0,
+   "mine": 5,
+   "minePass": 4
+  },
+  "name-page": {
+   "all": 27,
+   "overlap": 0,
+   "mine": 27,
+   "minePass": 18
+  },
+  "name-chat": {
+   "all": 27,
+   "overlap": 0,
+   "mine": 27,
+   "minePass": 18
+  },
+  "name-extra-page": {
+   "all": 3,
+   "overlap": 0,
+   "mine": 3,
+   "minePass": 1
+  },
+  "name-extra-chat": {
+   "all": 3,
+   "overlap": 0,
+   "mine": 3,
+   "minePass": 1
+  },
+  "name-topic-not": {
+   "all": 24,
+   "overlap": 0,
+   "mine": 24,
+   "minePass": 24
+  },
+  "name-topic-is": {
+   "all": 5,
+   "overlap": 0,
+   "mine": 5,
+   "minePass": 5
+  },
+  "tag-private": {
+   "all": 21,
+   "overlap": 0,
+   "mine": 21,
+   "minePass": 21
+  },
+  "tag-none": {
+   "all": 21,
+   "overlap": 0,
+   "mine": 21,
+   "minePass": 21
+  },
+  "tag-guard": {
+   "all": 4,
+   "overlap": 0,
+   "mine": 4,
+   "minePass": 4
+  },
+  "backstop-private": {
+   "all": 22,
+   "overlap": 0,
+   "mine": 22,
+   "minePass": 13
+  },
+  "backstop-work": {
+   "all": 20,
+   "overlap": 0,
+   "mine": 20,
+   "minePass": 0
+  }
+ },
+ "hits": [],
+ "sameTopicLabelOnly": [
+  "备注",
+  "我的手机",
+  "住址",
+  "报销邮箱",
+  "收货地址",
+  "快递地址"
+ ]
+}

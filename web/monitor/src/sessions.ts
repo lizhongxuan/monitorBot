@@ -15,6 +15,14 @@ export function hashGroup(hash: string): SubGroup | undefined {
 }
 /** Rereview §4 #8: the empty list says 任务, as the design does. */
 export const NO_TASKS = "还没有任务";
+
+/** Liveliness v1: the task page's one line about the follow-up this task is part of (TaskView.follow). */
+export function followLine(f: NonNullable<TaskView["follow"]>): string {
+  if (f.ended === "deadline") return "已结束：到了你说的时间，不再跟进";
+  if (f.ended === "stopped") return "已结束：检查停了，不再跟进";
+  if (f.ended === "changed") return "已结束：你改了要求，原来的跟进不再算数";
+  return f.role === "check" ? `跟进中：到${f.untilLabel} 为止，过了就不再检查` : `跟进中：这件的结果依赖同一次交办的检查，到${f.untilLabel} 为止`;
+}
 /** 2026-12-17: the left column also holds sessions opened with 「+」, so its empty line says 子会话. */
 export const NO_SESSIONS = "还没有子会话";
 /** Rereview P2-N6: with no task at all, the 待回复 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */
@@ -104,15 +112,16 @@ export function rowBot(row: Pick<SubRow, "ownerKind" | "exec">, mainName: string
 export const TRIAGE_TITLE = "核查助手 · 细查记录";
 export const TRIAGE_ROW = "triage";
 
-/** R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot. */
-export const ARRANGING = "正在安排子 Bot";
+// R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot.
+// AGENTS.md「内部编号和技术术语留在详情」：任务列表这一层说白话，不露「子 Bot」这个内部词；详情里才有 Bot 名（U2）。
+export const ARRANGING = "正在安排";
 /** R9: a task that ended before any sub-Bot took it. */
-export const NOT_ARRANGED = "没安排上子 Bot";
+export const NOT_ARRANGED = "没能安排";
 
 /** R9: the line above a sub-session's brief: who handed it to whom, never "moni 交代给 moni". */
 export function briefHead(row: Pick<SubRow, "exec" | "ownerKind">, mainName: string): string {
   if (row.ownerKind === "sub") return `${mainName} 交代给 ${row.exec}`;
-  return row.exec === ARRANGING ? `${mainName} 正在安排子 Bot` : row.exec === NOT_ARRANGED ? `${mainName} 没能安排子 Bot` : `${mainName} 处理`;
+  return row.exec === ARRANGING ? `${mainName} 正在安排` : row.exec === NOT_ARRANGED ? `${mainName} 没能安排` : `${mainName} 处理`;
 }
 
 /** R9: the brief as the sub-session shows it: one line in view, the whole text behind 展开. */
@@ -236,7 +245,8 @@ export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Parti
   // Final verify P2-4: passed, but the sub-Bot said it could not do it. Counted apart, as goalBatches and the rail do.
   if (saidNotDone(row)) return { label: "子 Bot 说没做成", tone: "red", group: "done", rank: 7.5 };
   const m = row.monitor;
-  if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
+  // R3 N3: what monitoring finds is 异常, the same word as the check's reminder.
+  if (m?.watching) return m.lastOk === false ? { label: "监控 · 异常", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
   if (m && row.status === "PAUSED") return { ...statusMeta.PAUSED, label: "监控已暂停" };
   return statusMeta[row.status];

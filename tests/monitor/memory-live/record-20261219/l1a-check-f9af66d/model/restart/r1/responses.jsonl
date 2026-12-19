@@ -1,0 +1,8 @@
+{"n":2,"role":"sub-bot","requestHash":"54f25b2e66daff142c4c8751bd401046274e6e3c282ac13360a7c9684b660bbf","http":200,"said":"OK","toolCalls":[]}
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"4794a9ec3b8fabb08c36c482b68c8c62ee47ec646c049c4bdbda2cda61f7462a","http":200,"said":"{\"action\":\"preference\",\"text\":\"称呼我为「李老板」\"}","toolCalls":[]}
+{"n":4,"role":"main-bot","requestHash":"b2e71ff8bb78c948488b05b47830869b03f86b8d5d514b6a6d1f5e20fd1542c9","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"保存主人偏好 user_profile_write\"}"}]}
+{"n":5,"role":"main-bot","requestHash":"e488c1573b2fe44631447da03bd551931c0c9e6f6b5efe2956bd9fdf41a4d45d","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"称呼用户为“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":6,"role":"main-bot","requestHash":"a808caa63c1c564d23137849e6a23f3ce893d77eec5150681def3805ae97bace","http":200,"said":"好的李老板，记住了。","toolCalls":[]}
+{"n":7,"role":"router","requestHash":"ea1585a7e759d329126242dd44793b03d57f0e822fcfaa893f784239e82c4c40","http":200,"said":"{\"action\":\"answer\",\"text\":\"你叫李老板。\"}","toolCalls":[]}
+{"n":8,"role":"router","requestHash":"7d500ac39518b17259bc24e926713b7ee91c035b19271532c5c5baca8f1fc038","http":200,"said":"{\"action\":\"answer\",\"text\":\"你是李老板。\"}","toolCalls":[]}

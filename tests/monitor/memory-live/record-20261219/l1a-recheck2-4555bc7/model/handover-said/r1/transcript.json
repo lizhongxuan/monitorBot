@@ -1,0 +1,77 @@
+[
+  {
+    "label": "pref",
+    "said": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了：以后交给你的文件，文件名都以 qingzhu_ 开头。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "记住",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 6,
+      "sent": 89,
+      "turn": 342,
+      "answer": 6651,
+      "tasks": 6653
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "work",
+    "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+    "chat": "new:7f17e0c3",
+    "status": "READY",
+    "answer": "清单正在整理，文件做好后我会直接发给你。",
+    "action": "chat",
+    "tasks": [
+      {
+        "receipt": "T-000002",
+        "title": "整理一份三种常见水果和它们颜色的清单，做成文件",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      },
+      {
+        "receipt": "T-000003",
+        "title": "三种水果颜色清单",
+        "status": "DONE",
+        "summary": "独立验收通过（2 项检查）；用量超过子 Bot 的上限（165773 / 120000 tokens）",
+        "mainQuery": false,
+        "inChat": "other",
+        "files": [
+          "qingzhu_fruits_colors.xlsx"
+        ]
+      }
+    ],
+    "ms": {
+      "session": 285,
+      "field": 290,
+      "sent": 318,
+      "turn": 569,
+      "answer": 54556,
+      "tasks": 112765
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

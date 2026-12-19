@@ -1,0 +1,5 @@
+[2026-12-19T05:26:18.325Z] stack up http://127.0.0.1:49537 omb http://127.0.0.1:49307 model deepseek-flash scenario handover-said tmp /tmp/flyc-ltOk4x
+[2026-12-19T05:26:18.640Z] main bot 200
+[2026-12-19T05:26:25.536Z] pref "记住，以后给我的文件，文件名都用 qingzhu_ 开头" -> preference "记住了，以后给你的文件，文件名都会以 qingzhu_ 开头。" tasks T-000001:DONE
+[2026-12-19T05:27:07.266Z] work "帮我整理一份三种常见水果和它们颜色的清单，做成文件" -> work "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。" tasks T-000002:DONE
+[2026-12-19T05:27:09.495Z] result FAIL pref-no-task:x pref-stored:ok work-made-task:ok sub-bot-plan-has-pref:ok sub-bot-has-pref:ok obs-file-named:ok no-unverified:ok

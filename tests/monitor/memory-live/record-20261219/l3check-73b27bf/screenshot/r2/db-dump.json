@@ -1,0 +1,109 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "230cb6e4-9d0d-4d52-b6bd-7976c4ecc3f7",
+      "seq": "1",
+      "message": "你知道我是谁吗？",
+      "answer": "我这边现在没有关于你的任何记录：没有名字、称呼、职业或常用信息。我只知道这是你的对话，而这个助手叫 moni。你想让我知道你什么，可以直接告诉我；之后我就能一直用上，比如希望我怎么称呼你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "230cb6e4-9d0d-4d52-b6bd-7976c4ecc3f7",
+      "seq": "2",
+      "message": "你是一点不知道我是谁吗？我关注什么吗？",
+      "answer": "真的一点都不知道。我这边没有你的名字、身份，也没有任何关注列表或兴趣记录。之前那次对话里也没留下这类信息。你如果愿意，可以告诉我你关注什么、希望我怎么称呼你，我记下来，之后回复就能照着来。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "230cb6e4-9d0d-4d52-b6bd-7976c4ecc3f7",
+      "seq": "3",
+      "message": "你叫我李老板",
+      "answer": "好的，李老板，记住了。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "230cb6e4-9d0d-4d52-b6bd-7976c4ecc3f7",
+      "seq": "4",
+      "message": "为什么你要这样说呢？",
+      "answer": "因为你刚告诉我叫你李老板，我就照这个称呼叫你了。之前我说不知道你是谁，是因为那时我确实还没有你的任何记录；现在有了，以后就这么称呼你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "d927cec4-701d-4825-89b7-d8b17bf019fd",
+      "seq": "5",
+      "message": "我叫什么？",
+      "answer": "李老板，你是我的主人李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "230cb6e4-9d0d-4d52-b6bd-7976c4ecc3f7",
+      "main_turn": "9e906c18-91bb-4521-8e07-8c17e6b05598",
+      "created_at": "2026-12-19T04:44:58.045Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "d24b9fa5-a806-4c09-8f0e-1ee8cec40a99",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "叫主人李老板",
+      "source": "chat",
+      "created_at": "2026-12-19T04:45:02.651Z",
+      "updated_at": "2026-12-19T04:45:02.651Z",
+      "previous_value": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "称呼",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:45:02.649Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "你叫我李老板"
+      },
+      "occurred_at": "2026-12-19T04:45:02.649Z"
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "d31496e3-e128-4406-a27a-047f3f540e2b",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "好的，李老板，记住了。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "c714d3f1-b2e9-4de2-8624-868aa6a17985",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "d31496e3-e128-4406-a27a-047f3f540e2b",
+      "seq": "3",
+      "message": "其实我姓王，以后叫我王总",
+      "answer": "好的，王总，以后就这么叫您。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "50682e2b-1789-4a4c-8b1f-8eba5afc5b87",
+      "seq": "4",
+      "message": "我叫什么？",
+      "answer": "王总，您之前让我称呼您王总。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "d31496e3-e128-4406-a27a-047f3f540e2b",
+      "main_turn": "304753ef-b467-4f4c-b03f-fd134620f95e",
+      "created_at": "2026-12-19T04:49:29.521Z"
+    },
+    {
+      "receipt": "T-000002",
+      "title": "其实我姓王，以后叫我王总",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "d31496e3-e128-4406-a27a-047f3f540e2b",
+      "main_turn": "92490050-468c-44da-8d65-fe9597627daf",
+      "created_at": "2026-12-19T04:49:36.021Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "96cd522c-70e9-4512-ac31-26ed7c0a4572",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "王总",
+      "source": "chat",
+      "created_at": "2026-12-19T04:49:33.465Z",
+      "updated_at": "2026-12-19T04:49:39.624Z",
+      "previous_value": "李老板"
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "称呼",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:49:33.463Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "你叫我李老板"
+      },
+      "occurred_at": "2026-12-19T04:49:33.463Z"
+    },
+    {
+      "action": "memory.preference.updated",
+      "details": {
+        "topic": "称呼",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:49:39.619Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "其实我姓王，以后叫我王总"
+      },
+      "occurred_at": "2026-12-19T04:49:39.619Z"
+    }
+  ]
+}

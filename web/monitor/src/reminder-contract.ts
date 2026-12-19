@@ -45,6 +45,12 @@ export interface ReminderView {
   choice?: { revision: number; options: string[] };
   /** R3 P2-3: what the owner picked for it. */
   chosen?: string;
+  /** Liveliness v1: a local check (watch) found a problem. Shown like an alert and called 异常; it is still a task
+   *  result (not on the 异常 page, not counted in 等你决定) and keeps its own title, body, time and quiet hours. */
+  problem?: true;
+  /** Liveliness v1: this member's own line under that check's newest failure, while a result handed over with it
+   *  depends on it (until the time the owner wrote). Facts only; computed when read, never stored in title or body. */
+  impact?: string;
 }
 
 export interface ReminderList {

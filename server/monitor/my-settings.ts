@@ -73,7 +73,7 @@ export async function mySettings(tx: StoreTransaction): Promise<MySettingsView> 
     .sort((a, b) => Number(b.main) - Number(a.main));
   const resident = residentNames().map(name => ({ name, label: zh(REGISTRY.find(t => t.name === name)?.description ?? name) }));
   const prefs = (await tx.query<{ id: string; topic: string; value: string; previous_value: string | null; updated_at: Date }>(
-    `SELECT id, topic, value, previous_value, updated_at FROM monitor_preferences WHERE ${scoped} ORDER BY updated_at DESC LIMIT 50`, [...owner(tx)])).rows;
+    `SELECT id, topic, value, previous_value, updated_at FROM monitor_preferences WHERE ${scoped} AND status='active' ORDER BY updated_at DESC LIMIT 50`, [...owner(tx)])).rows;
   return { settings, plugins, tools, resident, asks, quietNow: await quietNow(tx),
     preferences: prefs.map(p => ({ id: p.id, topic: p.topic, value: p.value, previous: p.previous_value, at: p.updated_at.toISOString(),
       changeKey: `preference:${p.id}:${p.updated_at.getTime()}` })) };

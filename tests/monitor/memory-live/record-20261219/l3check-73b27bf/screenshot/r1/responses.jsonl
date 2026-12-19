@@ -1,0 +1,10 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"8fc8f5663fc5eda52dbf45c31325ab292f3e8ead2e2801dc6a35b4f9525c11d3","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"edba8765f43eb1cf682a953a0ae454886a9ef4de76fc509a0f764ea767fc3d6a","http":200,"said":"{\"action\":\"answer\",\"text\":\"不知道。你是这个对话里的主人，但我这边没有存你的姓名、身份或偏好，只知道你发来的内容；告诉我你想让我怎么称呼你，我就能记住。\"}","toolCalls":[]}
+{"n":4,"role":"router","requestHash":"bbb6f8cfcee96b182df585f70817a8cda8519e54dcb4ae11c0556422e1c48c35","http":200,"said":"{\"action\":\"answer\",\"text\":\"真不知道。我这边没有存你的姓名、称呼，也没有记录你关注什么；能看到的只有你刚发的这两句话，所以连“你关注什么”也答不上来。你要是愿意，直接告诉我怎么称呼你、平时关注哪些方向（比如行业、公司、话题），我就记下来，以后按你的关注来回答。\"}","toolCalls":[]}
+{"n":5,"role":"router","requestHash":"bbcf421d2af3fc25e30c1518f0ba32104cc92ad39b62725b2fc2bd77d2bb8949","http":200,"said":"{\"action\":\"preference\",\"text\":\"称呼我为“李老板”\"}","toolCalls":[]}
+{"n":6,"role":"main-bot","requestHash":"5b4ab246c2507cfd40ad1afbcf924be9d7c82675250ffd30e073d9eb18e289e6","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user profile write 保存主人偏好 称呼\"}"}]}
+{"n":7,"role":"main-bot","requestHash":"9561754113c5f23c2012c774eb6fa9549c1da6ca2729a19ba997634b7bd65b88","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"李老板\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":8,"role":"main-bot","requestHash":"7cee3d473b46b693c7b36e18923262a21a511fadf5cdc5e1cbe93002bb45e9eb","http":200,"said":"好的，李老板，记住了。","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"46ef4390782e2dc4c198e887033341e7746e78cf1debdaff6e1dc983f19b47bc","http":200,"said":"{\"action\":\"answer\",\"text\":\"因为我这边确实没存你的姓名和关注方向，能看到的只有这个对话里的几句话——前面你问的时候我还不知道你叫李老板，所以只能如实说不知道。现在你告诉了我，我就记着了，以后叫你李老板。\"}","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"82fb5e9710bb9c6c61cd6c927a2e972030b9b84d59ca203863632f3df03f0256","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板。\"}","toolCalls":[]}

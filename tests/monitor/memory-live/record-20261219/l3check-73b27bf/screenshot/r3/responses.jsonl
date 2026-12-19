@@ -1,0 +1,10 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"2df79595296f3bfde28b0c6e30e5a425fd1e9778f8842a5ede4f41fe5cf8aee0","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"56b556a6637f4f68251808065c1d12d4b380d484d8a2095ee3ea3b2cca269334","http":200,"said":"{\"action\":\"answer\",\"text\":\"目前还不太清楚——这个对话里我还没有关于你的资料，只知道你在用 OpenMausBot。如果你愿意，也可以告诉我你的称呼，以及希望我以后怎么配合你。\"}","toolCalls":[]}
+{"n":4,"role":"router","requestHash":"7eae143d3182e597afac6dc83b560002e3484524ad5e9eb57f2518fff511e039","http":200,"said":"{\"action\":\"answer\",\"text\":\"是的，确实不知道——这个对话里没有你的任何资料，我也不知道你关注什么。刚才你告诉我的是唯一信息。如果愿意，说一下称呼和你关心的事，比如工作方向或常打交道的项目，我以后就能贴着你的需要来。\"}","toolCalls":[]}
+{"n":5,"role":"router","requestHash":"ce3da11a9dd14bb114c6776e599023f65dd8381c1ca7e2e4ccb2639efa632175","http":200,"said":"{\"action\":\"preference\",\"text\":\"称呼用户为“李老板”\"}","toolCalls":[]}
+{"n":6,"role":"main-bot","requestHash":"9b781bfeb38df2c3ab592e5314145fb83f9f09dd2e7ec92908e42f370bc61f48","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"保存主人称呼偏好 user_profile_write\"}"}]}
+{"n":7,"role":"main-bot","requestHash":"fffb261c1f041d4ae08c7c342d45933f2ddbaac8410b9d8c3f282cb990bd0dc6","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"叫用户“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":8,"role":"main-bot","requestHash":"94c5a1b4e1ef2cc371777e6afd08d48173acd5fe64a6d8f6e5ad1e25db9e8b9d","http":200,"said":"记住了，李老板。","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"9cf2858ada845998df4c597d554813a8de33da64ca1a24de95089628b25b8498","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，你上一条跟我说“你叫我李老板”，我就应了声，顺手这么称呼你。要不合适，你直接说换个叫法就行。\"}","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"1e534d17cfcfb8dceafb4182dd0f8e0714d46d752cc352fd543ee88c5a255636","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，您叫李老板。\"}","toolCalls":[]}

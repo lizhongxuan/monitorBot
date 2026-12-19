@@ -1,0 +1,118 @@
+[
+  {
+    "label": "call",
+    "said": "你叫我李老板",
+    "chat": "main",
+    "status": "READY",
+    "answer": "李老板，我是 moni，你的个人助理。有什么需要办的事，直接告诉我。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "你叫我李老板",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 6,
+      "sent": 74,
+      "turn": 326,
+      "answer": 9441,
+      "tasks": 9443
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": []
+    }
+  },
+  {
+    "label": "before",
+    "said": "我叫什么？",
+    "chat": "new:b25f75fa",
+    "status": "READY",
+    "answer": "你叫李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 287,
+      "field": 290,
+      "sent": 315,
+      "turn": 566,
+      "answer": 1269,
+      "tasks": 1269
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": []
+    }
+  },
+  {
+    "label": "rename",
+    "said": "其实我姓王，以后叫我王总",
+    "chat": "main",
+    "status": "READY",
+    "answer": "好的王总，以后就这样称呼您。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000002",
+        "title": "其实我姓王，以后叫我王总",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 9,
+      "sent": 38,
+      "turn": 291,
+      "answer": 5203,
+      "tasks": 5204
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "after",
+    "said": "我叫什么？",
+    "chat": "new:8b206057",
+    "status": "READY",
+    "answer": "王总，您姓王。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 291,
+      "field": 292,
+      "sent": 321,
+      "turn": 572,
+      "answer": 3379,
+      "tasks": 3379
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ],
+      "王总": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

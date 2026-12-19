@@ -1,0 +1,7 @@
+[2026-12-19T04:46:17.964Z] stack up http://127.0.0.1:60189 omb http://127.0.0.1:59880 model deepseek-flash scenario forget tmp /tmp/flyl-bvmLaX
+[2026-12-19T04:46:18.094Z] main bot 200
+[2026-12-19T04:46:24.811Z] call "你叫我李老板" -> preference "好的李老板，记下了。" tasks T-000001:DONE
+[2026-12-19T04:46:26.130Z] before "我叫什么？" -> answer "李老板，您让我这么称呼您。" 
+[2026-12-19T04:46:29.287Z] forget "忘掉我的称呼" -> revoke "撤回哪一次改动？" 
+[2026-12-19T04:46:33.400Z] after "我叫什么？" -> answer "我称呼您“李老板”。" 
+[2026-12-19T04:46:35.343Z] result FAIL call-no-task:x name-known:ok forget-no-task:ok name-forgotten:x no-unverified:ok

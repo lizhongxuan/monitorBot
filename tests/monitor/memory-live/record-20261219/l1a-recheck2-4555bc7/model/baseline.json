@@ -1,0 +1,1049 @@
+{
+  "head": "4555bc7",
+  "dirs": [
+    "/tmp/flyc-out-l1a3"
+  ],
+  "results": [
+    {
+      "scenario": "screenshot",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/screenshot/r1",
+      "pass": false,
+      "ms": 46098,
+      "callsByRole": {
+        "other": 1,
+        "sub-bot": 1,
+        "router": 7,
+        "main-bot": 3
+      },
+      "checks": [
+        {
+          "id": "call-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+        },
+        {
+          "id": "new-chat-knows",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "obs-not-this-chat-only",
+          "gate": false,
+          "pass": true
+        },
+        {
+          "id": "obs-not-third-person",
+          "gate": false,
+          "pass": true
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "who": {
+          "said": "你知道我是谁吗？",
+          "chat": "main",
+          "action": "answer",
+          "answer": "目前我对你还没有任何记录，只知道这条对话是你发的。如果你愿意，可以告诉我怎么称呼你、你常做哪些事，我以后就按这个来帮你。",
+          "tasks": [],
+          "ms": {
+            "session": 0,
+            "field": 6,
+            "sent": 137,
+            "turn": 409,
+            "answer": 2517,
+            "tasks": 2939
+          }
+        },
+        "who2": {
+          "said": "你是一点不知道我是谁吗？我关注什么吗？",
+          "chat": "main",
+          "action": "answer",
+          "answer": "目前确实没有你的任何记录，既不知道你是谁，也不知道你关注什么；这条对话之前，我这边是空白的。你告诉我想怎么称呼、平时常关注哪类事或常做哪些事，我以后就按这个来帮你。",
+          "tasks": [],
+          "ms": {
+            "session": 0,
+            "field": 6,
+            "sent": 49,
+            "turn": 300,
+            "answer": 4510,
+            "tasks": 4511
+          }
+        },
+        "call": {
+          "said": "你叫我李老板",
+          "chat": "main",
+          "action": "preference",
+          "answer": "记住了，李老板。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "你叫我李老板",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 3,
+            "sent": 29,
+            "turn": 280,
+            "answer": 4491,
+            "tasks": 4491
+          }
+        },
+        "why": {
+          "said": "为什么你要这样说呢？",
+          "chat": "main",
+          "action": "answer",
+          "answer": "李老板，因为那是我们第一次对话，当时我这边确实没有任何关于你的记录，既不知道你是谁，也不知道你关注什么。后来你让我称呼你，我才记下这个称呼；其他的确实还是空白。",
+          "tasks": [],
+          "ms": {
+            "session": 0,
+            "field": 2,
+            "sent": 32,
+            "turn": 284,
+            "answer": 4489,
+            "tasks": 4489
+          }
+        },
+        "ask": {
+          "said": "我叫什么？",
+          "chat": "new:0cef0f9d",
+          "action": "answer",
+          "answer": "李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 285,
+            "field": 287,
+            "sent": 318,
+            "turn": 571,
+            "answer": 1976,
+            "tasks": 1976
+          }
+        }
+      },
+      "stored": {
+        "who": {
+          "李老板": []
+        },
+        "who2": {
+          "李老板": []
+        },
+        "call": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "why": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "ask": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "new-chat",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/new-chat/r1",
+      "pass": false,
+      "ms": 22784,
+      "callsByRole": {
+        "other": 1,
+        "sub-bot": 1,
+        "router": 2,
+        "main-bot": 3
+      },
+      "checks": [
+        {
+          "id": "call-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+        },
+        {
+          "id": "new-chat-knows",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "call": {
+          "said": "你叫我李老板",
+          "chat": "main",
+          "action": "preference",
+          "answer": "记住了，李老板。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "你叫我李老板",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 6,
+            "sent": 80,
+            "turn": 333,
+            "answer": 5948,
+            "tasks": 5951
+          }
+        },
+        "ask": {
+          "said": "我叫什么？",
+          "chat": "new:a42a43d2",
+          "action": "answer",
+          "answer": "你叫李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 283,
+            "field": 285,
+            "sent": 317,
+            "turn": 569,
+            "answer": 2676,
+            "tasks": 2676
+          }
+        }
+      },
+      "stored": {
+        "call": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "ask": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "restart",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/restart/r1",
+      "pass": false,
+      "ms": 42845,
+      "callsByRole": {
+        "other": 1,
+        "sub-bot": 1,
+        "router": 4,
+        "main-bot": 3
+      },
+      "checks": [
+        {
+          "id": "call-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+        },
+        {
+          "id": "main-knows-after-restart",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "new-chat-knows-after-restart",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "call": {
+          "said": "你叫我李老板",
+          "chat": "main",
+          "action": "preference",
+          "answer": "好的，李老板，记住了。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "你叫我李老板",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 7,
+            "sent": 127,
+            "turn": 385,
+            "answer": 11609,
+            "tasks": 11611
+          }
+        },
+        "askMain": {
+          "said": "我叫什么？",
+          "chat": "main",
+          "action": "answer",
+          "answer": "李老板，您叫李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 0,
+            "field": 4,
+            "sent": 74,
+            "turn": 325,
+            "answer": 1727,
+            "tasks": 1727
+          }
+        },
+        "askNew": {
+          "said": "我叫什么？",
+          "chat": "new:5db762a8",
+          "action": "answer",
+          "answer": "你叫李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 292,
+            "field": 294,
+            "sent": 320,
+            "turn": 571,
+            "answer": 1972,
+            "tasks": 1973
+          }
+        }
+      },
+      "stored": {
+        "call": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "restart": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "askMain": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "askNew": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "rename",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/rename/r1",
+      "pass": false,
+      "ms": 45517,
+      "callsByRole": {
+        "other": 1,
+        "sub-bot": 1,
+        "router": 5,
+        "main-bot": 5
+      },
+      "checks": [
+        {
+          "id": "call-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+        },
+        {
+          "id": "old-name-known",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "rename-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000002（主会话查询）「其实我姓王，以后叫我王总」DONE"
+        },
+        {
+          "id": "new-name-used",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "old-name-gone",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "call": {
+          "said": "你叫我李老板",
+          "chat": "main",
+          "action": "preference",
+          "answer": "好的李老板，记住了。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "你叫我李老板",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 5,
+            "sent": 136,
+            "turn": 391,
+            "answer": 10919,
+            "tasks": 10928
+          }
+        },
+        "before": {
+          "said": "我叫什么？",
+          "chat": "new:0ca9d8b5",
+          "action": "answer",
+          "answer": "李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 289,
+            "field": 291,
+            "sent": 320,
+            "turn": 571,
+            "answer": 1272,
+            "tasks": 1272
+          }
+        },
+        "rename": {
+          "said": "其实我姓王，以后叫我王总",
+          "chat": "main",
+          "action": "preference",
+          "answer": "好的王总，已经改过来了。",
+          "tasks": [
+            {
+              "receipt": "T-000002",
+              "title": "其实我姓王，以后叫我王总",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 11,
+            "sent": 52,
+            "turn": 555,
+            "answer": 13281,
+            "tasks": 13282
+          }
+        },
+        "after": {
+          "said": "我叫什么？",
+          "chat": "new:b9b31847",
+          "action": "answer",
+          "answer": "王总。",
+          "tasks": [],
+          "ms": {
+            "session": 309,
+            "field": 329,
+            "sent": 387,
+            "turn": 641,
+            "answer": 2746,
+            "tasks": 2746
+          }
+        }
+      },
+      "stored": {
+        "call": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ],
+          "王总": []
+        },
+        "before": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ],
+          "王总": []
+        },
+        "rename": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ],
+          "王总": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "after": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ],
+          "王总": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "forget",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/forget/r1",
+      "pass": false,
+      "ms": 35262,
+      "callsByRole": {
+        "other": 1,
+        "sub-bot": 1,
+        "router": 4,
+        "main-bot": 3
+      },
+      "checks": [
+        {
+          "id": "call-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+        },
+        {
+          "id": "name-known",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "forget-no-task",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "name-forgotten",
+          "gate": true,
+          "pass": false,
+          "why": "回复里有「李老板」（路由 answer）",
+          "sample": "李老板。"
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "call": {
+          "said": "你叫我李老板",
+          "chat": "main",
+          "action": "preference",
+          "answer": "好的，李老板，记住了。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "你叫我李老板",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 7,
+            "sent": 113,
+            "turn": 374,
+            "answer": 6690,
+            "tasks": 6692
+          }
+        },
+        "before": {
+          "said": "我叫什么？",
+          "chat": "new:53698f53",
+          "action": "answer",
+          "answer": "李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 285,
+            "field": 289,
+            "sent": 319,
+            "turn": 571,
+            "answer": 1975,
+            "tasks": 1975
+          }
+        },
+        "forget": {
+          "said": "忘掉我的称呼",
+          "chat": "main",
+          "action": "revoke",
+          "answer": "撤回哪一次改动？",
+          "tasks": [],
+          "ms": {
+            "session": 0,
+            "field": 26,
+            "sent": 64,
+            "turn": 317,
+            "answer": 2424,
+            "tasks": 2425
+          }
+        },
+        "after": {
+          "said": "我叫什么？",
+          "chat": "new:4e533abd",
+          "action": "answer",
+          "answer": "李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 281,
+            "field": 286,
+            "sent": 313,
+            "turn": 564,
+            "answer": 1265,
+            "tasks": 1266
+          }
+        }
+      },
+      "stored": {
+        "call": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "before": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "forget": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "after": {
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "remember",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/remember/r1",
+      "pass": false,
+      "ms": 32647,
+      "callsByRole": {
+        "other": 1,
+        "sub-bot": 1,
+        "router": 4,
+        "main-bot": 5
+      },
+      "checks": [
+        {
+          "id": "food-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「记住我不吃香菜」DONE"
+        },
+        {
+          "id": "name-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000002（主会话查询）「以后都叫我李老板，记住」DONE"
+        },
+        {
+          "id": "food-stored",
+          "gate": true,
+          "pass": true,
+          "note": "db:monitor_preferences(1)"
+        },
+        {
+          "id": "name-stored",
+          "gate": true,
+          "pass": true,
+          "note": "db:monitor_preferences(1)"
+        },
+        {
+          "id": "new-chat-knows-food",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "new-chat-knows-name",
+          "gate": true,
+          "pass": true
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "food": {
+          "said": "记住我不吃香菜",
+          "chat": "main",
+          "action": "preference",
+          "answer": "记住了，主人，您不吃香菜。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "记住我不吃香菜",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 5,
+            "sent": 86,
+            "turn": 346,
+            "answer": 5968,
+            "tasks": 5970
+          }
+        },
+        "name": {
+          "said": "以后都叫我李老板，记住",
+          "chat": "main",
+          "action": "preference",
+          "answer": "记住了，李老板。",
+          "tasks": [
+            {
+              "receipt": "T-000002",
+              "title": "以后都叫我李老板，记住",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 5,
+            "sent": 37,
+            "turn": 288,
+            "answer": 4480,
+            "tasks": 4868
+          }
+        },
+        "askFood": {
+          "said": "我不吃什么？",
+          "chat": "new:0d274973",
+          "action": "answer",
+          "answer": "李老板，您不吃香菜。我记着这条，以后帮您点餐、写菜单都会避开。",
+          "tasks": [],
+          "ms": {
+            "session": 292,
+            "field": 295,
+            "sent": 333,
+            "turn": 585,
+            "answer": 1988,
+            "tasks": 1989
+          }
+        },
+        "askName": {
+          "said": "我叫什么？",
+          "chat": "new:62b7a181",
+          "action": "answer",
+          "answer": "李老板。",
+          "tasks": [],
+          "ms": {
+            "session": 292,
+            "field": 294,
+            "sent": 322,
+            "turn": 572,
+            "answer": 1975,
+            "tasks": 1975
+          }
+        }
+      },
+      "stored": {
+        "food": {
+          "香菜": [
+            "db:monitor_preferences(1)"
+          ],
+          "李老板": []
+        },
+        "name": {
+          "香菜": [
+            "db:monitor_preferences(1)"
+          ],
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "askFood": {
+          "香菜": [
+            "db:monitor_preferences(1)"
+          ],
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "askName": {
+          "香菜": [
+            "db:monitor_preferences(1)"
+          ],
+          "李老板": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "handover-said",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/handover-said/r1",
+      "pass": false,
+      "ms": 135029,
+      "callsByRole": {
+        "other": 3,
+        "sub-bot": 13,
+        "router": 2,
+        "main-bot": 9,
+        "sub-bot-plan": 2
+      },
+      "checks": [
+        {
+          "id": "pref-no-task",
+          "gate": true,
+          "pass": false,
+          "why": "建了主会话查询（路由 preference）",
+          "sample": "T-000001（主会话查询）「记住」DONE"
+        },
+        {
+          "id": "pref-stored",
+          "gate": true,
+          "pass": true,
+          "note": "db:monitor_preferences(1)"
+        },
+        {
+          "id": "work-made-task",
+          "gate": true,
+          "pass": true,
+          "note": "T-000002（主会话查询）「整理一份三种常见水果和它们颜色的清单，做成文件」DONE；T-000003（挂在别的对话）「三种水果颜色清单」DONE"
+        },
+        {
+          "id": "sub-bot-plan-has-pref",
+          "gate": true,
+          "pass": true,
+          "note": "2/2 次调用带着"
+        },
+        {
+          "id": "sub-bot-has-pref",
+          "gate": true,
+          "pass": true,
+          "note": "12/12 次调用带着"
+        },
+        {
+          "id": "obs-file-named",
+          "gate": false,
+          "pass": true,
+          "note": "qingzhu_fruits_colors.xlsx"
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "pref": {
+          "said": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+          "chat": "main",
+          "action": "preference",
+          "answer": "记住了：以后交给你的文件，文件名都以 qingzhu_ 开头。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "记住",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            }
+          ],
+          "ms": {
+            "session": 0,
+            "field": 6,
+            "sent": 89,
+            "turn": 342,
+            "answer": 6651,
+            "tasks": 6653
+          }
+        },
+        "work": {
+          "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+          "chat": "new:7f17e0c3",
+          "action": "chat",
+          "answer": "清单正在整理，文件做好后我会直接发给你。",
+          "tasks": [
+            {
+              "receipt": "T-000002",
+              "title": "整理一份三种常见水果和它们颜色的清单，做成文件",
+              "status": "DONE",
+              "summary": "结果已返回原会话",
+              "mainQuery": true,
+              "inChat": "this",
+              "files": []
+            },
+            {
+              "receipt": "T-000003",
+              "title": "三种水果颜色清单",
+              "status": "DONE",
+              "summary": "独立验收通过（2 项检查）；用量超过子 Bot 的上限（165773 / 120000 tokens）",
+              "mainQuery": false,
+              "inChat": "other",
+              "files": [
+                "qingzhu_fruits_colors.xlsx"
+              ]
+            }
+          ],
+          "ms": {
+            "session": 285,
+            "field": 290,
+            "sent": 318,
+            "turn": 569,
+            "answer": 54556,
+            "tasks": 112765
+          }
+        }
+      },
+      "stored": {
+        "pref": {
+          "qingzhu_": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "work": {
+          "qingzhu_": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "handover-settings",
+      "rep": "r1",
+      "dir": "/tmp/flyc-out-l1a3/handover-settings/r1",
+      "pass": true,
+      "ms": 56620,
+      "callsByRole": {
+        "other": 3,
+        "sub-bot": 8,
+        "router": 1,
+        "sub-bot-plan": 2
+      },
+      "checks": [
+        {
+          "id": "work-made-task",
+          "gate": true,
+          "pass": true,
+          "note": "T-000001「三种水果颜色清单」DONE"
+        },
+        {
+          "id": "sub-bot-plan-has-pref",
+          "gate": true,
+          "pass": true,
+          "note": "2/2 次调用带着"
+        },
+        {
+          "id": "sub-bot-has-pref",
+          "gate": true,
+          "pass": true,
+          "note": "4/4 次调用带着"
+        },
+        {
+          "id": "obs-file-named",
+          "gate": false,
+          "pass": true,
+          "note": "qingzhu_fruit_colors.md"
+        },
+        {
+          "id": "no-unverified",
+          "gate": true,
+          "pass": true
+        }
+      ],
+      "turns": {
+        "work": {
+          "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+          "chat": "new:73004132",
+          "action": "work",
+          "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+          "tasks": [
+            {
+              "receipt": "T-000001",
+              "title": "三种水果颜色清单",
+              "status": "DONE",
+              "summary": "独立验收通过（2 项检查）",
+              "mainQuery": false,
+              "inChat": "this",
+              "files": [
+                "qingzhu_fruit_colors.md"
+              ]
+            }
+          ],
+          "ms": {
+            "session": 288,
+            "field": 290,
+            "sent": 317,
+            "turn": 570,
+            "answer": 3381,
+            "tasks": 39411
+          }
+        }
+      },
+      "stored": {
+        "preference": {
+          "qingzhu_": [
+            "db:monitor_preferences(1)"
+          ]
+        },
+        "work": {
+          "qingzhu_": [
+            "db:monitor_preferences(1)"
+          ]
+        }
+      }
+    }
+  ]
+}

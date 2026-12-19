@@ -254,7 +254,19 @@ export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; 
     return secret;
   }
   const { permissionAction } = await import("./authorization.ts");
-  if (permissionAction(card.tool, card.input).kind !== "file.write" || !await isOff(tx, NATIVE_WRITE)) return;
+  const action = permissionAction(card.tool, card.input);
+  // Review #2/E (real base D16): a path the owner already denied on this task is refused without asking again, even
+  // if the sub-Bot switches from Read File to cat / head / another read tool over the same file. Other paths still card.
+  if (task && action.paths?.length) {
+    const denied = (await tx.query<{ p: string }>(`SELECT jsonb_array_elements_text(coalesce(native_run->'deniedPaths','[]'::jsonb)) AS p
+      FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), task.id])).rows.map(r => r.p);
+    if (denied.length && action.paths.some(p => denied.includes(p.path))) {
+      await appendAudit(tx, { action: "native.path.denied", objectType: "task", objectId: task.id, outcome: "DENIED",
+        details: { engineTool: card.tool.slice(0, 80) } });
+      return "这个文件你刚才拒绝过了，我没再弹卡。要我用它就去同意那张卡，或者换个做法。";
+    }
+  }
+  if (action.kind !== "file.write" || !await isOff(tx, NATIVE_WRITE)) return;
   if (task) await blockTask(tx, task, NATIVE_WRITE);
   else await requestToolAccess(tx, NATIVE_WRITE);
   await appendAudit(tx, { action: "tool.pref.refused", objectType: "tool", objectId: NATIVE_WRITE, outcome: "DENIED",

@@ -546,6 +546,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(await tx(x => nativeRefusal(x, write, { id: t.id }))).toBeUndefined();
   });
 
+  it("review #2/E (D16): a file the owner denied on a task stays denied, even via another read tool; other paths still card", async () => {
+    const { nativeRefusal } = await import("./tool-prefs.ts");
+    const { permissionAction } = await import("./authorization.ts");
+    const t = (await api("POST", "/tasks", { requestId: randomUUID(), message: "读一下 bills.csv" })).json<{ task: { id: string } }>().task;
+    // The owner denied Read File bills.csv on this task (recorded as its resolved absolute path).
+    const denied = permissionAction("read_file", JSON.stringify({ path: "/tmp/ws/bills.csv" })).paths![0]!.path;
+    await tx(x => x.query(`UPDATE monitor_tasks SET native_run=jsonb_set(coalesce(native_run,'{}'::jsonb),'{deniedPaths}',$2::jsonb)
+      WHERE organization_id=$3 AND project_id=$4 AND user_id=$5 AND id=$1`, [t.id, JSON.stringify([denied]), ORG, PROJECT, USER]));
+    // The same file is refused without a new card, whether through read_file or a cat command; a different file is not.
+    expect(await tx(x => nativeRefusal(x, { tool: "read_file", input: JSON.stringify({ path: "/tmp/ws/bills.csv" }) }, { id: t.id }))).toContain("拒绝过");
+    expect(await tx(x => nativeRefusal(x, { tool: "run_command", input: JSON.stringify({ command: "cat /tmp/ws/bills.csv", cwd: "/tmp/ws" }) }, { id: t.id }))).toContain("拒绝过");
+    expect(await tx(x => nativeRefusal(x, { tool: "read_file", input: JSON.stringify({ path: "/tmp/ws/other.csv" }) }, { id: t.id }))).toBeUndefined();
+  });
+
   it("D9 飞书: the app id and secret are exchanged for a tenant_access_token (kept until it nearly expires, taken again when Feishu calls it invalid)", async () => {
     const { flushChannelSends, forgetChannelTokens } = await import("./channels.ts");
     const { saveCredentials, writeApproved } = await import("./plugins.ts");

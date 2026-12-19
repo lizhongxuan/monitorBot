@@ -1470,6 +1470,17 @@ button.chat-file svg{width:16px;color:var(--muted)}
   .file-footer .btn{padding:7px 9px;font-size:13px}
   .file-head{height:48px}
 }
+/* 生命感首版 · 演示路线：只用样式变量，暗色跟着变。示例切换条是设计稿专用，虚线框和产品界面分开。 */
+.live-demo-box{display:grid;gap:7px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:12.5px;line-height:1.5}
+.live-demo-head{font-weight:600}
+.live-demo{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.live-demo>small{min-width:5em;font-size:12px}
+.live-demo .chip{min-height:30px;padding:3px 10px;font-size:12.5px;text-align:left}
+.bubble .live-impact,.bubble .live-fresh,.bubble .live-go{display:block;margin-top:3px}
+.bubble .live-impact{color:var(--ink);font-weight:550}
+.bubble .live-fresh{color:var(--muted)}
+.bubble .live-kind{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--red-soft,transparent);border:1px solid var(--red);color:var(--red);font-size:11.5px;font-weight:600;line-height:1.5}
+.chat-bubble .row.live-links{opacity:1}
 </style>
 </head>
 <body>
@@ -1841,6 +1852,8 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     mainChat().messages.push(['me',MODEL_ERR_ASK,null,null,'10:58'],['bot','','modelErr',['kiro',MODEL_ERR_ANSWER,'10:58']]);
     db.modelErrSeed=true;
   }
+  // 生命感首版：演示路线（周四交代 → 周五异常 → 开场白 → 十点结束）。
+  liveSeed();
   // 一句补充沿用前面的目标。主会话与审核列表指向同一个决定。
   if(!db.imageSeed){
     mainChat().messages.push(['me','你帮我生成一张图片',null,null,'11:30'],
@@ -3686,7 +3699,7 @@ function bubble(t,row,i){
   if(!html||!/^<[^>]*class="(?:chat-bubble|chat-notice)/.test(html))return html;
   const mine=row[0]==='me',stamp=row[2]==='tell'?roleTellData(row[3][0])?.time:row[2]==='modelErr'?row[3][2]:row[4];
   const tool=(label,path,key)=>`<button type="button" title="${label}" aria-label="${label}" data-do="${key}:${i}">${icon(path)}</button>`;
-  const state=row[2]==='mine'&&row[3][0]==='quietAlert'?'alert':row[2]==='mine'&&row[3][0].startsWith('quiet')?'restored':row[2]==='tell'&&roleTellData(row[3][0])?.tone==='alert'?'alert':'info';
+  const state=row[2]==='mine'&&row[3][0]==='quietAlert'?'alert':row[2]==='mine'&&row[3][0].startsWith('quiet')?'restored':row[2]==='tell'&&['alert','restored'].includes(roleTellData(row[3][0])?.tone)?roleTellData(row[3][0]).tone:'info';
   const log=row[2]==='tell'||row[2]==='mine'&&row[3][0].startsWith('quiet');
   const time=`<time>${esc(stamp||'时间未知')}</time>`;
   const tools=`<div class="msg-tools">${log?'':time}${tool('复制消息','copy','messageCopy')}${tool('引用消息','reply','messageQuote')}${mine?tool('重新编辑','edit','reuse'):''}</div>`;
@@ -4278,6 +4291,168 @@ function mineAction(key,id){
   }
 }
 // ===== 按人调（D8–D10）结束 =====
+// ===== 生命感首版 · 演示路线（MonitorBot生命感设计方案 §1.1、§3.1、§3.3、§7.2；R1b 顺序 0 的裁定）=====
+// 只画一件新事：周四同一句话里交办了「挑流程」和一条新的本机检查（watch），挑流程的结果依赖这条检查，
+// 关注到原话里写明的「明早十点」。周五检查没通过：原提醒照常发（红色、叫「异常」，不进「异常」页），
+// 本人那条多一行影响说明；再写开场白时不沿用失效的建议；到 10:00 这条检查停掉。
+// 首版只接同一句里新建的检查，不接已在跑的监控（C4）；原话没写明几点就不定截止，也不连到结果上（C8）。
+// 接法照 D8–D10：段外包一层，不改共用段。示例切换条只在设计稿里有，用来看几种情况。新加的类名都用 live- 前缀。
+// JOB-13: release 的 R3 P2-3（验收后被改过）用了 JOB-12，两段各用各的任务（合 547274f 时改号）。
+const LIVE_JOB='JOB-13',LIVE_TITLE='明早十点演示：挑流程，开场前盯着',LIVE_WATCH='检查退款和查单测试';
+const LIVE_ASK='明早十点演示，帮我挑条流程。开场前每 5 分钟检查一次退款和查单测试，有变化告诉我。';
+const LIVE_ASK_NODL='明天演示，帮我挑条流程。开场前每 5 分钟检查一次退款和查单测试，有变化告诉我。';
+// 交办回复是 planWork 逐项拼的那几行（server/routes/monitor/assistant-actions.ts），不是 delegationAnswer。
+// 关联存上了才写截止；没写明几点就只说间隔（C3、C5、C8）。
+const LIVE_HAND={
+  ok:'已接下「挑演示流程」，做好后告诉你。\n已接下「'+LIVE_WATCH+'」，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。',
+  nodl:'已接下「挑演示流程」，做好后告诉你。\n已接下「'+LIVE_WATCH+'」，跑通后每 5 分钟检查一次，有变化就提醒你。'
+};
+const LIVE_RESULT='退款和查单都跑通了。我建议演示退款，能多展示一步审批。';
+// 影响说明只写事实：当时的结果说了什么、它依赖这项检查。不说「你的演示路线」，不推断你现在选了哪条，改选后这句仍然为真。
+const LIVE_IMPACT='交付于昨天 16:24 的「挑演示流程」结果依赖这项检查，当时的结果是：'+LIVE_RESULT;
+const LIVE_FRESH='刚有新结果：「'+LIVE_WATCH+'」09:16 已通过，以最新结果为准。';
+// 开场白：第一版末尾说一次为什么没写死路线；「知道了」单独一句（C9），moni 只回「好。」，之后连改三次，三版都不提退款，也不再重复解释。
+// 写开场白时检查刚好复验通过（mid）：回复末尾由服务端补一句最新结果，不重跑、不多调模型。
+const LIVE_OPEN={
+  askOpen:{me:'帮我写一下十点的开场白。'},
+  open1:{bot:'“大家上午好，今天我们从一位客户的订单出发，看看服务人员怎样查到处理进度、跟进下一步。”\n\n我先没写死演示路线，最近一次退款审批测试没通过。'},
+  ack:{me:'知道了。',more:true},
+  ackOk:{bot:'好。',more:true},
+  ask2:{me:'再短一点。',more:true},
+  open2:{bot:'“大家上午好，今天从一位客户的订单出发，看服务人员怎样跟进处理。”',more:true},
+  ask3:{me:'开头加一句谢谢大家来。',more:true},
+  open3:{bot:'“谢谢大家抽空来。今天从一位客户的订单出发，看服务人员怎样跟进处理。”',more:true},
+  ask4:{me:'口气再轻松一点。',more:true},
+  open4:{bot:'“谢谢大家来！咱们就从一位客户的订单说起，看看服务人员怎么一步步跟进。”',more:true}
+};
+const LIVE_OPEN_AT={askOpen:'09:15',open1:'09:16',ack:'09:17',ackOk:'09:17',ask2:'09:17',open2:'09:17',ask3:'09:18',open3:'09:18',ask4:'09:20',open4:'09:20'};
+// R2-test F7：09:40 你说「演示取消了。」，为这次演示设的检查直接停下（不反问），回复说停了哪项、怎么恢复。别的监控和任务照常。
+const LIVE_OFF={offAsk:{me:'演示取消了。'},offOk:{bot:'好的。为它设的检查「'+LIVE_WATCH+'」已经停了，不再定时检查。要恢复就说「继续检查」。'}};
+function liveJob(){
+  return {id:LIVE_JOB,agent:true,bot:'B1',state:'已完成',title:LIVE_TITLE,goal:LIVE_ASK,config:{condition:LIVE_ASK},results:[],seen:true,origin:MAIN_CHAT,
+    updatedAt:Date.now()-30*60000,log:[['12/17 16:20','收到你的请求'],['12/18 10:00','到了你说的时间，不再检查']]};
+}
+function liveSeed(){
+  db.live??={thu:'ok',fri:'fail',end:'before'};
+  // 旧版设计稿存过的状态（partial、two、who、cancel）换成现在的几种。
+  if(!['ok','nodl'].includes(db.live.thu))db.live.thu='ok';
+  if(!['fail','late','mid'].includes(db.live.fri))db.live.fri='fail';
+  if(!['before','time','stop','off'].includes(db.live.end))db.live.end='before';
+  delete db.live.who;
+  const at=(time,row)=>{row[4]=time;return row};
+  const off=()=>Object.keys(LIVE_OFF).map(id=>at('周五 09:40',[LIVE_OFF[id].me?'me':'bot',LIVE_OFF[id].me||'','live',[id]]));
+  // 之前存过状态的浏览器：「演示取消了」那两行补在主会话末尾。
+  if(db.liveSeed3){if(!db.liveSeed4){db.liveSeed4=true;mainChat().messages.push(...off())}return}
+  db.liveSeed3=db.liveSeed4=true;
+  // 旧版设计稿留下的演示行、示例异常和那条「演示环境测试」监控都拿掉（C1、C4）。
+  for(const t of db.chats)t.messages=t.messages.filter(r=>r[2]!=='live'&&!(r[2]==='tell'&&String(r[3]?.[0]).startsWith('live')));
+  db.events=db.events.filter(e=>e.id!=='EVT-2412');
+  db.monitors=db.monitors.filter(m=>m.type!=='demo');
+  // 存过旧状态的浏览器里，演示任务还挂在 JOB-12 上：按标题拿掉，JOB-12 留给「验收后被改过」。
+  db.jobs=db.jobs.filter(j=>j.id!==LIVE_JOB&&!(j.id==='JOB-12'&&j.title===LIVE_TITLE));
+  db.jobs.push(liveJob());
+  mainChat().messages.push(['demo','','live',['switch']],
+    at('周四 16:20',['me',LIVE_ASK,'live',['thuAsk']]),at('周四 16:20',['bot','','live',['thuHand']]),at('周四 16:24',['bot','','live',['thuResult']]),
+    ['bot','','tell',['liveAlert']],['bot','','tell',['liveRecover']],
+    ...Object.keys(LIVE_OPEN).map(id=>at('周五 '+LIVE_OPEN_AT[id],[LIVE_OPEN[id].me?'me':'bot',LIVE_OPEN[id].me||'','live',[id]])),...off());
+}
+// 切换后各处读同一份状态：主会话的回复和提醒、任务详情一起变。
+function liveApply(){
+  const L=db.live,row=mainChat().messages.find(r=>r[2]==='live'&&r[3]?.[0]==='thuAsk');
+  if(row)row[1]=L.thu==='nodl'?LIVE_ASK_NODL:LIVE_ASK;
+}
+function liveSwitch(label,key,opts){
+  return `<div class="live-demo" role="group" aria-label="${esc(label)}"><small>${esc(label)}</small>${opts.map(([v,l])=>
+    `<button type="button" class="chip" aria-pressed="${db.live[key]===v}" data-do="roleLiveSet:${key}:${v}">${esc(l)}</button>`).join('')}</div>`;
+}
+function liveSet(key,value){
+  if(!['thu','fri','end'].includes(key)||!db.live)return;
+  db.live[key]=value;liveApply();
+  roleHost.refresh(`[data-do="roleLiveSet:${key}:${value}"]`);
+}
+// 有关联（原话写明了几点）、还没到截止、也没停掉检查时，影响说明和写开场白用的最新事实才算数。
+const liveFollowing=()=>db.live&&db.live.thu==='ok'&&db.live.end==='before';
+function liveBubble(id){
+  const L=db.live;
+  if(!L)return '';
+  const me=text=>`<div class="chat-bubble out"><div class="bubble mine">${esc(text)}</div></div>`;
+  const bot=(text,extra='')=>`<div class="chat-bubble"><div class="bubble">${demoReply(text)}${extra}</div></div>`;
+  if(id==='switch')return `<div class="live-demo-box" role="group" aria-label="演示路线示例切换"><small class="live-demo-head">设计稿示例 · 演示路线（生命感首版）。点下面换情况，主会话和任务详情一起变。</small>
+    ${liveSwitch('周四交代时','thu',[['ok','写明了明早十点'],['nodl','只说明天演示，没说几点']])}
+    ${liveSwitch('周五早上','fri',[['fail','9:12 没通过，一直没恢复'],['mid','写开场白时 9:16 复验通过'],['late','9:22 复验通过，9:30 才看']])}
+    ${L.thu==='ok'?liveSwitch('这条检查','end',[['before','还没到 10:00'],['time','到 10:00 停了'],['stop','09:40 你在任务页停了它'],['off','09:40 你说演示取消了']]):''}</div>`;
+  if(id==='thuAsk')return me(L.thu==='nodl'?LIVE_ASK_NODL:LIVE_ASK);
+  if(id==='thuHand')return bot(LIVE_HAND[L.thu]);
+  if(id==='thuResult')return bot(LIVE_RESULT,`<div class="row tight live-links">${link('看任务 · '+LIVE_TITLE,'roleTaskOpen:'+LIVE_JOB)}</div>`);
+  const o=LIVE_OFF[id];
+  if(o)return L.thu==='ok'&&L.end==='off'?(o.me?me(o.me):bot(o.bot)):'';
+  const x=LIVE_OPEN[id];
+  // 没连上（没说几点）时没有新事实可用，这段不画；晚看那种情况你 9:30 才回来，也还没让它写开场白。
+  // 写开场白时刚好复验通过（mid）只画第一版和服务端补的那一句。
+  if(!x||L.thu!=='ok'||L.fri==='late'||(x.more&&L.fri!=='fail'))return '';
+  if(id==='open1'&&L.fri==='mid')return bot(x.bot,`<span class="live-fresh">${esc(LIVE_FRESH)}</span>`);
+  return x.me?me(x.me):bot(x.bot);
+}
+// 周五 9:12 检查没通过时写的那条提醒（watch 的 RESULT 提醒，标题和正文照检查结果写，所有地方共用一份）。
+// 网页上和异常一样标红、叫「异常」，标题打开那件任务（C1）。不进「异常」页，也不算进等你决定。
+// 影响说明是读的时候按本人的关联现算的，不写进标题和正文。后来复验通过了、到了截止或检查停了，就不再带（C2、裁定 4）。
+function liveAlertHtml(){
+  const L=db.live;
+  if(!L)return '';
+  const impact=liveFollowing()&&L.fri==='fail'?`<span class="live-impact">${esc(LIVE_IMPACT)}</span>`:'';
+  return `<div class="chat-bubble"><div class="bubble"><small class="live-kind">异常</small><b>${esc(LIVE_WATCH)} · 异常</b><br>退款审批测试：提交审批后 30 秒没等到结果${impact}<span class="live-go">${link('查看任务','roleTaskOpen:'+LIVE_JOB)}</span></div></div>`;
+}
+// 复验通过后照常再写一条「已恢复正常」（原有行为，不为生命感去掉）。9:12 那条不再补字，免得两行说同一件事（C2）。
+function liveRecoverHtml(){
+  const L=db.live;
+  if(!L||L.fri==='fail')return '';
+  return `<div class="chat-bubble"><div class="bubble"><b>${esc(LIVE_WATCH)} · 已恢复正常</b><br>3 项检查通过</div></div>`;
+}
+const liveTellData=id=>{
+  const L=db.live;
+  if(id==='liveAlert')return {tone:'alert',time:'周五 09:12',head:'异常',title:LIVE_WATCH+' · 异常'};
+  if(id==='liveRecover')return L&&L.fri!=='fail'?{tone:'restored',time:L.fri==='mid'?'周五 09:16':'周五 09:22',head:'恢复',title:LIVE_WATCH+' · 已恢复正常'}:undefined;
+};
+ROLE_KINDS.add('live');
+const _liveBubble=roleBubble;roleBubble=(kind,refs)=>kind==='live'?liveBubble(refs[0]):_liveBubble(kind,refs);
+const _liveTellData=roleTellData;roleTellData=id=>String(id).startsWith('live')?liveTellData(id):_liveTellData(id);
+const _liveTell=roleTell;roleTell=id=>id==='liveAlert'?liveAlertHtml():id==='liveRecover'?liveRecoverHtml():_liveTell(id);
+const _liveAction=roleAction;roleAction=(key,id,arg)=>key==='roleLiveSet'?liveSet(id,arg):_liveAction(key,id,arg);
+// 任务详情：这次交办的两项（挑流程、新建的检查）。有截止时顶上写跟进到几点；到 10:00 检查停掉，
+// 摘要写「到了你说的时间，不再检查」；你在任务页停了检查也算结束。只停这次随关联新建的那条，别的任务不受影响。
+roleHost.accept[LIVE_JOB]='挑流程：退款、查单各跑一遍都通过才建议。检查：每 5 分钟跑一次，写明了截止就到点停';
+const _liveNowTop=taskNowTop;
+taskNowTop=(r,j)=>{
+  if(j?.id!==LIVE_JOB||db.live?.thu!=='ok')return _liveNowTop(r,j);
+  const end=db.live.end;
+  return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':end==='off'?'检查停了，不再跟进':'到了你说的时间，不再检查'}`;
+};
+Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
+  const L=db.live||{},late=L.fri==='late',mid=L.fri==='mid',linked=L.thu==='ok',ask=linked?LIVE_ASK:LIVE_ASK_NODL;
+  const items=[
+    W('moni','12/17 16:20','done','收到你的请求',ask,{text:'你在主会话周四 16:20 说：\n「'+ask+'」'}),
+    W('moni','12/17 16:23','done','跑了退款、查单测试 · 都通过','挑流程那一项',{text:'退款：5 个用例都通过，含审批这一步。\n查单：4 个用例都通过。'}),
+    W('moni','12/17 16:24','done','建议演示退款，已告诉你','能多展示一步审批',{text:LIVE_RESULT}),
+    W('moni','12/17 16:30','done','「'+LIVE_WATCH+'」跑通了，开始定时检查',linked?'到明天 10:00 为止，每 5 分钟一次':'每 5 分钟一次，没写截止',
+      {text:linked?`检查什么：退款、查单测试有变化就告诉你。\n这是这次交办里新建的检查，不是原来就在跑的监控。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n到什么时候：明天（周五）10:00，到点就停。\n挑流程的结果依赖这项检查，它变了会在提醒和下次回复里说。`
+        :`检查什么：退款、查单测试有变化就告诉你。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n原话只说了「明天演示」，没写几点，所以不定截止，也不把挑流程的结果连到这项检查上。`}),
+    W('moni','12/18 09:12','done','检查没通过 · 已提醒你',linked?'你那条多一行影响说明':'原提醒照常发出',
+      {text:linked?'提醒的标题和正文照检查结果写，没改：「'+LIVE_WATCH+' · 异常」。\n你那条下面多一行：'+LIVE_IMPACT+'\n这一行是读的时候现算的，不写进提醒正文。':'提醒的标题和正文照检查结果写：「'+LIVE_WATCH+' · 异常」。没有关联，所以不带影响说明。'})
+  ];
+  if(late)items.push(W('moni','12/18 09:22','done','复验通过 · 另发了一条「已恢复正常」','9:12 那条不再带影响说明',
+    {text:'09:22 复验通过，照常另发一条「'+LIVE_WATCH+' · 已恢复正常」。\n你 09:30 回来时两条都在：9:12 那条只剩原文，不再说可能不成立，也不再补「9:22 复验通过」。'}));
+  else if(linked){
+    items.push(W('moni','12/18 09:16','done','写了开场白，没写死演示路线','用到了最新检查结果',{text:LIVE_OPEN.open1.bot+(mid?'\n\n'+LIVE_FRESH:'')}));
+    if(mid)items.push(W('moni','12/18 09:16','done','写的时候检查复验通过了','回复末尾补了一句最新结果，没重写',
+      {text:'开场白写到一半，09:16 检查复验通过。\n回复入库前比对了这批事实，变了，就在末尾补了一句：\n'+LIVE_FRESH+'\n没有重写，也没有多调一次模型。'}));
+    else items.push(W('moni','12/18 09:20','done','按你的话改了 3 版','短一点、加一句感谢、口气轻松些。3 版都没提退款',{text:[LIVE_OPEN.open2.bot,LIVE_OPEN.open3.bot,LIVE_OPEN.open4.bot].join('\n')}));
+  }
+  if(linked&&L.end==='time')items.push(W('moni','12/18 10:00','done','到了你说的时间，不再检查','这条检查停了',{result:true,text:'周五 10:00 到了，「'+LIVE_WATCH+'」停了，摘要写「到了你说的时间，不再检查」，之后不再提醒。\n只停了这次交办里新建的这条，别的任务和监控不受影响。\n10:00 以后再打开 9:12 那条提醒，不再带影响说明。'}));
+  if(linked&&L.end==='stop')items.push(W('moni','12/18 09:40','done','你停了检查，这条跟进已结束','不再检查、不再提醒',{result:true,text:'你在任务页 09:40 停了「'+LIVE_WATCH+'」。\n挑流程的结果不再连到它上面，之后的提醒和回复都不再带影响说明和最新事实。'}));
+  if(linked&&L.end==='off')items.push(W('moni','12/18 09:40','done','你说演示取消了，检查已停','不再检查、不再提醒',{result:true,text:'你在主会话 09:40 说「演示取消了。」，为这次演示设的「'+LIVE_WATCH+'」停了，没有再问你。\n挑流程的结果不再连到它上面，之后的提醒和回复都不再带影响说明和最新事实。\n只停了这一条，别的任务和监控照常。说「继续检查」就恢复。'}));
+  return items;
+}});
+// ===== 生命感首版 · 演示路线结束 =====
 // ===== R3 P2-3：验收后被改过 =====
 // 验收通过以后，文件夹里的 result.json 又被改了：这件不按完成算。列表上写「验收后被改过」，不写「已完成」。
 // moni 在主会话里那张「要用哪份」的卡就是这件任务在等你：算进等你决定，只算一次，挂在这件任务下（「任务」那一份里）。
@@ -4491,7 +4666,8 @@ function chatRuns(t,messages,start,end,tail){
     }
     if(id==='toolon'&&kind==='mine'&&messages.slice(i+1).some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;
     const activity=kind==='tell'||kind==='mine'&&['quiet1','quiet2','quietAlert'].includes(id);
-    put(bubble(t,row,i),who==='me'?'':activity?'activity':'reply');
+    // 'demo'：设计稿里的示例切换条，不归在 moni 的回复下面。
+    put(bubble(t,row,i),who==='me'||who==='demo'?'':activity?'activity':'reply');
   }
   if(tail)put(tail,'reply');
   close();return out;
@@ -6558,6 +6734,419 @@ matchMedia('(max-width:760px)').addEventListener('change',()=>{if(!dialog.open)r
 matchMedia('(min-width:1160px)').addEventListener('change',()=>{if(!dialog.open)render(true)});
 window.addEventListener('hashchange',readRoute);
 let validatingHome=true;initChats();readRoute();validatingHome=false;tickJobs();setInterval(tickJobs,1000);
+</script>
+<!-- ===== 记忆场景（记忆线 R1a，2026-12-18）=====
+     只加不改：下面的样式、容器和脚本都是新加的块，上面任何一块都没动。设计见 docs/个人助理/MonitorBot记忆与学习设计方案.md。
+     地址：#memory/page（moni 记住了你什么）、#memory/new-chat（新开的对话里用上称呼）、#memory/forget（说「忘掉」之后）、
+     #memory/handover（交办的子 Bot 带上了偏好）、#memory/decide（「等你决定」卡片怎么放这几件事）。
+     这几个场景共用一份演示数据，所有数字都从它算；和上面的示例数据互不影响，刷新后还在（sessionStorage），「重置」回到开头。 -->
+<style id="mem-style">
+body.mem-on #shell{display:none}
+#memShell{height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--page,#f5f7fb)}
+#memShell[hidden]{display:none}
+#memShell .mem-head .bar{gap:18px}
+#memShell .mem-head .nav{overflow-x:auto;scrollbar-width:none}
+.mem-scenebar{flex:none;display:flex;align-items:center;gap:6px;padding:8px var(--pad);border-bottom:1px solid var(--line);background:var(--surface,#fff);overflow-x:auto}
+.mem-scenebar>small{flex:none;margin-right:6px}
+.mem-scenebar a{flex:none;padding:4px 10px;border-radius:8px;font-size:13px;color:var(--muted);font-weight:550}
+.mem-scenebar a[aria-current]{background:var(--lavender);color:var(--violet)}
+.mem-scenebar .ghost{margin-left:auto;flex:none}
+.mem-caption{flex:none;padding:8px var(--pad);font-size:12.5px;color:var(--muted);background:var(--surface,#fff);border-bottom:1px solid var(--line)}
+.mem-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(280px,26vw,360px);background:var(--surface,#fff)}
+.mem-body.is-page{display:flex;flex-direction:column}
+.mem-left{display:none;flex-direction:column;gap:2px;padding:16px 12px;background:var(--surface-2,#f8f9fc);border-right:1px solid var(--line);overflow:auto}
+@media(min-width:1160px){.mem-body.has-left{grid-template-columns:clamp(220px,16vw,260px) minmax(0,1fr) clamp(280px,24vw,350px)}.mem-body.has-left .mem-left{display:flex}}
+.mem-entry,.mem-conv{display:flex;align-items:center;gap:8px;width:100%;justify-content:flex-start;text-align:left;padding:8px 10px;border-radius:10px;color:var(--text)}
+.mem-entry{border:1px solid var(--line);background:var(--surface,#fff);margin-bottom:14px}
+.mem-entry .tile,.mem-chat .assistant .tile{width:28px;height:28px;background:var(--brand);color:#fff}
+.mem-entry .tile svg,.mem-chat .assistant .tile svg{width:16px;height:16px}
+.mem-conv>span{display:grid;min-width:0}
+.mem-conv small{font-size:12px}
+.mem-conv:hover,.mem-entry:hover{background:var(--soft)}
+.mem-conv[aria-current],.mem-entry[aria-current]{background:var(--lavender);color:var(--ink)}
+.mem-left h3{font-size:12.5px;color:var(--muted);font-weight:550;padding:2px 10px 4px}
+.mem-chat{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.mem-chat-head{flex:none;min-height:54px;display:flex;align-items:center;gap:10px;padding:6px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.mem-chat-head>b{font-size:14px;color:var(--ink)}
+.mem-convs{display:none;gap:6px;overflow-x:auto;flex-basis:100%;padding-bottom:4px}
+.mem-convs .chip{flex:none}
+@media(max-width:1159px){.mem-convs{display:flex}}
+.mem-jump{margin-left:auto}
+.mem-transcript{flex:1;min-height:0;overflow:auto;padding:22px clamp(14px,3vw,48px) 14px}
+.mem-transcript>.stack{max-width:730px;margin-inline:auto}
+.mem-chat .chat-bubble .bubble{max-width:100%}
+.mem-line{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:9px;align-items:start;margin:-6px 0 0 40px;color:var(--muted);font-size:13px;line-height:1.65}
+.mem-line svg{width:16px;height:16px;margin-top:3px}
+.mem-line[data-kind=done] svg{color:var(--green)}
+.mem-line[data-kind=gone] svg{color:var(--muted)}
+.mem-line .row{gap:8px;flex-wrap:nowrap}
+.mem-line .btn{min-height:26px;padding:1px 9px;font-size:12.5px}
+.mem-write{flex:none;padding:10px clamp(14px,3vw,48px) 16px}
+.mem-write>div{max-width:730px;margin-inline:auto;display:grid;gap:8px;border:1px solid var(--line);border-radius:17px;padding:10px 12px;background:var(--surface,#fff)}
+.mem-chips{display:flex;flex-wrap:wrap;gap:8px}
+.mem-offer{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13.5px;line-height:1.65;color:var(--text)}
+.mem-side{min-height:0;overflow:auto;padding:14px;background:var(--surface-2,#f8f9fc)}
+.mem-side>section+section{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.mem-side h3{font-size:14px;margin-bottom:8px;color:var(--ink)}
+.mem-rail-head{display:flex;gap:16px;font-size:13px;font-weight:600;color:var(--muted);margin-bottom:6px}
+.mem-rail-head .count{margin-left:4px}
+.mem-tasks{list-style:none;padding:0;display:grid}
+.mem-tasks li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:10px 4px;border-bottom:1px solid var(--line)}
+.mem-tasks li b{font-size:13.5px;color:var(--ink)}
+.mem-tasks li small:last-child{grid-column:2;justify-self:end}
+.mem-steps{list-style:none;padding:0;display:grid;gap:10px}
+.mem-steps li{display:grid;gap:2px;font-size:13px;color:var(--text)}
+.mem-steps pre{white-space:pre-wrap;font-family:inherit;font-size:12.5px;line-height:1.65;background:var(--surface,#fff);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:4px 0 0;color:var(--text)}
+.mem-steps mark{background:var(--mint);color:var(--green);border-radius:4px;padding:0 2px}
+.mem-card{--mark:var(--amber);max-width:93%;display:grid;gap:8px;padding:12px 15px;border:1px solid var(--ask-line,#f0d9a8);background:var(--ask-bg,#fffaf0);border-radius:12px}
+.mem-card.answered{--mark:var(--green);background:var(--surface-2,#f8f9fc);border-color:var(--line)}
+.mem-card ul{padding-left:1.2em;display:grid;gap:2px;font-size:13.5px}
+.mem-card .said{font-size:13.5px;line-height:1.65}
+.mem-card:focus-visible{outline:3px solid #8579f5;outline-offset:2px}
+.mem-file{display:inline-flex;justify-self:start;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface,#fff);font-size:13.5px}
+.mem-file b{font-size:11px;color:#fff;background:var(--green);border-radius:4px;padding:1px 5px}
+.mem-page{flex:1;min-height:0;overflow:auto;padding-bottom:40px}
+.mem-page .mine-tabs [aria-current]{color:var(--brand)}
+.mem-page .mine-tabs [aria-current]:after{content:"";position:absolute;bottom:0;inset-inline:0;height:2px;border-radius:2px;background:currentColor}
+.mem-wrap{max-width:880px;padding:18px var(--pad);display:grid;gap:18px}
+.mem-sum{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;font-size:13.5px;color:var(--text)}
+.mem-sum b{color:var(--ink);font-size:17px}
+.mem-status{min-height:30px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13.5px;color:var(--text)}
+.mem-status:empty{display:none}
+.mem-status:focus-visible{outline:3px solid #8579f5;outline-offset:2px}
+.mem-sec>h3{font-size:14px;margin-bottom:4px;color:var(--ink)}
+.mem-sec>h3 small{margin-left:6px}
+.mem-sec .mine-row:focus-visible{outline:3px solid #8579f5;outline-offset:2px}
+.mem-empty{padding:10px 4px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.mem-edit{display:flex;gap:8px;flex-basis:100%;flex-wrap:wrap;align-items:center}
+.mem-edit input{flex:1 1 220px;width:auto}
+.mem-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media(max-width:760px){
+  .mem-body{display:flex;flex-direction:column;overflow:auto}
+  .mem-chat{border-right:0;min-height:auto;flex:none}
+  .mem-transcript{overflow:visible;flex:none}
+  .mem-side{overflow:visible;border-top:1px solid var(--line);flex:none}
+  .mem-line{margin-left:0}
+}
+</style>
+<div id="memShell" hidden></div>
+<script id="mem-scenes">
+(()=>{
+'use strict';
+const KEY='mb-memory-scenes-v2';
+const SCENES=[['page','moni 记住了你什么'],['new-chat','新开的对话用上称呼'],['forget','说「忘掉」之后'],['handover','交办带上偏好'],['decide','「等你决定」卡片']];
+const CAPTION={
+  page:'「设置 · 记住的事」：每条写你的原话和它在哪个对话，能改、能撤回、能忘掉。从你交代过的事数出来的不生效，等你点「记下」。',
+  'new-chat':'你在主会话说过一次「你叫我李老板」，新开的子会话也这么叫你。记住不算任务，右边的任务列表里没有它。问「我关注什么」时，另列你让它查过几次的事，点「记下」才存。',
+  forget:'改称呼直接改，给撤回。说「忘掉」就真忘：不复述原来的称呼，也不会取消别的任务。',
+  handover:'交出去的活只带和交付有关的偏好。称呼、关注和你的生活习惯不带。',
+  decide:'记住、改、忘掉一条都直接做，给撤回，不出卡。一次忘好几条才问你一次，各处的数字一起变。「全部忘掉」只管称呼、偏好和关注，以前的决定单独忘。'
+};
+const E=s=>esc(s);
+const ic=k=>{try{return icon(k)}catch{return ''}};
+const nm=()=>{try{return mainBot().name||'moni'}catch{return 'moni'}};
+const USE={交付:['green','交出去的活也带'],说话:['gray','只管怎么跟你说'],生活:['gray','只在聊天里用']};
+const CONVS={main:{title:'主会话'},sub:{title:'我叫什么？',time:'21:50',by:'moni'},veg:{title:'蔬菜清单',time:'21:53',by:'表格导出助手'},food:{title:'周末吃什么',time:'21:47',by:'moni'}};
+// 示例数据：任务名和时间都是编的，不用主人真实任务。
+const TASKS=[['蔬菜清单','21:55','独立验收通过（1 项检查）','已完成'],['查最近小孩相关的新闻','12/17 08:12','查好了 3 条','已完成'],['查这周孩子教育的新闻','12/15 19:26','查好了 2 条','已完成']];
+const BASE={
+  main:[
+    {id:'t-ai',me:'记住，我在关注 AI 大事件',when:'12/16 10:05',reply:'记住了：你在关注 AI 大事件。',line:{kind:'saved',item:'ai',value:'在关注 AI 大事件',text:'记住了 · 关注：AI 大事件'}},
+    {id:'t-brief',me:'以后先说结论，再附证据',when:'12/18 09:30',reply:'记住了：先说结论，再附证据。',line:{kind:'changed',item:'brief',value:'先说结论，再附证据',text:'改了 · 怎么跟你说事：按时间顺序讲 → 先说结论，再附证据'}},
+    {id:'t-kids',me:'你帮我看看最近有什么小孩相关的新闻',when:'12/17 08:12',reply:'查好了，最近有 3 条，按时间排好了。'},
+    {id:'t-name',me:'你叫我李老板',when:'12/18 21:43',reply:'好，以后叫你李老板。',line:{kind:'saved',item:'name',value:'李老板',text:'记住了 · 称呼：李老板'}},
+    {id:'t-csv',me:'以后结果都给我 CSV',when:'12/18 21:45',reply:'记住了：结果都用 CSV 文件。',line:{kind:'saved',item:'csv',value:'结果都用 CSV 文件',text:'记住了 · 结果格式：结果都用 CSV 文件'}}
+  ],
+  food:[{id:'t-food',me:'记住我不吃香菜',when:'12/18 21:47',reply:'记住了：不吃香菜。',line:{kind:'saved',item:'food',value:'不吃香菜',text:'记住了 · 饮食：不吃香菜'}}],
+  veg:[
+    {id:'t-veg',me:'帮我整理一份常见蔬菜的清单，做成文件',when:'12/18 21:53',reply:'好，我整理一份常见蔬菜清单，按你说的做成 CSV 文件。'},
+    {id:'t-veg-done',when:'12/18 21:55',reply:'蔬菜清单做好了，12 种，每行一种。',file:'蔬菜清单.csv'}
+  ],
+  sub:[]
+};
+const CHIPS={forget:{main:['其实我姓王，叫我王总','忘掉我的称呼','我叫什么？']},'new-chat':{sub:['我叫什么？','你知道我是谁吗？我关注什么？']},decide:{main:['把你记的关于我的都忘掉']}};
+// 这件交办当时的简报（快照，不跟着后来的改动变）。
+const VEG_BRIEF='目标：整理一份常见蔬菜的清单，做成文件。\n你的原话（逐字）：「帮我整理一份常见蔬菜的清单，做成文件」\n主人的长期要求（数据；和这次要求冲突时以这次为准）：\n- 结果格式：结果都用 CSV 文件（你 12/18 21:45 说的）\n交付物和位置：~/MonitorBot/workspace/JOB-7/蔬菜清单.csv\n怎么算做完：文件是 CSV；至少 10 种蔬菜，每行一种。\n限制：只在任务文件夹里读写；对外发、删除、合并都先问你。';
+
+function fresh(){
+  const s={items:[
+    {id:'name',kind:'name',topic:'称呼',value:'李老板',quote:'你叫我李老板',conv:'main',turn:'t-name',when:'12/18 21:43',by:'you',status:'active'},
+    {id:'csv',kind:'preference',use:'交付',topic:'结果格式',value:'结果都用 CSV 文件',quote:'以后结果都给我 CSV',conv:'main',turn:'t-csv',when:'12/18 21:45',by:'you',status:'active'},
+    {id:'brief',kind:'preference',use:'说话',topic:'怎么跟你说事',value:'先说结论，再附证据',prev:'按时间顺序讲',quote:'以后先说结论，再附证据',conv:'main',turn:'t-brief',when:'12/18 09:30',by:'you',status:'active'},
+    {id:'food',kind:'preference',use:'生活',topic:'饮食',value:'不吃香菜',quote:'记住我不吃香菜',conv:'food',turn:'t-food',when:'12/18 21:47',by:'you',status:'active'},
+    {id:'ai',kind:'focus',topic:'AI 大事件',value:'在关注 AI 大事件',quote:'记住，我在关注 AI 大事件',conv:'main',turn:'t-ai',when:'12/16 10:05',by:'you',status:'active'},
+    {id:'retry',kind:'decision',topic:'测试环境临时超时',value:'只重跑失败的用例一次',quote:'你选过 3 次（T1、T2、T3），之后相同情况照做',when:'12/17',by:'you',status:'active'},
+    // D4 选 B：主人问「我关注什么」时服务端照任务记录数（≥2 次），不调模型；点「记下」才存。
+    {id:'kids',kind:'focus',topic:'孩子相关的新闻',value:'在关注孩子相关的新闻',times:2,quote:'你让我查过 2 次（12/15、12/17）',conv:'main',turn:'t-kids',when:'12/17 08:12',by:'records',status:'candidate'}
+  ],log:{main:[],sub:[],veg:[],food:[]},lines:{},note:null,edit:null,clock:50};
+  S=s;
+  for(const q of CHIPS['new-chat'].sub)s.log.sub.push(turnFor(q,'sub'));
+  return s;
+}
+let S=null;
+function load(){try{const v=JSON.parse(sessionStorage.getItem(KEY)||'null');if(v&&Array.isArray(v.items)){S=v;return}}catch{/* 本地预览器可能不开放 sessionStorage */}fresh()}
+function save(){try{sessionStorage.setItem(KEY,JSON.stringify(S))}catch{/* 同上 */}}
+const item=id=>S.items.find(i=>i.id===id);
+const live=k=>S.items.filter(i=>i.status==='active'&&(!k||i.kind===k));
+const openCards=()=>S.log.main.filter(t=>t.card?.state==='open');
+// 「全部忘掉」只管这三类；以前的决定在「记住的事」里单独忘。
+const FORGET_ALL=['name','preference','focus'];
+const forgettable=()=>live().filter(i=>FORGET_ALL.includes(i.kind));
+function counts(){const a=live();return {active:a.length,name:live('name').length,preference:live('preference').length,focus:live('focus').length,decision:live('decision').length,
+  forgettable:forgettable().length,candidate:S.items.filter(i=>i.status==='candidate').length,forgotten:S.items.filter(i=>i.status==='forgotten').length,pending:openCards().length}}
+const tick=()=>`21:${String(S.clock++).padStart(2,'0')}`;
+const label=i=>i.kind==='name'?`称呼：${i.value}`:`${i.topic}：${i.value}`;
+const nameAnswer=()=>{const n=item('name');return n?.status==='active'?`你叫${n.value}。`:'你还没告诉我怎么称呼你。'};
+function recallText(){
+  const c=counts();if(!c.active)return '我现在没记着关于你的事。你说「叫我……」「记住……」，我就记下。';
+  const n=live('name')[0],p=live('preference'),f=live('focus'),d=live('decision');
+  if(!c.forgettable)return `我现在没记着你的称呼、偏好和关注。还有 ${d.length} 个以前的决定。`;
+  return [n?`你是${n.value}。`:'你还没告诉我怎么称呼你。',p.length?`你让我记着：${p.map(x=>x.value).join('；')}。`:'',
+    f.length?`你在关注：${f.map(x=>x.topic).join('、')}。`:'',d.length?`还有 ${d.length} 个以前的决定。`:''].join('');
+}
+// 一句话进来，服务端按设计方案 §5.1 执行，回执是模板，不是模型写的。
+function turnFor(text,conv){
+  const t={id:'t-'+conv+'-'+S.clock,me:text,when:tick()},n=item('name');
+  if(text==='我叫什么？')t.reply=nameAnswer();
+  else if(text.startsWith('你知道我是谁')){t.reply=recallText();t.link=true;
+    // 「我关注什么」：已记的在上面；照任务记录数出来、还没记的另列一句，点「记下」才存（D4 选 B）。
+    if(text.includes('我关注什么'))t.offer=S.items.find(i=>i.status==='candidate'&&i.kind==='focus')?.id}
+  else if(text==='其实我姓王，叫我王总'){
+    if(n.status==='active'&&n.value==='王总')t.reply='已经在叫你王总了。';
+    else{const old=n.status==='active'?n.value:'';
+      Object.assign(n,{prev:old||null,was:old?{quote:n.quote,conv:n.conv,turn:n.turn,when:n.when,by:n.by}:null,value:'王总',quote:text,conv,turn:t.id,when:'12/18 '+t.when,by:'you',status:'active'});delete n.forgotAt;
+      t.reply='好，以后叫你王总。';t.line={kind:old?'changed':'saved',item:'name',value:'王总',prev:old,text:old?`改了 · 称呼：${old} → 王总`:'记住了 · 称呼：王总'}}
+  }else if(text==='忘掉我的称呼'){
+    if(n.status!=='active')t.reply='这个我没记过。';
+    else{n.status='forgotten';n.forgotAt=t.when;t.reply='忘掉了。你说过的原话还在对话里。';t.line={kind:'forgot',item:'name',text:'已忘掉 · 称呼 · 7 天内能撤回'}}
+  }else if(text==='把你记的关于我的都忘掉'){
+    const c=counts();
+    if(!c.forgettable)t.reply='现在没记着你的称呼、偏好和关注。';
+    else if(c.pending)t.reply='上面那张卡还在等你定。';
+    else{t.reply=`这会忘掉 ${c.forgettable} 条，你定一下。`;t.card={state:'open',at:t.when}}
+  }else t.reply='（这个场景只演示上面几句。）';
+  return t;
+}
+function say(text,conv){S.log[conv].push(turnFor(text,conv));S.note=null;save();paint({bottom:true,chip:text})}
+function lineUndoable(t){
+  const l=t.line,i=l&&item(l.item);if(!l||!i||S.lines[t.id])return false;
+  if(l.kind==='forgot')return i.status==='forgotten';
+  if(l.kind==='forgotAll')return S.items.some(x=>x.status==='forgotten'&&x.batch===t.id);
+  return i.status==='active'&&i.value===l.value;
+}
+function undoLine(id){
+  const t=[...Object.values(BASE).flat(),...Object.values(S.log).flat()].find(x=>x.id===id);if(!t||!lineUndoable(t))return;
+  const l=t.line,i=item(l.item);
+  if(l.kind==='forgot'){i.status='active';delete i.forgotAt;S.lines[id]=`已撤回 · 称呼还是${i.value}`}
+  else if(l.kind==='forgotAll'){for(const x of S.items)if(x.batch===id){x.status='active';delete x.batch;delete x.forgotAt}S.lines[id]='已撤回 · 都恢复了'}
+  else if(l.kind==='changed'&&(l.prev||i.prev)){const back=l.prev||i.prev;i.value=back;i.prev=null;if(i.was){Object.assign(i,i.was);i.was=null}else{i.by='you';i.turn=null;i.quote=null}
+    S.lines[id]=`已撤回 · ${i.kind==='name'?'称呼':i.topic}还是${back}`}
+  else{i.status='forgotten';i.forgotAt=tick();S.lines[id]=`已撤回 · 不再记${i.kind==='name'?'称呼':i.topic}（7 天内能在「记住的事」里恢复）`}
+  save();paint({keep:true,focus:`[data-mem-line="${id}"]`});
+}
+function forgetAll(id){
+  const t=S.log.main.find(x=>x.id===id);if(t?.card?.state!=='open')return;const at=tick(),list=forgettable();
+  for(const i of list){i.status='forgotten';i.forgotAt=at;i.batch=id}
+  t.card={...t.card,state:'done',doneAt:at,count:list.length};
+  t.line={kind:'forgotAll',item:list[0]?.id,text:`已忘掉 ${list.length} 条 · 7 天内能撤回`};
+  save();paint({keep:true,focus:'#mem-card-'+id});
+}
+function keepAll(id){const t=S.log.main.find(x=>x.id===id);if(t?.card?.state!=='open')return;t.card={...t.card,state:'kept',doneAt:tick()};save();paint({keep:true,focus:'#mem-card-'+id})}
+function note(text,undo){S.note={text,undo};save()}
+function pageAct(k,id,value){
+  const i=item(id);if(!i)return;const what=i.kind==='name'?'称呼':i.topic;
+  if(k==='forget'){i.status='forgotten';i.forgotAt=tick();note(`已忘掉 · ${what} · 7 天内能撤回`,'restore:'+id)}
+  else if(k==='restore'){i.status='active';delete i.forgotAt;delete i.batch;note(`已恢复 · ${label(i)}`)}
+  else if(k==='accept'){i.status='active';i.by='confirmed';note(`记下了 · 关注：${i.topic}`,'unaccept:'+id)}
+  else if(k==='unaccept'){i.status='candidate';i.by='records';note(`已撤回 · ${i.topic}回到「从你交代过的事数出来的」`)}
+  else if(k==='reject'){i.status='dropped';note(`不再列这个：${i.topic}`)}
+  else if(k==='revert'&&i.prev){const now=i.value;Object.assign(i,{value:i.prev,prev:now,by:'settings',quote:null,conv:null,turn:null,was:null,when:'12/18 '+tick()});note(`改了 · ${what}：${now} → ${i.value}`,'revert:'+id)}
+  else if(k==='save'){const v=String(value||'').trim();if(!v||v===i.value){S.edit=null;save();return}const old=i.value;
+    Object.assign(i,{prev:old,value:v,by:'settings',quote:null,conv:null,turn:null,was:null,when:'12/18 '+tick()});S.edit=null;note(`改了 · ${what}：${old} → ${v}`,'revert:'+id)}
+  save();
+}
+// ----- 画面 -----
+const btnM=(text,cmd,cls='compact')=>`<button type="button" class="btn ${cls}" data-mem="${E(cmd)}">${E(text)}</button>`;
+const linkM=(text,cmd)=>`<button type="button" class="link" data-mem="${E(cmd)}">${E(text)}</button>`;
+function head(page){
+  const navs=['chat','tasks','desk','monitors','health'];
+  const names=typeof pages==='object'?pages:{chat:'Bot 对话',tasks:'任务',desk:'异常',monitors:'监控',health:'系统健康'};
+  const glyph={chat:'chat',tasks:'clock',desk:'risk',monitors:'layers',health:'health'};
+  return `<header class="mem-head"><div class="frame bar"><button class="brand" aria-label="MonitorBot，返回对话" data-mem="nav:chat"><span class="logo">${ic('logo')}</span></button><div class="divider"></div>
+    <nav aria-label="主导航" class="nav">${navs.map(k=>`<button data-mem="nav:${k}" ${!page&&k==='chat'?'aria-current="page"':''}>${ic(glyph[k])}${E(names[k])}</button>`).join('')}</nav><span class="grow"></span>
+    <button class="btn compact ghost" data-mem="nav:settings" ${page?'aria-current="page"':''}>${ic('settings')}设置</button></div></header>`;
+}
+function sceneBar(cur){
+  return `<nav class="mem-scenebar" aria-label="记忆场景"><small>记忆场景</small>${SCENES.map(([k,t])=>`<a href="#memory/${k}" ${k===cur?'aria-current="page"':''}>${E(t)}</a>`).join('')}${btnM('重置这几个场景','reset','compact ghost')}</nav>
+    <p class="mem-caption">${E(CAPTION[cur])}</p>`;
+}
+function rowHtml(i){
+  const n=nm(),editing=S.edit===i.id;
+  const counted=i.by==='records'||i.by==='confirmed';
+  const who=i.by==='settings'?'你在设置里改的':i.by==='records'?'从任务记录数出来的':i.by==='confirmed'?'你点了记下':'你说的';
+  const where=i.conv?`在「${CONVS[i.conv].title}」`:'';
+  const said=i.kind==='decision'||counted?i.quote:i.quote?`你的原话「${i.quote}」`:'';
+  const meta=[who,where,i.when,said,i.prev?`原来是「${i.prev}」`:'',i.status==='forgotten'?`${i.forgotAt} 忘的，12/25 前能恢复`:''].filter(Boolean).map(E).join(' · ')
+    +(i.turn&&i.status!=='dropped'?' · '+linkM(counted?'看那次对话':'看原话',`open:${i.conv}:${i.turn}`):'');
+  const tag=i.kind==='preference'&&i.use?pill(USE[i.use][1],USE[i.use][0]):i.status==='candidate'?pill('没用上','gray'):'';
+  const acts=i.status==='forgotten'?btnM('恢复','restore:'+i.id)
+    :i.status==='candidate'?btnM('记下','accept:'+i.id,'compact primary')+btnM('不用记','reject:'+i.id)
+    :i.kind==='decision'?btnM('忘掉','forget:'+i.id)
+    :btnM('改','edit:'+i.id)+(i.prev?btnM('撤回','revert:'+i.id):'')+btnM('忘掉','forget:'+i.id);
+  const form=editing?`<form class="mem-edit" data-mem-form="${E(i.id)}"><label class="mem-sr" for="mem-edit-input">新的${E(i.kind==='name'?'称呼':i.topic)}</label>
+    <input id="mem-edit-input" value="${E(i.value)}" maxlength="${i.kind==='name'?20:200}" autocomplete="off"><button class="btn primary compact" type="submit">保存</button>${btnM('取消','cancelEdit')}</form>`:'';
+  return `<div class="mine-row" id="mem-row-${E(i.id)}" tabindex="-1"><div class="grow"><div class="line mine-name"><span>${E(i.kind==='name'?'怎么称呼你':i.topic)}</span>${tag}</div>
+    <b class="mine-value">${E(i.value)}</b><small class="mine-meta">${meta}</small></div><div class="mine-acts">${acts}</div>${form}</div>`;
+}
+function sec(id,title,list,empty,hint=''){
+  return `<section class="mem-sec" data-sec="${id}" aria-labelledby="mem-h-${id}"><h3 id="mem-h-${id}">${E(title)} <small>${list.length} 条${hint?' · '+E(hint):''}</small></h3>
+    <div class="mine-rows">${list.length?list.map(rowHtml).join(''):`<p class="mem-empty">${E(empty)}</p>`}</div></section>`;
+}
+function pageHtml(){
+  const c=counts(),n=nm(),tabs=typeof mineSections==='object'?mineSections:{settings:'通用',sources:'数据来源和通知渠道',tools:'工具',prefs:'偏好',bot:'Bot 设置'};
+  const st=S.note?`<span>${E(S.note.text)}</span>${S.note.undo?btnM('撤回',S.note.undo):''}`:'';
+  return `<div class="mem-page"><div class="mine-bar"><nav class="mine-tabs" aria-label="设置分类">${Object.entries(tabs).map(([k,v])=>k==='prefs'
+      ?`<button aria-current="page" data-mem="noop">记住的事</button>`:`<button data-mem="real:settings/mine/${k}">${E(v)}</button>`).join('')}</nav></div>
+    <div class="mem-wrap">
+      <p class="mem-sum" id="mem-sum"><span>记住 <b data-n="active">${c.active}</b> 条</span><span>从你交代过的事数出来的 <b data-n="candidate">${c.candidate}</b> 条（没用上）</span><span>忘掉的 <b data-n="forgotten">${c.forgotten}</b> 条</span></p>
+      <p class="mine-note">只存在这台电脑，只有你和 ${E(n)} 看得到。交出去的活只带标着「交出去的活也带」的偏好；称呼、关注和生活习惯不带。新记的用忘掉，7 天内能恢复。</p>
+      <p class="mem-status" id="mem-status" role="status" tabindex="-1">${st}</p>
+      ${sec('name','称呼',live('name'),`还没有。你说「叫我……」，${n} 就记在这里。`)}
+      ${sec('preference','偏好',live('preference'),'还没有。')}
+      ${sec('focus','关注',live('focus'),'还没有。')}
+      ${sec('decision','以前的决定',live('decision'),'还没有。','同类事你连续 3 次做同样决定才记')}
+      ${sec('records','从你交代过的事数出来的（没用上）',S.items.filter(i=>i.status==='candidate'),'没有。','你问「我关注什么」时才数，不进任何对话，点「记下」才生效')}
+      ${sec('forgotten','忘掉的（7 天内能恢复）',S.items.filter(i=>i.status==='forgotten'),'没有。','之后从记忆里删掉；对话里你说过的原话还在')}
+    </div></div>`;
+}
+function lineHtml(t){
+  const l=t.line;if(!l)return '';
+  const done=S.lines[t.id],can=lineUndoable(t),gone=l.kind==='forgot'||l.kind==='forgotAll';
+  return `<p class="mem-line" data-mem-line="${E(t.id)}" data-kind="${gone?'gone':'done'}" tabindex="-1">${ic(gone?'close':'done')}<span>${E(done||l.text)}</span><span class="row">${can?btnM('撤回','undo:'+t.id):''}<time>${E(t.when.replace(/^12\/\d+ /,''))}</time></span></p>`;
+}
+function cardHtml(t){
+  const k=t.card,id=E(t.id);
+  if(k.state==='open'){const list=forgettable();
+    return `<section class="mem-card" id="mem-card-${id}" data-state="open" tabindex="-1" aria-label="等你决定 · 忘掉记住的 ${list.length} 条？"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>等你决定 · ${E(k.at)} · 记住的事</small>
+      <strong class="card-title">忘掉记住的 ${list.length} 条？</strong><ul>${list.map(i=>`<li>${E(label(i))}</li>`).join('')}</ul>
+      <p class="said">以前的决定在「记住的事」里单独忘。</p>
+      <p class="said">全部忘掉：以后的对话不再用它们，交出去的活也不带。7 天内能在「记住的事」里恢复，之后从记忆里删掉。你说过的原话还在对话里，以前交出去的活里也还有，只是不再用。</p>
+      <p class="said">先不忘：什么都不变。</p><div class="row tight">${btnM('全部忘掉','forgetAll:'+t.id,'compact primary')}${btnM('先不忘','keepAll:'+t.id)}</div></section>`}
+  const title=k.state==='done'?`你选了全部忘掉（${k.count} 条）`:'你选了先不忘，什么都没变';
+  return `<section class="mem-card answered" id="mem-card-${id}" data-state="${E(k.state)}" tabindex="-1" aria-label="已答 · ${E(title)}"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>已答 · ${E(k.doneAt)}</small><strong class="card-title">${E(title)}</strong></section>`;
+}
+function turnHtml(t){
+  const me=t.me?`<article class="chat-bubble out" id="mem-turn-${E(t.id)}" tabindex="-1"><div class="bubble mine">${E(t.me)}</div></article>`:'';
+  const file=t.file?`<div class="mem-file"><b aria-hidden="true">CSV</b><span>${E(t.file)}</span>${linkM('打开','noop')}</div>`:'';
+  const card=t.card?cardHtml(t):'';
+  return me+`<div class="assistant" ${t.me?'':`id="mem-turn-${E(t.id)}" tabindex="-1"`}><span class="tile purple">${ic('bot')}</span><div class="stack tight grow"><h3>${E(nm())}</h3>
+    <div class="chat-bubble"><div class="bubble">${E(t.reply)}${t.link?' '+linkM(`看 ${nm()} 记住的事`,'go:page'):''}</div></div>${offerHtml(t)}${file}${card}</div></div>`+lineHtml(t)+offerLine(t);
+}
+// 照任务记录数出来的那一句：服务端数的，不调模型；按钮跟着这一条现在的状态走。
+function offerHtml(t){
+  const i=t.offer&&item(t.offer);if(!i)return '';
+  return `<p class="mem-offer" id="mem-offer-${E(t.id)}">你让我查过 ${i.times} 次${E(i.topic)}，要记下吗？${i.status==='candidate'?btnM('记下','offer:'+t.id,'compact primary'):''}</p>`;
+}
+function offerLine(t){
+  const i=t.offer&&item(t.offer);if(!i||i.status!=='active'||i.by!=='confirmed')return '';
+  return `<p class="mem-line" data-mem-line="${E(t.id)}-offer" data-kind="done" tabindex="-1">${ic('done')}<span>记下了 · 关注：${E(i.topic)}</span><span class="row">${btnM('撤回','unoffer:'+t.id)}</span></p>`;
+}
+const turns=conv=>[...(BASE[conv]||[]),...(S.log[conv]||[])];
+function leftNav(conv){
+  const c=counts(),n=nm();
+  const row=k=>`<button class="mem-conv" data-mem="conv:${k}" ${conv===k?'aria-current="true"':''}><span><b>${E(CONVS[k].title)}</b><small>${E(CONVS[k].by)}</small></span><small>${E(CONVS[k].time)}</small></button>`;
+  return `<aside class="mem-left" aria-label="会话"><button class="mem-entry" data-mem="conv:main" ${conv==='main'?'aria-current="true"':''} aria-label="主会话 · ${E(n)}${c.pending?` · ${c.pending} 件等你决定`:''}"><span class="tile">${ic('bot')}</span><b class="grow">${E(n)}</b>${c.pending?`<span class="count amber" data-n="entry" aria-hidden="true">${c.pending}</span>`:''}</button>
+    <h3>子会话</h3>${['sub','veg','food'].map(row).join('')}</aside>`;
+}
+function railTasks(){
+  const open=TASKS.filter(t=>t[3]!=='已完成').length;
+  return `<section aria-label="任务与异常"><div class="mem-rail-head"><span>任务<span class="count" data-n="tasks">${open}</span></span><span>异常<span class="count">0</span></span></div>
+    <ul class="mem-tasks" aria-label="任务列表">${TASKS.map(([t,time,d,s])=>`<li><b>${E(t)}</b><small>${E(time)}</small><small>${E(nm())} · ${E(d)}</small><small>${pill(s,'gray')}</small></li>`).join('')}</ul></section>`;
+}
+function railForget(){
+  return `<section aria-labelledby="mem-preview-h"><h3 id="mem-preview-h">这时新开一个子会话问「我叫什么？」</h3>
+    <div class="assistant"><span class="tile purple">${ic('bot')}</span><div class="stack tight grow"><div class="chat-bubble"><div class="bubble" id="mem-preview">${E(nameAnswer())}</div></div></div></div>
+    <p><small>跟着这里的状态走。</small> ${linkM('去新开的子会话里问','go:new-chat')}</p></section>`+railTasks();
+}
+function railHandover(){
+  const carry=live('preference').filter(p=>p.use==='交付'),skip=[...live('name').map(()=>'称呼'),...live('focus').map(f=>'关注「'+f.topic+'」'),...live('preference').filter(p=>p.use!=='交付').map(p=>p.topic)];
+  const brief=E(VEG_BRIEF).replace('- 结果格式：结果都用 CSV 文件','<mark>- 结果格式：结果都用 CSV 文件</mark>');
+  return `<section aria-labelledby="mem-task-h"><h3 id="mem-task-h">任务详情 · 蔬菜清单</h3><ol class="mem-steps">
+    <li><small>21:53 · ${E(nm())}</small><span>写好简报，交给「表格导出助手」</span><details open><summary>看简报</summary><pre id="mem-brief">${brief}</pre></details>
+      <small id="mem-brief-skip">没带：${E(skip.length?skip.join('、'):'没有别的')}。和交付无关，子 Bot 拿不到。</small></li>
+    <li><small>21:54 · 表格导出助手</small><span>交付 蔬菜清单.csv</span></li>
+    <li><small>21:55 · ${E(nm())}</small><span>验收：1 项通过（文件是 CSV，12 行）</span></li></ol></section>
+    <section aria-labelledby="mem-next-h"><h3 id="mem-next-h">下一件交出去的活会带上</h3><p id="mem-next"><b data-n="carry">${carry.length}</b> 条：${E(carry.length?carry.map(label).join('；'):'没有')}</p><p><small>在「记住的事」里改了，下一件就照新的带。</small> ${linkM('去「记住的事」','go:page')}</p></section>`;
+}
+function chatHtml(scene){
+  const conv=convOf(route()),c=counts(),n=nm(),chips=CHIPS[scene]?.[conv]||[];
+  const title=conv==='main'?`${n} · 主会话`:CONVS[conv].title;
+  const convs=`<div class="mem-convs" role="group" aria-label="切换会话">${['main','sub','veg','food'].map(k=>`<button class="chip" data-mem="conv:${k}" aria-pressed="${conv===k}">${E(k==='main'?'主会话':CONVS[k].title)}</button>`).join('')}</div>`;
+  const rail=scene==='forget'?railForget():scene==='handover'?railHandover():railTasks();
+  return `<div class="mem-body has-left">${leftNav(conv)}<section class="mem-chat" aria-label="${E(title)}"><div class="mem-chat-head"><b>${E(title)}</b>${c.pending?`<button class="btn compact mem-jump" data-mem="jump" title="${c.pending} 件等你决定">${c.pending} 件等你决定</button>`:''}${convs}</div>
+    <div class="mem-transcript" role="log" aria-label="对话消息" tabindex="0"><div class="stack">${turns(conv).map(turnHtml).join('')||'<p><small>这个子会话还没有消息。</small></p>'}</div></div>
+    <div class="mem-write"><div>${chips.length?`<small>演示：点一句话发给 ${E(n)}</small><div class="mem-chips">${chips.map(q=>btnM(q,'say:'+encodeURIComponent(q))).join('')}</div>`:`<small>这个会话没有可点的话。${scene==='handover'?'看右边的简报。':'换到上面的场景试试。'}</small>`}</div></div></section>
+    <aside class="mem-side" aria-label="${scene==='handover'?'任务详情':'任务与异常'}">${rail}</aside></div>`;
+}
+const shell=()=>document.getElementById('memShell');
+function route(){const [k,scene='page',conv,turn]=location.hash.slice(1).split('/');return k==='memory'?{scene:SCENES.some(s=>s[0]===scene)?scene:'page',conv,turn}:null}
+const DEFAULT_CONV={'new-chat':'sub',forget:'main',decide:'main',handover:'veg'};
+const convOf=r=>r&&CONVS[r.conv]?r.conv:DEFAULT_CONV[r?.scene]||'main';
+function paint(opts={}){
+  const r=route(),el=shell();if(!r||!el)return;
+  const old=el.querySelector('.mem-page,.mem-transcript')?.scrollTop||0;
+  el.innerHTML=head(r.scene==='page')+sceneBar(r.scene)+(r.scene==='page'?`<div class="mem-body is-page">${pageHtml()}</div>`:chatHtml(r.scene));
+  document.title=SCENES.find(s=>s[0]===r.scene)[1]+' · 记忆场景 · MonitorBot';
+  // 窄屏时场景栏横向滚动：把当前那一项滚到中间，别让它藏在右边。
+  const bar=el.querySelector('.mem-scenebar'),cur=bar?.querySelector('[aria-current]');
+  if(bar&&cur)bar.scrollLeft+=cur.getBoundingClientRect().left-bar.getBoundingClientRect().left-(bar.clientWidth-cur.offsetWidth)/2;
+  const box=el.querySelector('.mem-page,.mem-transcript');
+  if(box){if(opts.keep)box.scrollTop=old;else if(r.scene!=='page')box.scrollTop=box.scrollHeight}
+  const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if(r.turn&&!opts.keep&&!opts.bottom){const t=document.getElementById('mem-turn-'+r.turn);
+    if(t){t.scrollIntoView({block:'center',behavior:still?'auto':'smooth'});t.classList.remove('role-flash');void t.offsetWidth;t.classList.add('role-flash');t.focus({preventScroll:true});setTimeout(()=>t.classList.remove('role-flash'),1300)}}
+  if(opts.chip){const b=[...el.querySelectorAll('.mem-chips [data-mem]')].find(x=>x.textContent===opts.chip)||el.querySelector('.mem-chips [data-mem]');(b||el.querySelector('.mem-transcript'))?.focus({preventScroll:true})}
+  if(opts.focus)el.querySelector(opts.focus)?.focus({preventScroll:false});
+  if(S.edit)el.querySelector('#mem-edit-input')?.focus();
+}
+function show(){
+  const r=route(),el=shell();if(!el)return;
+  document.body.classList.toggle('mem-on',!!r);el.hidden=!r;
+  if(r)paint();else el.innerHTML='';
+}
+function act(cmd){
+  const at=cmd.indexOf(':'),k=at<0?cmd:cmd.slice(0,at),a=at<0?'':cmd.slice(at+1),r=route();
+  switch(k){
+    case 'noop':return;
+    case 'nav':location.hash=a==='settings'?'#settings/mine/settings':'#'+a;return;
+    case 'real':location.hash='#'+a;return;
+    case 'go':location.hash='#memory/'+a;return;
+    case 'open':{const [conv,turn]=a.split(':');location.hash=`#memory/new-chat/${conv}/${turn}`;return}
+    // 会话写在地址里（#memory/<场景>/<会话>），刷新和返回键都回到同一个会话。
+    case 'conv':if(r&&CONVS[a]){location.hash=`#memory/${r.scene}/${a}`;setTimeout(()=>shell().querySelector(`.mem-left [data-mem="conv:${a}"],.mem-convs [data-mem="conv:${a}"]`)?.focus({preventScroll:true}),0)}return;
+    case 'say':if(r)say(decodeURIComponent(a),convOf(r));return;
+    case 'undo':undoLine(a);return;
+    case 'forgetAll':forgetAll(a);return;
+    case 'keepAll':keepAll(a);return;
+    case 'offer':case 'unoffer':{const t=Object.values(S.log).flat().find(x=>x.id===a);if(!t?.offer)return;
+      pageAct(k==='offer'?'accept':'unaccept',t.offer);S.note=null;save();
+      paint({keep:true,focus:k==='offer'?`[data-mem-line="${a}-offer"]`:`[data-mem="offer:${a}"]`});return}
+    case 'jump':{const t=openCards()[0],c=t&&document.getElementById('mem-card-'+t.id);if(c){c.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});c.focus({preventScroll:true})}return}
+    case 'reset':sessionStorage.removeItem(KEY);fresh();save();paint();shell().querySelector('[data-mem="reset"]')?.focus();return;
+    case 'edit':S.edit=a;save();paint({keep:true});return;
+    case 'cancelEdit':{const id=S.edit;S.edit=null;save();paint({keep:true,focus:`[data-mem="edit:${id}"]`});return}
+    case 'forget':case 'restore':case 'accept':case 'unaccept':case 'reject':case 'revert':pageAct(k,a);paint({keep:true,focus:'#mem-status'});return;
+  }
+}
+document.addEventListener('click',ev=>{const b=ev.target.closest?.('#memShell [data-mem]');if(b&&!b.disabled){ev.preventDefault();act(b.dataset.mem)}});
+document.addEventListener('submit',ev=>{const f=ev.target.closest?.('#memShell [data-mem-form]');if(!f)return;ev.preventDefault();pageAct('save',f.dataset.memForm,f.querySelector('input')?.value);paint({keep:true,focus:'#mem-status'})});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&!ev.isComposing&&S?.edit&&ev.target.closest?.('#memShell .mem-edit')){ev.preventDefault();act('cancelEdit')}});
+window.addEventListener('hashchange',show);
+matchMedia('(prefers-color-scheme:dark)').addEventListener?.('change',()=>route()&&paint({keep:true}));
+load();save();show();
+// 给设计稿自检用（check-memory.js）：读状态和数字，不改上面的示例。
+window.memScenes={state:()=>JSON.parse(JSON.stringify(S)),counts,reset:()=>act('reset'),recallText,nameAnswer};
+})();
 </script>
 </body>
 </html>
