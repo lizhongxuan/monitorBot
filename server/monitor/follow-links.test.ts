@@ -490,6 +490,47 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(JSON.stringify(r.fact)).not.toMatch(/服务端|主人/);
   });
 
+  // R2-test F6 (full-1/3, baseline run3): 「照这个写一下十点的开场白。」 quoting the pick's done message was routed to a file
+  // preview (no opening, no facts), and the one chat reply of the three opened with the unread-file note.
+  it("R2-test F6: quoting the done message to write from it, the planner is told to write in chat; that reply has the facts and no unread-file note", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    // The pick's recommendation.md is a delivered file of this chat (its pass judged it).
+    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+      VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, pick!.id,
+      JSON.stringify([{ kind: "file_exists", path: "recommendation.md" }]), join(workspaces, pick!.id)]);
+    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,1,'PASSED',$6::jsonb)`, [ORG, PROJECT, USER, randomUUID(), pick!.id,
+      JSON.stringify([{ name: "recommendation.md 存在", ok: true, path: "recommendation.md", sha256: "0".repeat(64) }])]);
+    await run(watch!.id, false);
+    const said = "照这个写一下十点的开场白。";
+    const reply = { author: "moni", text: `第 2 版 · 「${pick!.title}」已完成，文件已生成。` };
+    const sent = await tx(async t => {
+      const { routingId } = await beginRouting(t, actor, { chat, bot: "dev", message: said, reply, semantic: true, primary: true,
+        targets: [], requestId: randomUUID(), digest: "a".repeat(64) });
+      const prompt = (await planningMessage(t, (await readPending(t, routingId))!))!;
+      // The file hint: only looking at the file itself is a preview; writing from it is chat.
+      expect(prompt).toContain("只有用户要看已交付文件本身的内容时，才用 {\"action\":\"file\"");
+      expect(prompt).toContain("照文件或结果在对话里写、改、起草新内容（如「照这个写开场白」）用 chat，不用 file");
+      const data = JSON.parse(prompt.split("\n").at(-1)!) as { 已交付文件: { 文件名: string }[]; 有效依据: Record<string, string>[] };
+      expect(data.已交付文件).toEqual([expect.objectContaining({ 文件名: "recommendation.md" })]);
+      expect(data.有效依据[0]).toMatchObject({ 当时结果: RESULT });
+      // The planner writes in chat: the main Bot gets the owner's words, the quote and the facts (chat.ts's revise callback).
+      const start = await finishRouting(t, actor, origin, routingId, { action: "chat" }, true) as { message: string };
+      return withReplyFacts(t, { chatId: chat, turnId: routingId, message: said }, start.message);
+    });
+    expect(sent).toContain(said);
+    expect(sent).toContain(reply.text);
+    expect(sent).toContain(`当时的结果是：${RESULT}`);
+    // Its reply carries no unread-file note: the owner asked to write, not what the file says.
+    const { unreadFileNote, UNREAD_FILE } = await import("../routes/monitor/native-run.ts");
+    const opening = "“大家上午好，今天从一位客户的订单出发……”我先没写死演示路线。";
+    expect(unreadFileNote(opening, [{ id: "u", at: 1, role: "user", kind: "text", text: sent }] as never)).toBe(opening);
+    expect(unreadFileNote("推荐退款。", [{ id: "u", at: 1, role: "user", kind: "text", text: sent.replace(said, "里面写了什么？") }] as never))
+      .toBe(UNREAD_FILE + "推荐退款。");
+  });
+
   it("review P2-12: what the main thread carries is kept with its thread; another thread is told again", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
