@@ -250,7 +250,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(mine).toMatchObject({ kind: "RESULT", problem: true, title: `${watch!.title} · 异常`, body: "node refund-approval.test.mjs：退出码 1" });
     // Review P2-11: the time at the start is when the result was delivered, and it says so.
     // R2-test F5: with the real chain's data, what the result said then comes from the delivered recommendation.md.
-    expect(mine.impact).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d的「${pick!.title}」结果依赖这项检查，当时的结果是：${RESULT}$`));
+    // R2-test F9: a space between the time and 的, as the hand-over receipt has before 为止.
+    expect(mine.impact).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d 的「${pick!.title}」结果依赖这项检查，当时的结果是：${RESULT}$`));
     // Facts only (review P0-4): nothing about which way the owner chose since.
     expect(mine.impact).not.toMatch(/演示路线|你选|改选|你现在|改回/);
     // Reading it (one()) gives the same line; the stored title and body never carry it.
@@ -507,7 +508,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const root = process.env.MONITOR_WORKSPACE_ROOT;
     process.env.MONITOR_WORKSPACE_ROOT = join(workspaces, "empty-root");
     try {
-      expect(await impact()).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d的「${pick!.title}」结果依赖这项检查，这项检查现在没通过$`));
+      expect(await impact()).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d 的「${pick!.title}」结果依赖这项检查，这项检查现在没通过$`));
       const fact = (await planned())!;
       expect(fact).not.toHaveProperty("当时结果");
       const told = await tx(async t => withReplyFacts(t, { chatId: chat, turnId: (await beginRouting(t, actor, { chat, bot: "dev", message: "m", semantic: true,

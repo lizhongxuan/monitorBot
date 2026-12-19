@@ -410,8 +410,8 @@ export async function withImpact(tx: StoreTransaction, items: ReminderView[], no
     return items.map(item => {
       const s = shown(item);
       if (!s) return item;
-      // Review P2-11: the time is when the result was delivered, so the line says 交付.
-      const what = s.resultAt ? `交付于${pastLabel(s.resultAt, now)}的「${s.resultTitle}」` : `「${s.resultTitle}」的`;
+      // Review P2-11: the time is when the result was delivered, so the line says 交付. R2-test F9: a space after the time.
+      const what = s.resultAt ? `交付于${pastLabel(s.resultAt, now)} 的「${s.resultTitle}」` : `「${s.resultTitle}」的`;
       return { ...item, impact: `${what}结果依赖这项检查，` + (s.resultSummary ? `当时的结果是：${s.resultSummary}` : "这项检查现在没通过") };
     });
   });
