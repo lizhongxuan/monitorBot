@@ -13,12 +13,15 @@ import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
-import { preferencesFor, savePreference } from "./preferences.ts";
+import { nameOf, preferencesFor, savePreference } from "./preferences.ts";
 import { briefPreferences, forget, ownerCard, purgeForgotten, recall, remember, type MemoryItem } from "./owner-memory.ts";
 import { openRevokeCard, restoreRevocation, revokeChange } from "../revoke.ts";
 import { ensureMainSession } from "../tasks.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+// The planner sends contact on every item (fifth round); 无 unless a case says whose.
+type Said = Omit<MemoryItem, "contact"> & Partial<Pick<MemoryItem, "contact">>;
+const planned = (i: Said): MemoryItem => ({ ...i, contact: i.contact ?? "无" });
 const ORG = "00000000-0000-4000-8000-000000000001";
 const PROJECT = "00000000-0000-4000-8000-000000000101";
 const A = { organizationId: ORG, projectId: PROJECT, userId: "fixture-admin" };
@@ -127,8 +130,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: names,
   const database = new MonitorDatabase(pool);
   const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(A, work);
   let chat = "";
-  const keep = (message: string, items: MemoryItem[], turnId = randomUUID()) =>
-    tx(t => remember(t, { items, chatId: chat, turnId, message, by: "chat" }));
+  const keep = (message: string, items: Said[], turnId = randomUUID()) =>
+    tx(t => remember(t, { items: items.map(planned), chatId: chat, turnId, message, by: "chat" }));
 
   beforeAll(async () => {
     await pool.query("CREATE SCHEMA " + schema);
@@ -141,7 +144,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: names,
   });
 
   it("fix 2: a name is read from how it was said, the same way on write and in the migration", async () => {
-    const said = await keep("以后叫主人李老板", [{ kind: "name", topic: "称呼", value: "叫主人李老板", quote: "以后叫主人李老板" }]);
+    // Fifth round: in chat the planner takes the name out (value is the name only).
+    const said = await keep("以后叫主人李老板", [{ kind: "name", topic: "称呼", value: "李老板", quote: "以后叫主人李老板" }]);
     expect(said.saved).toMatchObject([{ value: "李老板", reply: "好，以后叫你李老板。", receipt: "记住了 · 称呼：李老板 · 撤回" }]);
     await tx(t => savePreference(t, { topic: "称呼", value: "主人叫王总" }));
     expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBe("王总");
@@ -151,11 +155,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: names,
     }
   });
 
-  it("fix 4: private items the list missed are not kept (D6 B); work formats with the same words are", async () => {
-    for (const said of ["孩子在实验小学读书", "每月房贷 8000", "我女儿上三年级", "我老公在住院", "我在吃降压药", "我有高血压", "我月薪两万", "我们在办离婚"]) {
-      const r = await keep(said, [{ kind: "preference", topic: "备注", value: said, quote: said }]);
-      expect(r.refused.map(x => x.why), said).toEqual(["private"]);
+  it("fix 4: private items the list missed are kept marked private (D6 A), out of the brief; work formats with the same words are not private", async () => {
+    for (const [i, said] of ["孩子在实验小学读书", "每月房贷 8000", "我女儿上三年级", "我老公在住院", "我在吃降压药", "我有高血压", "我月薪两万", "我们在办离婚"].entries()) {
+      const r = await keep(said, [{ kind: "preference", topic: "备注" + i, value: said, quote: said }]);
+      expect(r.saved.map(x => x.topic), said).toHaveLength(1);
+      expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [r.saved[0]!.id])).rows[0], said).toEqual({ sensitive: true });
     }
+    await tx(t => t.query("UPDATE monitor_preferences SET use='交付' WHERE topic LIKE '备注%'"));
+    expect((await tx(t => briefPreferences(t, ""))).join("\n")).not.toMatch(/备注/);
     for (const [topic, value] of [["药品库存表格式", "药品库存表用 Excel"], ["医药报表", "医药行业的报表用 Excel"], ["表格行数", "每月报表 8000 行"]]) {
       expect((await tx(t => savePreference(t, { topic: topic!, value: value! }))).preference.sensitive, topic).toBe(false);
     }
@@ -187,6 +194,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: names,
   });
 });
 
+const RECHECK3_NAMES: Array<[said: string, name: string]> = [
+  ["主人的称呼是陈总", "陈总"], ["用户要求称他为刘工", "刘工"], ["我老板让大家喊他峰哥", "峰哥"], ["叫我小王就行了", "小王"], ["以后叫我王总好了", "王总"],
+  ["叫我老张哈", "老张"], ["喊我阿杰呗", "阿杰"], ["称我为陈老师【不要叫陈总】", "陈老师"], ["刘总〔原来叫小刘〕", "刘总"], ["以后叫我王总，别叫我老王了", "王总"],
+  ["王总，之前说的李老板不算了", "王总"], ["别叫我老李了，叫我李总", "李总"],
+];
+const loadUser = (i: number) => `fixture-load-${String(4 + i).padStart(4, "0")}`;
 // Second re-check (reports/memory-v1/L1a-recheck.md §2.2): the re-check's old-rows-variants.sql (feat/memory-live e8fba8a), as is.
 const v = (user: string, id: string, topic: string, value: string, source: string, previous: string | null, updatedHoursAgo: number) =>
   [ORG, PROJECT, user, id, "", topic, value, source, previous, updatedHoursAgo];
@@ -205,6 +218,8 @@ const VARIANT_PREFERENCES = [
   v("fixture-load-0001", "e1000000-0000-4000-8000-000000000002", "文件名字", "文件名字都加上日期", "chat", null, 1),
   v("fixture-load-0002", "f1000000-0000-4000-8000-000000000001", "称呼", "希望被称为周老师", "chat", null, 96),
   v("fixture-load-0003", "f1000000-0000-4000-8000-000000000002", "称呼", "以后就叫我李老板吧。", "chat", null, 96),
+  // Fourth re-check (L1a-recheck3.md §2): the names the upgrade read wrong, one member each (fixture-load-0004…0015).
+  ...RECHECK3_NAMES.map(([said], i) => v(loadUser(i), `a3000000-0000-4000-8000-0000000000${String(10 + i)}`, "称呼", said, "chat", null, 10)),
 ];
 const va = (n: number, action: string, type: string, object: string, details: object) =>
   [`c1000000-0000-4000-8000-00000000000${n}`, ORG, PROJECT, "fixture-admin", action, type, object, JSON.stringify(details)];
@@ -262,6 +277,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check:
     expect(await row("f1000000-0000-4000-8000-000000000002")).toMatchObject({ kind: "name", value: "李老板" });
   });
 
+  it("fourth re-check §2: the upgrade reads each name as the settings page does (nameOf's patterns in SQL)", async () => {
+    const got = await Promise.all(RECHECK3_NAMES.map(async (_, i) => (await row(`a3000000-0000-4000-8000-0000000000${String(10 + i)}`)).value));
+    expect(got).toEqual(RECHECK3_NAMES.map(([, name]) => name));
+    expect(got).toEqual(RECHECK3_NAMES.map(([said]) => nameOf(said)));
+    for (const [i, [, name]] of RECHECK3_NAMES.entries()) expect((await as(loadUser(i), t => ownerCard(t, {}))).card.主人的称呼).toBe(name);
+  });
+
   it("private rows are marked by the same rule as a save; work formats are not", async () => {
     for (const id of ["a1000000-0000-4000-8000-000000000004", "a1000000-0000-4000-8000-000000000005", "a1000000-0000-4000-8000-000000000006"])
       expect((await row(id)).sensitive, id).toBe(true);
@@ -284,7 +306,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check:
   const database = new MonitorDatabase(pool);
   const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(A, work);
   let chat = "";
-  const keep = (message: string, items: MemoryItem[], turnId = randomUUID()) => tx(t => remember(t, { items, chatId: chat, turnId, message, by: "chat" }));
+  const keep = (message: string, items: Said[], turnId = randomUUID()) =>
+    tx(t => remember(t, { items: items.map(planned), chatId: chat, turnId, message, by: "chat" }));
 
   beforeAll(async () => {
     await pool.query("CREATE SCHEMA " + schema);
@@ -305,23 +328,59 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check:
     expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBe("王总");
   });
 
-  it("the planner's private tag is refused (D6 B) even when no word gives it away; a bad tag is invalid", async () => {
+  it("D6 A: the planner's private tag is kept only when the owner asks in that turn, as a private item; a bad tag is invalid", async () => {
     const said = "最近不太方便，周末别约我";
-    expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "健康" }])).refused)
-      .toMatchObject([{ why: "private", line: "这个我不记：健康、家庭和钱这类私事都不存。" }]);
+    const unasked = await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "健康" }]);
+    expect([unasked.saved, unasked.refused]).toMatchObject([[], [{ why: "private", line: "这件私事我没记下；要我记着，就直接说「记住」。" }]]);
+    expect(unasked.refused[0]!.line).not.toMatch(/记住了|记下了/);
     expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "别的" as "钱" }])).refused.map(r => r.why)).toEqual(["invalid"]);
+    for (const [n, ask] of ["记住", "记一下", "记着", "别忘了", "以后都"].entries()) {
+      const words = `${ask}：我周末要陪家人`;
+      const kept = await keep(words, [{ kind: "preference", topic: "周末" + n, value: "周末要陪家人", quote: "我周末要陪家人", sensitive: "家庭" }]);
+      expect(kept.saved, ask).toHaveLength(1);
+      expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [kept.saved[0]!.id])).rows[0], ask).toEqual({ sensitive: true });
+    }
+    // No tag (an old call): the word list decides, and nothing in it here.
     expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said }])).saved).toHaveLength(1);
   });
 
-  it("third re-check: the tag decides; 无 keeps work talk the list would refuse, and only the audit hears of the words", async () => {
+  it("third re-check under D6 A: 无 with the list's words is kept marked private, and the audit hears of it (ids only)", async () => {
     const said = "手术室排班表周一发";
-    expect((await keep(said, [{ kind: "preference", topic: "排班", value: said, quote: said }])).refused.map(r => r.why)).toEqual(["private"]);
+    const untagged = (await keep(said, [{ kind: "preference", topic: "排班", value: said, quote: said }])).saved[0]!;
+    expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [untagged.id])).rows[0]).toEqual({ sensitive: true });
     const kept = (await keep(said, [{ kind: "preference", topic: "排班", value: said, quote: said, sensitive: "无" }])).saved[0]!;
-    expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [kept.id])).rows[0]).toEqual({ sensitive: false });
+    expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [kept.id])).rows[0]).toEqual({ sensitive: true });
     const hit = (await pool.query<{ details: object }>("SELECT details FROM audit_log WHERE action='memory.private.word_hit' AND object_id=$1", [kept.id])).rows;
     expect(hit.map(r => r.details)).toEqual([{ kind: "preference", tag: "无" }]);
     const quiet = "周一的会挪到下午";
     expect((await keep(quiet, [{ kind: "preference", topic: "周一", value: quiet, quote: quiet, sensitive: "钱" }])).refused.map(r => r.why)).toEqual(["private"]);
+  });
+
+  it("fifth round (L1a-recheck3.md §1, §2): a name is the planner's, in the owner's words; a contact is kept only as the owner's own", async () => {
+    // §2: the planner gives the name only; the server trims it and checks it is in this turn's words.
+    for (const [message, given, name] of [["主人的称呼是陈总", "陈总", "陈总"], ["叫我小王就行了", "小王就行了", "小王"], ["喊我阿杰呗", "阿杰", "阿杰"],
+      ["称我为陈老师【不要叫陈总】", "陈老师【不要叫陈总】", "陈老师"], ["以后叫我王总，别叫我老王了", "王总", "王总"]] as const) {
+      const r = await keep(message, [{ kind: "name", topic: "称呼", value: given, quote: message }]);
+      expect(r.saved, message).toMatchObject([{ value: name, reply: `好，以后叫你${name}。` }]);
+    }
+    expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBe("王总");
+    const made = await keep("以后叫我王总", [{ kind: "name", topic: "称呼", value: "王老板", quote: "以后叫我王总" }]);
+    expect([made.saved, made.refused.map(r => r.why)]).toEqual([[], ["quote"]]);
+    // §1: someone else's contact is refused whatever its shape; the owner's own is kept; no reading counts as not 自己.
+    for (const message of ["记住物业电话 (010) 64321234", "老同学阿峰座机 0571 8888 6666，记住", "记住前台小李 021-6666 7777", "张阿姨家住建国门外大街甲 1 号，记一下"]) {
+      const r = await keep(message, [{ kind: "preference", topic: "联系方式", value: message, quote: message, contact: "别人" }]);
+      expect(r.refused.map(x => [x.why, x.line]), message).toEqual([["contact", "这个我不记：密码、证件号、卡号和别人的联系方式都不存。"]]);
+    }
+    const bare = "记住 0571 8888 6666";
+    expect((await tx(t => remember(t, { items: [{ kind: "preference", topic: "座机", value: "0571 8888 6666", quote: bare } as MemoryItem], chatId: chat,
+      turnId: randomUUID(), message: bare, by: "chat" }))).refused.map(r => r.why)).toEqual(["contact"]);
+    for (const [i, message] of ["记住我的手机号 13512349876", "以后发票都发到我的邮箱 piao@me.cn", "收货地址记成我家：江宁区双龙大道 1 号"].entries()) {
+      const r = await keep(message, [{ kind: "preference", topic: "我的联系方式" + i, value: message, quote: message, contact: "自己" }]);
+      expect(r.saved, message).toHaveLength(1);
+    }
+    expect((await keep("记住这个", [{ kind: "preference", topic: "备注", value: "x", quote: "记住这个", contact: "谁的" as "无" }])).refused.map(r => r.why)).toEqual(["invalid"]);
+    const values = (await pool.query<{ value: string }>("SELECT value FROM monitor_preferences")).rows.map(r => r.value).join("\n");
+    for (const gone of ["64321234", "8888 6666", "6666 7777", "甲 1 号"]) expect(values).not.toContain(gone);
   });
 
   it("a 记住 revoked and never put back loses its value from the revocations after 7 days", async () => {

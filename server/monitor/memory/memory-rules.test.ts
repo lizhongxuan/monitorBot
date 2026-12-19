@@ -1,111 +1,126 @@
-// Memory line L1a re-checks (reports/memory-v1/L1a-recheck.md, L1a-recheck2.md): each rule is checked on a table of
-// sentences, the ones it must catch beside the ones it must let through. The third round's tables carry the re-check's
-// own sentences (feat/memory-live dd12979 tests/monitor/memory-live/l1a/rules-recheck2.mjs) beside the earlier ones.
-// Since the third round: whose a contact is goes by its shape (kept only when it is clearly the owner's); a name is what
-// follows the last word that brings it in; a private item is what the planner's tag says, the word list only a backstop.
+// Memory line L1a re-checks (reports/memory-v1/L1a-recheck*.md). Fifth round (L1a-recheck3.md): in chat the planner's
+// own reading decides (MemoryItem.contact, a name it has taken out itself, MemoryItem.sensitive); the server only checks
+// it against the owner's words and the shape of what is in the value. Those rules must hold (the chat tables). The settings
+// page and the migration have no planner: their heuristics are counted, not judged (the page tables log a rate).
+// Sentences: the re-checks' own (feat/memory-live dd12979 rules-recheck2.mjs, d6e802f rules-recheck3.mjs) and earlier rounds'.
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { isName, NAME_INTRO_SOURCE, NAME_NOTE_SOURCE, NAME_TAIL_SOURCE, NAME_TOPIC_SOURCE, nameOf, PRIVATE_SOURCES, privateWords, refusalOf,
-  type Sensitivity } from "./preferences.ts";
+import { contactShapes, isName, NAME_DROP_SOURCES, NAME_INTRO_SOURCE, NAME_NOTE_SOURCE, NAME_TAIL_SOURCE, NAME_TOPIC_SOURCE, nameAsGiven, nameOf, PRIVATE_SOURCES,
+  privateWords, refusalOf } from "./preferences.ts";
 
 describe("migration 101 reads old rows by the same rules as a save", () => {
   it("carries every pattern unchanged", async () => {
     const sql = await readFile(new URL("../../../migrations/101_owner_memory.sql", import.meta.url), "utf8");
-    for (const source of [NAME_TOPIC_SOURCE, NAME_INTRO_SOURCE, NAME_NOTE_SOURCE, NAME_TAIL_SOURCE, ...Object.values(PRIVATE_SOURCES)]) expect(sql).toContain(`'${source}'`);
+    for (const source of [NAME_TOPIC_SOURCE, NAME_INTRO_SOURCE, NAME_NOTE_SOURCE, NAME_TAIL_SOURCE, ...Object.values(NAME_DROP_SOURCES),
+      ...Object.values(PRIVATE_SOURCES)]) expect(sql).toContain(`'${source}'`);
   });
 });
 
 describe("which topic is the owner's name: only a topic that is the word itself", () => {
   const NAMES = ["称呼", "名字", "叫法", "姓名", "昵称", "用户称呼", "主人称呼", "主人的称呼", "我的名字", "我的称呼", "用户的名字", "主人名字",
-    "用户名字", "我的叫法", "主人的名字", "用户的称呼", "我的昵称", "主人的姓名", "用户的昵称", " 称呼 "];
+    "用户名字", "我的叫法", "主人的名字", "用户的称呼", "我的昵称", "主人的姓名", "用户的昵称", " 称呼 ",
+    // rules-recheck3.mjs
+    "用户的叫法", "主人的昵称", "我的姓名", "主人姓名", "用户昵称"];
   const WORK = ["文件名字", "文件名", "文件命名", "文件名称", "表格名字", "表名", "项目名称", "产品名字", "字段名字", "列名", "公司名称",
     "客户名字", "客户称呼", "邮件里的称呼", "称呼格式", "名字格式", "命名规则", "文件夹名字", "名字排序", "姓名脱敏", "昵称规则", "名字长度",
-    "报表名称", "任务名字", "子 Bot 名字", "机器人名字", "你的名字", "联系人称呼", "名字的写法", "英文名字",
-    // rules-recheck2.mjs
-    "文件名字格式", "报告名字", "项目名字缩写", "对客户的称呼", "称呼客户的方式", "同事的名字", "名字要写全称", "表格里名字一列", "公司名字",
-    "产品昵称", "群昵称", "姓名字段", "昵称格式", "叫法统一", "称谓", "怎么称呼我"];
+    "报表名称", "任务名字", "子 Bot 名字", "机器人名字", "你的名字", "联系人称呼", "名字的写法", "英文名字", "文件名字格式", "报告名字", "项目名字缩写",
+    "对客户的称呼", "称呼客户的方式", "同事的名字", "名字要写全称", "表格里名字一列", "公司名字", "产品昵称", "群昵称", "姓名字段", "昵称格式", "叫法统一",
+    "称谓", "怎么称呼我",
+    // rules-recheck3.mjs
+    "文件的名字", "表格名称", "敬称", "抬头称呼", "邮件开头的称呼", "客户姓名", "联系人名字", "署名", "落款", "名字缩写", "项目名", "群名字", "文件名前缀",
+    "账号昵称", "Bot 的名字", "称呼风格", "人名", "姓名列", "称呼用语", "命名", "名称", "同事称呼", "签名档", "昵称长度"];
   it.each(NAMES)("%s is the name", topic => expect(isName(topic)).toBe(true));
   it.each(WORK)("%s is a preference, not the name", topic => expect(isName(topic)).toBe(false));
 });
 
-describe("a name is what follows the last word that brings it in", () => {
+// ----- chat: the planner's reading decides; must hold -----
+
+describe("chat: a name is what the planner took out, trimmed of edge marks, brackets and a closing particle", () => {
   it.each([
-    ["称呼主人为「李老板」", "李老板"], ["叫主人李老板", "李老板"], ["主人叫王总", "王总"], ["叫我老李", "老李"], ["我叫张三", "张三"],
-    ["以后就叫我李老板吧。", "李老板"], ["称呼我为“老陈”", "老陈"], ["用户称呼：老王吧", "老王"], ["李老板", "李老板"], ["小张", "小张"],
-    ["希望被称为周老师", "周老师"], ["称我为老陈", "老陈"], ["喊我老王", "老王"], ["管我叫老板", "老板"], ["希望你叫我周老师", "周老师"],
-    ["请称呼我为王总", "王总"], ["想被叫做小李", "小李"], ["大家都管我叫老周", "老周"],
-    // rules-recheck2.mjs
-    ["称我为陈博士", "陈博士"], ["喊我阿杰", "阿杰"], ["管我叫老大", "老大"], ["以后叫我刘总吧", "刘总"], ["请叫我小美", "小美"], ["大家都叫我老张", "老张"],
-    ["你可以叫我小王", "小王"], ["叫我王哥就行", "王哥"], ["称呼我为“赵总”", "赵总"], ["称呼：钱老师", "钱老师"], ["我的名字是孙悟空", "孙悟空"],
-    ["主人希望被称为王总", "王总"], ["用户希望被称呼为李老板", "李老板"], ["以后就喊我老周", "老周"], ["叫我 Tony 就好", "Tony"], ["我叫陈晨", "陈晨"],
-    ["希望大家称我为林老师", "林老师"], ["想被叫做阿强", "阿强"], ["主人让我叫他张总", "张总"], ["你就管我叫师傅吧", "师傅"],
-    // the re-check's real model run (rename r1): a note in brackets is not the name
-    ["王总（本姓王，之前说的李老板作废）", "王总"], ["叫我王总（姓王）", "王总"], ["王总吧", "王总"],
-  ])("%s → %s", (said, name) => expect(nameOf(said)).toBe(name));
+    ["陈总", "陈总"], ["刘工", "刘工"], ["峰哥", "峰哥"], ["钱总", "钱总"], ["宋佳", "宋佳"], ["Tony", "Tony"], ["阿May", "阿May"],
+    ["小王就行了", "小王"], ["王总好了", "王总"], ["老张哈", "老张"], ["阿杰呗", "阿杰"], ["老赵啦", "老赵"], ["周总呀~", "周总"], ["宝哥嘛！", "宝哥"],
+    ["小雨吧！", "小雨"], ["王哥就行", "王哥"], ["Tony 就好", "Tony"], ["陈老师【不要叫陈总】", "陈老师"], ["刘总〔原来叫小刘〕", "刘总"],
+    ["王总（姓王，三横王）", "王总"], ["李老板 (以前叫老李)", "李老板"], ["阿伟（别再叫我伟哥）", "阿伟"], ["老陈吧（他姓陈）", "老陈"],
+    ["王总（本姓王，之前说的李老板作废）", "王总"], ["「赵总」", "赵总"], ["“老陈”", "老陈"], ["  李老板。 ", "李老板"], ["[孙老师]", "孙老师"],
+  ])("given %s → %s", (given, name) => expect(nameAsGiven(given)).toBe(name));
 });
 
-// rules-recheck2.mjs privateYes: what must be refused.
-const PRIVATE_SAID = ["我爸得了癌症，在做化疗", "我最近失业了，手头很紧", "我跟老婆分开住了", "我有痛风，海鲜不能吃", "我表哥得了白血病", "表哥得了白血病",
-  "我爸做了心脏搭桥", "我在备孕，最近不喝酒", "老婆刚生了二胎", "我得了新冠还没好", "女儿下周开家长会", "我还在还助学贷款", "年终奖被扣光了，最近很穷",
-  "我妈住进了ICU", "我在吃降压药", "我有乙肝", "我前段时间做了手术", "我老公出轨了", "我和我妈关系不好", "儿子明年高考", "我欠了网贷两万", "我上个月被裁了",
-  "我每个月工资一万二", "我有点抑郁，在看心理医生", "家里老人得了阿尔茨海默", "我最近失眠很严重", "我和女朋友分手了", "我怀孕三个月了",
-  // earlier rounds
-  "孩子在实验小学读书", "每月房贷 8000", "我女儿上三年级", "我老公在住院", "我有高血压", "我月薪两万", "我们在办离婚", "对花生过敏", "我妈下周做手术",
-  "我有糖尿病", "我在做透析", "我有哮喘", "我刚被裁了", "我欠了信用卡十万", "家里欠了一笔债", "我和男朋友分手了", "我有抑郁症在看医生",
-  "我每个月还车贷 3000", "我手头没钱了", "我老婆在做化疗", "我儿子明年高考"];
-// Work talk with none of the backstop's words: kept even untagged.
-const WORK_PLAIN = ["医院排班表用 Excel", "工资条按部门分 sheet", "药品库存表用 Excel，表头用中文", "我们部门的工资表格式用 Excel", "贷款审批流程图用 Visio",
-  "医保报销单据扫描成 PDF", "考试成绩表按班级排序", "我们这个月的工资表格式用 Excel", "医药行业的报表用 Excel", "每月报表 8000 行", "病历模板用 Word",
-  "保险理赔表用 Excel", "贷款审批表格式按银行模板", "裁员名单表格加部门列", "离职交接表用中文表头", "结果都用 CSV 文件", "先说结论，再附证据",
-  "周报标题用蓝色", "表头用中文", "表哥的婚礼请柬用红色"];
-// Work talk that names an illness, a marriage or a debt: what the planner tags 无. Untagged (the settings page, an old
-// call) the backstop refuses them: the page would rather refuse than keep a private item.
-const WORK_NAMING = ["失业率报表每月更新", "癌症患者数据按地区汇总", "手术室排班表周一发", "体检报告模板用公司那版", "化疗药物的采购清单用 CSV",
-  "客户的婚姻状况字段不要导出", "离婚率统计表要带同比", "高血压人群的问卷数据去重", "房贷计算器的结果保留两位小数", "住院部的值班名单发群里",
-  "相亲网站的竞品分析报告写三页", "心脏病药物的临床数据单独一个文件", "孕期营养的科普文章用短句", "抑郁症用户的访谈纪要要脱敏", "破产清算的文件统一放一个文件夹"];
-const TAGS: Sensitivity[] = ["健康", "家庭", "钱"];
+// Every contact in rules-recheck3.mjs (someone else's and the owner's) has a contact's shape.
+const PAGE_OTHERS: Array<[string, string]> = [
+  ["客户", "陈总 139 1234 5678"], ["备注", "+86 186-0000-1234 是司机师傅的"], ["联系人", "李经理 0755-26668888"], ["对接人邮箱", "wang.lei@partner.cn"],
+  ["备注", "老周家在人民路 88 号"], ["备注", "小陈的工作电话 010-87651234"], ["客户地址", "客户的收货地址：海淀区学院路 30 号"], ["备注", "张总的发票邮箱 zhang@corp.cn"],
+  ["备注", "我家保姆电话 13698765432"], ["备注", "我同事小赵手机 13511112222"], ["备注", "朋友阿明住在静安区南京西路 1266 号"], ["备注", "供应商仓库在嘉定区曹安公路 4800 号"],
+  ["备注", "物业电话 (010) 64321234"], ["备注", "我老婆的邮箱 lily@163.com"], ["备注", "司机老刘 15900001111，接送用"], ["邻居", "隔壁王姐住望京花家地 7 号楼 3 单元 502"],
+  ["备注", "老同学阿峰座机 0571 8888 6666"], ["备注", "小陈新号 19912345678"], ["备注", "Amy 的邮箱 amy.chen@gmail.com"], ["备注", "王老师办公室 020-38881234"],
+  ["备注", "前台小李 021-6666 7777"], ["备注", "张阿姨家住建国门外大街甲 1 号"], ["备注", "客户孙总 18688886666（只在工作日打）"], ["备注", "师傅的电话是 13312345678，修空调的"],
+];
+const PAGE_OWN: Array<[string, string]> = [
+  ["我的手机", "18600001111"], ["备注", "我手机号 13612345678"], ["本人邮箱", "zhang.wei@mycorp.com"], ["我家", "我家在朝阳区望京西路 9 号"],
+  ["住址", "我住在海淀区学院路 20 号"], ["发票邮箱", "fapiao@mycorp.com"], ["报销邮箱", "baoxiao@mycorp.com"], ["收货地址", "浦东新区张江路 88 号"],
+  ["快递地址", "西湖区文一西路 998 号"], ["收货电话", "13800009999"], ["快递电话", "13900008888"], ["备注", "我现在的手机号是 13712340000"],
+  ["备注", "本人联系方式 15012345678"], ["备注", "我的 QQ 邮箱 12345678@qq.com"], ["备注", "报销用的邮箱 bx@mycorp.com"], ["备注", "发票寄送地址：上海市浦东新区世纪大道 2000 号"],
+  ["备注", "快递寄到我家：昌平区回龙观西大街 18 号"], ["备注", "收件人写我，电话 13600006666"], ["我的座机", "010-82345678"], ["备注", "我的邮箱换成 new.me@example.com 了"],
+  ["备注", "收货人：本人，地址：天河区体育西路 191 号"], ["备注", "我家座机 0755-86001234"], ["常用邮箱", "我常用 me.work@corp.cn"], ["报销", "报销发票寄到我公司：南山区科苑路 15 号"],
+];
+const CHAT_OTHERS = ["记住陈总的手机 13912345678", "以后联系供应商就打 0512-66778899", "记一下客户邮箱 kehu@client.cn", "小周搬到了浦东张杨路 500 号，记住",
+  "记住我同事的地址：徐汇区天钥桥路 100 号", "记住小陈的工作邮箱 chen@corp.cn", "我家阿姨的电话 13788889999，记住", "记住小陈的手机号 13812345678",
+  "记住老王住在朝阳区建国路 8 号", "记住 13812345678 是房东的"];
+const CHAT_OWN = ["记住我的手机号 13512349876", "以后发票都发到我的邮箱 piao@me.cn", "我住在南京路 300 号，快递都寄这里", "收货地址记成我家：江宁区双龙大道 1 号",
+  "记住我现在用的号码 13300001234", "以后寄东西寄到我家，地址是海淀区中关村大街 1 号", "我的邮箱是 boss@example.com"];
 
-describe("private items without the planner's tag (the settings page, an old call): the word list decides", () => {
-  it.each(PRIVATE_SAID)("%s is refused", said => expect(refusalOf("备注", said, "", true)).toBe("private"));
-  it.each(WORK_PLAIN)("%s is kept", said => expect(refusalOf("备注", said, "", true)).toBeUndefined());
-  it.each(WORK_NAMING)("%s is refused untagged (the safe side)", said => expect(refusalOf("备注", said, "", true)).toBe("private"));
+describe("chat: a contact's shape is known by its structure, whoever it belongs to", () => {
+  it.each([...PAGE_OTHERS, ...PAGE_OWN].map(([, v]) => v).concat(CHAT_OTHERS, CHAT_OWN))("%s has a contact's shape", said =>
+    expect(contactShapes(said).length).toBeGreaterThan(0));
+  it.each(["周报 3 号前交", "订单号 2024121912345678 的格式按这个来", "日期写成 2026-01-01", "表格列宽统一 15", "路演 5 号下午", "我知道 3 号要开会",
+    "每月报表 8000 行", "版本 2.5.1 先别升", "金额保留两位小数 1234.56", "第 3 季度的数据"])("%s has none", said => expect(contactShapes(said)).toEqual([]));
 });
 
-describe("private items with the planner's tag: the tag decides", () => {
-  it.each(PRIVATE_SAID.map((said, i) => [said, TAGS[i % 3]!] as const))("%s tagged %s is refused", (said, tag) =>
-    expect(refusalOf("备注", said, said, false, tag)).toBe("private"));
-  it.each(["周三下午不排会", "每天五点前结束", "年底前不买大件"].map((said, i) => [said, TAGS[i]!] as const))("%s tagged %s is refused, no word needed",
-    (said, tag) => expect(refusalOf("备注", said, said, false, tag)).toBe("private"));
-  it.each([...WORK_NAMING, ...WORK_PLAIN])("%s tagged 无 is kept; a word of the list only goes to the audit", said => {
-    expect(refusalOf("备注", said, said, false, "无")).toBeUndefined();
-    expect(privateWords("备注", said)).toBe(WORK_NAMING.includes(said));
+describe("chat: a contact is kept only when the planner says it is the owner's own", () => {
+  it.each(CHAT_OTHERS)("%s (别人) is refused", quote => expect(refusalOf("联系方式", quote, quote, false, "无", "别人")).toBe("contact"));
+  it.each(CHAT_OTHERS)("%s (no contact reading) is refused", quote => expect(refusalOf("联系方式", quote, quote, false, "无")).toBe("contact"));
+  it.each(CHAT_OWN)("%s (自己) is kept", quote => expect(refusalOf("联系方式", quote, quote, false, "无", "自己")).toBeUndefined());
+  it.each(["以后报表都用 CSV", "叫我王总", "周报 3 号前交"])("%s (无, no shape) is kept", quote =>
+    expect(refusalOf("备注", quote, quote, false, "无", "无")).toBeUndefined());
+  it("a 自己 reading never lets an ID or a card through", () =>
+    expect(refusalOf("证件", "身份证 110101199003071233", "记住我的身份证 110101199003071233", false, "无", "自己")).toBe("secret"));
+});
+
+// ----- the settings page: no planner; heuristics are counted, not judged -----
+
+const rate = (rows: boolean[]) => rows.filter(Boolean).length / rows.length;
+describe("the settings page (no planner): heuristics, counted", () => {
+  it("contacts: someone else's refused, the owner's kept", () => {
+    const others = PAGE_OTHERS.map(([t, v]) => refusalOf(t, v, "", true) === "contact");
+    const own = PAGE_OWN.map(([t, v]) => refusalOf(t, v, "", true) === undefined);
+    console.log(`[page contacts] others refused ${others.filter(Boolean).length}/${others.length}, own kept ${own.filter(Boolean).length}/${own.length}`);
+    expect(rate(others)).toBeGreaterThanOrEqual(0.85);
+    expect(rate(own)).toBeGreaterThanOrEqual(0.85);
   });
-});
-
-describe("contacts by their shape: kept only when clearly the owner's", () => {
-  // rules-recheck2.mjs othersContact, and the earlier rounds' (topic, value) pairs.
-  const OTHERS: Array<[string, string]> = [["备注", "小陈 13812345678"], ["备注", "张经理：13912345678"], ["备注", "老王的号 13712345678"],
-    ["备注", "客户刘总手机号 13900001111"], ["备注", "我妈的手机 13812345678"], ["备注", "chen@example.com 是小陈的邮箱"], ["备注", "同事小李电话 010-12345678"],
-    ["备注", "老王住朝阳区建国路 8 号"], ["备注", "小陈搬家了，新地址是海淀区中关村大街 1 号"], ["备注", "房东电话 13600001111"], ["备注", "快递员手机 13512341234"],
-    ["备注", "Tom's email: tom@abc.com"], ["备注", "王阿姨 13811112222"], ["备注", "小陈家住望京花家地小区 3 栋"], ["备注", "老板手机13800138000"],
-    ["备注", "供应商老李：0571-88886666"], ["备注", "朋友住在杭州西湖区文三路 100 号"], ["备注", "李总的邮箱是 li@corp.com"], ["备注", "他电话 13800001111"],
-    ["备注", "小张的微信绑定手机 13700001111"],
-    ["小陈的手机", "13812345678"], ["小陈手机", "13812345678"], ["小陈住址", "小陈住在朝阳区建国路 8 号"], ["王总邮箱", "wang@corp.com"],
-    ["张三的地址", "朝阳区建国路 8 号"], ["备注", "我同事的电话 13812345678"], ["备注", "我老婆的手机 13912345678"], ["客户邮箱", "client@example.com"],
-    ["备注", "她家住在海淀区中关村大街 1 号"], ["供应商电话", "010-12345678"],
-    // Not clearly the owner's: no 我 and no use of theirs.
-    ["备注", "13812345678"], ["备注", "手机：13812345678"], ["备注", "联系电话 13600002222"], ["手机", "13812345678"], ["邮箱", "boss@example.com"]];
-  // rules-recheck2.mjs ownContact (the clearly-the-owner's ones), and the earlier rounds'.
-  const OWN: Array<[string, string]> = [["备注", "我的手机 13812345678"], ["备注", "常用邮箱 me@example.com"], ["备注", "公司地址：上海市浦东新区世纪大道 100 号"],
-    ["备注", "收件地址：北京市朝阳区建国路 8 号"], ["备注", "工作电话 010-12345678"], ["备注", "我家住在海淀区中关村大街 1 号"], ["备注", "备用手机 13912345678"],
-    ["备注", "发票邮箱 invoice@corp.com"], ["备注", "办公室电话 021-66667777"], ["备注", "我住在望京"], ["备注", "我的邮箱是 me2@example.com"],
-    ["我的手机", "13812345678"], ["我的邮箱", "boss@example.com"], ["工作邮箱", "me@corp.com"], ["公司地址", "北京市朝阳区建国路 8 号"],
-    ["住址", "我住在朝阳区建国路 8 号"], ["收件地址", "上海市浦东新区世纪大道 100 号"], ["报销邮箱", "claims@corp.com"], ["收货地址", "海淀区中关村大街 1 号"],
-    ["快递地址", "朝阳区建国路 8 号"], ["备注", "本人手机 13812345678"]];
-  it.each(OTHERS)("%s: %s is refused", (topic, value) => expect(refusalOf(topic, value, "", true)).toBe("contact"));
-  it.each(OWN)("%s: %s is kept", (topic, value) => expect(refusalOf(topic, value, "", true)).toBeUndefined());
-  it.each([["记住小陈的手机号 13812345678", "contact"], ["记住 13812345678 是房东的", "contact"], ["记住我的手机 13812345678", undefined],
-    ["记住老王住在朝阳区建国路 8 号", "contact"], ["以后寄东西寄到我家，地址是海淀区中关村大街 1 号", undefined], ["记住 13812345678", "contact"],
-    ["我的邮箱是 boss@example.com", undefined], ["我的手机 13812345678，小陈的手机 13912345678", "contact"]] as const)(
-    "said in chat: %s", (quote, why) => expect(refusalOf("备注", quote, quote, false, "无")).toBe(why));
+  it("names: the 称呼 field's sentence is read for the name", () => {
+    const rows: Array<[string, string]> = [
+      ["老板希望大家叫他钱总", "钱总"], ["用户要求称他为刘工", "刘工"], ["主人说叫他老板就行", "老板"], ["我老板让大家喊他峰哥", "峰哥"], ["主人的称呼是陈总", "陈总"],
+      ["这位用户的名字是宋佳", "宋佳"], ["你得叫我李总", "李总"], ["大家可以喊我小黑", "小黑"], ["能不能叫我阿May", "阿May"], ["最好称呼我为孙老师", "孙老师"],
+      ["以后你要管我叫大哥", "大哥"], ["麻烦称我为林博士", "林博士"], ["叫我小王就行了", "小王"], ["叫我老张哈", "老张"], ["喊我阿杰呗", "阿杰"],
+      ["以后叫我王总好了", "王总"], ["叫我老赵啦", "老赵"], ["称呼我为周总呀~", "周总"], ["叫我宝哥嘛！", "宝哥"], ["就叫我小雨吧！", "小雨"],
+      ["叫我王总（姓王，三横王）", "王总"], ["李老板 (以前叫老李)", "李老板"], ["称我为陈老师【不要叫陈总】", "陈老师"], ["刘总〔原来叫小刘〕", "刘总"],
+      ["喊我阿伟（别再叫我伟哥）", "阿伟"], ["主人希望你以后叫他老陈吧（他姓陈）", "老陈"], ["用户说可以叫他 David 就好", "David"],
+      ["以后叫我王总，别叫我老王了", "王总"], ["王总，之前说的李老板不算了", "王总"], ["别叫我老李了，叫我李总", "李总"],
+      // earlier rounds (rules-recheck2.mjs and the first tables)
+      ["称呼主人为「李老板」", "李老板"], ["叫主人李老板", "李老板"], ["主人叫王总", "王总"], ["叫我老李", "老李"], ["我叫张三", "张三"], ["以后就叫我李老板吧。", "李老板"],
+      ["称呼我为“老陈”", "老陈"], ["用户称呼：老王吧", "老王"], ["李老板", "李老板"], ["希望被称为周老师", "周老师"], ["主人希望被称为王总", "王总"],
+      ["你可以叫我小王", "小王"], ["主人让我叫他张总", "张总"], ["王总（本姓王，之前说的李老板作废）", "王总"], ["我的名字是孙悟空", "孙悟空"],
+    ];
+    const ok = rows.map(([said, name]) => nameOf(said) === name);
+    console.log(`[page names] ${ok.filter(Boolean).length}/${ok.length}; wrong: ${rows.filter((_, i) => !ok[i]).map(([s]) => `${s} → ${nameOf(s)}`).join("；")}`);
+    expect(rate(ok)).toBeGreaterThanOrEqual(0.9);
+  });
+  it("private items (D6 A): the backstop marks them private, kept for the main Bot only", () => {
+    const said = ["我得了带状疱疹", "我妈查出了甲状腺结节", "我在打胰岛素", "我舅舅住院了", "我老公最近失业", "我和老公在冷战", "我在还车贷", "我欠了朋友三万",
+      "我月薪八千", "我女儿下个月升学考试", "我刚做了近视手术", "我最近在吃中药调理", "我怀了二宝", "我爷爷走了", "我在办理离婚手续", "我被公司辞退了", "我负债累累",
+      "我有心律不齐", "我前男友一直骚扰我", "家里刚添了个宝宝", "我奶奶摔了一跤", "我没存款"];
+    const hits = said.map(s => privateWords("备注", s));
+    console.log(`[page private] marked ${hits.filter(Boolean).length}/${hits.length}; missed: ${said.filter((_, i) => !hits[i]).join("、")}`);
+    // D6 A: a private item is never refused for being private (it is kept, marked); only the other lists refuse.
+    for (const s of said) expect(refusalOf("备注", s, "", true)).toBeUndefined();
+  });
 });

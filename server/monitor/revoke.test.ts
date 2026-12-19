@@ -126,7 +126,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D5 revoke on the loc
   // Opens cards without a 不对 in the chat, so it runs after the test above that counts both.
   it("memory L1: a forget is on the card for 7 days and taking it back puts the item back; a remembered item comes back whole", async () => {
     const turn = randomUUID();
-    const keep = (message: string, items: MemoryItem[]) => tx(t => remember(t, { items, chatId: main, turnId: turn, message, by: "chat" }));
+    const keep = (message: string, items: Omit<MemoryItem, "contact">[]) =>
+      tx(t => remember(t, { items: items.map(i => ({ ...i, contact: "无" as const })), chatId: main, turnId: turn, message, by: "chat" }));
     const open = async (pin: string) => {
       const id = (await tx(t => openRevokeCard(t, { chatId: main, turnId: turn, pin })))!;
       return (await cards()).find(c => c.id === id)!;

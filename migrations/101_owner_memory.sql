@@ -36,14 +36,27 @@ UPDATE monitor_preferences SET
     || '|' || '离婚|婚姻|分居|分开住|分手|出轨|家暴|再婚|前妻|前夫|相亲|备孕|怀孕|孕期|流产|坐月子|月子|试管|生了.{0,2}(?:孩子|二胎|三胎|宝宝|儿子|女儿)|二胎|三胎|产假|(?:孩子|儿子|女儿|小孩|宝宝).{0,10}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|补习|考试|高考|中考|家长会|开学|升学)|(?:老婆|老公|妻子|丈夫|爱人|父母|爸妈|我爸|我妈|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|岳父|岳母|公公|婆婆|表哥|表姐|表弟|表妹|堂哥|堂姐|堂弟|堂妹|舅舅|姑姑|姨妈|叔叔|伯伯|侄子|侄女|外甥|孙子|孙女|哥哥|姐姐|弟弟|妹妹|老人|长辈|亲戚).{0,10}(?:生日|工作|单位|吵架|关系|身体|去世|过世|结婚|离婚|住院|生病)'
     || '|' || '失业|下岗|被裁|裁员了|丢了工作|没了工作|手头.{0,2}紧|缺钱|没钱|很穷|太穷|穷了|欠钱|欠债|借钱|负债|破产|房贷|车贷|月供|网贷|助学贷款|学贷|年终奖|月入|欠.{0,6}(?:信用卡|网贷|钱|债|万)|信用卡.{0,4}(?:欠|还|账单)|(?:我(?!们)|我们家|家里)(?:的)?.{0,8}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|借款|余额)');
 
--- A name as it was said, by the same patterns as preferences.ts nameOf: what follows the last word that brings it in
--- (叫我, 称我为, 被称为, 叫他…), with a note in brackets and a closing 吧 / 就好 taken off. 李老板 of 称呼主人为「李老板」,
--- 王总 of 主人希望被称为王总 or 王总（本姓王）.
-CREATE FUNCTION pg_temp.name_of(v text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
-  SELECT coalesce(nullif(btrim(coalesce(substring(btrim(v) from '[「“"『]([^」”"』]+)[」”"』]'),
-    regexp_replace(regexp_replace(regexp_replace(btrim(v), '[（(][^）)]*[）)]', '', 'g'),
-      '^.*(?:称呼主人为|称呼我为|被称呼为|称呼为|被称为|称我为|称为|称作|叫做|叫作|管我叫|叫主人|叫我|叫他|叫她|喊我|名字是|名字叫|我是|称呼|叫)[:：\s]*', ''),
-      '(?:吧|就行|就好|就可以|啦|呀|哦|啊|嘛)?[。．.!！~～\s]*$', ''))), ''), btrim(v))
+-- A name as it was said, read the way preferences.ts nameOf reads the settings page's 称呼 (no planner here either; the
+-- rate is counted, not judged): a quoted name; else, with a note in brackets and a clause that takes a name back
+-- (别叫我…, 之前说的…不算了) gone, what follows the last word that brings it in (叫我, 称他为, 喊我, 称呼是…), less a closing
+-- 就行了 / 好了 / 哈 / 呗. name_given is nameAsGiven: a note after the name, edge marks and a closing particle go.
+-- 李老板 of 称呼主人为「李老板」, 王总 of 以后叫我王总，别叫我老王了, 陈老师 of 称我为陈老师【不要叫陈总】.
+CREATE FUNCTION pg_temp.edge(s text) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT regexp_replace(s, '^[[:space:][:punct:]「」“”‘’『』【】〔〕（）《》〈〉，。、；：！？…—～·　]+|[[:space:][:punct:]「」“”‘’『』【】〔〕（）《》〈〉，。、；：！？…—～·　]+$', '', 'g')
+$$;
+CREATE FUNCTION pg_temp.name_given(s text) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT coalesce(nullif(pg_temp.edge(regexp_replace(t, '(?:就行了|就好了|就可以了|好了|就行|就好|就可以|吧|啦|呀|哦|啊|嘛|哈|呗)+$', '')), ''), t)
+    FROM (SELECT pg_temp.edge(regexp_replace(s, '(?<=[^[:space:]（(【〔\[])[[:space:]]*[（(【〔\[][^）)】〕\]]*[）)】〕\]]', '', 'g')) AS t) g
+$$;
+CREATE FUNCTION pg_temp.name_of(v text) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT CASE WHEN q IS NOT NULL THEN pg_temp.name_given(q) ELSE coalesce(nullif(pg_temp.name_given(regexp_replace(regexp_replace(
+      regexp_replace(regexp_replace(regexp_replace(said,
+        '[（(【〔\[][^）)】〕\]]*[）)】〕\]]', '', 'g'),
+        '[，,；;。！!？?][^，,；;。！!？?]*(?:别|不要|不用|不再|不算|作废|之前|以前|原来)[^，,；;。！!？?]*', '', 'g'),
+        '^[^，,；;。！!？?]*(?:别|不要|不用|不再|不算|作废|之前|以前|原来)[^，,；;。！!？?]*[，,；;。！!？?]', ''),
+        '^.*(?:称呼主人为|称呼我为|被称呼为|称呼为|被称为|称我为|称他为|称她为|称为|称作|叫做|叫作|管我叫|管他叫|叫主人|叫我|叫他|叫她|喊我|喊他|喊她|名字是|名字叫|我是|称呼|叫)(?:是|为)?[:：\s]*', ''),
+        '(?:就行了|就好了|就可以了|好了|就行|就好|就可以|吧|啦|呀|哦|啊|嘛|哈|呗)*[。．.!！~～\s]*$', '')), ''), pg_temp.name_given(said)) END
+    FROM (SELECT btrim(v) AS said, substring(btrim(v) from '[「“"『]([^」”"』]+)[」”"』]') AS q) s
 $$;
 -- One name per member (L1a re-check §1, second re-check §1): a name is a row whose topic is the word itself
 -- (NAME_TOPIC_SOURCE; never a work format such as 文件名字). The newest is the name. The older ones are names too,
@@ -60,6 +73,8 @@ UPDATE monitor_preferences p SET kind = 'name', value = pg_temp.name_of(p.value)
   FROM named n LEFT JOIN named o ON o.organization_id = n.organization_id AND o.project_id = n.project_id AND o.user_id = n.user_id AND o.n = 2
  WHERE p.id = n.id;
 DROP FUNCTION pg_temp.name_of(text);
+DROP FUNCTION pg_temp.name_given(text);
+DROP FUNCTION pg_temp.edge(text);
 ALTER TABLE monitor_preferences FORCE ROW LEVEL SECURITY;
 
 -- One active value per topic and project; a forgotten or candidate row of the same topic may sit beside it.

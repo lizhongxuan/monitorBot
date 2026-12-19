@@ -457,8 +457,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
     expect((await ok("user_profile_read", {})).preferences).toEqual([{ topic: "回复语言", value: "中文" }]);
     // Memory L1 (§5.2, §7): the audit keeps the item's id, not the owner's words; the do-not-remember list holds here too.
     expect(JSON.stringify(await q("SELECT details FROM audit_log WHERE action LIKE 'memory.preference.%'"))).not.toContain("以后用中文回我");
-    const refused = await moni("user_profile_write", { topic: "健康", value: "对花生过敏", source: "我对花生过敏" });
+    const refused = await moni("user_profile_write", { topic: "银行卡", value: "6222021234567890123", source: "我的卡号 6222021234567890123" });
     expect([refused.result?.isError, text(refused)]).toEqual([true, expect.stringContaining("这个我不记")]);
+    // D6 A: a private item is kept, marked private (main Bot only).
+    await ok("user_profile_write", { topic: "健康", value: "对花生过敏", source: "我对花生过敏" });
+    expect(await q("SELECT sensitive FROM monitor_preferences WHERE topic='健康'")).toEqual([{ sensitive: true }]);
     const rule = (await ok("rule_register", { name: "发版缺陷监控", summary: "发版后缺陷超过阈值告警", definition: { kind: "threshold" } })).rule;
     const found = await ok("asset_search", { purpose: "发版缺陷" });
     expect(found.assets.map((a: { id: string }) => a.id)).toContain(rule.id);

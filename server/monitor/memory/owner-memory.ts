@@ -7,10 +7,11 @@ import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { assistantName } from "../tasks.ts";
 import { forgetSources } from "../proxy-answer.ts";
-import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameOf, PRIVATE_ITEMS, preferencesFor, refusalOf, SENSITIVITIES, useOf, view,
-  writeItem, type Refusal, type Row, type Sensitivity, type Source } from "./preferences.ts";
+import { changeKey, CONTACT_READINGS, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameAsGiven, PRIVATE_ITEMS, preferencesFor, refusalOf, SENSITIVITIES,
+  useOf, view, writeItem, type ContactReading, type Refusal, type Row, type Sensitivity, type Source } from "./preferences.ts";
 
 export { PRIVATE_ITEMS };
+export type { ContactReading, Sensitivity };
 
 export type OwnerCard = {
   你的名字: string;
@@ -21,11 +22,16 @@ export type OwnerCard = {
 };
 export type { MemoryCounts };
 /**
- * One item as the planner names it (§5.1); the quote is the owner's own words in this turn's message. sensitive: the
- * planner's reading by meaning (D6), on every item it sends: 健康, 家庭 or 钱 is a private item (refused under B, kept
- * main-only under A); 无 is not, whatever words it has. Left out (an old call), the server's word list decides.
+ * One item as the planner names it (§5.1); the quote is the owner's own words in this turn's message. The planner reads
+ * the meaning; the server checks it against the words (fifth round):
+ * - value: for a name, the name only (陈总, not 主人的称呼是陈总), in this turn's words; the server trims edge marks,
+ *   brackets and a closing 就行了 / 好了 / 哈 / 呗, and reads no sentence.
+ * - contact: whose contact is in it: 自己 (the owner's own), 别人, or 无. A topic or value with a contact's shape (a phone,
+ *   an email, an address) is kept only on 自己. Left out (an old call) it counts as not 自己.
+ * - sensitive (D6 A): 健康, 家庭 or 钱 is a private item, kept (main Bot only) when this turn says 记住 / 记一下 / 记着 /
+ *   别忘 / 以后都, else not kept; 无 is not one, but a hit of the word list still marks it private. Left out, the list decides.
  */
-export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitivity }
+export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitivity; contact: ContactReading }
 /** A kept item, with the two lines the server says for it (prompt doc §6.6); key pins it on the revoke card (〔撤回〕). */
 export interface Saved { id: string; kind: MemoryKind; topic: string; value: string; project: string; replaced?: string; reply: string; receipt: string; key: string }
 /** quote: the words are not in the message; full: five focus items already; invalid: past three items, or a malformed one. */
@@ -38,6 +44,8 @@ export const MEMORY_LINES = {
   ...KEEP_LINES,
   full: "关注最多记 5 条，先忘掉一条再记。",
   failed: "这句没记上，存的时候出错了。",
+  /** D6 A: a private item the owner did not ask to keep (no 记住 in this turn); never told as 记住了. */
+  unsaid: "这件私事我没记下；要我记着，就直接说「记住」。",
   forgot: "忘掉了。",
   none: "这个我没记过。",
   noName: "你还没告诉我怎么称呼你。",
@@ -59,13 +67,14 @@ const itemOf = (r: Row): Item => ({ id: r.id, kind: r.kind, topic: r.topic, valu
 const KINDS = new Set<MemoryKind>(["name", "preference", "focus"]);
 const text = (raw: unknown, max: number) => typeof raw === "string" && raw.trim().length > 0 && raw.trim().length <= max && !raw.includes("\0");
 
+// A name is stored as the name itself (remember trims it, the page and migration 101 read it), so it is said as stored.
 function savedOf(r: Row, before?: string): Saved {
-  const name = r.kind === "name";
-  const now = name ? nameOf(r.value) : r.value, was = before === undefined ? undefined : name ? nameOf(before) : before;
   return { id: r.id, kind: r.kind, topic: r.topic, value: r.value, project: r.subject_project, ...(before !== undefined ? { replaced: before } : {}),
-    reply: name ? `好，以后叫你${now}。` : `记住了：${now}。`,
-    receipt: was !== undefined ? `改了 · ${labelOf(r)}：${was} → ${now} · 撤回` : `记住了 · ${labelOf(r)}：${now} · 撤回`, key: changeKey(r) };
+    reply: r.kind === "name" ? `好，以后叫你${r.value}。` : `记住了：${r.value}。`,
+    receipt: before !== undefined ? `改了 · ${labelOf(r)}：${before} → ${r.value} · 撤回` : `记住了 · ${labelOf(r)}：${r.value} · 撤回`, key: changeKey(r) };
 }
+/** D6 A: the owner's own words that ask for a private item to be kept. */
+const KEEP_ASKED = /记住|记一下|记着|别忘|以后都/;
 
 /**
  * §5.1 记住: at most three items. Said in chat, each quote must be the owner's words in this turn's message (§7);
@@ -79,16 +88,25 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
   for (const [i, item] of items.entries()) {
     if (i >= MAX_ITEMS || !KINDS.has(item.kind) || !text(item.topic, 100) || !text(item.value, 500) || typeof item.quote !== "string"
       || (item.project !== undefined && (typeof item.project !== "string" || item.project.length > 200))
-      || (item.sensitive !== undefined && !SENSITIVITIES.includes(item.sensitive))) { refused.push({ item, why: "invalid" }); continue; }
-    const topic = item.topic.normalize("NFC").trim(), value = item.value.normalize("NFC").trim(), quote = item.quote.normalize("NFC").trim();
-    if (quote.length > QUOTE || (by === "chat" && (!quote || !said.includes(same(quote))))) { refused.push({ item, why: "quote" }); continue; }
-    // D6: the planner's tag (by meaning) decides; the word list is the backstop for an item without one.
-    const why = refusalOf(topic, value, by === "chat" ? quote : "", false, item.sensitive);
+      || (item.sensitive !== undefined && !SENSITIVITIES.includes(item.sensitive))
+      || (item.contact !== undefined && !CONTACT_READINGS.includes(item.contact))) { refused.push({ item, why: "invalid" }); continue; }
+    const topic = item.topic.normalize("NFC").trim(), quote = item.quote.normalize("NFC").trim();
+    const kind: MemoryKind = item.kind === "name" || isName(topic) ? "name" : item.kind;
+    // Fifth round: a name is what the planner took out, trimmed; it must be in the owner's words like the quote.
+    const value = kind === "name" ? nameAsGiven(item.value) : item.value.normalize("NFC").trim();
+    if (!value) { refused.push({ item, why: "invalid" }); continue; }
+    if (quote.length > QUOTE || (by === "chat" && (!quote || !said.includes(same(quote)) || (kind === "name" && !said.includes(same(value))))))
+      { refused.push({ item, why: "quote" }); continue; }
+    const why = refusalOf(topic, value, by === "chat" ? quote : "", false, item.sensitive, item.contact);
     if (why) {
       refused.push({ item, why, ...(why === "private" ? { line: KEEP_LINES.private } : why === "secret" || why === "contact" ? { line: KEEP_LINES.secret } : {}) });
       continue;
     }
-    const kind: MemoryKind = item.kind === "name" || isName(topic) ? "name" : item.kind;
+    // D6 A: the planner's tag (by meaning) is kept only when this turn asks for it, as a private item; 无 or no tag, a hit
+    // of the word list still marks it private. Private items reach the main Bot's owner card only (briefPreferences and
+    // proxy-answer.ts leave them out).
+    const tagged = item.sensitive !== undefined && item.sensitive !== "无", words = isPrivate(topic, value + " " + quote);
+    if (tagged && !KEEP_ASKED.test(said)) { refused.push({ item, why: "private", line: MEMORY_LINES.unsaid }); continue; }
     // A focus item is the thing followed: its topic is that thing, so five of them do not replace each other.
     const key = kind === "focus" ? value.slice(0, 100) : topic;
     if (kind === "focus" && (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_preferences WHERE ${scoped}
@@ -98,13 +116,13 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
     }
     const { row, created, before } = await writeItem(tx, { kind, topic: key, value, project: kind === "preference" ? (item.project ?? "").trim() : "",
       use: kind === "preference" ? useOf(topic, value) : "说话", source: by,
-      sensitive: item.sensitive ? item.sensitive !== "无" : isPrivate(topic, value + " " + quote),
+      sensitive: tagged || words,
       ...(quote ? { quote } : {}), ...(chatId ? { chatId } : {}), ...(turnId ? { turnId } : {}) });
     // §7: ids and kinds in the audit trail, never the owner's words.
     await appendAudit(tx, { action: created ? "memory.preference.created" : "memory.preference.updated", objectType: "preference", objectId: row.id,
       outcome: "SUCCEEDED", details: { kind, project: row.subject_project, by } });
-    // The planner said 无 where the backstop's words are: kept as it said, and noted (ids only) so the list can be checked.
-    if (item.sensitive === "无" && isPrivate(topic, value + " " + quote)) await appendAudit(tx, { action: "memory.private.word_hit",
+    // The planner said 无 where the backstop's words are: kept, marked private, and noted (ids only) so the list can be checked.
+    if (item.sensitive === "无" && words) await appendAudit(tx, { action: "memory.private.word_hit",
       objectType: "preference", objectId: row.id, outcome: "SUCCEEDED", details: { kind, tag: "无" } });
     saved.push(savedOf(row, before));
   }
@@ -213,7 +231,7 @@ export async function recall(tx: StoreTransaction): Promise<{ lines: string[]; c
       count(*) FILTER (WHERE status='candidate')::int AS candidate FROM monitor_preferences WHERE ${scoped}`, [...owner(tx), FORGET_DAYS])).rows[0]!;
   const rows = await active(tx);
   const order = { name: 0, preference: 1, focus: 2 } as const;
-  const lines = rows.sort((a, b) => order[a.kind] - order[b.kind]).map(r => r.kind === "name" ? `称呼：${nameOf(r.value)}`
+  const lines = rows.sort((a, b) => order[a.kind] - order[b.kind]).map(r => r.kind === "name" ? `称呼：${r.value}`
     : r.kind === "focus" ? `关注：${r.topic}` : `${r.topic}：${r.value}${r.subject_project ? `（${r.subject_project}）` : ""}`);
   return { lines, counts };
 }
@@ -263,7 +281,7 @@ export async function ownerCard(tx: StoreTransaction, { project = "" }: { projec
     .sort((a, b) => (b.project === project ? 1 : 0) - (a.project === project ? 1 : 0) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, CARD_PREFS);
   const forgotten = (await tx.query<Pick<Row, "kind" | "topic">>(`SELECT kind,topic FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
     ORDER BY forgotten_at DESC LIMIT 50`, owner(tx))).rows;
-  const card: OwnerCard = { 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: nameOf(name.value).slice(0, NAME_CHARS) } : {}), 偏好: [],
+  const card: OwnerCard = { 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: name.value.slice(0, NAME_CHARS) } : {}), 偏好: [],
     关注: items.filter(p => p.kind === "focus").sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, MAX_FOCUS).map(p => p.topic), 已忘掉: [...new Set(forgotten.map(labelOf))].slice(0, 10) };
   const fill = (n: number) => {
     const kept = new Set(ranked.slice(0, n));

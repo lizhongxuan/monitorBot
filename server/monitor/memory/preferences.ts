@@ -29,11 +29,11 @@ function clean(raw: unknown, max: number, what: string, optional = false): strin
 // name when it is said to be one (kind "name": the planner, the page's name field) or when its topic is the word itself.
 export const NAME_TOPIC_SOURCE = "^(?:主人|用户|我)?(?:的)?(?:称呼|名字|叫法|姓名|昵称)$";
 const NAME_TOPIC = new RegExp(NAME_TOPIC_SOURCE);
-// D6, third re-check: a private item is what the planner's tag says (MemoryItem.sensitive, by meaning: 健康, 家庭, 钱, or
-// 无). These words are only the backstop for an item with no tag (the settings page, an old call), and then a hit is
-// refused: the page would rather refuse a work note that names an illness (手术室排班表) than keep a private one. No word
-// lets an item through any more (the 表 of 表哥 did). By kind: illness, treatment and long-term conditions; marriage,
-// partners, children and relatives, pregnancy and birth; losing a job, debts and the owner's own pay.
+// D6 A (owner, 2026-12-19): a private item is what the planner's tag says (MemoryItem.sensitive, by meaning: 健康, 家庭,
+// 钱, or 无). These words are the backstop: a hit marks an item private (main Bot only) whatever its tag, on the settings
+// page, in chat and in migration 101; nothing is refused for them. No word lets an item off (the 表 of 表哥 did). By kind:
+// illness, treatment and long-term conditions; marriage, partners, children and relatives, pregnancy and birth; losing
+// a job, debts and the owner's own pay.
 // shortcut: a word list misses new ways of saying things; on the settings page it is all there is.
 export const PRIVATE_SOURCES = {
   health: "癌|肿瘤|白血病|化疗|放疗|透析|痛风|哮喘|过敏|糖尿病|高血压|高血脂|心脏病|搭桥|支架|中风|脑梗|心梗|抑郁|焦虑症|失眠|乙肝|甲亢|新冠|阿尔茨海默|帕金森"
@@ -50,16 +50,37 @@ const PRIVATE = new RegExp(Object.values(PRIVATE_SOURCES).join("|"));
 /** The planner's reading of an item (D6): one of the three kinds of private item, or 无. Every planner item carries one. */
 export const SENSITIVITIES = ["健康", "家庭", "钱", "无"] as const;
 export type Sensitivity = typeof SENSITIVITIES[number];
-// A name is what follows the last word that brings it in (叫我, 称我为, 被称为, 管我叫, 叫他…), whatever subject or
-// modal comes before (主人, 用户, 你可以, 让我); a note in brackets and a closing 吧 / 就好 are not part of it.
-export const NAME_NOTE_SOURCE = "[（(][^）)]*[）)]";
-export const NAME_INTRO_SOURCE = "^.*(?:称呼主人为|称呼我为|被称呼为|称呼为|被称为|称我为|称为|称作|叫做|叫作|管我叫|叫主人|叫我|叫他|叫她|喊我|名字是|名字叫|我是|称呼|叫)[:：\\s]*";
-export const NAME_TAIL_SOURCE = "(?:吧|就行|就好|就可以|啦|呀|哦|啊|嘛)?[。．.!！~～\\s]*$";
+// Fifth round (L1a-recheck3.md §2): in chat the planner takes the name out itself (MemoryItem.value is the name only), and
+// the server only trims it (nameAsGiven) after checking it is in the owner's words. The settings page's 称呼 field and
+// migration 101 have no planner: nameOf reads the sentence as best it can, by these patterns (counted, not judged). A note
+// in brackets goes; a clause that takes a name back (别叫我…, 之前说的…不算了) goes; then the name is what follows the last
+// word that brings it in (叫我, 称他为, 喊他, 管我叫, 称呼是…), less a closing 就行了 / 好了 / 哈 / 呗.
+export const NAME_NOTE_SOURCE = "[（(【〔\\[][^）)】〕\\]]*[）)】〕\\]]";
+export const NAME_DROP_SOURCES = {
+  rest: "[，,；;。！!？?][^，,；;。！!？?]*(?:别|不要|不用|不再|不算|作废|之前|以前|原来)[^，,；;。！!？?]*",
+  lead: "^[^，,；;。！!？?]*(?:别|不要|不用|不再|不算|作废|之前|以前|原来)[^，,；;。！!？?]*[，,；;。！!？?]",
+} as const;
+export const NAME_INTRO_SOURCE = "^.*(?:称呼主人为|称呼我为|被称呼为|称呼为|被称为|称我为|称他为|称她为|称为|称作|叫做|叫作|管我叫|管他叫|叫主人|叫我|叫他|叫她|喊我|喊他|喊她|名字是|名字叫|我是|称呼|叫)(?:是|为)?[:：\\s]*";
+export const NAME_TAIL_SOURCE = "(?:就行了|就好了|就可以了|好了|就行|就好|就可以|吧|啦|呀|哦|啊|嘛|哈|呗)*[。．.!！~～\\s]*$";
 const NAME_QUOTED = /[「“"『]([^」”"』]+)[」”"』]/;
 const NAME_NOTE = new RegExp(NAME_NOTE_SOURCE, "g"), NAME_INTRO = new RegExp(NAME_INTRO_SOURCE), NAME_TAIL = new RegExp(NAME_TAIL_SOURCE);
+const NAME_DROP_REST = new RegExp(NAME_DROP_SOURCES.rest, "g"), NAME_DROP_LEAD = new RegExp(NAME_DROP_SOURCES.lead);
+/** The settings page and the migration: the name in a sentence, as best a pattern can (no planner there). */
 export function nameOf(value: string): string {
   const said = value.trim();
-  return (said.match(NAME_QUOTED)?.[1] ?? said.replace(NAME_NOTE, "").replace(NAME_INTRO, "").replace(NAME_TAIL, "")).trim() || said;
+  const quoted = said.match(NAME_QUOTED)?.[1];
+  if (quoted) return nameAsGiven(quoted);
+  const kept = said.replace(NAME_NOTE, "").replace(NAME_DROP_REST, "").replace(NAME_DROP_LEAD, "");
+  return nameAsGiven(kept.replace(NAME_INTRO, "").replace(NAME_TAIL, "")) || nameAsGiven(said);
+}
+// A bracketed note after the name (【不要叫陈总】, 〔原来叫小刘〕, （姓王）); edge marks; a closing particle.
+const GIVEN_NOTE = /(?<=[^\s（(【〔[])\s*[（(【〔[][^）)】〕\]]*[）)】〕\]]/g;
+const EDGE_MARKS = /^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu;
+const GIVEN_TAIL = /(?:就行了|就好了|就可以了|好了|就行|就好|就可以|吧|啦|呀|哦|啊|嘛|哈|呗)+$/;
+/** Chat: the name the planner took out, trimmed (no sentence is read here). */
+export function nameAsGiven(given: string): string {
+  const s = given.normalize("NFC").replace(GIVEN_NOTE, "").replace(EDGE_MARKS, "");
+  return s.replace(GIVEN_TAIL, "").replace(EDGE_MARKS, "") || s;
 }
 const LIFE = /吃|喝|饮食|睡|运动|健身|作息/;
 const DELIVERY = /格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板/i;
@@ -77,11 +98,11 @@ export function useOf(topic: string, value: string): MemoryUse {
 }
 
 /**
- * D6 (待主人定): what a private item (health, family, money) is. "main-only" (A): kept, marked sensitive, and only the
- * main Bot sees it, never a sub-Bot's brief or a proxy answer. "refuse" (B): not kept, with one line why. B until the
- * owner decides (conductor, L1a); when they do, this is the one line to change.
+ * D6, decided A by the owner (2026-12-19): a private item (health, family, money) is kept, marked sensitive, and only the
+ * main Bot sees it, never a sub-Bot's brief, a dispatch or a proxy answer. A tagged one is kept only when the owner asked
+ * in that turn (owner-memory.ts remember). "refuse" (B) is the old default: not kept, with KEEP_LINES.private.
  */
-export const PRIVATE_ITEMS: "main-only" | "refuse" = "refuse";
+export const PRIVATE_ITEMS: "main-only" | "refuse" = "main-only";
 
 /** Why an item is not kept (design §2.2). secret, contact and private are said to the owner (KEEP_LINES). */
 export type Refusal = "secret" | "contact" | "private" | "guess" | "question" | "once";
@@ -107,31 +128,40 @@ function secretNumber(all: string): boolean {
     return CARD_WORDS.test(all) || (!ORDER_WORDS.test(all) && (d.length === 15 || chinaId(d) || luhn(d)));
   });
 }
-// L1a third re-check §2.3: a contact is known by its shape (a mobile or landline number, an email, a street address with
-// its 路/街/号/弄 or 小区/栋/室), whoever it belongs to. It is kept only when it is clearly the owner's: said with 我的, 本人,
-// 我家, 我住在…, or a use of the owner's own (发票, 报销, 收货, 收件, 快递, 公司, 工作, 常用, 备用… just before the kind of
-// contact). Each contact is judged by the words from the sentence start (or the contact before it) up to its end; anything
-// else is someone else's (别人的数据) or unsure, and is refused.
-const CONTACT_SHAPES = new RegExp([
-  "(?<!\\d)(?:\\+?86[ -]?)?1[3-9]\\d[ -]?\\d{4}[ -]?\\d{4}(?!\\d)",
-  "(?<!\\d)0\\d{2,3}[- ]\\d{7,8}(?!\\d)",
-  "[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+",
-  "[\\u4e00-\\u9fa5]{2,}(?:路|街|大道|大街|巷|弄|胡同)\\s*\\d+\\s*(?:号|弄)",
-  "[\\u4e00-\\u9fa5]{2,}(?:小区|花园|公寓|大厦|苑|村)\\s*\\d+\\s*(?:栋|幢|号楼|单元|室|号)",
-  "\\d+\\s*(?:栋|幢|号楼)\\s*\\d+\\s*(?:单元|室)",
-].join("|"), "g");
-const THE_OWNERS = /(?:我|本人|自己)(?:的)?(?:手机|电话|号码|号|邮箱|地址|住址|微信)|我家|(?:我|本人)(?:住在|住|家住|家在)|(?:寄|送|发)(?:到|给)我|(?:发票|报销|收货|收件|快递|邮寄|寄件|发件|公司|单位|办公室?|工作|常用|备用|默认|通知)(?:的)?(?:手机|电话|号码|邮箱|地址|住址)/;
+// Fifth round (L1a-recheck3.md §1): a contact is known by its structure, whoever it belongs to. A number is read once
+// spaces, brackets, dashes and full-width forms are gone, then by its digits: a mobile (11, 1[3-9]…, or 86 before it) or a
+// landline (0 and 10-12 digits). An email. An address: 区/路/街/道/巷/村, at most one of 甲乙丙丁东西南北中, a number, then
+// 号/室/栋/楼/弄/单元; or a building and its unit. Whose it is: in chat the planner says (MemoryItem.contact); on the page a
+// heuristic (pageStranger), counted, not judged.
+const DIGIT_RUN = /\+?\d[\d\s()\-–—]{5,}\d/g;
+const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+const ADDRESS = /(?:区|路|街|(?<![知频渠赛通轨跑味报难])道|巷|村)[甲乙丙丁东西南北中]?\s*\d+\s*(?:号|室|栋|幢|楼|弄|单元)|\d+\s*(?:号楼|栋|幢|座)\s*\d+\s*(?:单元|室|层|楼)?|(?:小区|花园|公寓|大厦|苑)\s*\d+\s*(?:栋|幢|号楼|单元|室|号)/g;
+const phoneDigits = (run: string) => { const d = run.replace(/\D/g, ""); return /^(?:86)?1[3-9]\d{9}$/.test(d) || /^0\d{9,11}$/.test(d); };
+/** The contacts in a text, by shape, with where they end (in the NFKC form of the text). */
+export function contactShapes(raw: string): Array<{ text: string; index: number; end: number }> {
+  const s = raw.normalize("NFKC");
+  const found = [...[...s.matchAll(DIGIT_RUN)].filter(m => phoneDigits(m[0])), ...s.matchAll(EMAIL), ...s.matchAll(ADDRESS)];
+  return found.map(m => ({ text: m[0], index: m.index!, end: m.index! + m[0].length })).sort((a, b) => a.index - b.index);
+}
+// The settings page (no planner): a contact is kept when the words just before it say it is the owner's (我, 本人, 自己, or a
+// use of theirs: 发票, 报销, 收货, 收件, 快递) and name no one else (a person, a role, 小陈 / 老王 / 阿峰, 张总, Amy 的).
+const PAGE_OWNER = /我|本人|自己|发票|报销|收货|收件|快递|寄送|寄到/;
+const PAGE_THIRD = /同事|老婆|老公|妻子|丈夫|爱人|阿姨|保姆|司机|师傅|客户|朋友|同学|邻居|房东|物业|前台|老师|经理|老板|供应商|对接人|联系人|他|她|家人|爸|妈|孩子|儿子|女儿|(?:小|老|阿)(?!家|区|时|学|公|婆|板|常|用)[\u4e00-\u9fa5]|[\u4e00-\u9fa5](?:总(?!部|台|共|数|计|结|是)|姐|哥|叔|伯|姨)|[A-Za-z]+(?:'s| ?的)/;
 const SENTENCE_END = /[。！？!?\n；;]/g;
-function strangersContact(said: string): boolean {
+function pageStranger(raw: string): boolean {
+  const said = raw.normalize("NFKC");
   let from = 0;
-  for (const m of said.matchAll(CONTACT_SHAPES)) {
-    const ends = [...said.slice(0, m.index).matchAll(SENTENCE_END)];
-    const start = Math.max(from, ends.length ? ends.at(-1)!.index! + 1 : 0);
-    if (!THE_OWNERS.test(said.slice(start, m.index + m[0].length))) return true;
-    from = m.index + m[0].length;
+  for (const c of contactShapes(said)) {
+    const ends = [...said.slice(0, c.index).matchAll(SENTENCE_END)];
+    const window = said.slice(Math.max(from, ends.length ? ends.at(-1)!.index! + 1 : 0), c.end);
+    if (!PAGE_OWNER.test(window) || PAGE_THIRD.test(window)) return true;
+    from = c.end;
   }
   return false;
 }
+/** How the planner reads a contact in an item (fifth round): only 自己 lets one be kept. */
+export const CONTACT_READINGS = ["自己", "别人", "无"] as const;
+export type ContactReading = typeof CONTACT_READINGS[number];
 // Not a standing wish (the owner's words only): a guess, a question, this one time.
 const GUESS = /假如|假设|如果我是|要是我是|假装|比如说?我是|万一我是/;
 const QUESTION_END = /[?？]\s*$|[吗呢][。!！~\s]*$/;
@@ -143,14 +173,15 @@ const LASTING = /以后|今后|往后|每次|一直|一律|从今|开始|总是|
 
 /**
  * The do-not-remember list over one item; the owner's words (quote) also decide a guess, a question and a one-off.
- * A contact is judged on the owner's words when there are some, else on the page's 「topic：value」. tag: the planner's
- * reading (D6): one of the three kinds is refused under B, 无 is kept whatever words it has; no tag, the backstop decides.
+ * Contacts: said in chat (a quote), an item whose topic or value has a contact's shape is kept only when the planner read
+ * it as the owner's own (contact 自己); on the settings page (no quote) by pageStranger. tag: the planner's private reading
+ * (D6); under B one of the three kinds is refused and, untagged, the backstop's words; under A nothing is refused for
+ * being private here (remember() decides what is kept, marked private).
  */
-export function refusalOf(topic: string, value: string, quote = "", _onPage = false, tag?: Sensitivity): Refusal | undefined {
+export function refusalOf(topic: string, value: string, quote = "", _onPage = false, tag?: Sensitivity, contact?: ContactReading): Refusal | undefined {
   const all = [topic, value, quote].join("\n");
   if (SECRET.test(all) || secretNumber(all)) return "secret";
-  // A contact in the value that the owner's words do not carry is not theirs to vouch for: refused.
-  if (strangersContact(quote || `${topic}：${value}`) || (quote && [...value.matchAll(CONTACT_SHAPES)].some(m => !quote.includes(m[0])))) return "contact";
+  if (quote ? contactShapes(`${topic} ${value}`).length > 0 && contact !== "自己" : pageStranger(`${topic}：${value}`)) return "contact";
   if (PRIVATE_ITEMS === "refuse" && (tag ? tag !== "无" : privateWords(topic, value + " " + quote))) return "private";
   if (!quote) return undefined;
   if (GUESS.test(quote)) return "guess";
@@ -209,9 +240,8 @@ export interface Fields {
  * Write one active item. A name replaces the member's name in place (one per member, any topic); anything else
  * replaces its topic's value in that project. What it replaced stays in previous_value and previous_quote (D5 撤回).
  */
-export async function writeItem(tx: StoreTransaction, given: Fields): Promise<{ row: Row; created: boolean; before?: string }> {
-  // A name is kept as the name itself (王总, not 主人叫王总), so every reader says it the same way.
-  const f = given.kind === "name" ? { ...given, value: nameOf(given.value) } : given;
+export async function writeItem(tx: StoreTransaction, f: Fields): Promise<{ row: Row; created: boolean; before?: string }> {
+  // A name comes as the name itself (王总, not 主人叫王总): remember trims the planner's, the page reads its sentence.
   const project = f.kind === "name" ? "" : f.project;
   const old = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' AND
       ${f.kind === "name" ? "kind='name'" : "subject_project=$4 AND topic=$5"} FOR UPDATE`,
@@ -249,7 +279,8 @@ export async function savePreference(tx: StoreTransaction, body: PreferenceBody,
   if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
   // The page's 称呼 field says kind "name"; otherwise only a topic that is the word itself is the name (never 文件名字).
   const kind = body.kind === "name" || isName(topic) ? "name" : "preference";
-  const { row, created } = await writeItem(tx, { kind, topic, value, project, use: useIn(body.use) ?? useOf(topic, value), sensitive: isPrivate(topic, value), source });
+  // D6 A: a hit of the word list is kept, marked private (main Bot only); the page has no planner to say more.
+  const { row, created } = await writeItem(tx, { kind, topic, value: kind === "name" ? nameOf(value) : value, project, use: useIn(body.use) ?? useOf(topic, value), sensitive: isPrivate(topic, value), source });
   // §7: the audit trail keeps the item's id and kind, never the owner's words.
   await appendAudit(tx, { action: created ? "memory.preference.created" : "memory.preference.updated", objectType: "preference",
     objectId: row.id, outcome: "SUCCEEDED", details: { kind, project: row.subject_project } });

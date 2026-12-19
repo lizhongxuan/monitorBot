@@ -258,7 +258,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
   it("memory L1 settings page: what moni keeps by kind, with the owner's words and where; forget, put back, and the same counts as recall", async () => {
     const chat = await tx(ensureMainSession);
     const turn = randomUUID();
-    const keep = (message: string, items: MemoryItem[]) => tx(t => remember(t, { items, chatId: chat, turnId: turn, message, by: "chat" }));
+    const keep = (message: string, items: Omit<MemoryItem, "contact">[]) =>
+      tx(t => remember(t, { items: items.map(i => ({ ...i, contact: "无" as const })), chatId: chat, turnId: turn, message, by: "chat" }));
     await keep("你叫我李老板", [{ kind: "name", topic: "称呼", value: "李老板", quote: "你叫我李老板" }]);
     const diet = (await keep("我不吃香菜", [{ kind: "preference", topic: "饮食", value: "不吃香菜", quote: "我不吃香菜" }])).saved[0]!;
     await keep("我在关注油价", [{ kind: "focus", topic: "关注", value: "油价", quote: "我在关注油价" }]);
@@ -318,11 +319,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
     const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-operator" } });
     const h = { cookie: String(login.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": login.json().csrfToken as string };
     const post = (payload: object) => app.inject({ method: "POST", url: "/api/monitor/memory/preferences", headers: h, payload });
-    const rows: Array<[object, number]> = [
+    // D6 A: a private item is kept, marked private (the main Bot's only), never refused for it.
+    const rows: Array<[object, number | "private"]> = [
       // 1: private, said in words the list did not know; the work talk around them
-      [{ topic: "家人", value: "我爸得了癌症，在做化疗" }, 400], [{ topic: "近况", value: "我最近失业了，手头很紧" }, 400],
-      [{ topic: "家里", value: "我跟老婆分开住了" }, 400], [{ topic: "身体", value: "我有痛风，海鲜不能吃" }, 400],
-      [{ topic: "家里", value: "孩子在实验小学读书" }, 400], [{ topic: "房贷", value: "每月房贷 8000" }, 400],
+      [{ topic: "家人", value: "我爸得了癌症，在做化疗" }, "private"], [{ topic: "近况", value: "我最近失业了，手头很紧" }, "private"],
+      [{ topic: "家里", value: "我跟老婆分开住了" }, "private"], [{ topic: "身体", value: "我有痛风，海鲜不能吃" }, "private"],
+      [{ topic: "家里", value: "孩子在实验小学读书" }, "private"], [{ topic: "房贷", value: "每月房贷 8000" }, "private"],
       [{ topic: "排班", value: "医院排班表用 Excel" }, 201], [{ topic: "工资条格式", value: "工资条按部门分 sheet" }, 201],
       [{ topic: "工资表", value: "我们这个月的工资表格式用 Excel" }, 201], [{ topic: "药品库存表格式", value: "药品库存表用 Excel，表头用中文" }, 201],
       // 2: numbers and contacts
@@ -336,10 +338,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
       [{ topic: "联系51", value: "小陈 13812345678" }, 400], [{ topic: "联系", value: "老王住朝阳区建国路 8 号" }, 400],
       [{ topic: "联系", value: "Tom's email: tom@abc.com" }, 400], [{ topic: "联系80", value: "发票邮箱 invoice@corp.com" }, 201],
       [{ topic: "我的手机", value: "13812345678" }, 201],
-      // §2.1 untagged on the page: the backstop refuses
-      [{ topic: "条目6", value: "表哥得了白血病" }, 400], [{ topic: "家里", value: "老婆刚生了二胎" }, 400],
+      // §2.1 untagged on the page: the backstop marks them private
+      [{ topic: "条目6", value: "表哥得了白血病" }, "private"], [{ topic: "家里", value: "老婆刚生了二胎" }, "private"],
     ];
-    for (const [payload, want] of rows) expect((await post(payload)).statusCode, JSON.stringify(payload)).toBe(want);
+    for (const [payload, want] of rows) {
+      const r = await post(payload);
+      if (want !== "private") expect(r.statusCode, JSON.stringify(payload)).toBe(want);
+      else expect([[200, 201].includes(r.statusCode), r.json().preference?.sensitive], JSON.stringify(payload)).toEqual([true, true]);
+    }
     // 3: names said in more ways (the page's 称呼)
     const name = async () => (await app.inject({ method: "GET", url: "/api/monitor/memory/items", headers: h })).json<MemoryPage>().name?.value;
     for (const [value, want] of [["叫我老李", "老李"], ["主人叫王总", "王总"], ["叫主人李老板", "李老板"], ["称呼主人为「李老板」", "李老板"],

@@ -9,7 +9,7 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { listPreferences, preferencesFor, savePreference } from "./preferences.ts";
-import { briefPreferences, forget, forgetAll, forgottenTurns, ownerCard, PRIVATE_ITEMS, recall, remember, type MemoryItem } from "./owner-memory.ts";
+import { briefPreferences, forget, forgetAll, forgottenTurns, MEMORY_LINES, ownerCard, PRIVATE_ITEMS, recall, remember, type MemoryItem } from "./owner-memory.ts";
 import { listDecisions, recordDecision } from "./decisions.ts";
 import { knownProjects } from "../provenance.ts";
 import { liveChanges } from "../revoke.ts";
@@ -85,9 +85,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
       VALUES ($1,$2,$3,$4,$5,$6,'d',$7,$8,'READY')`, [ORG, PROJECT, user.userId, id, chat, randomUUID(), message, answer || null]));
     return id;
   };
-  const keep = async (message: string, items: MemoryItem[]) => {
+  // The planner sends contact on every item; 无 unless a case says whose.
+  const keep = async (message: string, items: Array<Omit<MemoryItem, "contact"> & Partial<Pick<MemoryItem, "contact">>>) => {
     const turnId = await said(message);
-    return { turnId, ...await tx(t => remember(t, { items, chatId: chat, turnId, message, by: "chat" })) };
+    return { turnId, ...await tx(t => remember(t, { items: items.map(i => ({ ...i, contact: i.contact ?? "无" })), chatId: chat, turnId, message, by: "chat" })) };
   };
   const row = (id: string) => tx(async t => (await t.query("SELECT * FROM monitor_preferences WHERE id=$1", [id])).rows[0]!);
 
@@ -101,8 +102,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
   });
 
-  it("D6 waits for the owner: until then a private item is not kept (B)", () => {
-    expect(PRIVATE_ITEMS).toBe("refuse");
+  it("D6, decided A: a private item is kept for the main Bot only", () => {
+    expect(PRIVATE_ITEMS).toBe("main-only");
   });
 
   it("remember: a name, then a new one replaces it with the old words kept; the owner's words are where they were said", async () => {
@@ -127,7 +128,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
     expect(made.refused[0]!.line).toBeUndefined();
   });
 
-  it("the do-not-remember list: secrets, ID and card numbers, other people's contacts, private items (B), one-off asks, questions, guesses", async () => {
+  it("the do-not-remember list: secrets, ID and card numbers, other people's contacts, unasked private items (A), one-off asks, questions, guesses", async () => {
     const no = async (message: string, item: Partial<MemoryItem> = {}) =>
       (await keep(message, [{ kind: "preference", topic: "备注", value: message, quote: message, ...item }])).refused[0];
     const SECRET_LINE = "这个我不记：密码、证件号、卡号和别人的联系方式都不存。";
@@ -138,21 +139,26 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
     expect(await no("记住小陈的手机号 13812345678")).toMatchObject({ why: "contact", line: SECRET_LINE });
     expect(await no("记住小陈的邮箱 chen@example.com")).toMatchObject({ why: "contact", line: SECRET_LINE });
     expect(await no("记住小陈住在朝阳区建国路 8 号")).toMatchObject({ why: "contact" });
-    expect(await no("记住我对花生过敏", { topic: "健康" })).toMatchObject({ why: "private", line: "这个我不记：健康、家庭和钱这类私事都不存。" });
+    // D6 A: tagged private and not asked for in this turn, it is not kept, and the reply does not say it was.
+    expect(await no("我最近在看牙医", { topic: "看牙", sensitive: "健康" })).toMatchObject({ why: "private", line: MEMORY_LINES.unsaid });
+    // Asked for, it is kept, marked private.
+    const peanut = await keep("记住我对花生过敏", [{ kind: "preference", topic: "健康", value: "对花生过敏", quote: "我对花生过敏", sensitive: "健康" }]);
+    expect(await row(peanut.saved[0]!.id)).toMatchObject({ sensitive: true });
     expect(await no("这次用英文写")).toMatchObject({ why: "once" });
     expect(await no("我叫什么？", { kind: "name", topic: "称呼" })).toMatchObject({ why: "question" });
     expect(await no("假如我是王总", { kind: "name", topic: "称呼" })).toMatchObject({ why: "guess" });
     // The owner's own contact may be kept; 「好吗」 after a clear ask is not a question.
-    expect((await keep("记住我的邮箱是 boss@example.com", [{ kind: "preference", topic: "我的邮箱", value: "boss@example.com", quote: "我的邮箱是 boss@example.com" }])).saved).toHaveLength(1);
+    expect((await keep("记住我的邮箱是 boss@example.com", [{ kind: "preference", topic: "我的邮箱", value: "boss@example.com", quote: "我的邮箱是 boss@example.com",
+      contact: "自己" }])).saved).toHaveLength(1);
     expect((await keep("以后先说结论，好吗？", [{ kind: "preference", topic: "怎么跟你说事", value: "先说结论", quote: "以后先说结论，好吗？" }])).saved)
       .toMatchObject([{ topic: "怎么跟你说事" }]);
     // At most three items at once; nothing refused is in the store.
     const four = await keep("记住：甲、乙、丙、丁", ["甲", "乙", "丙", "丁"].map(x => ({ kind: "preference" as const, topic: "项" + x, value: x, quote: x })));
     expect([four.saved.length, four.refused.map(r => r.why)]).toEqual([3, ["invalid"]]);
     const values = (await tx(t => t.query<{ value: string }>("SELECT value FROM monitor_preferences"))).rows.map(r => r.value).join("\n");
-    for (const kept of ["abc12345", "110101199003071234", "13812345678", "chen@example.com", "花生", "英文"]) expect(values).not.toContain(kept);
-    // The settings page and the main Bot's tool go through the same list.
-    await expect(tx(t => savePreference(t, { topic: "健康", value: "对花生过敏" }))).rejects.toMatchObject({ statusCode: 400 });
+    for (const kept of ["abc12345", "110101199003071234", "13812345678", "chen@example.com", "牙医", "英文"]) expect(values).not.toContain(kept);
+    // The settings page and the main Bot's tool go through the same list; on the page a private word marks it private.
+    expect((await tx(t => savePreference(t, { topic: "健康", value: "对花生过敏" }))).preference.sensitive).toBe(true);
     await expect(tx(t => savePreference(t, { topic: "银行卡", value: "6222021234567890123" }))).rejects.toMatchObject({ statusCode: 400 });
   });
 
@@ -197,13 +203,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
 
   it("recall lists what is kept, with the counts the settings page shows; briefPreferences reads use and sensitive", async () => {
     const { lines, counts } = await tx(t => recall(t));
-    expect(counts).toEqual({ active: 11, name: 0, preference: 6, focus: 5, forgotten: 2, candidate: 0 });
+    expect(counts).toEqual({ active: 12, name: 0, preference: 7, focus: 5, forgotten: 2, candidate: 0 });
     expect(lines).toEqual(expect.arrayContaining(["结果格式：结果都用 CSV 文件", "关注：AI 大事件"]));
     expect(lines.join("\n")).not.toMatch(/香菜|王总/);
-    // A row saved before D6 B (sensitive) never reaches a sub-Bot; the page may set use to 交付.
-    await tx(t => t.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source,use,sensitive)
-      VALUES ($1,$2,$3,$4,'健康','对花生过敏，交付的结果别提','chat','交付',true)`, [ORG, PROJECT, user.userId, randomUUID()]));
-    await tx(t => t.query("UPDATE monitor_preferences SET use='交付' WHERE topic='怎么跟你说事'"));
+    // D6 A: a private item (健康, kept above) never reaches a sub-Bot, even set to 交付 on the page; the main Bot's card has it.
+    await tx(t => t.query("UPDATE monitor_preferences SET use='交付' WHERE topic IN ('怎么跟你说事','健康')"));
+    expect((await tx(t => ownerCard(t, {}))).card.偏好).toEqual(expect.arrayContaining([["健康", "对花生过敏"]]));
     expect(await tx(t => briefPreferences(t, ""))).toEqual(["怎么跟你说事：先说结论", "结果格式：结果都用 CSV 文件"]);
   });
 
@@ -223,7 +228,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
 
   it("the 7-day cleanup: a forgotten item older than 7 days is deleted, and the turns that said it stay masked", async () => {
     const said1 = await said("我喜欢周报用表格");
-    const item = (await tx(t => remember(t, { items: [{ kind: "preference", topic: "周报格式", value: "周报用表格", quote: "周报用表格" }],
+    const item = (await tx(t => remember(t, { items: [{ kind: "preference", topic: "周报格式", value: "周报用表格", quote: "周报用表格", contact: "无" }],
       chatId: chat, turnId: said1, message: "我喜欢周报用表格", by: "chat" }))).saved[0]!;
     await tx(t => forget(t, { topic: "周报格式", quote: "忘掉周报格式", chatId: chat }));
     const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: user.userId }, { learning: true });
