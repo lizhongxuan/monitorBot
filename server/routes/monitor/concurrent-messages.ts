@@ -74,10 +74,11 @@ export function claimsMemory(message: string, answer: string) {
  * (L1 no longer reads a name from a topic's words) and, for a private item, its class (the server refuses private items;
  * L1's word list only backs it up).
  */
-export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎样做（记住……、以后都……、别再……、我不吃……）用 {"action":"remember","items":[{"kind":"name"或"preference"或"focus","topic":"主题","value":"内容","quote":"逐字摘录新消息","sensitive":"健康"或"家庭"或"钱"}]}，最多 3 项，不是任务。' +
+export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎样做（记住……、以后都……、别再……、我不吃……）用 {"action":"remember","items":[{"kind":"name"或"preference"或"focus","topic":"主题","value":"内容","quote":"逐字摘录新消息","sensitive":"健康"或"家庭"或"钱"或"无"}]}，最多 3 项，不是任务。' +
   "每项都写明 kind：name 只用于主人说他自己想被怎么称呼（叫我老王、我叫张三、希望被称为周老师），value 只写称呼；focus 是主人说他在关注的事；其余都是 preference，" +
   "交付格式和做法（文件名都加上日期）带「名字」也是 preference，value 写成不带人称的做法或事实（不吃香菜、文件名都用 qingzhu_ 开头）。" +
-  "说的是健康、家庭、钱这类私事（我爸得了癌症、我失业了、我跟老婆分开住了）就加 sensitive 写是哪一类，不是就不加。";
+  "每项都按意思填 sensitive：说的是主人自己或家人的健康、家庭、钱（我爸得了癌症、我失业了、我跟老婆分开住了）就填那一类；工作上的要求、格式和做法填「无」，" +
+  "哪怕里面有这类字眼（房贷计算器的结果保留两位小数、相亲网站的竞品分析报告写三页、抑郁症用户的访谈纪要要脱敏）。";
 /** Codex X17's words (fix/dialog-round7 2afed63): a preference said while the main Bot is busy is not saved yet. chat.ts's
  *  scripted busy path says the same, imported from here, so the two never drift. */
 export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";

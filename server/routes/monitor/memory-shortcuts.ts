@@ -5,7 +5,8 @@
 // Nothing here says 记住了 unless L1 wrote the row (R0a: 「记下了：你不吃香菜」 with nothing saved).
 import { forget, forgotReceipt, MEMORY_LINES, ownerCard, recall, remember } from "../../monitor/memory/owner-memory.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import type { PlannedItem } from "./turn-decision.ts";
+import { NOT_PRIVATE, type PlannedItem } from "./turn-decision.ts";
+import { SENSITIVE, type Sensitive } from "../../monitor/memory/preferences.ts";
 
 export type Shortcut = { kind: "name"; name: string } | { kind: "whoami" } | { kind: "recall"; who: boolean; focus: boolean };
 
@@ -126,8 +127,12 @@ export interface Remembered {
 export async function rememberItems(tx: StoreTransaction, row: { id: string; chat_id: string; message: string }, items: readonly PlannedItem[]): Promise<Remembered> {
   const said: string[] = [], receipts: string[] = [];
   let saved = 0, misquoted = false;
-  for (const item of items.slice(0, 3)) {
-    // L1a recheck §2: the planner's sensitive class goes to L1, which refuses a marked item while D6 is refuse (0c1132d).
+  for (const planned of items.slice(0, 3)) {
+    // L1a rechecks: the planner's label goes to L1, which refuses 健康 / 家庭 / 钱 while D6 is refuse. 无 goes as is once
+    // L1 knows it (its fourth round); until then it is left off, so the word list decides as before.
+    const { sensitive, ...rest } = planned;
+    const item = sensitive === NOT_PRIVATE && !(SENSITIVE as readonly string[]).includes(NOT_PRIVATE) ? rest
+      : { ...rest, ...(sensitive ? { sensitive: sensitive as Sensitive } : {}) };
     const out = await saving(tx, () => remember(tx, { items: [item], chatId: row.chat_id, turnId: row.id, message: row.message, by: "chat" }));
     if (!out) return { answer: MEMORY_LINES.failed, saved, misquoted, failed: true };
     for (const s of out.saved) {

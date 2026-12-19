@@ -108,13 +108,15 @@ describe("L2 new planner actions (no database)", () => {
   it("L1a recheck §1-§3: each remember item names its kind, and a private one its sensitive class (健康 / 家庭 / 钱)", () => {
     expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"饮食","value":"父亲得了癌症","quote":"我爸得了癌症","sensitive":"健康"}]}'))
       .toEqual({ action: "remember", items: [{ kind: "preference", topic: "饮食", value: "父亲得了癌症", quote: "我爸得了癌症", sensitive: "健康" }] });
-    for (const s of ["家庭", "钱"]) expect(readChoice(JSON.stringify({ action: "remember", items: [{ kind: "preference", topic: "t", value: "v", quote: "q", sensitive: s }] }))).toBeDefined();
+    for (const s of ["家庭", "钱", "无"]) expect(readChoice(JSON.stringify({ action: "remember", items: [{ kind: "preference", topic: "t", value: "v", quote: "q", sensitive: s }] }))).toBeDefined();
     expect(readChoice('{"action":"remember","items":[{"kind":"preference","topic":"t","value":"v","quote":"q","sensitive":"工作"}]}')).toBeUndefined();
     expect(readChoice('{"action":"remember","items":[{"topic":"t","value":"v","quote":"q"}]}')).toBeUndefined();
   });
   it("L1a recheck §1-§3: the planning prompt says when an item is a name and when it is private", async () => {
     const { ROUTE_REMEMBER } = await import("./concurrent-messages.ts");
-    expect(ROUTE_REMEMBER).toContain('"sensitive":"健康"或"家庭"或"钱"');
+    // Conductor 2026-12-19 (L1a third recheck): required, four values; 无 says it is not private.
+    expect(ROUTE_REMEMBER).toContain('"sensitive":"健康"或"家庭"或"钱"或"无"');
+    expect(ROUTE_REMEMBER).toContain("房贷计算器的结果保留两位小数");
     expect(ROUTE_REMEMBER).toContain("文件名都加上日期");
     expect(ROUTE_REMEMBER).toContain("我爸得了癌症");
   });
@@ -248,6 +250,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康" }] });
     expect((await turn(cancer)).answer).toBe("这个我不记：健康、家庭和钱这类私事都不存。");
     expect((await memory()).map(m => m.topic)).toEqual(["饮食"]);
+    // An item labelled 无 is kept (L1 before its fourth round does not know 无: the label is left off, the word list decides;
+    // so this sentence has no listed word. 「房贷计算器……」 marked 无 waits for L1's fourth round.)
+    const blue = await say("记住周报的标题用蓝色");
+    await decide(blue, { action: "remember", items: [{ kind: "preference", topic: "周报标题", value: "周报的标题用蓝色", quote: "周报的标题用蓝色", sensitive: "无" }] });
+    expect((await turn(blue)).answer).toMatch(/^记住了：周报的标题用蓝色。/);
+    expect((await memory()).map(m => m.topic)).toEqual(["饮食", "周报标题"]);
   });
 
   it("§5.1: the old preference action is read once more, then goes to the main Bot without a task-list row (L3 check item 2)", async () => {

@@ -66,10 +66,14 @@ function workOrForget(rawItems:unknown[], extra:unknown[]): Choice | undefined {
   return {action:"work",items,...(forget.length ? {forget} : {})};
 }
 
-/** L1a recheck §1-§3 (conductor 2026-12-19): the planner names a private item's class (L1's MemoryItem.sensitive). */
-const CLASSES: ReadonlySet<unknown> = new Set<Sensitive>(SENSITIVE);
-/** A remember item as the planner names it. */
-export type PlannedItem = MemoryItem;
+/**
+ * L1a rechecks (conductor 2026-12-19): the planner labels every item 健康, 家庭, 钱 or 无 (not private). L1's word list
+ * missed paraphrases, so the label decides; an item with none falls back to the word list.
+ */
+export const NOT_PRIVATE = "无";
+const CLASSES: ReadonlySet<unknown> = new Set<string>([...SENSITIVE, NOT_PRIVATE]);
+/** A remember item as the planner names it: L1's item, its label one of L1's classes or 无. */
+export type PlannedItem = Omit<MemoryItem, "sensitive"> & { sensitive?: Sensitive | typeof NOT_PRIVATE };
 // Memory L2: one remember item, its kind always named (L1 no longer guesses a name from the topic). The server checks the
 // quote against the owner's message and the do-not-remember list (L1).
 function memoryItem(raw:unknown): PlannedItem | undefined {
@@ -81,7 +85,7 @@ function memoryItem(raw:unknown): PlannedItem | undefined {
   if (sensitive!=null && !CLASSES.has(sensitive)) return;
   if (size!==4+Number(project!=null)+Number(sensitive!=null)) return;
   return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {}),
-    ...(sensitive!=null ? {sensitive:sensitive as Sensitive} : {})};
+    ...(sensitive!=null ? {sensitive:sensitive as Sensitive | typeof NOT_PRIVATE} : {})};
 }
 
 // Only an immediately preceding unanswered clarification can provide missing monitor fields.
