@@ -2652,7 +2652,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     await database.transaction(user,tx=>renameAssistant(tx,"小助"));
     plans.set(question,()=>({action:"answer",text:next}));
     expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer:next}]);
-    expect(fake.messages[calls+1]!.text).toContain('"助手名":"小助"');
+    // Memory L2: the assistant's name is in the owner card (「你的名字」), every routing turn; the router is the assistant
+    // (its own soul and name, never 「moni·规划」).
+    expect(fake.messages[calls+1]!.text).toContain('"你的名字":"小助"');
+    expect(fake.createdPlanners.at(-1)).toMatchObject({ soul: ROUTER_SOUL, name: "小助" });
     expect(fake.messages[calls+1]!.text).toContain(answer);
     expect(fake.messages).toHaveLength(calls+2);
     expect(replies).toHaveLength(0);
@@ -2678,7 +2681,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const sent = await database.transaction(user, async tx => planningMessage(tx, (await readPending(tx, routingId, true))!));
       await database.transaction(user, tx => finishRouting(tx, actor, origin, routingId, { action: "ask", text: "要哪种格式？" }, true));
       expect(sent, message).toBeDefined();
-      return sent!.includes("根据常识和已有对话就能简短答完的");
+      return sent!.includes("根据主人档案、常识和本会话能简短答完的");
     };
     expect(await offered("帮我同时做两件事：1) 写 a.md，内容是 hello 2) 写 b.md，内容是 world")).toBe(false);
     expect(await offered("交办：写 c.md，内容是 hi")).toBe(false);

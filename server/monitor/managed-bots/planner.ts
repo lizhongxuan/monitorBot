@@ -13,10 +13,11 @@ export const NATIVE_NARROWABLE: ReadonlySet<string> = new Set(["grok", "grokAgen
 
 /**
  * Memory line (docs/moni提示词-终版.md §6.2): the routing planner's own soul. PLANNER_SOUL stays for dispatch plans,
- * acceptance and titles. L3 added it with routerOf so ensurePlanner, retirePlanner and bot-tasks know it; L2 switches
- * the routing call (concurrent-messages.ts, plannerOf with "route/"+turn) to routerOf.
+ * acceptance and titles. L3 added it with routerOf so ensurePlanner, retirePlanner and bot-tasks know it; L2 routes with
+ * it (concurrent-messages.ts inspect). L2: it is the assistant itself, as its prompt says (「“我”是你」); 「你替……决定」
+ * kept it a role serving someone else (L3 check: 「我服务的账号昵称是 moni」). Built per turn, so no upgrade chain.
  */
-export const ROUTER_SOUL = "你替主人的个人助理决定这句话怎么回。只输出一个 JSON，不调用工具，不派活，不对外发送。";
+export const ROUTER_SOUL = "你是主人的个人助理。每句话只输出一个 JSON，决定怎么回主人，不调用工具，不派活，不对外发送。";
 
 function planningBot(main: Binding, kind: string, name: string, soul: string, driverKind?: string, scope?: string): Binding {
   const h = createHash("sha256").update(kind + main.id + (scope ? "/"+scope : "")).digest("hex");

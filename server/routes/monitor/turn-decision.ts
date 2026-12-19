@@ -2,6 +2,7 @@ import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 import { redactSecrets } from "./shared.ts";
 import type { TimelineOrder } from "./timeline.ts";
+import type { MemoryItem } from "../../monitor/memory/owner-memory.ts";
 
 export type WorkItem =
   | { kind:"task"; quote:string; inputs?:number[] }
@@ -38,6 +39,17 @@ function workItem(raw:unknown): WorkItem | undefined {
   return {kind,quote,object,...(prior ? {prior} : {}),...(scope ? {scope} : {})};
 }
 
+// Memory L2: one remember item. The server checks the quote against the owner's message and the do-not-remember list (L1).
+function memoryItem(raw:unknown): MemoryItem | undefined {
+  if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
+  const {kind,topic,value,quote,project}=raw as Record<string,unknown>;
+  const size=Object.values(raw).filter(v=>v!=null).length;
+  if ((kind!=="name" && kind!=="preference" && kind!=="focus") || !string(topic,100) || !string(value,500) || !string(quote,300)) return;
+  if (project!=null && (typeof project!=="string" || project.length>200 || project.includes("\0"))) return;
+  if (size!==4+Number(project!=null)) return;
+  return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {})};
+}
+
 // Only an immediately preceding unanswered clarification can provide missing monitor fields.
 export function monitorContext(item:Extract<WorkItem,{kind:"monitor"}>, previous?:string) {
   const missing=[item.object,item.scope,item.from,item.to].filter((v):v is string=>!!v && !item.quote.includes(v));
@@ -66,7 +78,10 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
 export type Choice =
   | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
   | { action:"work"; items:WorkItem[] }
-  | { action:"chat" | "inspect" | "preference" | "revoke" | "list" | "retry" }
+  | { action:"chat" | "inspect" | "preference" | "revoke" | "list" | "retry" | "recall" }
+  // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
+  | { action:"remember"; items:MemoryItem[] }
+  | { action:"forget"; topic?:string; quote:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string }
   | { action:"clarify"; target:number; option?:number }
@@ -102,7 +117,15 @@ export function readChoice(raw: string): Choice | undefined {
     return {action,view,...selection,...(start ? {start} : {}),...(limit ? {limit} : {})};
   }
   if (size===1 && (action==="new" || action==="amend" || action==="chat" || action==="inspect" || action==="preference" ||
-      action==="revoke" || action==="list" || action==="retry")) return {action};
+      action==="revoke" || action==="list" || action==="retry" || action==="recall")) return {action};
+  if (size===2 && action==="remember" && Array.isArray(items) && items.length>0 && items.length<=3) {
+    const kept=items.map(memoryItem);
+    if (kept.every((entry):entry is MemoryItem=>!!entry)) return {action,items:kept};
+    return;
+  }
+  const {topic,quote}=value as Record<string,unknown>;
+  if (action==="forget" && string(quote,300) && size===2+Number(topic!=null) && (topic==null || string(topic,100)))
+    return {action,quote:quote.trim(),...(typeof topic==="string" ? {topic:topic.trim()} : {})};
   // Memory L0 ① (R0a seg8, 9 of 28 dropped): the planner often sends a preference with its own words in text (sometimes
   // reply). They are not the owner's words and are never shown; the main Bot saves from the message itself. Drop them,
   // and (L0 review 7.8, design: extra fields are ignored) its own topic and value too.
@@ -143,6 +166,31 @@ export function readChoice(raw: string): Choice | undefined {
   if (size!==2) return;
   if ((action==="ask" || action==="answer") && typeof text==="string" && text.trim() && text.length<=4000 && !text.includes("\0"))
     return {action,text:(action==="answer" ? warning : "")+redactSecrets(text.trim())};
+}
+
+// The fields each action may carry (besides action), to say which one was extra (design §9).
+const FIELDS: Record<string, readonly string[]> = {
+  file:["view","source","start","limit"], work:["items"], chat:[], inspect:[], revoke:[], list:[], retry:[], recall:[], new:[], amend:[],
+  preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
+  cancel:["target","evidence"], clarify:["target","option"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
+  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text"], remember:["items"], forget:["topic","quote"],
+};
+/**
+ * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;
+ * otherwise not_json, several_actions, unknown_action, extra_field:<name> or bad_field (a field of the wrong shape).
+ */
+export function verdictOf(raw: string, choice: Choice | undefined) {
+  if (choice) return "ok";
+  const source=raw.slice(raw.startsWith(UNREAD_FILE) ? UNREAD_FILE.length : 0).trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,"");
+  if ((source.match(/"action"\s*:/g) ?? []).length>1) return "several_actions";
+  let value:unknown;
+  try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return "not_json"; }
+  if (!source.startsWith("{") || !value || typeof value!=="object" || Array.isArray(value)) return "not_json";
+  const action=(value as Record<string,unknown>).action;
+  const allowed=typeof action==="string" && Object.hasOwn(FIELDS,action) ? FIELDS[action] : undefined;
+  if (!allowed) return "unknown_action";
+  const extra=Object.entries(value).find(([k,v])=>k!=="action" && v!=null && !allowed.includes(k))?.[0];
+  return extra ? "extra_field:"+extra.slice(0,40) : "bad_field";
 }
 
 // A separate inspection sees the two user requests without the first proposal.
