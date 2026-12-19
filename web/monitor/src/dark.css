@@ -153,15 +153,6 @@
     color: #8b95b1;
   }
   /* chat.css */
-  :root .mb-starters button {
-    border: 1px solid #2c2f3a;
-    color: #9ca5bb;
-  }
-  /* chat.css */
-  :root .mb-starters svg {
-    color: #726ad6;
-  }
-  /* chat.css */
   :root .mb-error {
     color: #de878f;
   }
@@ -226,6 +217,20 @@
   /* chat.css */
   :root .mb-arguments {
     background: #131620;
+  }
+  /* growth.css */
+  :root .growth-sheet {
+    background: var(--sheet, #0e121b);
+    color: #c5ccdf;
+    box-shadow: 0 18px 72px rgba(3, 3, 8, 0.161);
+  }
+  /* growth.css */
+  :root .growth-sheet::backdrop {
+    background: rgba(60, 72, 134, 0.267);
+  }
+  /* growth.css */
+  :root .growth-sheet dd strong {
+    color: #c5ccdf;
   }
   /* health-issues.css */
   :root .hp-box {
@@ -576,6 +581,15 @@
     color: #f3f4f7;
   }
   /* sessions.css */
+  :root :is(.mb-workspace, .task-main) .task-confirm.critical .card-actions button.mb-danger:enabled {
+    background: #b93242;
+    color: #f3f4f7;
+  }
+  /* sessions.css */
+  :root :is(.mb-workspace, .task-main) .task-confirm.critical .card-actions button.mb-danger:enabled:hover {
+    background: #a82736;
+  }
+  /* sessions.css */
   :root .mb-workspace button.mb-danger:disabled {
     background: #1a1d24;
   }
@@ -903,46 +917,9 @@
     color: #8f9aad;
   }
   /* styles.css */
-  :root .review-order-details {
-    border: 1px solid #2c323a;
-    background: #0f141e;
-    color: #8f9bad;
-  }
-  /* styles.css */
-  :root .review-order-details summary {
-    color: #97aece;
-  }
-  /* styles.css */
-  :root .review-order-body fieldset {
-    border: 1px solid #2b3139;
-  }
-  /* styles.css */
-  :root .review-order-body legend {
-    color: #8f9aad;
-  }
-  /* styles.css */
-  :root .review-order-body label {
-    color: #8d9bb0;
-  }
-  /* styles.css */
-  :root .review-queue-status {
-    border: 1px solid #28313b;
-    background: #0b1625;
-    color: #8e9cae;
-  }
-  /* styles.css */
-  :root .review-advance-prompt {
-    border-top: 1px solid #26313e;
-  }
-  /* styles.css */
   :root .review-card {
     border: 1px solid #2b3138;
     background: #0e121b;
-  }
-  /* styles.css */
-  :root .review-card-next {
-    border-color: #39485c;
-    box-shadow: 0 0 0 2px rgba(7, 16, 30, 0.06);
   }
   /* styles.css */
   :root .review-card h3 {
@@ -1315,25 +1292,6 @@
   :root .edit-dialog {
     box-shadow: 0 18px 60px rgba(4, 5, 12, 0.2);
   }
-  /* styles.css */
-  :root .toast {
-    color: #94eed7;
-    background: #0d2b1f;
-    border: 1px solid #2e4c3c;
-    box-shadow: 0 6px 25px rgba(6, 8, 11, 0.078);
-  }
-  /* styles.css */
-  :root .toast-error {
-    color: #dc898d;
-    border-color: #4c2428;
-    background: #260b0b;
-  }
-  /* styles.css */
-  :root .incoming-alert {
-    color: #e09185;
-    border-color: #4b2f29;
-    background: #25110b;
-  }
   /* upstream.css */
   :root .mb-dialog.up-dialog {
     box-shadow: 0 22px 90px rgba(3, 5, 10, 0.2);
@@ -1568,5 +1526,27 @@
   /* chat.css */
   :root .mb-compose .reply-strip {
     background: rgba(14, 18, 27, 0.071);
+  }
+}
+@media (prefers-color-scheme: dark) and (prefers-color-scheme: dark) {
+  /* growth.css */
+  :root .mb-chat .growth-sheet {
+    background: #d0d5e1;
+  }
+  /* growth.css */
+  :root .growth-sheet,
+  :root .growth-sheet dd strong {
+    color: #f0f2f9;
+  }
+  /* growth.css */
+  :root .mb-chat .growth-open,
+  :root .growth-sheet .growth-top,
+  :root .mb-chat .growth-sheet footer button {
+    color: #edebff;
+  }
+  /* sessions.css */
+  :root :is(.review-decision, .review-record) > details.source-details,
+  :root .mb-workspace .card-meta button.review-origin {
+    --accent: #7366ff;
   }
 }

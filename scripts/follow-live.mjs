@@ -90,11 +90,23 @@ await withStack(dir, async ctx=>{
   assert.equal((await reminders()).length,1);
   assert.equal(count(),start);
   const first=await ask("写一下十点的开场白。");
+  assert(["answer","chat"].includes(first.action) && first.answer, "首稿未交付");
   await ask("知道了。");
   const edits=count(), drafts=[];
-  for (const edit of ["再短一些。","开头加一句感谢大家到场。","口吻再轻松一点。"]) drafts.push(await ask(edit));
-  // release reviews every short answer once, independently of follow-up.
-  assert.equal(count()-edits,2*drafts.length);
+  let rejected=0;
+  for (const edit of ["再短一些。","开头加一句感谢大家到场。","口吻再轻松一点。"]) {
+    const start=count(), draft=await ask(edit);
+    drafts.push(draft);
+    // Each plan needs a review. The existing one-retry path must prove a
+    // reviewer veto for this exact message, never hide extra background calls.
+    const [row]=await ctx.sql("SELECT routing FROM monitor_chat_turns WHERE id=$1",[draft.id]);
+    const retry=row.routing.rechecked===true;
+    assert.deepEqual(row.routing.planner.map(p=>p.verdict),retry ? ["review_rejected","ok"] : ["ok"]);
+    assert.equal(count()-start,retry ? 4 : 2);
+    if (retry) rejected++;
+  }
+  assert.equal(count()-edits,2*drafts.length+2*rejected);
+  console.log("rewrite calls",count()-edits,"of which review retries",2*rejected);
   const changed=await ask("明早演示改演查单。");
   const [stored]=await ctx.sql("SELECT choice_turn_id FROM monitor_follow_links WHERE id=$1",[link.id]);
   assert.equal(stored.choice_turn_id,changed.id);

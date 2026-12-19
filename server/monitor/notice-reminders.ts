@@ -134,51 +134,57 @@ export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]>
   const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   return (await tx.query<PendingItem>(
     `WITH waiting AS (
-       SELECT t.id, t.title, t.updated_at, EXISTS (SELECT 1 FROM monitor_tool_calls c WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id
+       SELECT t.id, t.title, t.updated_at, cards.keys, EXISTS (SELECT 1 FROM monitor_tool_calls c WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id
                 AND c.user_id=t.user_id AND c.approval_task_id=t.id) AS own
          FROM monitor_tasks t
+         -- One row per task, even if the owner receives two separate questions before answering either.
+         CROSS JOIN LATERAL (
+           SELECT array_agg('confirmation:' || c.id::text ORDER BY c.id) AS keys FROM monitor_confirmations c
+            WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
+              AND c.task_id=t.id AND c.task_revision=t.revision AND c.action<>'rework.extend'
+              AND c.state='PENDING' AND c.expires_at > clock_timestamp()
+         ) cards
         WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.status NOT IN ('DONE','FAILED','CANCELLED')
-          AND ((t.status='NEEDS_CONFIRM' AND COALESCE(t.native_run->'pending'->>'id','') NOT LIKE 'moni-rework:%') OR EXISTS (SELECT 1 FROM monitor_confirmations c WHERE c.organization_id=t.organization_id
-                AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id AND c.task_revision=t.revision
-                AND c.action<>'rework.extend' AND c.state='PENDING' AND c.expires_at > clock_timestamp())))
-     SELECT part, kind, id, title, "taskId", to_json(at) AS "updatedAt" FROM (
-        SELECT 'main' AS part, 'task' AS kind, w.id::text AS id, w.title, w.id::text AS "taskId", w.updated_at AS at FROM waiting w WHERE w.own
+          AND ((t.status='NEEDS_CONFIRM' AND COALESCE(t.native_run->'pending'->>'id','') NOT LIKE 'moni-rework:%') OR cards.keys IS NOT NULL))
+     SELECT part, kind, id, title, "taskId", to_json(at) AS "updatedAt", keys AS "decisionKeys" FROM (
+        SELECT 'main' AS part, 'task' AS kind, w.id::text AS id, w.title, w.id::text AS "taskId", w.updated_at AS at, w.keys FROM waiting w WHERE w.own
         -- D8-D10: moni's own asks (raise a limit, add a channel, stop a plugin, a slower check).
-        UNION ALL SELECT 'main', 'ask', a.id::text, a.title, a.task_id::text, a.created_at FROM monitor_setting_asks a
+        UNION ALL SELECT 'main', 'ask', a.id::text, a.title, a.task_id::text, a.created_at, NULL FROM monitor_setting_asks a
           WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
             AND a.kind IN ('budget.raise','cadence.change','channel.add','channel.enable','plugin.disable','plugin.upgrade')
         -- Roles review P1-5: the open revoke card ("撤回哪一次", the plan's own example of moni 要你定的); one at most.
-        UNION ALL SELECT 'main', 'revoke', rc.id::text, '撤回哪一次改动', NULL, rc.created_at FROM monitor_revoke_cards rc
+        UNION ALL SELECT 'main', 'revoke', rc.id::text, '撤回哪一次改动', NULL, rc.created_at, NULL FROM monitor_revoke_cards rc
           WHERE rc.organization_id=$1 AND rc.project_id=$2 AND rc.user_id=$3 AND rc.status='OPEN'
-        UNION ALL SELECT 'tasks', 'task', w.id::text, w.title, w.id::text, w.updated_at FROM waiting w WHERE NOT w.own
+        UNION ALL SELECT 'tasks', 'task', w.id::text, w.title, w.id::text, w.updated_at, w.keys FROM waiting w WHERE NOT w.own
         -- R3 P2-3 (092): a done task whose file changed after the pass waits on the owner's pick (用哪份), once, as that task.
-        UNION ALL SELECT 'tasks', 'task', t.id::text, t.title, t.id::text, t.updated_at FROM monitor_tasks t
+        UNION ALL SELECT 'tasks', 'task', t.id::text, t.title, t.id::text, t.updated_at, NULL FROM monitor_tasks t
           WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.status='DONE'
             AND EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=t.organization_id AND s.project_id=t.project_id
               AND s.user_id=t.user_id AND s.task_id=t.id AND s.revision=t.revision AND s.changed AND s.choice IS NULL)
         -- 定法 22: a task stopped on a tool that is off, unless its task already waits (it is the same thing).
-        UNION ALL SELECT CASE WHEN a.task_id IS NULL THEN 'main' ELSE 'tasks' END, 'ask', a.id::text, a.title, a.task_id::text, a.created_at FROM monitor_setting_asks a
+        UNION ALL SELECT CASE WHEN a.task_id IS NULL THEN 'main' ELSE 'tasks' END, 'ask', a.id::text, a.title, a.task_id::text, a.created_at, NULL FROM monitor_setting_asks a
           WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
             AND a.kind='tool.blocked' AND (a.task_id IS NULL OR a.task_id NOT IN (SELECT id FROM waiting))
-        UNION ALL SELECT 'anomalies', 'triage', i.id::text, '这条判不了 · ' || i.object_ref, NULL, i.updated_at
+        UNION ALL SELECT 'anomalies', 'triage', i.id::text, '这条判不了 · ' || i.object_ref, NULL, i.updated_at, NULL
           FROM monitor_event_investigations i
           WHERE i.organization_id=$1 AND i.project_id=$2 AND i.user_id=$3 AND i.verdict='UNKNOWN' AND i.owner_choice IS NULL
-        UNION ALL SELECT 'monitors', 'rule', r.id::text, r.name, NULL, r.updated_at FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
+        UNION ALL SELECT 'monitors', 'rule', r.id::text, r.name, NULL, r.updated_at, NULL FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
            AND v.rule_id=r.id AND v.version=r.current_version
           WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")}
-        UNION ALL SELECT 'monitors', 'collector', k.id::text, k.name, NULL, k.updated_at FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
+        UNION ALL SELECT 'monitors', 'collector', k.id::text, k.name, NULL, k.updated_at, NULL FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
            AND v.collector_id=k.id AND v.version=k.current_version
           WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")}
-        UNION ALL SELECT 'monitors', 'gap', g.id::text, g.title, NULL, g.updated_at FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status IN ('OPEN','RECHECKING')
+        UNION ALL SELECT 'monitors', 'gap', g.id::text, g.title, NULL, g.updated_at, NULL FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status IN ('OPEN','RECHECKING')
         -- 定法 20: installing a plugin is the missing source's one thing; only an install with no gap counts on its own.
         -- At stage 3b (draft) the gap is closed and the ask is that same thing until its draft is reviewed; the draft's
         -- own versions are not counted again above.
-        UNION ALL SELECT 'monitors', 'plugin', a.id::text, a.title, NULL, a.created_at FROM monitor_setting_asks a
+        UNION ALL SELECT 'monitors', 'plugin', a.id::text, a.title, NULL, a.created_at,
+          CASE WHEN a.gap_id IS NOT NULL THEN ARRAY['gap:' || a.gap_id::text] END FROM monitor_setting_asks a
           WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
             AND a.kind='plugin.install' AND (a.gap_id IS NULL OR NOT EXISTS (SELECT 1 FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2
               AND g.id=a.gap_id AND g.status IN ('OPEN','RECHECKING')))
         -- D9: a monitor whose source plugin was stopped shows 数据中断 (its rule is kept) and waits on the owner.
-        UNION ALL SELECT 'monitors', 'source-off', c.id::text, c.name, NULL, c.updated_at FROM collectors c JOIN collector_versions v ON v.organization_id=c.organization_id AND v.project_id=c.project_id
+        UNION ALL SELECT 'monitors', 'source-off', c.id::text, c.name, NULL, c.updated_at, NULL FROM collectors c JOIN collector_versions v ON v.organization_id=c.organization_id AND v.project_id=c.project_id
              AND v.collector_id=c.id AND v.version=c.running_version
            JOIN monitor_plugins p ON p.organization_id=c.organization_id AND p.project_id=c.project_id AND p.user_id=$3
              AND p.capability_id::text=v.definition->>'capabilityId' AND p.status='DISABLED'

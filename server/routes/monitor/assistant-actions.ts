@@ -351,12 +351,12 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
           [s.organizationId,s.projectId,s.userId,id,task.id]);
       }
       if (plan.status==="GAPS") {
-        if (plan.gapIds[0]) refs.push({kind:"gap",id:plan.gapIds[0],title:"AI 述求"});
+        if (plan.gapIds[0]) refs.push({kind:"gap",id:plan.gapIds[0],title:"监控缺口"});
         if (source && plan.gapIds[0]) {
           const install = await requestInstall(tx,source,{words:description,gapId:plan.gapIds[0],gapTitle:item.githubRepo+" 提交监控"});
           lines.push(no(i)+plan.reason+(install.kind==="card" ? "请确认只读接入。试读通过后还需审核启用，当前未监控。" :
             install.kind==="refused" ? install.reason : install.notice));
-        } else lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到 AI 述求箱，监控尚未启用。");
+        } else lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到「监控缺口」，监控尚未启用。");
       } else if (source && plan.rule?.status==="ACTIVE" && plan.rule.runningVersion &&
           plan.collector.status==="ACTIVE" && plan.collector.runningVersion) {
         lines.push(no(i)+item.githubRepo+" 的提交监控已启用，采集器和提醒规则都在运行。");

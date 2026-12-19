@@ -206,19 +206,19 @@ try {
   assert.match(await mine.locator("#mine-row-patrol_interval_seconds").innerText(), /每 5 分钟（默认）/);
   // Searching for a habit opens its one home, outside Bot settings.
   await page.getByRole("button", { name: "搜索" }).click();
-  await page.getByPlaceholder(/搜索子会话、事项/).fill("习惯决定");
+  await page.getByLabel("搜索工作台").fill("习惯决定");
   await page.locator(".finder-results").getByText("设置 · 偏好", {exact:true}).click();
   await checkTab("偏好");
   await mine.locator("summary").filter({hasText:"习惯决定"}).waitFor();
   await mine.locator("details[open] > #mine-row-habits").waitFor();
   await page.getByRole("button", { name: "搜索" }).click();
-  await page.getByPlaceholder(/搜索子会话、事项/).fill("登记接口");
+  await page.getByLabel("搜索工作台").fill("登记接口");
   await page.locator(".finder-results").getByText("设置 · 工具", {exact:true}).click();
   await checkTab("工具");
   await mine.locator('input[name="endpointName"]').waitFor();
   // 定法 21: search finds 飞书 and opens that block.
   await page.getByRole("button", { name: "搜索" }).click();
-  await page.getByPlaceholder(/搜索子会话、事项/).fill("飞书");
+  await page.getByLabel("搜索工作台").fill("飞书");
   await page.getByText("设置 · 数据来源和通知渠道").first().click();
   await page.waitForURL(/#settings\/mine\/sources$/);
   await checkTab("数据来源和通知渠道");
@@ -269,6 +269,7 @@ try {
   const access = page.locator("#chat-feed .mine-card").filter({hasText:"允许调用外部网站的接口？"});
   const request = async () => {
     await field.fill("把调外部网站的接口打开");
+    await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
     await field.press("Enter");
     await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "");
     await access.waitFor();
@@ -304,7 +305,7 @@ try {
   await page.getByRole("button", {name:"对话", exact:true}).click();
   // Search opens the same inline panel. A save stays there and survives reloading the direct link.
   await page.getByRole("button", { name: "搜索", exact: true }).click();
-  await page.getByPlaceholder(/搜索子会话、事项/).fill("Bot 设置");
+  await page.getByLabel("搜索工作台").fill("Bot 设置");
   await page.locator(".finder-results").getByText("Bot 设置", {exact:true}).click();
   await checkTab("Bot 设置");
   await assistantName.fill("小助");

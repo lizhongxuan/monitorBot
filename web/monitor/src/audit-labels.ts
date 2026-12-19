@@ -1,6 +1,7 @@
 // UI P2-4: every audit action reads in Chinese. Known actions have their own
 // words; any other code is named by its area and last verb, never shown raw.
 export const AUDIT_ACTIONS: Record<string, string> = {
+  "growth.model.request": "自动成长评测",
   "collector.poll": "定时采集", "request.create": "登记需求", "request.trial": "试跑需求", "gap.recheck": "复检缺口",
   "rule.review": "审核规则", "collector.review": "审核采集方式", "capability.create": "登记能力", "chat.access": "访问对话",
   "connection.evaluate": "研判连接风险", "connection.enable": "验证并启用监控", "connection.simulate": "生成示例告警",

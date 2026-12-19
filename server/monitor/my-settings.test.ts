@@ -13,7 +13,7 @@ import { ensureMainSession } from "./tasks.ts";
 import { checkSetting, inQuietHours, pickMonitor, settingNumber, type PollMonitor } from "./settings.ts";
 import { seal, unseal, validateManifest, upgradeCategories } from "./plugins.ts";
 import { usePluginFetch } from "./my-settings.ts";
-import { pendingDecisions, tellNotice } from "./notice-reminders.ts";
+import { pendingDecisions, pendingItems, tellNotice } from "./notice-reminders.ts";
 import { queueChannelSend, relayToChannels } from "./channels.ts";
 import { enqueuePatrol, patrolBucket } from "./patrol.ts";
 import { modelBudgetLeft } from "./model-budget.ts";
@@ -1327,23 +1327,47 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(reads.at(-1)).toEqual({url:"https://api.github.com/repos/"+repo+"/commits?per_page=1",auth:""});
       expect((await gap()).status).toBe("RESOLVED");
       expect((await gap()).recheck).toBeUndefined();
+      const pendingInstall = (await tx(pendingItems)).find(item => item.id === offer.askId);
+      expect(pendingInstall).toMatchObject({kind:"plugin", decisionKeys:["gap:" + gapId]});
       expect((await asks()).find(a=>a.id===offer.askId)?.stage).toBe("draft");
       const c = (await tx(t=>listCollectors(t))).find(row=>String(row.name).includes(repo))!;
       const r = (await tx(t=>listRules(t))).find(row=>String(row.name).includes(repo))!;
       expect(c.runningVersion).toBeNull();
       expect(r.runningVersion).toBeNull();
-      for (const url of ["/collectors/"+c.id,"/rules/"+r.id]) {
-        const review = await api("POST",url+"/versions/1/reviews",{requestId:randomUUID(),expectedVersion:1,decision:"approve"});
-        expect(review.statusCode,review.body).toBe(200);
-        const start = await api("POST",url+"/actions",{requestId:randomUUID(),expectedVersion:1,action:"activate"});
-        expect(start.statusCode,start.body).toBe(200);
-      }
+      const status = async () => {
+        const res=await api("GET","/rules");
+        expect(res.statusCode,res.body).toBe(200);
+        return res.json().items.find((v:{id:string})=>v.id===r.id).watch;
+      };
+      const act=(action:string,revision:string,requestId=randomUUID())=>api("POST","/rules/"+r.id+"/watch",{action,revision,requestId});
+      const initial=await status();
+      expect(initial).toMatchObject({repo,ready:true,rule:"PENDING",collection:"PENDING",active:false,seconds:300,nextAt:null,checkedAt:null,sha:null});
+      expect((await act("start",initial.revision)).statusCode).toBe(409);
+      const audit=await act("confirmRule",initial.revision);
+      expect(audit.statusCode,audit.body).toBe(200);
+      const approved=await status();
+      expect(approved).toMatchObject({active:false,rule:"APPROVED",collection:"PENDING",nextAt:null});
+      expect((await act("start",initial.revision)).statusCode).toBe(409);
+      const sourceRow=async ()=>(await api("GET","/my-settings")).json().plugins.find((p:{id:string})=>p.id===headManifest(repo).id);
+      expect(await sourceRow()).toMatchObject({status:"ACTIVE",waiting:offer.askId,watch:{...approved,ruleId:r.id}});
+      const token=randomUUID();
+      const start=await act("start",approved.revision,token);
+      expect(start.statusCode,start.body).toBe(200);
+      expect((await act("start",approved.revision,token)).statusCode).toBe(200);
+      expect((await act("start",approved.revision)).statusCode).toBe(409);
+      expect(await status()).toMatchObject({active:true,collection:"APPROVED",checkedAt:null,nextAt:expect.any(String),sha:null});
+      expect((await asks()).find(a=>a.id===offer.askId)?.stage).not.toBe("draft");
+      expect(await sourceRow()).toMatchObject({status:"ACTIVE",waiting:null,watch:{active:true,checkedAt:null}});
+      const polls=()=>q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='collector.poll' AND status='QUEUED'",[c.id]);
+      expect(await polls()).toHaveLength(1);
       const poll = (sha:string)=>pollCollector(database,worker,{id:randomUUID(),payload:{collectorId:c.id}} as unknown as StoredJob,
         {secret:config().sessionSecret,pluginFetch:async()=>({status:200,headers:{get:()=>'page=2; rel="next"'},
           text:async()=>JSON.stringify([{sha,author:"not stored"}])})});
       expect(await poll(first)).toMatchObject({status:"DONE",emitted:1});
       expect(await poll(first)).toMatchObject({status:"DONE",emitted:0});
       expect(await poll("b".repeat(40))).toMatchObject({status:"DONE",emitted:1});
+      expect(await status()).toMatchObject({active:true,checkedAt:expect.any(String),failure:null,sha:"b".repeat(40),previous:first});
+      expect(await polls()).toHaveLength(1);
       const events = await q<{id:string;payload:Record<string,unknown>}>(`select id,payload from source_events where object_ref=$1 order by snapshot_sequence`,[repo]);
       expect(events).toHaveLength(2);
       expect(JSON.stringify(events)).not.toContain("not stored");
@@ -1363,6 +1387,62 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
           ["event:"+op!.result.results[0]!.eventId+":initial"]);
         expect(notification).toHaveLength(index);
       }
+      expect(await poll("bad")).toMatchObject({status:"UNKNOWN"});
+      const failed=await status();
+      expect(failed).toMatchObject({failure:expect.any(String),failedAt:expect.any(String),sha:"b".repeat(40)});
+      expect((await act("check",failed.revision)).statusCode).toBe(200);
+      expect(await polls()).toHaveLength(1);
+      expect((await act("pause",failed.revision)).statusCode).toBe(200);
+      const paused=await status();
+      expect(paused).toMatchObject({active:false,collecting:false,paused:true,nextAt:null});
+      expect(await poll(first)).toMatchObject({status:"SKIPPED"});
+      expect((await act("start",paused.revision)).statusCode).toBe(200);
+      expect(await polls()).toHaveLength(1);
+      expect(await poll(first)).toMatchObject({status:"DONE"});
+      expect(await status()).toMatchObject({active:true,resuming:false,failure:null,sha:first});
+      const running=await status();
+      expect((await act("pause",running.revision)).statusCode).toBe(200);
+      expect((await act("start",(await status()).revision)).statusCode).toBe(200);
+      expect(await status()).toMatchObject({active:true,resuming:true,sha:first});
+      const {cadenceVersion}=await import("./settings.ts");
+      await tx(t=>cadenceVersion(t,String(c.id),600));
+      expect(await poll(first)).toMatchObject({status:"DONE",emitted:0});
+      expect(await status()).toMatchObject({active:true,resuming:false,seconds:600,sha:first,collectorVersion:2});
+    } finally { reply=prior; }
+  });
+
+  it("does not grant a monitor when the owner agrees to the rule but declines collection", async () => {
+    const { registerDemand } = await import("../routes/monitor/requests.ts");
+    const { prepareRequest } = await import("./request-analysis.ts");
+    const { requestInstall } = await import("./setting-asks.ts");
+    const { headManifest } = await import("./github-head.ts");
+    const repo = "example/decline";
+    const words = "关注 GitHub " + repo + " 的默认分支";
+    const offer = await tx(async t => {
+      const saved = await registerDemand(t, { ...user, displayName:"owner", roles:["super_admin"], authMode:"fixture", csrfToken:"" },
+        {requestId:randomUUID(),title:words,description:words,objectType:repo,scope:{},timeWindow:{}}, "chat");
+      const prepared = await prepareRequest(t, String(saved!.id));
+      if (prepared.status !== "GAPS") throw Error("expected missing source");
+      return requestInstall(t, headManifest(repo), { gapId:prepared.gapIds[0]!, gapTitle:repo+" 提交监控", words });
+    });
+    if (offer.kind!=="card") throw Error("expected install approval");
+    const prior = reply;
+    try {
+      reply = { status:200, body:[{sha:"a".repeat(40)}] };
+      const agree = await api("POST", "/setting-asks/"+offer.askId+"/answer", {yes:true});
+      expect(agree.statusCode,agree.body).toBe(200);
+      const read = async () => (await api("GET","/rules")).json().items.find((r:{watch?:{repo:string}})=>r.watch?.repo===repo);
+      const initial = await read();
+      const act = (action:string,revision:string)=>api("POST","/rules/"+initial.id+"/watch",{action,revision,requestId:randomUUID()});
+      expect((await act("confirmRule",initial.watch.revision)).statusCode).toBe(200);
+      const pending = await read();
+      expect(pending.watch).toMatchObject({rule:"APPROVED",collection:"PENDING",active:false});
+      expect((await act("decline",pending.watch.revision)).statusCode).toBe(200);
+      const rejected = await read();
+      expect(rejected.watch).toMatchObject({collection:"REJECTED",active:false,collecting:false,nextAt:null});
+      expect((await act("start",rejected.watch.revision)).statusCode).toBe(409);
+      expect(await q("SELECT status FROM monitor_setting_asks WHERE id=$1",[offer.askId])).toEqual([{status:"DECLINED"}]);
+      expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='collector.poll'",[initial.watch.collectorId])).toHaveLength(0);
     } finally { reply=prior; }
   });
 

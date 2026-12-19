@@ -1,6 +1,7 @@
 import { SourceDetails } from "./SourceDetails";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { MonitorApiError, request } from "./api";
+import { MonitorApiError, monitorApi, request } from "./api";
+import { cadence, startAction, watchReceipt, watchState } from "./watch-state";
 import { ToolEndpoints } from "./ToolEndpoints";
 import { MemorySettings } from "./MemorySettings";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingAskView, SettingRowView, ToolRowView } from "./my-settings-contract";
@@ -35,6 +36,14 @@ const when = (iso: string) => {
   const d = new Date(iso), today = new Date().toDateString() === d.toDateString();
   return (today ? "今天 " : `${d.getMonth() + 1}/${d.getDate()} `) + d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 };
+// Multiple connections can ask for similarly named fields in the same form list.
+const keyField = (id: string, field: string) => JSON.stringify([id, field]);
+function clearKeys(keys: Record<string,string>, id: string, fields: string[]) {
+  const remaining = { ...keys };
+  for (const field of fields) delete remaining[keyField(id,field)];
+  return remaining;
+}
+
 const rowId = (key: string) => key.replace(/[^a-z0-9_-]/gi, "_");
 const byText = (m: ChangeMeta, name: string) => m.by === "moni" ? `${name} 改的` : m.by === "agreed" ? "你同意的" : "你改的";
 
@@ -113,7 +122,7 @@ function MineTabs({ active, select }: Pick<ReturnType<typeof useMineTabs>, "acti
 export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
   name: string;
   say: (text: string) => void;
-  toMain: () => void;
+  toMain: (askId?: string) => void;
   botSettings: ReactNode;
   onBotActive: (active: boolean) => void;
 }) {
@@ -128,15 +137,36 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
   const [confirmOff, setConfirmOff] = useState<{ id: string; monitors: string[] }>();
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [manifest, setManifest] = useState("");
+  const [toolQuery, setToolQuery] = useState("");
   const [manifestError, setManifestError] = useState("");
   const { active, select, panel } = useMineTabs(!!view);
+  useEffect(()=>{
+    const reset=()=>{if(location.hash.startsWith(mineHash("tools")+"/"))setToolQuery("");};
+    window.addEventListener("hashchange",reset);
+    return ()=>window.removeEventListener("hashchange",reset);
+  },[]);
   const general = active !== "bot" && active !== "prefs";
   useEffect(() => {
-    if (!general) return;
+    if (!general || busy) return;
     const c = new AbortController();
-    mineApi.get(c.signal).then(v => { setView(v); setLoadError(""); }, e => { if (!c.signal.aborted) setLoadError(problem(e)); });
-    return () => c.abort();
-  }, [tick, general]);
+    let loading = false;
+    const load = async () => {
+      if (loading || c.signal.aborted) return;
+      loading = true;
+      try {
+        const next = await mineApi.get(c.signal);
+        if (!c.signal.aborted) { setView(next); setLoadError(""); }
+      } catch (e) {
+        if (!c.signal.aborted) setLoadError(problem(e));
+      } finally { loading = false; }
+    };
+    void load();
+    const sync = () => { if (!document.hidden) void load(); };
+    if (active !== "sources") return () => c.abort();
+    const timer = window.setInterval(sync, 10000);
+    document.addEventListener("visibilitychange", sync);
+    return () => { c.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
+  }, [tick, general, active, busy]);
   // Load each panel on first visit and keep drafts across tab switches.
   const [openedPrefs, setOpenedPrefs] = useState(false);
   useEffect(() => { if (active === "prefs") setOpenedPrefs(true); }, [active]);
@@ -157,7 +187,7 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
   const undo = (key: string | null | undefined) => key ? <button type="button" className="compact" disabled={!!busy}
     onClick={() => void run(key, () => mineApi.revoke(key), () => toMain())}>撤回</button> : null;
   const change = (text: string) => <button type="button" className="compact ghost" onClick={() => say(text)}>修改</button>;
-  const waitBadge = (id: string | null) => id ? <span className="mine-wait">待审核</span> : null;
+  const waitBadge = (id: string | null) => id ? <button type="button" className="text-link" onClick={()=>toMain(id)}>查看待确认的更改</button> : null;
 
   const SAY: Record<string, string> = { "patrol.interval_seconds": "巡检改成每 ", "notice.quiet_hours": "安静时段改成 ", "model.daily_limit": "模型每天最多 ",
     "task.daily_limit": "一天最多开 ", "triage.per_rule_day": "每条规则每天细查 " };
@@ -165,36 +195,22 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     <div className="grow"><div className="mine-name"><span>{s.name}</span>{waitBadge(s.waiting)}</div>
       <b className="mine-value">{s.value}{s.isDefault && !s.pushed ? "（默认）" : ""}</b>
       <small className="mine-meta">{s.pushed ? s.range : meta(s.last, name, s.isDefault ? s.range : `默认 ${s.defaultText}，${s.range}`)}</small></div>
-    <div className="mine-acts">{s.pushed ? null : <>{undo(s.last?.changeKey)}{change(SAY[s.key] ?? `${s.name.replace(/多久查一次$/, "")}每 `)}</>}</div>
+    <div className="mine-acts">{s.pushed || s.waiting ? null : <>{undo(s.last?.changeKey)}{change(SAY[s.key] ?? `${s.name.replace(/多久查一次$/, "")}每 `)}</>}</div>
   </div>;
 
   const pluginRow = (p: PluginRowView) => {
     const off = p.status === "DISABLED";
     const ask = confirmOff?.id === p.id;
-    return <div className="mine-row" id={"mine-row-" + rowId(p.id)} tabIndex={-1} key={p.id}>
-      <div className="grow"><div className="mine-name"><span>{p.name}</span>{p.status !== "TRIAL" && waitBadge(p.waiting)}</div>
-        <b className="mine-value">{p.status === "TRIAL" ? (!p.hasKeys ? "待填写密钥" : p.reason ? "试读失败" : "试用中")
-          : p.status === "ACTIVE" ? (p.kind === "channel" ? "已启用" : "已连接") : p.statusText}</b>
-        <small className="mine-meta">{p.reason ? `${p.reason} · ` : ""}{p.lastReadAt ? `上次读到 ${when(p.lastReadAt)} · ` : ""}
-          {p.monitors.length ? `${p.monitors.map(m => `「${m}」`).join("、")}在用它${off ? "，现在显示「数据中断」" : ""} · ` : ""}
-          {meta(p.last, name, p.kind === "channel" ? "仅发送已授权的通知" : "只读")}</small>
-        {p.status === "TRIAL" && !p.hasKeys && p.needs.length > 0 && <form className="inline-action mine-key" onSubmit={e => {
-          e.preventDefault();
-          const filled = Object.fromEntries(p.needs.map(n => [n, (keys[p.id + n] ?? "").trim()]));
-          if (Object.values(filled).some(v => !v)) { setError(`请先填上 ${p.needs.join("、")}。`); return; }
-          void run(p.id, () => mineApi.keys(p.id, filled), r => { const x = r as { ok: boolean; read: number; reason: string | null };
-            setNote(x.ok ? `${p.name} 装好了${x.read ? `，试读读到 ${x.read} 条` : ""}。` : `试读没读到：${x.reason}`); setKeys({}); });
-        }}>{p.needs.map(n => <label key={n}>{n}<input type="password" autoComplete="off" spellCheck={false} value={keys[p.id + n] ?? ""}
-          onChange={e => setKeys(k => ({ ...k, [p.id + n]: e.target.value }))} /></label>)}
-          <button className="mb-primary compact" disabled={!!busy}>保存并试读一次</button>
-          <small>密钥仅保存在本机，Bot 无法查看原文。</small></form>}
-        {ask && <div className="inline-action mine-confirm" role="group" aria-label="确认停用">
-          <p>会有 {confirmOff!.monitors.length} 条监控不再提醒：{confirmOff!.monitors.join("、")}。它们会显示「数据中断」，规则不删，撤回就能接上。</p>
-          <div className="mb-options"><button className="mb-primary compact" disabled={!!busy}
-            onClick={() => void run(p.id, () => mineApi.disable(p.id, true), () => setConfirmOff(undefined))}>确认停用</button>
-            <button className="compact" onClick={() => setConfirmOff(undefined)}>先不停用</button></div></div>}
-      </div>
-      <div className="mine-acts">
+    const waiting = view?.asks.find(a => a.id === p.waiting && a.status === "OPEN");
+    const draft = waiting?.stage === "draft";
+    const watch = p.watch;
+    const primary = watch && startAction(watch);
+    const state = watch && watchState(watch);
+    const connection = <small className="mine-meta">{p.reason ? `${p.reason} · ` : ""}
+      {p.lastReadAt ? `试读成功于${when(p.lastReadAt)} · ` : ""}
+      {!watch && p.monitors.length ? `${p.monitors.map(m => `「${m}」`).join("、")}在用它${off ? "，现在显示「数据中断」" : ""} · ` : ""}
+      {meta(p.last, name, p.kind === "channel" ? "仅发送已授权的通知" : "只读")}</small>;
+    const controls = <>
         {undo(p.last?.changeKey)}
         {p.status === "ACTIVE" && !ask && <button type="button" className="compact" disabled={!!busy} onClick={() => void run(p.id,
           () => mineApi.disable(p.id, false).catch(e => {
@@ -207,7 +223,59 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
         {off && <button type="button" className="compact" disabled={!!busy} onClick={() => void run(p.id, () => mineApi.enable(p.id),
           r => { const x = r as { notice?: string; ok?: boolean; reason?: string | null }; setNote(x.notice ?? (x.ok ? `${p.name} 重新接上了。` : `试读没读到：${x.reason}`)); })}>
           {p.kind === "channel" ? `再发到${p.name}` : "重新启用"}</button>}
-        {p.status === "NONE" && p.waiting && <button type="button" className="compact" onClick={toMain}>查看审核</button>}
+    </>;
+    return <div className="mine-row" id={"mine-row-" + rowId(p.id)} tabIndex={-1} key={p.id}>
+      <div className="grow">
+        <div className="mine-name"><span>{p.name}{watch && ` · ${watch.repo}`}</span></div>
+        {watch && state ? <>
+          <b className="mine-value">{loadError ? "暂时无法确认监控状态" :
+            `已连接 · ${state.title === "尚未开始" ? "监控未开启" : state.title}`}</b>
+          {!loadError && <>
+            {watch.rule === "PENDING" && <span className="mine-meta">先确认提醒条件，再决定是否允许定时采集。</span>}
+            {watch.collection === "PENDING" && watch.rule === "APPROVED" && <span className="mine-meta">试读成功，尚未允许定时采集。</span>}
+            <span className="mine-meta">{cadence(watch.seconds)}匿名读取默认分支的最新提交编号。首次只记录，变化时在应用内提醒。</span>
+            {watch.checkedAt && <span className="mine-meta">上次检查成功于{when(watch.checkedAt)}{watch.sha && ` · ${watch.sha.slice(0,10)}`}</span>}
+            {state.tone==="error" && <span className="mine-meta">{state.note}</span>}
+          </>}
+          <details className="mine-connection">
+            <summary>连接详情</summary>
+            {connection}
+            <div className="mine-acts">{controls}</div>
+          </details>
+        </> : <>
+          <b className="mine-value">{p.status === "TRIAL" ? (!p.hasKeys && p.needs.length ? "待填写密钥" : p.reason ? "试读失败" : "试用中")
+            : p.status === "ACTIVE" ? (p.kind === "channel" ? "已启用" : draft ? "已连接 · 监控需要确认" : "已连接") : p.statusText}</b>
+          {connection}
+        </>}
+        {p.status === "TRIAL" && !p.hasKeys && p.needs.length > 0 && <form className="inline-action mine-key" onSubmit={e => {
+          e.preventDefault();
+          const filled = Object.fromEntries(p.needs.map(n => [n, (keys[keyField(p.id,n)] ?? "").trim()]));
+          if (Object.values(filled).some(v => !v)) { setError(`请先填上 ${p.needs.join("、")}。`); return; }
+          void run(p.id, () => mineApi.keys(p.id, filled), r => { const x = r as { ok: boolean; read: number; reason: string | null };
+            setNote(x.ok ? `${p.name} 装好了${x.read ? `，试读读到 ${x.read} 条` : ""}。` : `试读没读到：${x.reason}`); setKeys(k=>clearKeys(k,p.id,p.needs)); });
+        }}>{p.needs.map(n => <label key={n}>{n}<input type="password" autoComplete="off" spellCheck={false} value={keys[keyField(p.id,n)] ?? ""}
+          onChange={e => setKeys(k => ({ ...k, [keyField(p.id,n)]: e.target.value }))} /></label>)}
+          <button className="mb-primary compact" disabled={!!busy}>保存并试读一次</button>
+          <small>密钥仅保存在本机，Bot 无法查看原文。</small></form>}
+        {ask && <div className="inline-action mine-confirm" role="group" aria-label="确认停用">
+          <p>会有 {confirmOff!.monitors.length} 条监控不再提醒：{confirmOff!.monitors.join("、")}。它们会显示「数据中断」，规则不删，撤回就能接上。</p>
+          <div className="mb-options"><button className="mb-primary compact" disabled={!!busy}
+            onClick={() => void run(p.id, () => mineApi.disable(p.id, true), () => setConfirmOff(undefined))}>确认停用</button>
+            <button className="compact" onClick={() => setConfirmOff(undefined)}>先不停用</button></div></div>}
+      </div>
+      <div className="mine-acts">
+        {watch && primary && !loadError && !ask && <button type="button" className="mb-primary compact"
+          key={primary.action} disabled={!!busy} onClick={event=>{
+            if (event.detail > 1) return;
+            void run(p.id, () => monitorApi.watchAction(watch.ruleId,watch.revision,primary.action), () => {
+              pendingChanged();
+              setNote(watchReceipt[primary.action]);
+            });
+          }}>{busy === p.id ? "处理中…" : primary.label}</button>}
+        {watch && (!primary || loadError) && <a className="text-link" href={"#monitors/rules/" + watch.ruleId}>查看监控</a>}
+        {!watch && draft && <a className="text-link" href="#monitors/rules">去确认监控</a>}
+        {waiting && (waiting.stage === "ask" || waiting.stage === "fail" || (waiting.stage === "key" && !p.needs.length)) && <button type="button" className="compact" onClick={()=>toMain(waiting.id)}>查看待确认事项</button>}
+        {!watch && controls}
       </div>
     </div>;
   };
@@ -227,7 +295,7 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
   const ringRow = <div className="mine-row" id="mine-row-ring" tabIndex={-1} key="ring">
     <div className="grow"><div className="mine-name">通知方式</div>
       <b className="mine-value">{systemRing ? "标签页计数和系统通知" : "仅标签页计数"}</b>
-      <small className="mine-meta">离开此窗口时提醒。安静时段只提醒告警、审核和需要你回答的问题。</small>
+      <small className="mine-meta">系统通知只提醒监控异常、恢复和需要你决定的事。安静时段仅提醒异常和待决定事项。</small>
       {ringError && <small role="alert" className="mine-fail">{ringError}</small>}</div>
     <div className="mine-acts"><button type="button" className="compact" onClick={async () => {
       const next = await setSystemRing(!systemRing);
@@ -235,8 +303,9 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
       setRingError(!systemRing && !next ? "未开启系统通知，请检查浏览器的通知权限。" : "");
     }}>{systemRing ? "关闭系统通知" : "开启系统通知"}</button></div>
   </div>;
-  const visibleTools = view?.tools.filter(t => t.main || t.off) ?? [];
-  const otherTools = view?.tools.filter(t => !t.main && !t.off) ?? [];
+  const term=toolQuery.trim().toLowerCase();
+  const visibleTools = view?.tools.filter(t => term ? [t.name,t.label,t.use].join(" ").toLowerCase().includes(term) : t.main || t.off) ?? [];
+  const otherTools = term ? [] : view?.tools.filter(t => !t.main && !t.off) ?? [];
   const settingRows = (view?.settings ?? []).flatMap(s => s.key === "notice.quiet_hours" ? [settingRow(s), ringRow] : [settingRow(s)]);
   if (view && !view.settings.some(s => s.key === "notice.quiet_hours")) settingRows.push(ringRow);
   return <section className="panel mine-page" aria-label="设置">
@@ -252,13 +321,14 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     <section className="mine-block" {...panel("settings")}>
       <div className="mine-rows">{settingRows}</div></section>
     <section className="mine-block" {...panel("sources")}>
-      <p className="mine-note">添加数据来源或通知渠道都需要你确认。</p>
       {(["source", "channel"] as const).map(kind => {
         const rows = view.plugins.filter(p => p.kind === kind);
         return <section className="mine-group" key={kind}>
           <h2>{kind === "source" ? "数据来源" : "通知渠道"}</h2>
           {rows.length ? <div className="mine-rows">{rows.map(pluginRow)}</div>
-            : <p className="mine-note">{kind === "source" ? `还没有数据来源。可以告诉 ${name} 想监控什么。` : "还没有额外的通知渠道，提醒显示在主会话。"}</p>}
+            : kind === "source" ? <p className="mine-note">还没有数据来源。告诉 {name} 想关注什么，确认范围后再接入。{" "}
+              <button className="text-link" onClick={()=>say("帮我关注")}>添加监控</button></p>
+              : <p className="mine-note">还没有额外的通知渠道，提醒显示在主会话。</p>}
         </section>;
       })}
       <details className="mine-install"><summary>通过插件配置添加</summary>
@@ -274,6 +344,12 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
           <small>仅接受 JSON 配置，不执行代码。</small></form></details></section>
     <section className="mine-block" {...panel("tools")}>
       <p className="mine-note">关闭后，{name} 和子 Bot 都不能使用该工具。进行中的任务需要时会停下来问你。</p>
+      <div className="tool-lookup">
+        <input type="search" aria-label="搜索可开关的工具" placeholder="搜索工具名称或用途" value={toolQuery}
+          onChange={e=>setToolQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Escape")setToolQuery("");}}/>
+        {term && <button className="text-link" onClick={()=>setToolQuery("")}>清除筛选</button>}
+      </div>
+      {term && !visibleTools.length && <p className="mine-note" role="status">没有匹配的可开关工具。</p>}
       {!!visibleTools.length && <div className="mine-rows">{visibleTools.map(toolRow)}</div>}
       {!!otherTools.length && <details className="mine-install mine-more"><summary>其他工具（{otherTools.length}）</summary>
         <div className="mine-rows">{otherTools.map(toolRow)}</div></details>}
@@ -348,9 +424,9 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
       <header className="mb-line"><strong>{head}</strong><small>审核 · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>
       {a.said && <p className="said">{assistantText(a.said)}</p>}
       {a.lines.map((l, i) => <p key={i} className="mine-line">{l.head && <b>{l.head}</b>}{assistantText(l.text)}</p>)}
-      {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}插件留在试用（TRIAL），这件还在等你。</div>}
+      {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}数据源尚未启用，请核对后再试。</div>}
       {/* 定法 20 stage 3b: still this one thing; the card to answer is the monitor draft's own review card. */}
-      {a.stage === "draft" && <p className="mine-line">已接入数据源。审核并启用采集方式和提醒规则后，监控才会运行。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
+      {a.stage === "draft" && <p className="mine-line">试读已通过，定时检查尚未开始。<a className="text-link" href="#monitors/rules">确认并开始监控</a></p>}
       {/* 定法 20 (roles review P1-4): 先不装 / 先不建 ends this one thing at any stage. */}
       {(keying || a.stage === "draft") && <div className="mb-options">
         <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button></div>}
@@ -360,11 +436,11 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
         {a.taskId && <button className="text-link" onClick={() => openTask(a.taskId!)}>看子会话</button>}</div>}
       {keying && <form className="inline-action mine-key" onSubmit={e => {
         e.preventDefault();
-        const filled = Object.fromEntries(a.needs.map(n => [n, (keys[a.id + n] ?? "").trim()]));
+        const filled = Object.fromEntries(a.needs.map(n => [n, (keys[keyField(a.id,n)] ?? "").trim()]));
         if (Object.values(filled).some(v => !v)) { setError(x => ({ ...x, [a.id]: `请先填上 ${a.needs.join("、")}。` })); return; }
-        void act(a, () => a.needs.length ? mineApi.keys(a.objectKey, filled) : mineApi.trial(a.objectKey)).then(() => setKeys({}));
-      }}>{a.needs.map(n => <label key={n}>{n}<input type="password" autoComplete="off" spellCheck={false} value={keys[a.id + n] ?? ""}
-        onChange={e => setKeys(k => ({ ...k, [a.id + n]: e.target.value }))} /></label>)}
+        void act(a, () => a.needs.length ? mineApi.keys(a.objectKey, filled) : mineApi.trial(a.objectKey)).then(() => setKeys(k=>clearKeys(k,a.id,a.needs)));
+      }}>{a.needs.map(n => <label key={n}>{n}<input type="password" autoComplete="off" spellCheck={false} value={keys[keyField(a.id,n)] ?? ""}
+        onChange={e => setKeys(k => ({ ...k, [keyField(a.id,n)]: e.target.value }))} /></label>)}
         <button className="mb-primary compact" disabled={!!busy}>{!a.needs.length ? "重新试读" : a.stage === "fail" ? "换这把钥匙再试" : "保存并试读一次"}</button>
         <small>试读成功后仍需审核才能启用监控。{a.needs.length>0 && <>钥匙只存在这台电脑，{name} 看不到原文。</>}</small></form>}
       {told[a.id] && <p className="task-picked" role="status">{told[a.id]}</p>}

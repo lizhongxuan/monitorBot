@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { placeReminders, REMINDER_STATE_LABEL, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { describe, expect, it, vi } from "vitest";
+import { ring, ringPending, ringSeen, toRing } from "./ring";
+import { mergeReceipt, reminderTimeline, placeReminders, REMINDER_STATE_LABEL, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { eventLabel, noticeBrief } from "./monitor-notice";
 import type { ReminderView } from "./reminder-contract";
 
 const item = (id: string, state: ReminderView["state"]): ReminderView => ({
@@ -21,8 +23,108 @@ describe("PA-15 local reminder display rules", () => {
     const old = { ...item("o", "SHOWN"), createdAt: "2026-12-17T01:00:00.000Z" };
     expect(placeReminders(after, [card, old])).toEqual({ at: [[old], [card], []], after: [] });
   });
+  it("pairs only pinned notification ids before limiting the separate reminders", () => {
+    const at = "2026-12-19T08:00:00Z";
+    const delivery = { ...item("receipt", "READ"), notificationId: "alert", eventId: "event" };
+    const recovery = { ...item("later", "GENERATED"), notificationId: "recovery", eventId: "event", kind: "RECOVERY" as const };
+    const other = ["a","b","c","d","e"].map(id => item(id, "GENERATED"));
+    const timeline = reminderTimeline([
+      {id:"alert", createdAt:at, role:"NOTICE", noticeKind:"ALERT", content:"alert"},
+      {id:"recovery", createdAt:at, role:"ASSISTANT", content:"answer"},
+    ], [delivery, recovery, ...other]);
+    expect(timeline.receipts).toEqual(new Map([["alert",delivery]]));
+    expect(timeline.shown).toEqual([recovery,...other.slice(0,4)]);
+    expect(timeline.more).toBe(1);
+    const paired = reminderTimeline([
+      {id:"recovery", createdAt:at, role:"NOTICE", noticeKind:"RECOVERY", content:"restored"},
+    ], [recovery, ...other]);
+    expect(paired.shown).toEqual(other);
+    expect(paired.more).toBe(0);
+  });
+  it("a delayed receipt cannot undo reading, but a new notification still arrives", () => {
+    const read = { ...item("r","READ"), notificationId:"n", readAt:"2026-12-19T08:00:00Z" };
+    const shown = { ...item("r","SHOWN"), notificationId:"n" };
+    expect(mergeReceipt(read,shown)).toEqual(read);
+    expect(mergeReceipt(shown,{...shown,state:"GENERATED"})).toEqual(shown);
+    expect(mergeReceipt(read,{...shown,notificationId:"next"}).state).toBe("SHOWN");
+    expect(mergeReceipt(item("merged","READ"), item("merged","GENERATED")).state).toBe("GENERATED");
+  });
+  it("summarises the monitor's own records even if either source arrives first", () => {
+    const collector = "GitHub · example/project 默认分支 · 123abc456def";
+    const event = "采集中断 · " + collector;
+    expect(noticeBrief("ALERT","采集中断：" + collector)).toBe(noticeBrief("ALERT",event));
+    expect(noticeBrief("ALERT",event)).toBe("暂时读不到 example/project 的最新提交，无法确认这段时间有没有更新。");
+    expect(noticeBrief("RECOVERY","已恢复：" + collector)).toBe("example/project 的提交监控已恢复。");
+    expect(noticeBrief("RECOVERY","已恢复：GitHub",event)).toBe("example/project 的提交监控已恢复。");
+    expect(eventLabel("github_default_head · example/project")).toBe("GitHub 提交 · example/project");
+    expect(noticeBrief("ALERT","订单延迟")).toBe("订单延迟");
+  });
+  it("never interrupts an active conversation and keeps opted-in background alerts short", () => {
+    const sent: unknown[] = [];
+    const visible = { visibilityState: "visible", title: "monitor", hasFocus: () => true };
+    vi.stubGlobal("document", visible);
+    vi.stubGlobal("localStorage", { getItem: () => "on" });
+    vi.stubGlobal("Notification", class {
+      static permission = "granted";
+      constructor(title: string, options: unknown) { sent.push({title, options}); }
+    });
+    try {
+      const alert = {...item("a","GENERATED"), title:"采集中断：GitHub · example/project 默认分支 · 123abc456def", body:"raw diagnostic"};
+      ring([alert],new Set());
+      expect(sent).toEqual([]);
+      visible.visibilityState = "hidden";
+      ring([alert, {...item("local","GENERATED"), kind:"RESULT", problem:true}], new Set());
+      expect(sent).toEqual([{title:"监控异常",options:{tag:"monitor-a",body:"暂时读不到 example/project 的最新提交，无法确认这段时间有没有更新。"}}]);
+      expect(visible.title).toBe("(2) monitor");
+      const recovery = {...alert, id:"r", kind:"RECOVERY" as const, title:"已恢复：GitHub · example/project 默认分支 · 123abc456def"};
+      const rung = new Set<string>();
+      const updates = [recovery, {...recovery, id:"silent", quiet:true}];
+      expect(ring(toRing(updates,rung),rung)).toBe(3);
+      expect(ring(toRing(updates,rung),rung)).toBe(3);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual({title:"监控恢复", options:{tag:"monitor-r",body:"example/project 的提交监控已恢复。"}});
+    } finally {
+      ringSeen();
+      vi.unstubAllGlobals();
+    }
+  });
   it("labels the four states", () => {
     expect(REMINDER_STATE_LABEL).toEqual({ GENERATED: "已生成", SHOWN: "已展示", READ: "已读", UNKNOWN: "未知" });
+  });
+  it("keeps routine updates in chat and rings once when a decision replaces another", () => {
+    const sent: string[] = [];
+    vi.stubGlobal("document", { visibilityState: "hidden", title: "MonitorBot", hasFocus: () => false });
+    vi.stubGlobal("localStorage", { getItem: () => "on" });
+    vi.stubGlobal("Notification", class {
+      static permission = "granted";
+      constructor(title: string) { sent.push(title); }
+    });
+    try {
+      const update = { ...item("info","GENERATED"), kind:"NOTICE" as const };
+      const result = { ...item("done","GENERATED"), kind:"RESULT" as const };
+      const changed = { ...result, id:"pick", choice:{revision:1,options:["旧版","新版"]} };
+      const limit = { ...update, id:"limit", title:"今天的细查次数已用完", reviewRequired:true as const };
+      const old = [{kind:"task" as const,id:"one"}];
+      const next = [{kind:"triage" as const,id:"two"}];
+      const rung = new Set<string>();
+      const poll = () => ring(toRing([update, result, changed, { ...result,id:"quiet",quiet:true }],rung),rung);
+      expect(poll()).toBe(1);
+      expect(poll()).toBe(1);
+      expect(sent).toEqual([]);
+      expect(ringPending(undefined, old)).toBe(1);
+      expect(ringPending(old, next)).toBe(2);
+      expect(ringPending(next, [...next])).toBe(2);
+      expect(ring(toRing([limit],rung),rung)).toBe(3);
+      const first = [{ ...old[0]!, decisionKeys:["confirmation:a"] }];
+      const both = [{ ...old[0]!, decisionKeys:["confirmation:a","confirmation:b"] }];
+      expect(ringPending(first, both)).toBe(4);
+      expect(ringPending(both, first)).toBe(4);
+      expect(ringPending([{ kind:"gap",id:"g" }], [{ kind:"plugin",id:"p",decisionKeys:["gap:g"] }])).toBe(4);
+      expect(sent).toEqual(["有 1 件事等你决定",limit.title,"有 1 件事等你决定"]);
+    } finally {
+      ringSeen();
+      vi.unstubAllGlobals();
+    }
   });
   it("reports shown only for a visible, focused window and only once", () => {
     const list = [item("a", "GENERATED"), item("b", "SHOWN"), item("c", "UNKNOWN"), item("d", "GENERATED")];

@@ -280,7 +280,7 @@ type Row = {
   createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
   deliveryId?: string | null; goalId?: string | null; goalTitle?: string | null; currentRevision?: number | null;
   targetType?: NonNullable<ReminderView["target"]>["type"] | null; targetId?: string | null; mergedCount?: number | null; quiet?: boolean | null;
-  dedupeKey?: string | null; patrolTitle?: string|null;
+  dedupeKey?: string | null; patrolTitle?: string|null; reviewRequired?: boolean;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
@@ -292,6 +292,7 @@ function view(row: Row): ReminderView {
     // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".
     id: row.id, kind: row.kind, state: row.state,
     ...(row.patrolTitle ? {patrol:true as const} : {}),
+    ...(row.reviewRequired ? { reviewRequired: true as const } : {}),
     title: row.kind === "RESULT" && row.taskRevision && row.currentRevision && row.currentRevision > row.taskRevision
       ? `${row.title}（这是第 ${row.taskRevision} 版的结果，之后改过，现在是第 ${row.currentRevision} 版）`.slice(0, 300) : row.title, body: row.body, eventId: row.eventId, notificationId: row.notificationId,
     ...(row.deliveryId ? { deliveryId: row.deliveryId } : {}),
@@ -316,6 +317,7 @@ const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, ${patrolTitleSql("e","r
        ELSE t.title END AS "taskTitle",
   r.created_at AS "createdAt", r.shown_at AS "shownAt", r.read_at AS "readAt", r.show_attempts AS "showAttempts",
   r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle", CASE WHEN v.reply_chat_id IS NULL THEN t.revision ELSE r.task_revision END AS "currentRevision",
+  r.notice_event='TRIAGE_LIMIT' AS "reviewRequired",
   r.target_type AS "targetType", r.target_id AS "targetId", r.merged_count AS "mergedCount", r.quiet, r.dedupe_key AS "dedupeKey"`;
 const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
   AND t.user_id=r.user_id AND t.id=r.task_id

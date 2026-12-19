@@ -50,6 +50,7 @@ export interface SettingRowView {
 }
 
 export interface PluginRowView {
+  watch?: import("./types").GithubWatch & { ruleId: string };
   id: string;
   kind: "source" | "channel";
   name: string;

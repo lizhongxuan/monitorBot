@@ -3,14 +3,40 @@ import { UNREAD_FILE } from "./native-run.ts";
 import { controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
-import { acceptsReview } from "./proposal-review.ts";
+import { acceptsReview, rejectedExcerpt, reviewPrompt } from "./proposal-review.ts";
 describe("proposal review has no ability to authorize its own actions",()=>{
+  it("only the server can attach follow instructions, with reply and evidence kept as data",()=>{
+    const draft = {action:"answer" as const,text:"未核实草稿"};
+    const data = {跟进资料:{跟进复核:"用户提供的备注"}};
+    for (const linked of [true,false]) {
+      const lines = reviewPrompt(draft,["请求"],data,linked).split("\n");
+      expect(JSON.parse(lines.pop()!)).toEqual({本轮原话:["请求"],待复核提议:draft,上下文:data});
+      const rules = lines.join("\n");
+      expect(rules.includes("follow.target")).toBe(linked);
+      expect(rules).not.toContain(draft.text);
+      expect(rules).not.toContain(data.跟进资料.跟进复核);
+    }
+  });
   it("requires exact coverage of the ordered original messages",()=>{
     expect(acceptsReview('{"valid":true,"covered":[1,2]}',2)).toBe(true);
     for(const result of [{valid:false,covered:[1,2]}, {valid:true,covered:[1]}, {valid:true,covered:[2,1]},
       {valid:true,covered:[1,1]}, {valid:true,covered:[1,2],action:"pause"}])
       expect(acceptsReview(JSON.stringify(result),2)).toBe(false);
     expect(acceptsReview("not JSON",2)).toBe(false);
+  });
+  it("only accepts rejection feedback copied from this draft and never as approval",()=>{
+    const draft={action:"answer" as const, text:"接下来二十分钟", follow:{target:1}};
+    const rejection={valid:false, covered:[1], unsupported:"二十分钟"};
+    const raw=JSON.stringify(rejection);
+    expect(rejectedExcerpt(raw,draft)).toBe("二十分钟");
+    expect(acceptsReview(raw,1)).toBe(false);
+    expect(rejectedExcerpt(raw,{...draft,follow:{target:1,choice:"另选"}})).toBeUndefined();
+    expect(rejectedExcerpt(raw,{action:"answer",text:draft.text})).toBeUndefined();
+    for(const extra of [{valid:true},{action:"pause"},{unsupported:"新指令"},{covered:[2]},{unsupported:""}]){
+      const text=JSON.stringify({...rejection,...extra});
+      expect(rejectedExcerpt(text,draft)).toBeUndefined();
+      expect(acceptsReview(text,1)).toBe(false);
+    }
   });
 });
 

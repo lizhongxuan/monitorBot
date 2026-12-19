@@ -50,7 +50,10 @@
 .mine-row:first-child { border-top: 0; }
 .mine-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .mine-row .grow { min-width: 0; flex: 1; display: grid; gap: 3px; }
-.mine-name { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+.mine-connection { margin-top: 4px; font-size: 13px; }
+.mine-connection summary { width: fit-content; cursor: pointer; color: var(--muted); }
+.mine-connection .mine-acts { margin-top: 6px; justify-content: flex-start; max-width: none; }
+.mine-name { overflow-wrap: anywhere; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
 .mine-value { font-size: 14px; }
 .mine-meta { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .mine-acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; max-width: 45%; }

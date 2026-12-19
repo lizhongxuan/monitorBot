@@ -1025,7 +1025,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const message="我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成.";
     const ask = async () => (await send(message)).json<ChatDetail>().messages.at(-1)!;
     const initial=await ask();
-    expect(initial.content).toContain("AI 述求箱");
+    expect(initial.content).toContain("监控缺口");
     expect(initial.references?.map(x=>x.kind)).toEqual(["request","gap"]);
     const id=randomUUID();
     const register=(fields:Record<string,unknown>)=>database.transaction(scope,tx=>upsertCapability(tx,{

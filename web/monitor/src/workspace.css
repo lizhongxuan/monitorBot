@@ -43,6 +43,7 @@
 .mb-rail .task-groups button.task-row { padding: 12px 6px; }
 .task-groups .task-row strong { font-weight: 550; }
 .mb-chat > header.mb-chat-head { height: 54px; flex: none; border-bottom: 1px solid var(--edge); padding: 0 14px; }
+.mb-chat.mb-empty > .mb-chat-head:not(:has(.conversation-tabs)) { border-bottom-color: transparent; }
 .mb-chat .mb-chat-head > .grow { height: 100%; gap: 14px; }
 .mb-workspace .mb-compose form { background: var(--sheet); border-radius: 17px; box-shadow: 0 3px 16px #15193709; }
 .mb-workspace .mb-compose form:focus-within { box-shadow: 0 0 0 3px var(--wash); }
@@ -157,6 +158,21 @@
 .mb-stream .activity-log + .activity-log:has(h4) { margin-top: 0; }
 .mb-chat .activity-log .activity-line { border: 0; box-shadow: none; border-radius: 0; background: none; margin: 0; }
 .activity-line > div { min-width: 0; }
+.mb-chat .mb-chat-notice strong { display: block; font-size: 14px; font-weight: 500; }
+.mb-chat .mb-chat-notice .source-body p { margin: 0; }
+.mb-chat .mb-chat-notice strong a { color: inherit; text-decoration: none; }
+.mb-chat .mb-chat-notice strong a:is(:hover,:focus-visible) { color: var(--accent); text-decoration: underline; }
+.chat-feedback { width: min(100%,730px); margin: 0 auto; font-size: 14px; overflow-wrap: anywhere; }
+.chat-feedback:empty { display: none; }
+.chat-feedback > * { margin-top: 12px; }
+.chat-feedback .action-feedback { width: 100%; }
+.chat-feedback .event-preview, .chat-feedback .mb-error, .action-feedback[role=alert] {
+  color: var(--text); border-inline-start: 3px solid var(--t-red); padding-inline-start: 12px;
+}
+.chat-feedback .mb-error { font-size: 14px; }
+.chat-feedback .text-link { display: inline-flex; align-items: center; min-height: 32px; padding-inline: 6px; color: var(--accent); }
+.mb-mine details.mb-receipt { font-size: 12px; color: var(--muted); white-space: normal; }
+.mb-mine details.mb-receipt summary { width: fit-content; min-height: 24px; cursor: pointer; line-height: 24px; }
 .activity-line > div > a, .activity-line strong { color: var(--ink); font-weight: 550; text-decoration: none; }
 .activity-line a:hover, .activity-line a:focus-visible { color: var(--accent); text-decoration: underline; }
 .activity-line p { white-space: pre-wrap; margin: 3px 0 0; }

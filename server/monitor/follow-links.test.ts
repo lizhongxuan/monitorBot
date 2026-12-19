@@ -17,6 +17,7 @@ import type { StoreTransaction } from "./store/types.ts";
 import { commandTask, createMainBotSession, enqueueWatch, getTask, TASK_WATCH } from "./tasks.ts";
 import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/review-fixture.ts";
+import { finishRouting as finishStep } from "../routes/monitor/concurrent-messages.ts";
 import { readChoice, type Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob, threadTokens } from "./managed-bots/runner.ts";
 import { DRAFT_WITHHELD, CHECK_UNAVAILABLE, endWatchIfDue, excerptOf, explicitUntil, factLine, factOf, followLimitLine, followStates, taskFollow, sameGuard, FOLLOW_LIMIT, ONCE_LIMIT, TOLD_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
@@ -524,6 +525,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("没通过");
   });
 
+  it("a rejected follow-up passes only the cited mistake to one retry, never delivering the draft", async()=>{
+    await fresh();
+    const [pick,watch]=await tasksOf((await handOver()).id);
+    await deliver(pick!.id,watch!.id);
+    await run(watch!.id,false);
+    await tx(async t=>{
+      const {routingId:id}=await beginRouting(t,actor,{chat,bot:"dev",message:"写开场白",semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+      const prompt=async()=> (await planningMessage(t,(await readPending(t,id))!))!;
+      await prompt();
+      const proposal={action:"answer" as const,text:"各位好，接下来二十分钟……",follow:{target:1}};
+      await finishStep(t,actor,origin,id,proposal,true);
+      expect(await prompt()).toContain("unsupported");
+      const thread=randomUUID();
+      await t.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{state:"watch",thread}]);
+      await finishStep(t,actor,origin,id,undefined,true,undefined,JSON.stringify({valid:false,covered:[1],unsupported:"二十分钟"}),thread);
+      const retry=await prompt();
+      expect(JSON.parse(retry.split("\n").at(-1)!)).toMatchObject({上次复核指出的无依据原文:"二十分钟"});
+      expect(retry).not.toContain(proposal.text);
+      await finishRouting(t,actor,origin,id,{...proposal,text:"已改稿"},true);
+      const {rows:[row]}=await t.query("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1",[id]);
+      if (!row) throw Error("未找到重试记录");
+      expect(row.answer).toBe("已改稿");
+      expect(row.routing.rejectedExcerpt).toBeUndefined();
+    });
+  });
+
   // R2-test F8 (full-1..3): the planner got the same fact every round, so each version of the opening explained the risk
   // again. Like the main thread it now knows what the owner was already told: a round whose reply reached the owner
   // (the planner's own answer or question, a main-thread chat reply) records it per provider, and the next rounds get
@@ -908,7 +935,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect((await reminders()).find(r=>r.id===failed)).toMatchObject({problem:true});
     expect((await reminders()).find(r=>r.id===failed)).not.toHaveProperty("impact");
     const facts=()=>tx(t=>replyFacts(t,{chatId:chat,turnId:randomUUID(),message:"写开场白"}));
-    expect((await facts()).main.lines.join("")).toContain("改演查单");
+    const chosen = await facts();
+    const 要求 = (chosen.planner.facts.跟进结果 as {要求:string}[])[0]!.要求;
+    expect(要求).toBeTruthy();
+    expect(chosen.main.lines.join("")).toContain("改演查单");
+    expect(chosen.main.lines.join("")).toContain(要求);
     await run(watch!.id,true);
     await run(watch!.id,false);
     expect((await facts()).planner.facts).toMatchObject({跟进结果:[{用户最新选择:"改演查单"}]});

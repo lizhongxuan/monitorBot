@@ -63,22 +63,24 @@ describe("P1-8: 响 is the tab title and (when allowed) a system notice; quiet o
 
 describe("P1-N1: a 等你决定 card rings like an alert (the one pending total)", () => {
   it("a page in the background shows (1) when the total grows; the first read and a drop ring nothing; looking again puts the title back", () => {
+    const rows = (...ids: string[]) => ids.map(id => ({ kind: "task" as const, id }));
+    const two = rows("a", "b"), three = rows("a", "b", "c");
     const doc = { visibilityState: "hidden", title: "MonitorBot" };
     const had = (globalThis as { document?: unknown }).document;
     (globalThis as { document?: unknown }).document = doc;
     try {
-      expect(ringPending(undefined, 2)).toBe(0);
+      expect(ringPending(undefined, two)).toBe(0);
       expect(doc.title).toBe("MonitorBot");
-      expect(ringPending(2, 3)).toBe(1);
+      expect(ringPending(two, three)).toBe(1);
       expect(doc.title).toBe("(1) MonitorBot");
-      expect(ringPending(3, 2)).toBe(1);
+      expect(ringPending(three, two)).toBe(1);
       // A reminder and a card add to the same count.
       ring([reminder("alert-n1", { kind: "ALERT" })], new Set());
       expect(doc.title).toBe("(2) MonitorBot");
       doc.visibilityState = "visible";
       ringSeen();
       expect(doc.title).toBe("MonitorBot");
-      expect(ringPending(2, 3)).toBe(0); // in view: no count
+      expect(ringPending(two, three)).toBe(0); // in view: no count
     } finally { (globalThis as { document?: unknown }).document = had; }
   });
 });

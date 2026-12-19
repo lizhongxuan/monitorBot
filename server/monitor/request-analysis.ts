@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { validateConnectorParameters, validateInputContract } from "./connector-parameters.ts";
-import { HEAD_INTERVAL, HEAD_OBJECT, headTarget } from "./github-head.ts";
+import { HEAD_INTERVAL, HEAD_OBJECT, headChecks, headTarget } from "./github-head.ts";
 import { hasReadAdapter } from "./source-profile.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import {
@@ -174,10 +174,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       ...(releaseStories(request) ? {scenario:"release-stories"} : {}),
       // Snapshot storage emits the baseline and actual changes only. Missing
       // transition evidence is UNKNOWN and can never establish a clean baseline.
-      checks: repository ? [
-        { id: "head-changed", field: "transition.hasPrevious", operator: "equals", value: true, outcome: "RISK", reason: `${repository} 默认分支最新提交发生变化。` },
-        { id: "first-head", field: "transition.hasPrevious", operator: "equals", value: false, outcome: "PASS", reason: "首次采集，记下当前提交作为基准。" },
-      ] : releaseStories(request) ? [
+      checks: repository ? headChecks(repository) : releaseStories(request) ? [
         { id: "story-incomplete", field: "completed", operator: "equals", value: false, outcome: "RISK", reason: "发版时用户故事尚未完成。" },
         { id: "story-complete", field: "completed", operator: "equals", value: true, outcome: "PASS", reason: "用户故事已完成。" },
       ] : [

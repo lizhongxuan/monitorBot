@@ -79,7 +79,7 @@ export async function sourceEventModelSplit(tx: StoreTransaction, job: StoredJob
 
 /**
  * Line E (R4 review P2-2): model calls allowed per calendar day (database time
- * zone) for this project, all purposes counted from monitor_model_calls.
+ * zone) for this project. Include weekly reservations before the model request.
  * MONITOR_MODEL_DAILY_LIMIT, default 200; 0 sends nothing to the model.
  */
 export function modelDailyLimit(env: NodeJS.ProcessEnv = process.env): number {
@@ -94,7 +94,9 @@ export async function modelBudgetLeft(tx: StoreTransaction, given?: number): Pro
   // D8: the member's own limit (monitor_settings model.daily_limit), within MONITOR_MODEL_DAILY_MAX; the env is its default.
   const limit = given ?? await settingNumber(tx, "model.daily_limit");
   const used = Number((await tx.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM monitor_model_calls
+    `SELECT count(*)::int + (SELECT count(*)::int FROM audit_log
+        WHERE organization_id=$1 AND project_id=$2 AND action='growth.model.request'
+          AND occurred_at >= date_trunc('day', clock_timestamp())) AS n FROM monitor_model_calls
       WHERE organization_id=$1 AND project_id=$2 AND created_at >= date_trunc('day', clock_timestamp())`,
     [tx.scope.organizationId, tx.scope.projectId],
   )).rows[0]?.n ?? 0);

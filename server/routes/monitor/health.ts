@@ -430,9 +430,9 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
     if (!requireRoles(actor, "admin")) {
       return denyRole(deps.database, actor, reply, {action:"health.audit", objectType:"health"});
     }
-    const rows = await deps.database.transaction(storeScope(actor), tx => listAudit(tx, {limit:100}));
+    const rows = await deps.database.transaction(storeScope(actor), tx => listAudit(tx, {limit:100,groupGrowth:true}));
     return {items: rows.map(({id,action,outcome,occurredAt,userId}) => ({
-      id, action, outcome, occurredAt, actor: !userId || userId==="system:monitor-worker" ? "系统" : userId===actor.userId ? "我" : actor.authMode==="local" ? "历史记录" : "其他成员",
+      id, action, outcome, occurredAt, actor: action==="growth.model.request" || !userId || userId==="system:monitor-worker" ? "系统" : userId===actor.userId ? "我" : actor.authMode==="local" ? "历史记录" : "其他成员",
     }))};
   });
 

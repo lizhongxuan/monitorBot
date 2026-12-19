@@ -109,11 +109,22 @@ try {
   // R3 P2-3: changed after the pass, the card asks which one to use; a click picks it and the card says so.
   withChoice = true;
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.reload();
+  // Let the receipt arrive while the reminder is still waiting to be placed in history.
+  const historyUrl = /\/api\/monitor\/chats\/[0-9a-f-]{36}$/;
+  const resumeHistory = Promise.withResolvers();
+  await page.route(historyUrl, async route => {
+    await resumeHistory.promise;
+    await route.continue();
+  }, {times:1});
+  await Promise.all([page.waitForRequest(historyUrl),page.reload()]);
   const asking = page.locator(".mb-reminder.is-result").filter({ hasText: "验收后被改过" });
   await asking.waitFor();
   assert.match(await asking.innerText(), /打开 result\.json/);
-  await asking.getByRole("button", { name: "用通过验收的那份", exact: true }).click();
+  try {
+    await asking.getByRole("button", { name: "用通过验收的那份", exact: true }).click();
+    await asking.getByText("你选了：用通过验收的那份").waitFor();
+  } finally { resumeHistory.resolve(); }
+  await page.locator(".mb-transcript .mb-mine").first().waitFor();
   await asking.getByText("你选了：用通过验收的那份").waitFor();
   assert.deepEqual(picks, [{ revision: 1, use: "passed" }]);
   assert.equal(await asking.getByRole("button", { name: "用现在这份", exact: true }).count(), 0);
@@ -183,6 +194,7 @@ try {
   };
   const fileButton = name => panel.getByRole("button",{name,exact:true});
   const table = panel.locator("tbody");
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   const rail=page.locator(".mb-rail");
   const tabs=rail.getByRole("tab");
   const fileTab=rail.getByRole("tab",{name:"文件",exact:true});
@@ -213,6 +225,13 @@ try {
   await list.getByRole("button",{name:"重试"}).click();
   await list.locator(".fp-item").first().waitFor();
   console.log("PASS: file name survives unavailable service, list and preview retry after recovery");
+  await page.keyboard.press("Control+k");
+  await page.getByLabel("搜索工作台").fill(name);
+  await page.locator(".finder-results button").filter({hasText:"文件 · "}).filter({hasText:name}).first().click();
+  await opened();
+  await table.getByText("杭州").waitFor();
+  await fileButton("关闭预览").click();
+  console.log("PASS: workspace search opens the matched CSV in the original viewer");
   const checkFilters = async () => {
     const filters = list.locator(".fp-filters");
     assert.equal(await list.locator("input[type=file]").count(),0);
@@ -313,6 +332,10 @@ try {
   await list.getByLabel("文件视图").selectOption("starred");
   await list.getByLabel("文件来源").selectOption("mine");
   await list.getByText("没有匹配的文件").waitFor();
+  await list.getByRole("button",{name:"查看最近文件"}).click();
+  assert.equal(await list.getByLabel("文件来源").inputValue(),"");
+  assert.equal(await list.getByLabel("文件视图").inputValue(),"recent");
+  await list.getByLabel("文件视图").selectOption("starred");
   await list.getByLabel("文件来源").selectOption("delivery");
   await list.locator(".fp-item").filter({hasText:"门店.csv"}).waitFor();
   if(shots)await rail.screenshot({path:join(shots,"files-filtered.png")});

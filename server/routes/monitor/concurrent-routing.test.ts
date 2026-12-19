@@ -168,6 +168,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const told = await turn(lie);
     expect(told.routing.state).toBe("done");
     expect(told.answer).toContain("没有执行");
+    expect(told.answer).toContain("复核未通过");
+    expect(told.answer).toContain("原消息已保留");
     expect(told.answer).not.toContain("先暂停");
     expect((await row(a)).status).toBe("RUNNING");
     // The pause the prompt asks for: the task really pauses (no receipt yet: 暂停中).

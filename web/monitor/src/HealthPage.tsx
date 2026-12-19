@@ -8,6 +8,7 @@ interface Props {
   onOpen: () => void;
   revision: number;
   canInspect?: boolean;
+  canChat?: boolean;
   receipts?: () => void;
 }
 
@@ -34,7 +35,7 @@ export function spanText(ms: number | null): string {
 /** Design (health 「发现与送达时延」): the latest alerts' stage times; a missing time is 「--」 with the reason under the row. */
 export function LatencyTable({ rows }: { rows: NonNullable<Health["latency"]> }) {
   return <section className="hp-box hp-latency" aria-label="发现与送达时延">
-    <div className="mb-line"><h3>发现与送达时延</h3><small>最近 24 小时的 {rows.length} 条告警</small></div>
+    <div className="mb-line"><h3>发现与送达时延</h3><small>最近 24 小时的 {rows.length} 条异常</small></div>
     {rows.length ? <div className="table-wrap"><table>
       <thead><tr><th>异常 · 接入</th><th>源头发生</th><th>采集</th><th>触发</th><th>研判</th><th>送达</th><th>发生 → 发现 / 发现 → 通知</th></tr></thead>
       <tbody>{rows.map(r => <tr key={r.eventId}>
@@ -43,7 +44,7 @@ export function LatencyTable({ rows }: { rows: NonNullable<Health["latency"]> })
         <td>{clockOf(r.deliveredAt)}{r.shownAt && <small>展示 {clockOf(r.shownAt)}</small>}</td>
         <td>{(r.findToNotifyMs ?? 0) > 600_000 ? <span className="slow">超过 10 分钟</span> : `${spanText(r.occurToFindMs)} / ${spanText(r.findToNotifyMs)}`}</td>
       </tr>)}</tbody></table></div>
-      : <p>最近 24 小时没有告警，暂无时延可算。</p>}
+      : <p>最近 24 小时没有异常，暂无时延可算。</p>}
     <small>源时间、采集、触发、研判和送达分别计时；「--」是那一步没有时间，原因写在那一行下面。</small>
   </section>;
 }
@@ -83,7 +84,7 @@ function Reliability({ info }: { info: NonNullable<Health["reliability"]> }) {
   </>;
 }
 
-export function HealthPage({ health, revision, canInspect, onOpen, receipts }: Props) {
+export function HealthPage({ health, revision, canInspect, canChat, onOpen, receipts }: Props) {
   const { title, tone, actions, notes } = healthSummary(health);
   const first = actions[0];
   const metrics = health.metrics ?? {};
@@ -96,6 +97,13 @@ export function HealthPage({ health, revision, canInspect, onOpen, receipts }: P
         <p>{issueDetail(issue)}</p>
       </details>)}
       {notes.length > 0 && <p>{notes.join("，")}。</p>}
+      <div className="health-links">
+        {canChat && actions.some(issue=>issue.id==="assistant-offline" || issue.id==="bot-connectivity") &&
+          <a className="text-link" href="#settings/mine/bot">检查 Bot 设置</a>}
+        {canChat && actions.some(issue=>issue.id==="failed-tasks") && <a className="text-link" href="#tasks">查看任务</a>}
+        {health.issues?.some(issue=>issue.id==="unknown-data-freshness") &&
+          <a className="text-link" href="#monitors/rules">核对监控与采集记录</a>}
+      </div>
       {health.reliability && <Reliability info={health.reliability} />}
 
     </section>
@@ -116,7 +124,10 @@ export function HealthPage({ health, revision, canInspect, onOpen, receipts }: P
           <small>不含已静默通知</small></div>
       </div>
     </section>
-    {health.latency && <LatencyTable rows={health.latency} />}
+    {health.latency && <details className="hp-box ux-latency">
+      <summary>发现与送达用时 · 最近 24 小时 {health.latency.length} 条异常</summary>
+      <LatencyTable rows={health.latency}/>
+    </details>}
     {canInspect && <HealthIssues revision={revision} onRetried={onOpen} />}
     <section className="hp-box hp-metrics" aria-label="详细指标">
       <h3>运行明细</h3>

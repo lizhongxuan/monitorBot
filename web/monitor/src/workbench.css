@@ -270,7 +270,6 @@
  .mb-empty .mb-compose form {padding:7px;}
  .mb-workspace .mb-compose textarea::placeholder {white-space:nowrap;text-overflow:ellipsis;}
  .mb-compose {width:calc(100% - 26px);}
- .mb-starters {margin-top:12px;}
  .work-sheet,.desk-split {height:auto;min-height:calc(100dvh - 113px);}
  .desk-list {height:calc(100dvh - 113px);}
  .desk-reader {padding-bottom:24px;}
@@ -296,12 +295,6 @@
  .hp-page {padding:0;}
 }
 @media(max-width:365px){.work-user{gap:3px;}}
-
-
-/* Leave the tabs and retry control reachable when a refresh fails. */
-.work-shell:has(>main)>.toast {top:auto;bottom:18px;}
-.work-shell:has(>main)>.toast-error {position:static;transform:none;margin:10px auto 0;width:min(94%,720px);}
-.work-shell:has(>main)>.toast-error button {flex:none;}
 
 
 .mb-task-rows button[data-task]>span {

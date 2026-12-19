@@ -1,3 +1,4 @@
+import { Glyph } from "./Navigation";
 import { MarkdownReply } from "./MarkdownReply";
 import { workSources } from "./work-sources";
 import { SourceDetails } from "./SourceDetails";
@@ -13,7 +14,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
 import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, briefView, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
+import { batchLabel, briefView, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
 import { AcceptanceBlock, ReviewRecord, TokensBlock } from "./TaskControls";
@@ -36,18 +37,28 @@ const chevron = (d: string) => <svg viewBox="0 0 24 24" aria-hidden="true" width
 /** The task's work items from GET /tasks/:id/work, read again when the task moves and every 5 s until it ends. */
 function useWork(task: TaskView | undefined) {
   const [work, setWork] = useState<TaskWorkView>();
-  const [error, setError] = useState(false);
+  const [failedTask, setFailedTask] = useState<string>();
   const [tick, setTick] = useState(0);
   const id = task?.id, live = !!task && !ENDED.includes(task.status);
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    const load = () => taskApi.work(id, controller.signal).then(w => { setWork(w); setError(false); }, () => { if (!controller.signal.aborted) setError(true); });
+    let reading = false;
+    const load = async () => {
+      if (reading) return;
+      reading=true;
+      try {
+        const next = await taskApi.work(id, controller.signal);
+        if (!controller.signal.aborted) { setWork(next); setFailedTask(undefined); }
+      } catch {
+        if (!controller.signal.aborted) setFailedTask(id);
+      } finally { reading=false; }
+    };
     void load();
     const timer = live ? window.setInterval(() => { if (!document.hidden) void load(); }, POLL_MS) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [id, task?.updatedAt, live, tick]);
-  return { work: work?.taskId === id ? work : undefined, error, reload: () => setTick(n => n + 1) };
+  return { work: work?.taskId === id ? work : undefined, error: !!id && failedTask===id, reload: () => setTick(n => n + 1) };
 }
 
 function Mark({ status }: { status: WorkStatus }) {
@@ -126,14 +137,21 @@ function cardHome(work: TaskWorkView, task: TaskView) {
 }
 
 /** Layer 2: the task's work, moni and each sub-Bot. */
-function Work({ task, work, error, card, open, record, openSession }: {
+function ReadFailure({ cached, reload }: {cached: boolean; reload: () => void}) {
+  return <p className="work-loading" role="alert">任务记录读取失败。{cached && "当前显示上次的记录。"}
+    <button className="text-link" onClick={reload}>重新读取</button></p>;
+}
+
+function Work({ task, work, error, reload, card, open, record, openSession }: {
+  reload: () => void;
   task: TaskView; work: TaskWorkView | undefined; error: boolean; card: ReactNode; open: (id: string) => void; record: (botId: string, name: string) => void; openSession: () => void;
 }) {
   // Not read yet (or unreadable): the waiting card is still answerable here.
-  if (!work) return <div className="work"><p className="work-loading" role="status">{error ? "工作项暂时读不到，稍后自动重试。" : "正在读取这件任务做了什么…"}</p>
+  const problem=error && <ReadFailure cached={!!work} reload={reload} />;
+  if (!work) return <div className="work">{problem || <p className="work-loading" role="status">正在读取这件任务做了什么…</p>}
     {card && <div className="work-card" id={askId(task.id)} tabIndex={-1}>{card}</div>}</div>;
   const home = cardHome(work, task);
-  return <div className="work" aria-label="这件任务做了什么">
+  return <div className="work" aria-label="这件任务做了什么">{problem}
     {card && !home && <div className="work-card" id={askId(task.id)} tabIndex={-1}>{card}</div>}
     {work.groups.map(g => <Group key={g.actor.kind + (g.actor.botId ?? "")} group={g} task={task} open={open} record={record} openSession={openSession}
       cardFor={i => i === home ? card : null} />)}
@@ -156,15 +174,16 @@ function IoPart({ label, part }: { label: string; part: WorkIoPart | undefined }
 
 /** A step's tool input and output, read from the sub-session's record when its layer opens. */
 function StepIo({ taskId, itemId }: { taskId: string; itemId: string }) {
+  const [attempt,retry]=useState(0);
   const [io, setIo] = useState<WorkIoView | "loading" | "error">("loading");
   useEffect(() => {
     const controller = new AbortController();
     setIo("loading");
-    taskApi.workIo(taskId, itemId, controller.signal).then(setIo, () => { if (!controller.signal.aborted) setIo("error"); });
+    taskApi.workIo(taskId, itemId, controller.signal).then(value=>{if (!controller.signal.aborted) setIo(value);}, () => { if (!controller.signal.aborted) setIo("error"); });
     return () => controller.abort();
-  }, [taskId, itemId]);
+  }, [taskId, itemId, attempt]);
   if (io === "loading") return <small role="status">正在读取参数和返回…</small>;
-  if (io === "error") return <small role="status">参数和返回暂时读不到，稍后再打开这一项。</small>;
+  if (io === "error") return <small role="status">参数和返回暂时读不到。<button className="text-link" onClick={()=>retry(n=>n+1)}>重新读取</button></small>;
   if (!io.available) return <small>{io.reason}</small>;
   const sources = io.sources ?? workSources(io.tool, io.output);
   if (!sources.length) return <Sec title="调用记录">
@@ -193,7 +212,8 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [itemId, !!item]);
   const backButton = <button type="button" className="text-link work-back" onClick={back}>{chevron("m15 5-7 7 7 7")}返回</button>;
   if (!work || !item || !group) return <div className="work-page">{backButton}
-    <p className="work-loading" role="status">{!work ? (error ? "工作项暂时读不到，稍后自动重试。" : "正在读取这一项…") : "这一项已不在这件任务里了。"}</p></div>;
+    {error ? <ReadFailure cached={false} reload={reload} /> :
+      <p className="work-loading" role="status">{work ? "这一项已不在这件任务里了。" : "正在读取这一项…"}</p>}</div>;
   const d = item.detail ?? {};
   const sub = group.actor.kind === "sub";
   const exec = sub ? group.actor.name : name;
@@ -201,6 +221,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
   const showGist = gist && !d.text?.trim().startsWith(gist.replace(/…$/, "").trim()) && gist !== item.title;
   return <div className="work-page" data-work={item.id}>
     {backButton}
+    {error && <ReadFailure cached reload={reload} />}
     <h1 className="work-title" tabIndex={-1} ref={heading} aria-label={item.title + "，" + STATUS_TEXT[item.status]}>
       <Mark status={item.status} /><span>{item.title}</span>
     </h1>
@@ -240,8 +261,8 @@ function moreFacts(task: TaskView, row: SubRow): [string, ReactNode][] {
 
 type Info = "goal" | "accept" | "more";
 
-export function TaskPage({ data, pending, name, openSession, confirmCard, controls, phone, shown, openGoal }: {
-  data: SessionData; pending?: PendingView | undefined; name: string; phone: boolean;
+export function TaskPage({ data, start, pending, name, openSession, confirmCard, controls, phone, shown, openGoal }: {
+  start: () => void; data: SessionData; pending?: PendingView | undefined; name: string; phone: boolean;
   /** PA-21: show only this hand-over in the chat's left list (with 全部暂停). */
   openGoal?: (goalId: string) => void;
   /** Which task is open here (the workspace then reads its last command, as for an open sub-session). */
@@ -253,6 +274,7 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
   controls: (task: TaskView) => ReactNode;
 }) {
   const [q, setQ] = useState("");
+  const [stage, setStage] = useState("");
   const [recordOf, setRecordOf] = useState<{ id: string; name: string; duty: string }>();
   const [picked, setPicked] = useState<string | undefined>(() => hashTask(location.hash));
   const [workId, setWorkId] = useState<string | undefined>(() => hashWork(location.hash));
@@ -266,7 +288,10 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
   useEffect(() => {
     const read = () => {
       const t = hashTask(location.hash);
-      if (t) { setPicked(t); setWorkId(hashWork(location.hash)); }
+      if (!location.hash.startsWith("#tasks")) return;
+      setPicked(t);
+      setWorkId(hashWork(location.hash));
+      if (t) { setStage(""); setQ(""); }
       const g = hashGroup(location.hash);
       if (g) {
         requestAnimationFrame(() => list.current?.querySelector(`[data-group="${g}"]`)?.scrollIntoView({ block: "start" }));
@@ -277,14 +302,23 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
     return () => window.removeEventListener("hashchange", read);
   }, [data.loaded]);
   const rows = taskRows(data.taskEntries, pending?.items);
-  const entries = rows.filter(r => matchRow(r, q));
+  const entries = rows.filter(r => (!stage || rowMeta(r).group === stage) && matchRow(r, q));
+  const filtering = !!(stage || q.trim());
+  function filterBy(text:string, group:string) {
+    setStage(group);
+    setQ(text);
+    setPicked(undefined);
+    setWorkId(undefined);
+    if (list.current) list.current.scrollTop=0;
+    if (location.hash!==taskHash()) history.replaceState(null,"",taskHash());
+  }
   // A deep link must never fall through to a different task while it loads.
   const row = picked ? rows.find(r => r.taskId === picked) : phone ? undefined : entries[0];
   const task = row?.taskId ? data.tasks.find(t => t.id === row.taskId) : undefined;
   // Keep the task being read stable when another task moves to the top on a poll.
   useEffect(() => {
-    if (!picked && row?.taskId && data.loaded && !q) setPicked(row.taskId);
-  }, [picked, row?.taskId, data.loaded, q]);
+    if (!picked && row?.taskId && data.loaded && !filtering) setPicked(row.taskId);
+  }, [picked, row?.taskId, data.loaded, filtering]);
   useLayoutEffect(() => {
     if (picked && row && !phone && !hashGroup(location.hash)) {
       list.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
@@ -292,7 +326,10 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
   }, [picked, row?.id, phone]);
   const { work, error, reload } = useWork(task);
   useEffect(() => { shown?.(task?.id); }, [task?.id]);
-  useEffect(() => setInfo(undefined), [task?.id]);
+  useLayoutEffect(() => {
+    setInfo(undefined);
+    if (reader.current) reader.current.scrollTop = 0;
+  }, [task?.id]);
   // Back from an item: the list where it was, focus on the item that was opened.
   useLayoutEffect(() => {
     if (workId || !left.current || !reader.current) return;
@@ -346,11 +383,27 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
   };
   const infoLink = (key: Info, label: string) => <button type="button" className="text-link" aria-expanded={info === key} aria-controls="task-info"
     onClick={() => setInfo(i => i === key ? undefined : key)}>{label}</button>;
-  return <div className={"task-page" + (row && phone ? " picked" : "")}>
+  if (data.loaded && !data.warning && !rows.length && !picked) return <section className="panel ux-start" aria-label="任务">
+    <span className="ux-mark"><Glyph name="tasks" /></span>
+    <h2>还没有任务</h2>
+    <p>告诉 {name} 你想办什么。可以在这里看进度、回答问题或暂停任务。</p>
+    <button type="button" className="button button-primary" onClick={start}>去对话交代任务</button>
+  </section>;
+  const missing = picked && data.loaded && !row && !data.warning;
+  return <div className={"task-page" + ((row || missing) && phone ? " picked" : "")}>
     <aside className="task-list-panel" aria-label="任务列表">
-      <TaskListHead q={q} setQ={setQ} heading={<h2 className="task-title">任务</h2>} />
+      <TaskListHead q={q} setQ={value=>filterBy(value,stage)} heading={<>
+        <h2 className="task-title">任务</h2>
+        <select className="task-stage" aria-label="筛选任务阶段" value={stage} onChange={e=>filterBy(q,e.target.value)}>
+          <option value="">全部阶段</option><option value="ask">待回复</option><option value="run">进行中</option>
+          <option value="pause">暂停或中断</option><option value="done">已结束</option>
+        </select>
+      </>} />
+      {data.warning && <p className="ux-warning" role="alert">任务列表可能不完整。<button className="text-link" onClick={data.reload}>重新读取</button></p>}
       <div className="task-groups" ref={list}>
-        <TaskList rows={entries} q={q} currentTask={row?.id} openRow={pick} loaded={data.loaded} />
+        {data.loaded && !entries.length && filtering ? <div className="sub-empty"><p>没有符合条件的任务</p>
+          <button className="text-link" onClick={()=>filterBy("","")}>清除筛选</button></div>
+          : (!data.warning || entries.length>0) && <TaskList rows={entries} q={q} currentTask={row?.id} openRow={pick} loaded={data.loaded} />}
       </div>
     </aside>
     <article className="task-reader" aria-label="任务详情">
@@ -377,13 +430,15 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
                 {facts.length > 0 && <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}</>}
             </div>}
           </div>
-          {task ? <Work task={task} work={work} error={error} card={card} open={openWork} openSession={showSession} record={(id, n) => setRecordOf({ id, name: n, duty: "" })} />
+          {task ? <Work task={task} work={work} error={error} reload={reload} card={card} open={openWork} openSession={showSession} record={(id, n) => setRecordOf({ id, name: n, duty: "" })} />
             : <div className="work"><p className="work-loading" role="status">正在读取这件任务…</p></div>}
           </>}
         </div>
         {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={() => { setRecordOf(undefined); showSession(); }} />}
-      </> : <p className="task-empty" role="status">{picked ? (data.loaded ? "正在读取这件任务…（找不到时，它可能已不在你的列表里）" : "正在读取任务…")
-        : rows.length ? "选一个任务看详情" : "还没有任务"}</p>}
+      </> : missing ? <div className="ux-start" role="status"><h2>列表中找不到这件任务</h2>
+        <p>任务可能已移出当前列表，或链接已失效。</p>
+        <button className="text-link" onClick={back}>返回任务列表</button></div>
+        : <p className="task-empty" role="status">{!data.loaded ? "正在读取任务…" : data.warning ? "任务暂时无法更新" : entries.length ? "选一个任务看详情" : "调整左侧筛选条件后可查看详情"}</p>}
     </article>
   </div>;
 }

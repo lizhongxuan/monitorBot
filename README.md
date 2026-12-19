@@ -1,8 +1,14 @@
 # MonitorBot
 
+**功能越来越强，界面越来越简单，用户越来越不用操心。** 每次改动都要能说清用户少做了什么。见[最高设计原则](AGENTS.md#最高设计原则)。
+
 **目前可用的工作台**　面向个人电脑的 AI 助手。打开就能查本机记录、登记监控需求。接入模型后，你只和一个主 Bot（默认叫 moni）对话，它按任务创建并管理子 Bot，每个任务一个子会话。打开时回到主会话。只有未来使用云服务时才考虑 MonitorBot 账号。
 
 [打开这台电脑上的工作台](http://127.0.0.1:4170/#chat/main)（默认端口 4170；`.env` 改过 `PORT` 时换成对应端口） · [使用手册](docs/MonitorBot用户使用手册.md) · [现有工作台交互稿](design/monitorbot-design.html)
+
+## 看看 moni 有没有进步
+
+[主会话](http://127.0.0.1:4170/#chat/main)顶部直接显示 moni 和上次相比的表现。点开看跟进写稿、合表各做对多少，也能暂停或恢复。个人工作台每周自动用同一组虚构任务评测一次，使用真实模型额度。关机期间到期的只补一次。首次完成后留作下次比较。[实测结果和方法](docs/个人助理/MonitorBot成长评测.md)
 
 ## 本地开发
 
@@ -30,7 +36,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 默认 `LOCAL_FIXTURE_AUTH=false`，不配置 OIDC，API 和 Worker 使用同一数据库。首次启动自动建立本机记录，不创建示例用户。服务只监听回环地址，不要通过代理或端口转发对外开放。请使用自己的电脑和系统账号，能在本机访问此服务的人也能看到本机记录。
 
 - **从原来的演示环境继续使用**　在原数据库上给 API 和 Worker 同时设置 `MONITOR_LOCAL_PROFILE=previous-demo`。这只用于已有数据，沿用原助手、对话和提醒。新安装留空。
-- **接入模型和工具**　将 `MONITOR_TASKS_BASE_URL` 设为已启动的本机助手服务地址（如 `http://127.0.0.1:端口`）。点击对话顶部的主 Bot 名称打开「Bot 设置」，选一个模型「创建主 Bot」，之后可改名、换模型和思考强度。设了这个地址后，子 Bot（`MONITOR_MANAGED_BOTS`，设 `0` 关闭）和 MonitorBot 工具网关（`MONITOR_TOOL_GATEWAY`，设 `0` 关闭）默认开启。使用云模型时，所选服务会接收相关内容，按需使用该服务的凭据。
+- **接入模型和工具**　将 `MONITOR_TASKS_BASE_URL` 设为已启动的本机助手服务地址（如 `http://127.0.0.1:端口`）。打开「设置 → Bot 设置」，选一个模型「创建主 Bot」，之后可改名、换模型和思考强度。设了这个地址后，子 Bot（`MONITOR_MANAGED_BOTS`，设 `0` 关闭）和 MonitorBot 工具网关（`MONITOR_TOOL_GATEWAY`，设 `0` 关闭）默认开启。使用云模型时，所选服务会接收相关内容，按需使用该服务的凭据。
 - **网页与操作**　已连接的助手自行决定是否搜索和读取公开网页，核对为公开只读请求的自动放行。需要你同意的写入、命令等操作在主会话以「等你决定」卡片逐次处理。后台监控使用独立配置。
 - **验证**　先 `npm run build`，再设好 `MONITOR_TEST_DATABASE_URL`（loopback，库名以 `_test` 或 `-test` 结尾）运行 `npm run e2e:workbench`，本机需有 Chrome（可用 `BROWSER_CHANNEL` 换）。共 11 组浏览器脚本：首组 personal 以个人模式跑生产构建；其余 connection、reuse-goals、pages、first-use、assistant、task-control、token-detail、ledger、roles、settings 用本地模拟身份（`localFixtureAuth`）各跑一组页面。记忆页另用 `npm run e2e:memory`，不在其中。
 
@@ -60,7 +66,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 [需求与设计评审](docs/个人助理/CO-0011-个人Agent客户端需求与设计评审.md) · [设计方案](docs/个人助理/MonitorBot个人助理设计方案.md) · [实施任务 TODO](docs/个人助理/MonitorBot个人助理实施任务TODO.md) · [设计稿（对话 · 任务）](design/monitorbot-design.html#tasks/all)
 
-目标为一个主助手统筹多个任务，首期仅在本机交办、修改和暂停。原型沿用[原设计稿](design/monitorbot-design.html)，点输入框「＋」→「另开子会话」体验模拟任务，实际实现进度按个人助理清单单独验收。
+目标为一个主助手统筹多个任务，首期仅在本机交办、修改和暂停。原型沿用[原设计稿](design/monitorbot-design.html)，在主会话直接交代任务，需要单独对话时点会话栏「子会话」旁的「＋」，实际实现进度按个人助理清单单独验收。
 
 ### 现有工作台与工程记录
 

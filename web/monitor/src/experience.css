@@ -1,0 +1,86 @@
+/* Each empty page gives one way forward, within its own scrolling region. */
+.main-area .ux-start {
+  display:flex; flex-direction:column; justify-content:center; align-items:center;
+  min-height:clamp(240px,50dvh,520px); padding:28px 18px; gap:10px;
+  text-align:center; overflow-wrap:anywhere; color:var(--muted);
+}
+.task-main > .ux-start {
+  min-height:100%; border:1px solid var(--edge); border-radius:13px; background:var(--sheet);
+}
+.ux-start .ux-mark {
+  width:52px; height:52px; display:grid; place-items:center; margin-bottom:8px;
+  background:var(--wash); color:var(--accent); border-radius:16px;
+}
+.ux-start .ux-mark svg {width:26px;height:26px}
+.main-area .ux-start :is(strong,h2) {font-size:18px; font-weight:620; margin:0; color:var(--ink); line-height:1.45}
+.main-area .ux-start p {font-size:14px; line-height:1.75; margin:0; max-width:32em; color:var(--muted); text-wrap:balance}
+.main-area .ux-start button {margin-top:10px; min-height:40px}
+.desk-split.ux-desk-empty {grid-template-columns:minmax(0,1fr)}
+.ux-desk-empty .desk-reader {display:none}
+.ux-desk-empty .desk-queue {flex:1; display:grid; place-items:center}
+.main-area .task-stage {
+  width:auto; height:32px; padding:0 25px 0 10px; font-size:13px; margin-left:auto;
+  background-color:var(--sidebar); color:var(--ink); border-color:var(--edge); border-radius:8px;
+}
+.ux-warning {margin:8px 12px; font-size:13px; color:var(--muted)}
+.main-area .task-groups .task-row[aria-current="true"] {box-shadow:inset 3px 0 var(--accent)}
+.mb-compose .mb-error a {display:inline-block;margin-inline-start:8px}
+.review-filter {
+  position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:flex-end;
+  max-width:730px;margin:auto;background:var(--sheet);font-size:13px;color:var(--muted);
+}
+.review-filter label {display:flex;align-items:center;min-height:40px;gap:6px;cursor:pointer}
+.review-filter input {accent-color:var(--accent)}
+.review-list > li {scroll-margin-top:44px}
+.review-list > li[hidden] {display:none}
+.tool-lookup {display:flex;gap:12px;align-items:center;margin-block:12px}
+.tool-lookup input {
+  width:min(320px,100%);min-width:0;height:38px;border-radius:8px;
+  border:1px solid var(--edge);background:var(--sheet);padding:0 12px;color:var(--ink);font:inherit;font-size:13px;
+}
+.tool-lookup input::placeholder, .mb-compose textarea::placeholder {color:var(--muted)}
+.tool-lookup button, .tab-strip .page-actions {flex-shrink:0}
+.tool-lookup button {white-space:nowrap}
+.main-area .text-link, .main-area a.text-link {color:var(--accent);font-size:13px;line-height:1.6;font-weight:550}
+.main-area .text-link:hover {text-decoration:underline;text-underline-offset:3px}
+.main-area :is(.health-links,.source-reason,.ux-latency) summary {cursor:pointer;color:var(--accent)}
+.gap-requests summary {color:var(--accent);cursor:pointer}
+.gap-requests .text-link {display:block;text-align:left;overflow-wrap:anywhere;padding:5px 0}
+.main-area .source-reason summary {font-size:12px;margin-top:4px;min-height:26px}
+.main-area .health-links a,.main-area .receipt-settings {display:inline-flex;align-items:center;min-height:28px}
+.health-links:not(:empty) {display:flex;flex-wrap:wrap;gap:14px;margin-top:10px}
+.main-area .ux-latency .hp-latency {border:0;padding:12px 0 0}
+.main-area .receipt-settings {margin-left:auto}
+.main-area .add-watch {white-space:nowrap;gap:5px}
+.main-area .add-watch svg {width:16px;height:16px}
+.work-shell :is(button,summary,a,[tabindex="0"]):focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.work-shell .finder-results button:focus-visible {background:var(--wash)}
+.work-header .work-user .nav-search {min-width:36px;min-height:36px;justify-content:center}
+@media(max-width:760px){
+  .work-header .work-user summary {min-width:34px;min-height:34px}
+  .work-header .work-user {gap:4px}
+  .work-shell .mb-chat-head button,.main-area .refresh-button,.main-area .task-search-toggle {min-width:34px;min-height:36px}
+  .main-area .tab-strip:has(.add-watch) {flex-wrap:wrap;row-gap:0}
+  .tab-strip:has(.add-watch) .section-nav {flex-basis:100%;justify-content:space-between}
+  .tab-strip:has(.add-watch) .page-actions {width:100%;padding-block:6px;justify-content:flex-end;border-top:1px solid var(--edge)}
+  .tab-strip .page-actions .add-watch {margin-right:auto}
+  .main-area .ux-start p {max-width:22em}
+  .main-area .mine-block summary,.main-area .source-reason summary {padding-block:8px}
+  .main-area .records-foot button,.main-area .desk-list footer button {min-width:36px;min-height:36px}
+}
+@media(max-width:420px){
+  .main-area .tab-strip {flex-wrap:wrap}
+  .tab-strip .section-nav {flex-basis:100%;justify-content:space-between}
+  .main-area .tab-strip .page-actions {width:100%;justify-content:flex-end;border-top:1px solid var(--edge);padding-block:4px}
+  .main-area .health-links a,.main-area .receipt-settings {display:inline-flex;align-items:center;min-height:34px}
+  .main-area .hp-summary .mb-line,.main-area .health-overview .mb-line {flex-wrap:wrap}
+  .main-area .section-nav {gap:6px}
+  .main-area .section-nav button {padding:0 1px;font-size:12.5px}
+  .main-area .tab-strip {padding:0 8px}
+}
+@media(prefers-reduced-motion:reduce) {
+  .work-shell *,.work-shell *::before,.work-shell *::after {
+    transition-duration:0s!important; animation-duration:0.01ms!important;
+    animation-iteration-count:1!important;scroll-behavior:auto!important;
+  }
+}

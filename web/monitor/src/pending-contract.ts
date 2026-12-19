@@ -2,7 +2,7 @@
 // thing counts once, under what it belongs to:
 // main = moni's own cards (a tool approval moni asked for itself), tasks = a task waiting on you (in its
 // sub-session or the main session), anomalies = unanswered triage cards, monitors = monitor drafts to review
-// plus missing data sources (AI 述求箱). GET /api/monitor/pending returns it.
+// plus missing data sources (监控缺口). GET /api/monitor/pending returns it.
 export interface PendingSplit { main: number; tasks: number; anomalies: number; monitors: number; total: number }
 
 export function pendingSplit(parts: Omit<PendingSplit, "total">): PendingSplit {
@@ -19,7 +19,11 @@ export function pendingSplit(parts: Omit<PendingSplit, "total">): PendingSplit {
  */
 export type PendingPart = "main" | "tasks" | "anomalies" | "monitors";
 export type PendingKind = "task" | "ask" | "revoke" | "triage" | "event" | "rule" | "collector" | "gap" | "plugin" | "source-off";
-export interface PendingItem { part: PendingPart; kind: PendingKind; id: string; title: string; taskId: string | null; updatedAt: string }
+export interface PendingItem {
+  part: PendingPart; kind: PendingKind; id: string; title: string; taskId: string | null; updatedAt: string;
+  /** When a row groups several questions or changes kind, keep its decisions stable across polls. */
+  decisionKeys?: string[] | null;
+}
 /** GET /api/monitor/pending: the split and the rows it is counted from. */
 export interface PendingView extends PendingSplit { items: PendingItem[] }
 
@@ -33,9 +37,9 @@ export function pendingPlace(item: Pick<PendingItem, "part" | "kind">): string {
   switch (item.kind) {
     case "triage": return "主会话 · 需要判断";
     case "event": return "异常 · 在「异常」页";
-    case "rule": case "collector": return "监控草稿 · 在监控页「监控需求」";
-    case "gap": return "缺的数据来源 · 在监控页「AI 述求箱」";
-    case "plugin": return "缺的数据来源 · 卡在主会话，监控页「AI 述求箱」里也是这张";
+    case "rule": case "collector": return "等待确认 · 在监控页「监控列表」";
+    case "gap": return "缺的数据来源 · 在监控页「监控缺口」";
+    case "plugin": return "缺的数据来源 · 卡在主会话，监控页「监控缺口」里也是这张";
     case "source-off": return "数据中断 · 在监控页「监控列表」";
     default: return item.part === "main" ? "主会话" : "任务";
   }

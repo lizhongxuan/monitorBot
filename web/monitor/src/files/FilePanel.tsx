@@ -54,6 +54,7 @@ type Source = {
 type ListProps = Source & {
   name: string;
   query: string;
+  clearQuery: () => void;
   refresh: string;
 };
 type ViewerProps = Source & {
@@ -91,7 +92,7 @@ async function read(f: FileVersion, chat: string | undefined, signal: AbortSigna
     digest,
   };
 }
-export function FilePanel({ name, chat, select, refresh, query: q }: ListProps) {
+export function FilePanel({ name, chat, select, refresh, query: q, clearQuery }: ListProps) {
   const [view, setView] = useState<keyof typeof views>("recent"),
     [source, setSource] = useState("");
   const [page, setPage] = useState<FilePage>(),
@@ -180,11 +181,14 @@ export function FilePanel({ name, chat, select, refresh, query: q }: ListProps) 
         ) : (
           !page.items.length && (
             <p>
-              {q || source
+              <span>{q || source
                 ? "没有匹配的文件"
                 : view === "recent"
                   ? "这里会显示你添加的附件和收到的文件。"
-                  : view === "starred" ? "还没有收藏的文件。" : "还没有归档的文件。"}
+                  : view === "starred" ? "还没有收藏的文件。" : "还没有归档的文件。"}</span>
+              {(q || source || view!=="recent") && <button className="text-link" onClick={()=>{
+                clearQuery();setSource("");setView("recent");
+              }}>查看最近文件</button>}
             </p>
           )
         )}

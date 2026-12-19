@@ -115,19 +115,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .table-wrap td strong { color: #37465a; font-size: 13px; font-weight: 650; }
 .table-wrap td small { margin-top: 4px; color: #657289; font-size: 12px; }
 .review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
-.review-order-details { margin-bottom: 10px; padding: 11px 13px; border: 1px solid #e5eaf0; border-radius: 7px; background: #fbfcfe; color: #65748a; font-size: 13px; }
-.review-order-details summary { cursor: pointer; color: #496b99; font-weight: 650; }
-.review-order-body { display: grid; gap: 8px; margin-top: 10px; line-height: 1.55; }
-.review-order-body p { margin: 0; }
-.review-order-body fieldset { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; padding: 8px 10px; border: 1px solid #e7ecf2; border-radius: 6px; }
-.review-order-body legend { padding: 0 5px; color: #657289; font-size: 12px; }
-.review-order-body label { display: inline-flex; align-items: center; gap: 6px; color: #526176; cursor: pointer; }
-.review-order-body input { accent-color: var(--accent); }
-.review-queue-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid #e7edf4; border-radius: 6px; background: #f8fbff; color: #5f7085; font-size: 13px; }
-.review-advance-prompt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding-top: 8px; border-top: 1px solid #e3ebf5; }
-.review-advance-prompt p { margin: 0; line-height: 1.5; }
 .review-card { padding: 14px; border: 1px solid #e9edf2; border-radius: 7px; background: #fff; }
-.review-card-next { border-color: #9db8dc; box-shadow: 0 0 0 2px rgba(44, 107, 201, .06); }
 .review-topline { display: flex; justify-content: space-between; align-items: center; }
 .review-card h3 { margin: 12px 0 10px; color: #334156; font-size: 15px; }
 .review-version { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid #f0f2f5; border-bottom: 1px solid #f0f2f5; color: #657289; font-size: 12px; }
@@ -265,7 +253,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 
 /* Shared navigation */
 .work-header, .product, .work-header nav, .work-user, .page-heading, .page-actions,
-.work-header nav button, .section-nav button, .list-filters, .mini-alert, .operation-banner, .toast {
+.work-header nav button, .section-nav button, .list-filters, .mini-alert, .operation-banner, .action-feedback {
   display: flex; align-items: center; gap: 9px;
 }
 .work-header {
@@ -280,7 +268,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .work-mark svg { width: 26px; height: 26px; }
 .work-header nav { height: 100%; margin-left: clamp(16px, 4vw, 66px); }
 .work-header button, .section-nav button, .refresh-button, .list-filters button,
-.overview-stats button, .mini-alert, .toast button {
+.overview-stats button, .mini-alert, .action-feedback > button {
   background: transparent; border: 0; font: inherit; color: inherit;
 }
 .work-header nav button, .section-nav button {
@@ -358,15 +346,14 @@ dialog.detail-drawer { margin: 0 0 0 auto; max-height: 100dvh; max-width: 100%; 
 .edit-dialog fieldset, .edit-dialog .panel { min-width: 0; border: none; padding: 0; margin: 0; box-shadow: none; }
 .edit-dialog .panel-heading { padding-right: 34px; margin-bottom: 22px; }
 .edit-dialog h2 { font-size: 17px; }
-.toast {
-  position: fixed; z-index: 30; top: calc(var(--bar-height) + 10px); left: 50%; transform: translateX(-50%);
-  color: #116b54; padding: 9px 15px; background: #eefff8; border: 1px solid #c3ead5;
-  border-radius: 10px; box-shadow: 0 6px 25px #29374a14; width: max-content; max-width: 90vw; overflow-wrap: anywhere;
+/* Action feedback stays in normal flow, including inside an open editor. */
+.action-feedback {
+  align-items: flex-start; gap: 10px; width: min(94%, 730px); margin: 10px auto 0; padding: 8px 12px;
+  font-size: 14px; color: var(--text); background: var(--soft); border-radius: 10px; overflow-wrap: anywhere;
 }
-.toast p { margin: 0; }
-.toast button { font-size: 18px; margin-left: auto; }
-.toast-error { color: #ab3238; border-color: #f6cbcf; background: #fff6f6; }
-.edit-dialog .toast { position: static; transform: none; margin: 0 36px 16px 0; max-width: calc(100% - 36px); }
+.action-feedback > div { min-width: 0; align-self: center; }
+.action-feedback > button { flex: none; margin-left: auto; font-size: 18px; width: 32px; min-height: 32px; }
+.edit-dialog .action-feedback { margin: 0 36px 16px 0; width: calc(100% - 36px); }
 .fixture-login-card .button { min-height: 42px; }
 @media (max-width: 1020px) {
   .overview-columns { grid-template-columns: minmax(0,1fr); gap: 0; }
@@ -417,7 +404,4 @@ dialog.detail-drawer { margin: 0 0 0 auto; max-height: 100dvh; max-width: 100%; 
 }
 .table-wrap summary { cursor: pointer; color: var(--accent); font-size: 12px; margin-top: 4px; }
 
-.incoming-alert { color: #9f3828; border-color: #f1d0c9; background: #fff9f7; }
-.incoming-alert button:first-child { font-size: 14px; text-align: left; overflow-wrap: anywhere; font-weight: 600; }
-.incoming-alert button:first-child:hover { text-decoration: underline; }
 .drawer-action small { color: var(--subtle); font-size: 13px; }

@@ -1,4 +1,5 @@
 // Line B2 (PA-15): pure rules for the local reminder stack, kept apart for unit tests.
+import type { ChatMessage } from "./chat-contract";
 import { request } from "./api";
 import type { PendingView } from "./pending-contract";
 import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "./reminder-contract";
@@ -27,6 +28,34 @@ export const REMINDER_STATE_LABEL: Record<ReminderState, string> = {
   GENERATED: "已生成", SHOWN: "已展示", READ: "已读", UNKNOWN: "未知",
 };
 export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "告警", RECOVERY: "恢复", RESULT: "结果", STALE: "可能卡住", NOTICE: "通知" };
+
+// A main-chat NOTICE uses notifications.id, not the id of its delivery receipt.
+// Keep that receipt on the persistent message without spending a second unread
+// slot. An alert and a later recovery can share the same event id.
+export function reminderTimeline(messages: readonly ChatMessage[], items: readonly ReminderView[]) {
+  const notices = new Set(messages.filter(m => m.role === "NOTICE" && m.noticeKind).map(m => m.id));
+  const receipts = new Map<string, ReminderView>();
+  const separate = items.filter(item => {
+    if (item.deliveryId) return false;
+    if (item.notificationId && notices.has(item.notificationId) && (item.kind === "ALERT" || item.kind === "RECOVERY")) {
+      receipts.set(item.notificationId, item);
+      return false;
+    }
+    return true;
+  });
+  return { receipts, ...visibleReminders(separate) };
+}
+
+// A delayed list or "shown" response can arrive after the owner read a notice.
+// Only immutable notification receipts are monotonic. Merged notices can reopen.
+export function mergeReceipt(current: ReminderView | undefined, incoming: ReminderView): ReminderView {
+  if (!current?.notificationId || current.id !== incoming.id || current.notificationId !== incoming.notificationId) return incoming;
+  if ((current.state === "READ" && incoming.state !== "READ") ||
+      (current.state === "SHOWN" && incoming.state === "GENERATED")) {
+    return { ...incoming, state: current.state, readAt: current.readAt, shownAt: current.shownAt };
+  }
+  return incoming;
+}
 
 /** What the stack shows: everything not read yet, newest first, at most `max`. */
 export function visibleReminders(items: readonly ReminderView[], max = 5): { shown: ReminderView[]; more: number } {

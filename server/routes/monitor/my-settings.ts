@@ -12,6 +12,7 @@ import { ensureMainSession } from "../../monitor/tasks.ts";
 import { REVOKE_PROMPT } from "../../../web/monitor/src/revoke-contract.ts";
 import { denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
 import { strictKeys } from "./tasks.ts";
+import { withSourceWatches } from "./github-watch.ts";
 
 type Deps = { config: AppConfig; database: MonitorDatabase };
 const uuid = { type: "string", format: "uuid" };
@@ -37,7 +38,11 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
       database.transaction(storeScope(requestActor(request)), work);
     const scope = (request: Parameters<typeof requestActor>[0]) => storeScope(requestActor(request));
 
-    routes.get("/api/monitor/my-settings", async request => tx(request, t => mySettings(t)));
+    routes.get("/api/monitor/my-settings", async request => tx(request, async t => {
+      const settings = await mySettings(t);
+      if (!requireRoles(requestActor(request), "admin")) return settings;
+      return { ...settings, plugins: await withSourceWatches(t, settings.plugins) };
+    }));
     routes.get("/api/monitor/setting-asks", async request => tx(request, async t => ({ items: await listAsks(t, { history: true }) })));
 
     routes.post<{ Params: { id: string }; Body: { yes: boolean } }>("/api/monitor/setting-asks/:id/answer", {

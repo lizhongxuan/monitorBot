@@ -259,7 +259,7 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; pending?: PendingView | undefined;
   currentTask?: string | undefined; openRow: (row: SubRow) => void;
   unread: readonly Entry[]; eventProblem: ReactNode; openEvent: (id: string) => void;
-  files: { selected: boolean; disabled: boolean; open: () => void; leave: () => void; content: (q: string) => ReactNode };
+  files: { selected: boolean; disabled: boolean; open: () => void; leave: () => void; content: (q: string, clear:()=>void) => ReactNode };
 }) {
   const panel = useId();
   const [fileQuery, setFileQuery] = useState("");
@@ -300,7 +300,7 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
     <TaskListHead q={files.selected ? fileQuery : ui.q} setQ={q => files.selected ? setFileQuery(q) : setUi({ q })}
       heading={heading} alerts={alerts} files={files.selected} onSearch={() => { if (files.selected) files.open(); }} />
     {files.selected ? <div id={panel} role="tabpanel" aria-label="对话文件" className="file-panel">
-      {files.content(fileQuery)}
+      {files.content(fileQuery,()=>setFileQuery(""))}
     </div> : <div id={panel} role="tabpanel" aria-label={alerts ? "未查看的异常" : "任务列表"} className="task-groups rail-groups">
       {alerts ? eventProblem || (entries.length
         ? entries.map(row => <DeskItem key={row.id} row={row} open={openEvent} rail />)

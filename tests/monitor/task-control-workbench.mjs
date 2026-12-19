@@ -147,6 +147,8 @@ try {
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
 
+  await page.getByRole("button", { name: "展开会话栏" }).click();
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
   const row = title => side.locator(".mb-sub-row").filter({ hasText: title });
@@ -294,6 +296,12 @@ try {
   assert.deepEqual(await page.locator("#chat-reviews .review-record").evaluateAll(els => els.map(el => el.dataset.reviewed)), [uid(103), uid(104), uid(109)]);
   assert.equal(await page.locator("#chat-reviews").getByText("已处理", { exact: true }).count(), 0);
   assert.deepEqual(await reviewOrder(), initialOrder);
+  const needsReply = page.locator("#chat-reviews").getByRole("checkbox",{name:/只看待回复/});
+  await needsReply.check();
+  assert.equal(await page.locator("#chat-reviews .review-record:visible").count(),0);
+  assert.equal(await page.locator("#chat-reviews .review-list > li:visible").count(),2);
+  await needsReply.uncheck();
+  assert.deepEqual(await reviewOrder(), initialOrder);
   assert.equal(await record(109).locator("time").getAttribute("datetime"), tasks.get(uid(9)).reviews[0].createdAt);
   if (shots) await page.screenshot({ path: shots + "/mixed-reviews.png" });
   assert.deepEqual(answers.at(-1), { id: uid(9), cid: uid(109), behavior: "answer", message: "只要工作日历里的会议" });
@@ -366,7 +374,11 @@ try {
   await field().fill("加一列客户名称");
   conflictOnce = true;
   await page.getByRole("button",{ name: "提交修改", exact:true }).click();
-  await page.locator(".mb-compose [role=alert]").filter({ hasText: /任务刚有变化（可能在别处改过），已刷新到最新状态/ }).waitFor();
+  const revisionConflict = page.locator("#chat-feed .chat-feedback [role=alert]");
+  await revisionConflict.filter({ hasText: "任务已更新，请核对后再提交。" }).waitFor();
+  assert.doesNotMatch(await revisionConflict.innerText(), /任务已有更新/);
+  await revisionConflict.locator("summary").click();
+  assert.match(await revisionConflict.innerText(), /任务已有更新/);
   await page.locator(".revise-choice").getByText(/基于第 2 版/).waitFor();
   assert.equal(await field().inputValue(), "加一列客户名称");
   await field().press("Enter");

@@ -1,3 +1,5 @@
+import type { ChatMessage } from "./chat-contract";
+import { noticeBrief, type MonitorNoticeKind } from "./monitor-notice";
 import { SourceDetails } from "./SourceDetails";
 // Line B2 (PA-15): local reminders in the main session, styled like the design's
 // "监控通知 · 标题 · 摘要" lines. The text is shown as plain text and nothing here sends it on.
@@ -5,9 +7,9 @@ import { SourceDetails } from "./SourceDetails";
 // conversation and never comes back under the newest message. useLocalReminders keeps one state for all of them.
 import { Component, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ReminderKind, ReminderView } from "./reminder-contract";
-import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, mergeReceipt, reminderApi, remindersToMarkShown, reminderTimeline } from "./local-reminders";
 import { TRIAGE_REASON } from "./RoleCards";
-import { ring, ringSeen, toRing } from "./ring";
+import { ring, toRing } from "./ring";
 import { taskHash } from "./sessions";
 import { taskApi } from "./task-api";
 
@@ -44,23 +46,17 @@ export interface ReminderLinks {
 export type LocalReminderState = ReturnType<typeof useLocalReminders>;
 
 /** The main session's reminders: read (and rung) in the background, marked shown once the chat is on screen. */
-export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | null>, messages: readonly {id:string}[] | undefined) {
+export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | null>, messages: readonly ChatMessage[] | undefined) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const results = useResultChoices(() => setRetry(n=>n+1));
   const [readProblem, setReadProblem] = useState("");
   const sent = useRef(new Set<string>());
   // Roles review P1-8: what rang already; the first read only learns what is there (nothing old rings).
   const bell = useRef<{ rung: Set<string>; ready: boolean }>({ rung: new Set(), ready: false });
+  // Poll across sessions. Only the main transcript can display or acknowledge a reminder.
   useEffect(() => {
-    if (!on) return;
-    const seen = () => { if (document.visibilityState === "visible") ringSeen(); };
-    document.addEventListener("visibilitychange", seen);
-    return () => document.removeEventListener("visibilitychange", seen);
-  }, [on]);
-
-  useEffect(() => {
-    if (!on) return;
     const controller = new AbortController();
     const { signal } = controller;
     let loading = false;
@@ -73,7 +69,11 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
         const b = bell.current;
         if (!b.ready) { b.ready = true; for (const i of next) b.rung.add(i.id); }
         else ring(toRing(next, b.rung), b.rung);
-        setItems(next); setFailed(false);
+        setItems(old => {
+          const previous = new Map(old.map(item => [item.id, item]));
+          return next.map(item => mergeReceipt(previous.get(item.id), item));
+        });
+        setFailed(false);
       } catch { if (!signal.aborted) setFailed(true); }
       finally { loading = false; }
     }
@@ -84,39 +84,48 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
     return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", wake); window.removeEventListener("focus", wake); };
-  }, [retry, on]);
+  }, [retry]);
 
   // File results already have a persistent message. Keep the notification bell,
   // but never draw a second, transient link to the worker conversation.
   const deliveries = on ? items.filter(item => item.deliveryId && item.state !== "READ") : [];
-  const { shown, more } = visibleReminders(on ? items.filter(item => !item.deliveryId) : []);
+  const { shown, more, receipts } = reminderTimeline(messages ?? [], on ? items : []);
   // Report "shown" only after the list stayed on screen for a second in a visible,
   // focused window; a flash during loading or a collapsed window reports nothing.
   useEffect(() => {
+    if (!on) return;
     let timer = 0;
     const report = () => {
-      const onScreen = !!view.current?.querySelector("[data-reminder]")?.getClientRects().length;
-      const ids = remindersToMarkShown(onScreen ? shown : [], { visible: document.visibilityState === "visible", focused: document.hasFocus() }, sent.current);
+      const root = view.current;
+      if (!root) return;
+      const bounds = root.getBoundingClientRect();
+      const rendered = new Set([...root.querySelectorAll<HTMLElement>("[data-reminder]")].filter(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.height && rect.bottom > Math.max(0, bounds.top) && rect.top < Math.min(innerHeight, bounds.bottom);
+      }).map(el => el.dataset.reminder));
+      const ids = remindersToMarkShown(items.filter(item => rendered.has(item.id)), { visible: document.visibilityState === "visible", focused: document.hasFocus() }, sent.current);
       for (const reminderId of ids) {
         sent.current.add(reminderId);
-        void reminderApi.shown(reminderId).then((next) => setItems((old) => old.map((item) => item.id === next.id ? next : item)))
+        void reminderApi.shown(reminderId).then((next) => setItems((old) => old.map((item) => item.id === next.id ? mergeReceipt(item, next) : item)))
           .catch(() => sent.current.delete(reminderId));
       }
     };
     const later = () => { window.clearTimeout(timer); timer = window.setTimeout(report, SHOWN_AFTER_MS); };
     later();
+    const root = view.current;
+    root?.addEventListener("scroll", later);
     document.addEventListener("visibilitychange", later);
     window.addEventListener("focus", later);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", later); window.removeEventListener("focus", later); };
+    return () => { window.clearTimeout(timer); root?.removeEventListener("scroll", later); document.removeEventListener("visibilitychange", later); window.removeEventListener("focus", later); };
   });
 
   const displayFailed = () => {
     for (const item of shown) if (item.state === "GENERATED") void reminderApi.showFailed(item.id, "RENDER_FAILED").catch(() => undefined);
   };
   const read = async (item: ReminderView) => {
-    if (item.state === "UNKNOWN") return;
+    if (item.state === "UNKNOWN" || item.state === "READ") return;
     setReadProblem("");
-    try { const next = await reminderApi.read(item.id); setItems((old) => old.map((x) => x.id === next.id ? next : x)); }
+    try { const next = await reminderApi.read(item.id); setItems((old) => old.map((x) => x.id === next.id ? mergeReceipt(x, next) : x)); }
     catch { setReadProblem("没能标为已读，请稍后再点一次。"); } // retest I P2: it failed silently
   };
   useEffect(() => {
@@ -134,16 +143,16 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
     view.current.querySelectorAll("[data-delivery]").forEach(el => observer.observe(el));
     return () => observer.disconnect();
   }, [on, items, view, messages]);
-  return { shown, more, deliveries, failed, reload: () => setRetry(n => n + 1), readProblem, read, displayFailed };
+  return { results, shown, more, receipts, deliveries, failed, reload: () => setRetry(n => n + 1), readProblem, read, displayFailed };
 }
 
 // A single compact row for both in-app notifications and local reminders.
-export function ActivityLine({kind, at, state, children, className, tools, problem = false}: {
-  kind: ReminderKind; at: string; state?: ReminderView["state"]; children: ReactNode; className: string; tools: ReactNode; problem?: boolean;
+export function ActivityLine({kind, at, state, reminderId, children, className, tools, problem = false}: {
+  kind: ReminderKind; at: string; state?: ReminderView["state"]; reminderId?: string | undefined; children: ReactNode; className: string; tools: ReactNode; problem?: boolean;
 }) {
   // Liveliness v1 (decision 1): a local check's failure looks like an alert and is called 异常.
   const tone = kind === "ALERT" || problem ? "alert" : kind === "RECOVERY" ? "restored" : "info";
-  return <article className={"activity-line " + className} data-kind={tone} data-reminder={state ? "" : undefined} data-state={state}>
+  return <article className={"activity-line " + className} data-kind={tone} data-reminder={reminderId} data-state={state}>
     <svg viewBox="0 0 24 24" role="img" aria-label={problem ? "异常" : REMINDER_KIND_LABEL[kind]}>
       {tone === "alert" ? <path d="M10.3 4.5a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.5 2.5H3.8a1.7 1.7 0 0 1-1.5-2.5zM12 9v5m0 3v.2"/> :
         <><circle cx="12" cy="12" r="9"/><path d={tone === "restored" ? "m8 12 3 3 5-6" : "M12 7v5l3 2"}/></>}
@@ -154,33 +163,82 @@ export function ActivityLine({kind, at, state, children, className, tools, probl
   </article>;
 }
 
+/** One presentation for a notification before and after history loads. */
+export function MonitorActivity({kind, at, item, eventId, eventTitle, content, links, read}: {
+  kind: MonitorNoticeKind; at: string; item: ReminderView | undefined;
+  eventId: string | undefined; eventTitle?: string | undefined; content: string;
+  links: ReminderLinks; read: LocalReminderState["read"];
+}) {
+  const title = item?.title ?? (kind === "ALERT" && eventTitle ? eventTitle : content);
+  const brief = noticeBrief(kind, title, eventTitle);
+  const detail = item ? [item.title, item.body !== item.title && item.body].filter(Boolean).join("\n") : content;
+  const see = () => { if (item) void read(item); };
+  const triage = item && triaged(item) ? links.openTriage : undefined;
+  return <ActivityLine className="mb-chat-notice" kind={kind} at={at}
+    {...(item && {state:item.state,reminderId:item.id})} tools={links.messageTools?.(brief, at)}>
+    <strong>{eventId ? <a href={"#desk/events/" + eventId} title="打开异常记录" onClick={e => {
+      e.preventDefault();
+      see();
+      links.openEvent(eventId);
+    }}>{brief}</a> : brief}</strong>
+    {/* Reading a standalone reminder removes it. Keep its details open until
+        the user navigates away. Pinned history survives a read receipt. */}
+    {(detail !== brief || triage) && <SourceDetails label="查看详情" openLabel="收起详情" onOpen={() => { if (eventTitle) see(); }}>
+      {detail !== brief && <p>{detail}</p>}
+      {triage && <button type="button" className="text-link" onClick={triage}>细查记录</button>}
+    </SourceDetails>}
+  </ActivityLine>;
+}
+
 /**
  * R3 P2-3 (design 验收后被改过): the result's file changed after the pass, so moni asks which one to use. The pick is
  * the owner's click (no Bot answers it); afterwards the card says what was picked and the task is done again.
  */
 const RESULT_USE = ["passed", "current"] as const;
-function ResultChoice({ taskId, choice, chosen }: { taskId: string; choice?: ReminderView["choice"] | undefined; chosen?: string | undefined }) {
-  const [picked, setPicked] = useState(chosen);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-  if (picked || !choice) return <p className="picked">你选了：{picked}</p>;
-  const pick = async (i: number) => {
-    setBusy(true); setProblem("");
-    try { await taskApi.chooseResult(taskId, { revision: choice.revision, use: RESULT_USE[i]! }); setPicked(choice.options[i]); }
-    catch (e) { setProblem(e instanceof Error ? e.message : "没选上，稍后再试。"); }
-    finally { setBusy(false); }
+// History can arrive after the card and move it to another message. The pending
+// request and its receipt belong to the task revision, independent of placement.
+type ChoiceState = { busy: true } | { picked: string } | { problem: string };
+function useResultChoices(refresh: () => void) {
+  const [states,setStates] = useState<Record<string,ChoiceState>>({});
+  const pick = async (taskId:string, choice: NonNullable<ReminderView["choice"]>, index:number) => {
+    const key = taskId + ":" + choice.revision;
+    const prior = states[key];
+    const use = RESULT_USE[index];
+    const label = choice.options[index];
+    if (!use || !label || (prior && !("problem" in prior))) return;
+    setStates(all=>({...all,[key]:{busy:true}}));
+    try {
+      await taskApi.chooseResult(taskId, { revision: choice.revision, use });
+      setStates(all=>({...all,[key]:{picked:label}}));
+      refresh();
+    } catch (e) {
+      const problem = e instanceof Error ? e.message : "没选上，稍后再试。";
+      setStates(all=>({...all,[key]:{problem}}));
+      refresh();
+    }
   };
-  return <div className="row tight" role="group" data-file-task={taskId} aria-label="要用哪份">
-    {choice.options.slice(0, 2).map((label, i) => <button key={label} type="button" className={i ? "compact" : "mb-primary compact"} disabled={busy}
-      onClick={() => void pick(i)}>{label}</button>)}
-    {problem && <small role="alert">{problem}</small>}
+  return { states, pick };
+}
+
+function ResultChoice({ item, results }: { item: ReminderView; results: ReturnType<typeof useResultChoices> }) {
+  const {task,choice,chosen} = item;
+  if (!task) return null;
+  const state = choice && results.states[task.id + ":" + choice.revision];
+  const picked = chosen ?? (state && "picked" in state ? state.picked : undefined);
+  if (picked) return <p className="picked" role="status">你选了：{picked}</p>;
+  if (!choice) return null;
+  return <div className="row tight" role="group" data-file-task={task.id} aria-label="要用哪份">
+    {choice.options.slice(0, 2).map((label, i) => <button key={label} type="button" className={i ? "compact" : "mb-primary compact"} disabled={!!state && "busy" in state}
+      onClick={() => void results.pick(task.id, choice, i)}>{label}</button>)}
+    {state && "problem" in state && <small role="alert">{state.problem}</small>}
   </div>;
 }
 
 /** Some of the reminders, where they fall in the chat. List refresh errors share the workspace retry. */
-export function LocalReminders({ state, items, messageTools, openFile, status = false, openTask, openEvent, openGoal, openTarget, openTriage }: ReminderLinks & {
+export function LocalReminders(props: ReminderLinks & {
   state: LocalReminderState; items: readonly ReminderView[]; status?: boolean;
 }) {
+  const { state, items, messageTools, openFile, status = false, openTask, openEvent, openGoal, openTarget } = props;
   const { read } = state;
   // The title opens the source. No separate row of actions under a notification.
   function title(item: ReminderView) {
@@ -201,12 +259,15 @@ export function LocalReminders({ state, items, messageTools, openFile, status = 
     {items.length > 0 && <h4>动态</h4>}
     {status && state.readProblem && <p className="mb-reminder-failed" role="alert">{state.readProblem}</p>}
     <DisplayGuard onFail={state.displayFailed} version={items.map((item) => item.id + item.state).join(",")}>
-      {items.map(item => <ActivityLine key={item.id} kind={item.kind} at={item.createdAt} state={item.state} tools={tools(item)} problem={!!item.problem}
+      {items.map(item => item.kind === "ALERT" || item.kind === "RECOVERY"
+        ? <MonitorActivity key={item.id} item={item} at={item.createdAt} kind={item.kind} content={item.body}
+            eventId={item.eventId ?? (item.target?.type === "event" ? item.target.id : undefined)} links={props} read={read} />
+        : <ActivityLine key={item.id} reminderId={item.id} kind={item.kind} at={item.createdAt} state={item.state} tools={tools(item)} problem={!!item.problem}
         className={"mb-reminder is-" + item.kind.toLowerCase() + (item.goal ? " mb-goal-result" : "") + (item.problem ? " is-problem" : "")}>
         {item.goal && <small>这次交办的结果</small>}
         {item.problem && <small className="mb-problem">异常</small>}
         {title(item)}
-        {(item.patrol || (item.kind === "NOTICE" && item.target)) && (item.body || item.quiet)
+        {(item.problem || item.patrol || (item.kind === "NOTICE" && item.target)) && (item.body || item.quiet)
           ? <SourceDetails label="看详情">{item.body && <p>{item.body}</p>}
             {item.quiet && <p>安静时段内仅在这里显示，未响铃或外发。</p>}</SourceDetails>
           : item.body && item.body !== item.title && <p>{item.body}</p>}
@@ -217,10 +278,9 @@ export function LocalReminders({ state, items, messageTools, openFile, status = 
         {/* Keep the original download link available outside the chat viewer. */}
         {item.files?.map(f => <a key={f.href} className="mb-result-file" href={f.href} target="_blank" rel="noopener"
           onClick={e=>{void read(item);if(openFile&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey){e.preventDefault();openFile(f.href,f.name)}}}>打开 {f.name}</a>)}
-        {(item.choice || item.chosen) && item.task && <ResultChoice taskId={item.task.id} choice={item.choice} chosen={item.chosen} />}
-        {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
+        {(item.choice || item.chosen) && item.task && <ResultChoice item={item} results={state.results} />}
       </ActivityLine>)}
-      {status && state.more > 0 && <p className="mb-reminder-more">还有 {state.more} 条未读提醒，可在“运行概览 · 通知回执”查看。</p>}
+      {status && state.more > 0 && <p className="mb-reminder-more">还有 {state.more} 条未读提醒，可在“系统健康 · 通知回执”查看。</p>}
     </DisplayGuard>
   </section>;
 }

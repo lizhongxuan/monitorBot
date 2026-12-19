@@ -1,3 +1,4 @@
+import { displayName, type FilePage } from "./file-contract";
 import { Records } from "./Records";
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { request } from "./api";
@@ -8,15 +9,39 @@ export type Entry = {id:string; unread?:boolean; title:string; compactTitle?:str
 type Nav = (next:Destination)=>void;
 export const matchesEntry = (r:Entry,q:string) => [r.title,r.id,r.kind,r.detail].join(" ").toLowerCase().includes(q.trim().toLowerCase());
 
-export function Finder({items, close}: {items:Entry[];close:()=>void}) {
+export function Finder({items, close, openFile}: {
+  items:Entry[]; close:()=>void; openFile:((file:{id:string;name:string})=>void)|undefined;
+}) {
   const [query,setQuery] = useState("");
+  const [files,setFiles]=useState<{query:string;page?:FilePage}>();
+  const term=openFile ? query.trim() : "";
+  useEffect(()=>{
+    if (!term) return;
+    const controller=new AbortController();
+    const {signal}=controller;
+    const timer=window.setTimeout(()=>{
+      request<FilePage>("/api/monitor/files?"+new URLSearchParams({view:"recent",q:term}),{signal})
+        .then(page=>{if(!signal.aborted)setFiles({query:term,page});})
+        .catch(()=>{if(!signal.aborted)setFiles({query:term});});
+    },180);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[term]);
+  const current=term && files?.query===term ? files : undefined;
   const results = items.filter(r=>matchesEntry(r,query));
+  for(const f of current?.page?.items ?? []) {
+    const title=displayName(f);
+    results.push({id:"file:"+f.id,title,kind:"文件",detail:"文件 · "+(f.task ?? "我添加的"),
+      target:()=>openFile?.({id:f.id,name:title})});
+  }
+  // Exact matches lead. Preserve the existing order for tied matches.
+  const exact=(entry:Entry)=>entry.title.toLowerCase()===query.trim().toLowerCase();
+  results.sort((a,b)=>Number(exact(b))-Number(exact(a)));
   const run = (r:Entry) => {close();r.target(query.trim());};
   // The dialog focuses its first button (×) when it opens; the cursor belongs in the search box.
   useEffect(()=>{ document.querySelector<HTMLInputElement>(".finder input")?.focus(); },[]);
   // Design (quickFind): a titled dialog, one row per item (title, one line under it, ›), ↑ ↓ to move, Enter to open.
   const move = (e:KeyboardEvent<HTMLElement>) => {
-    if (e.key!=="ArrowDown" && e.key!=="ArrowUp") return;
+    if (e.nativeEvent.isComposing || (e.key!=="ArrowDown" && e.key!=="ArrowUp")) return;
     e.preventDefault();
     const box=e.currentTarget.closest(".finder")!;
     const rows=[...box.querySelectorAll<HTMLElement>(".finder-results button")];
@@ -28,11 +53,14 @@ export function Finder({items, close}: {items:Entry[];close:()=>void}) {
     <div className="finder" onKeyDown={move}>
       <header className="finder-head"><h2>查找事项与操作</h2>
         <button className="drawer-close" aria-label="关闭搜索" onClick={close}>×</button></header>
-      <input type="search" aria-label="搜索工作台" placeholder="搜索子会话、事项、Bot 或操作" value={query}
+      <input type="search" aria-label="搜索工作台" maxLength={200} placeholder={openFile?"搜索任务、文件、监控或设置":"搜索异常、监控或页面"} value={query}
         onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing && results[0])run(results[0]);}}/>
-      <div className="finder-results">{results.map(r=><button key={r.id} onClick={()=>run(r)}>
+      <div className="finder-results">{results.map(r=><button key={r.kind+":"+r.id} onClick={()=>run(r)}>
         <span><b>{r.title}</b><small>{r.detail || r.kind}</small></span><Glyph name="right"/></button>)}
-      {!results.length && <p>没有匹配的记录</p>}</div>
+      {term && !current ? <p role="status">正在查找文件…</p>
+        : current && !current.page ? <p role="alert">文件暂时无法搜索，其他结果仍可打开。</p>
+        : !results.length ? <p role="status">没有匹配的记录</p>
+        : current?.page?.next && <p>只列出了部分文件，请再输入几个字缩小范围。</p>}</div>
       <small className="finder-keys" aria-hidden="true">↑ ↓ 选择　Enter 打开　Esc 关闭</small>
     </div>
   </Dialog>;
@@ -56,14 +84,20 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
   const [picked,setPicked]=useState(()=>location.hash.split("/")[2] ?? "");
   const list = mode==="todo"?unread:events;
   useEffect(()=>{
-    setPicked(location.hash.split("/")[2] ?? "");
-    setPage(0);
+    const read = () => {
+      setPicked(location.hash.split("/")[2] ?? "");
+      setPage(0);
+    };
+    read();
+    window.addEventListener("hashchange",read);
+    return ()=>window.removeEventListener("hashchange",read);
   },[mode]);
   const visible = list.filter(r=>matchesEntry(r,query) && (!filter || filter===r.kind));
   // Keep the detail open when the receipt removes its row from the unread list.
   const current=events.find(row=>row.id===picked);
   // An older check or an event beyond the current page still has a real URL.
   const canOpen=!!current || /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(picked);
+  const noEvents=!problem && !events.length && !picked && !query && !filter && mode==="events";
   const selectedIndex=visible.findIndex(row=>row.id===picked);
   const index=selectedIndex>=0 ? Math.floor(selectedIndex/5) : Math.min(page,Math.max(0,Math.ceil(visible.length/5)-1));
   const rows=visible.slice(index*5,index*5+5);
@@ -75,7 +109,7 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
   useEffect(()=>{
     if (selectedIndex>=0) setPage(index);
   },[index,selectedIndex]);
-  return <div className={"desk-split"+(canOpen || (picked && !problem)?" picked":"")}>
+  return <div className={"desk-split"+(canOpen || (picked && !problem)?" picked":"")+(noEvents?" ux-desk-empty":"")}>
     <aside className="desk-list" aria-label="异常列表">
       <div className="desk-tabs">
         <h2>异常</h2>
@@ -86,7 +120,7 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
           setSearch(!search);setQuery("");setFilter("");reset();
         }}>{search?"×":<Glyph name="search"/>}</button>{refresh}
       </div>
-      {search && <div className="desk-search"><input type="search" value={query} placeholder="标题、编号或对象" aria-label="搜索异常"
+      {search && <div className="desk-search"><input autoFocus type="search" value={query} placeholder="标题、编号或对象" aria-label="搜索异常"
         onChange={e=>{setQuery(e.target.value);reset();}}/>
         <select aria-label="异常分类" value={filter} onChange={e=>{setFilter(e.target.value);reset();}}>
           <option value="">全部</option>{[...new Set([...list.map(r=>r.kind),filter])].filter(Boolean).map(k=><option key={k}>{k}</option>)}
@@ -94,7 +128,14 @@ export function Desk({unread,events,mode,navigate,refresh,detail,problem}:{
       <div className="desk-queue">
         {problem}
         {rows.map(row=><DeskItem key={row.id} row={row} selected={row===current} open={choose}/>)}
-        {!rows.length && !problem && <div className="desk-empty">{query||filter?"没有匹配项":mode==="todo"?"没有未查看的异常":"还没有异常"}</div>}
+        {!rows.length && !problem && <div className="ux-start">
+          <span className="ux-mark"><Glyph name={query||filter?"search":"events"} /></span>
+          <h2>{query||filter?"没有匹配项":mode==="todo"?"没有未查看的异常":"还没有异常"}</h2>
+          {query||filter ? <button className="text-link" onClick={()=>{setQuery("");setFilter("");reset();}}>清除筛选</button>
+            : mode==="todo" ? <button className="text-link" onClick={()=>navigate("events")}>查看全部异常</button>
+            : <><p>有异常时会在这里提醒你。日常检查结果可在监控里查看。</p>
+              <button className="text-link" onClick={()=>navigate("reviews")}>查看监控</button></>}
+        </div>}
       </div>
       {visible.length>5 && <footer><span>{visible.length ? (index*5+1)+"–"+(index*5+rows.length)+" / ":""}共 {visible.length} 条</span>
         {visible.length>5 && <div><button disabled={!index} aria-label="上一页" onClick={()=>{choose("");setPage(index-1);}}>‹</button>

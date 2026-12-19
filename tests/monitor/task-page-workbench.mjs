@@ -1,5 +1,5 @@
 // 2026-12-17 任务页按工作项（任务 → 工作项 → 工作项详情）. Everything is REAL: the server, login, task rows and the
-// records the work items come from (plans, trial runs, recorded steps, acceptance, cards). Nothing is mocked in the browser.
+// records the work items come from (plans, trial runs, recorded steps, acceptance, cards). One failed read is injected to verify recovery without restarting the task.
 // - The task page scrolled to the bottom never shows the chat page under it (the user's bug: .mb-workspace's display
 //   beat the hidden attribute), and neither do 异常, 监控, 系统健康 or 我的设置.
 // - A task moni could not plan lists its six tries, each with the reason in plain words; the list row's middle line is
@@ -80,6 +80,7 @@ try {
   const planning = await accept("整理本月订单");
   await plan(planning.id, 1, "SENDING");
   await page.reload();
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   const rail = page.locator(".mb-workspace > .mb-rail");
   const planningRow = rail.locator(".task-row").filter({ hasText: planning.title });
   const taskCount = n => rail.getByRole("tab", { name: "任务，运行中 " + n, exact: true }).waitFor();
@@ -96,9 +97,25 @@ try {
   await planningRow.waitFor({ state: "hidden" });
   await taskCount(1);
   await search.press("Escape");
+  const recordUrl = "**/api/monitor/tasks/" + planning.id + "/work";
+  await page.route(recordUrl, route => route.fulfill({status:503,body:""}));
   await planningRow.click();
+  const retry = page.locator(".task-reader").getByRole("button",{name:"重新读取",exact:true});
+  await retry.waitFor();
+  await page.unroute(recordUrl);
+  await retry.click();
   await page.locator(".task-list-panel .task-row").filter({ hasText: planning.title }).getByText("运行中", { exact: true }).waitFor();
   await page.locator('.task-reader .work-item[data-status="running"]').getByText(/正在安排怎么做/).waitFor();
+  await page.getByLabel("筛选任务阶段").selectOption("done");
+  await page.getByText("没有符合条件的任务",{exact:true}).first().waitFor();
+  assert.equal(await page.locator(".task-reader .task-actions").count(),0);
+  await page.locator(".task-list-panel").getByRole("button",{name:"清除筛选"}).click();
+  await page.locator(".task-reader h1").getByText(planning.title).waitFor();
+  await page.keyboard.press("Control+k");
+  await page.getByLabel("搜索工作台").fill(planning.title);
+  await page.locator(".finder-results button").filter({hasText:"任务 · 运行中"}).first().click();
+  await page.waitForURL("**/#tasks/t/"+planning.id);
+  await page.locator(".task-reader h1").getByText(planning.title).waitFor();
   await page.goto(url + "/#chat/main");
   await taskCount(1);
   await run(`UPDATE monitor_task_plans SET status='DONE',output='{"value":{"ask":"按哪一列汇总？"}}',updated_at=clock_timestamp()
@@ -429,6 +446,10 @@ try {
 
   // A second confirmation for the same task is a new unread item, even if the task count stays one.
   const secondCard = await confirmMerge("合并 feat/customer 到 main");
+  const pending = await (await page.request.get(url + "/api/monitor/pending")).json();
+  const mergeRows = pending.items.filter(row => row.taskId === merge.id);
+  assert.equal(mergeRows.length, 1);
+  assert.deepEqual(mergeRows[0].decisionKeys, [firstCard.id,secondCard.id].sort().map(id => "confirmation:" + id));
   await reviewTab.getByTitle("1 条未读").waitFor();
   await reviewTab.click();
   await live("feat/customer").waitFor();

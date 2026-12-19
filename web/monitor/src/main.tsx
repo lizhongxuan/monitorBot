@@ -6,6 +6,7 @@ import "./workbench.css";
 import "./incident.css";
 // Tool final audit P2-11: the system dark mode, generated from every stylesheet (web/monitor/dark-theme.mjs).
 import "./workspace.css";
+import "./experience.css";
 import "./dark.css";
 
 const rootElement = document.getElementById("root");

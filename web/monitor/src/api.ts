@@ -60,6 +60,8 @@ function requestFailure(error: unknown, signal?: AbortSignal, timeoutSignal?: Ab
   return new MonitorConnectionError("连不上这台电脑上的 MonitorBot。请确认应用已启动，再试一次。", { cause: error });
 }
 
+export const LEGACY_SEND_REJECTED = "这条消息没发出。请刷新页面后重新发送。";
+
 function errorDetail(body: unknown, status: number): string {
   if (status >= 500) return "服务暂时不可用，请稍后重试。";
   if (body && typeof body === "object") {
@@ -76,7 +78,7 @@ function errorDetail(body: unknown, status: number): string {
           : undefined;
     // An older local server can still reject a send during an upgrade.
     if (status === 409 && detail?.startsWith("当前只能查询本项目的告警、任务或运行中的监控"))
-      return "这条消息没发出。请刷新页面后重新发送。";
+      return LEGACY_SEND_REJECTED;
     if (detail) return detail.slice(0, 300);
   }
   return "请求失败（HTTP " + status + "）";
@@ -316,6 +318,11 @@ export const monitorApi = {
       ...(draft.cadenceSeconds !== undefined ? { cadenceSeconds: draft.cadenceSeconds } : {}),
     }),
   }),
+
+  watchAction: (id: string, revision: string, action: import("./types").WatchAction) =>
+    request<unknown>("/api/monitor/rules/" + encodeURIComponent(id) + "/watch", {
+      method: "POST", body: JSON.stringify({requestId: crypto.randomUUID(), revision, action}),
+    }),
 
   configurationAction: (
     kind: "rules" | "collectors",

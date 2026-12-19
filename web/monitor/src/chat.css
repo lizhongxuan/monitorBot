@@ -31,10 +31,13 @@
 .mb-chat > header button { white-space: nowrap; }
 .mb-chat > header b { border-radius: 8px; padding: 0 6px; color: #4942bb; background: var(--wash); font-size: 12px; font-weight: 550; }
 
-.mb-transcript { overflow-y: auto; flex: 1; padding: 24px; }
+/* Keep absolute descendants (including the live reply's visually hidden author)
+   inside this scrollport, even before the message toolbar exists. */
+.mb-transcript { position: relative; overflow-y: auto; flex: 1; padding: 24px; }
 .mb-empty { overflow-y: auto; }
 .mb-empty .mb-transcript { flex: none; margin-top: auto; overflow: visible; }
-.mb-welcome { display: grid; justify-items: center; gap: 12px; }
+.mb-welcome { display: grid; justify-items: center; gap: 10px; text-align: center; text-wrap: balance; }
+.mb-compose form.drag-file { outline: 2px dashed var(--accent); outline-offset: 4px; }
 .mb-welcome .mb-bot { width: 52px; height: 52px; background: linear-gradient(145deg,#8173fe,#4d3bd5); color: white; border-radius: 17px; box-shadow: 0 6px 16px #5546dc21; }
 .mb-welcome svg { width: 32px; height: 32px; }
 .mb-welcome h2 { font-size: clamp(23px, 2.1vw, 30px); font-weight: 650; letter-spacing: -.6px; }
@@ -64,9 +67,6 @@
 .mb-compose > .mb-error { margin-bottom: 8px; }
 .mb-stream a { color: var(--accent); text-underline-offset: 3px; }
 .mb-stream .mb-refs button { color: var(--accent); text-align: left; display: flex; padding-inline: 0; }
-.mb-starters { display: flex; justify-content: center; margin-top: 18px; gap: 10px; }
-.mb-starters button { padding: 6px 13px; border: 1px solid #e5e7f0; border-radius: 24px; font-size: 13px; color: #444d63; }
-.mb-starters svg { color: #726ad6; width: 16px; }
 .mb-job { gap: 12px; white-space: pre-wrap; margin: 20px 0 12px; }
 .mb-job button, .mb-job summary { color: var(--accent); cursor: pointer; justify-self: start; }
 .mb-job > details { padding-block: 10px; border-block: 1px solid var(--edge); }
@@ -114,9 +114,6 @@
   .mb-compose { width: calc(100% - 20px); }
   .mb-compose form { padding: 7px; border-radius: 16px; gap: 4px; }
   .mb-workspace .mb-compose textarea, .mb-dialog input[type=search] { font-size: 16px; }
-  .mb-starters { gap: 6px; }
-  .mb-starters button { font-size: 12px; padding: 5px 9px; }
-  .mb-starters svg { display: none; }
   .mb-welcome h2 { font-size: 21px; }
   .mb-dialog { padding-inline: 14px; }
   .mb-list button { flex-wrap: wrap; }
@@ -175,7 +172,6 @@
   .mb-welcome .mb-bot { display: none; }
   .mb-welcome h2 { font-size: 19px; }
   .mb-empty .mb-compose { padding-bottom: max(env(safe-area-inset-bottom),8px); }
-  .mb-starters { margin-top: 10px; }
 }
 
 .mb-dialog[data-view="对话工具"] {width:min(224px,92vw);padding:7px;border-radius:15px;box-shadow:0 6px 28px #14204018,0 1px 5px #1420400a}

@@ -167,13 +167,17 @@ try {
   await page.locator(".config-record > summary").filter({hasText:"用户活动巡检"}).click();
   await reason.waitFor();
   assert.equal(await reason.inputValue(), "已核对账号范围和采集周期");
-  // Another administrator upgrades the collector after the reviewer chose v1.
-  await post("collectors/"+collector.id+"/versions", {
-    name:"模拟用户 demo-user-09 采集器",expectedVersion:1, cadenceSeconds:90,
-    definition:{capabilityId:capability.id,objectType:"user_activity",sampleEvents:[],parameters:{}},
-  });
-  await post("collectors/"+collector.id+"/versions/2/reviews", {expectedVersion:2,decision:"approve"});
-  await collectorAction("activate",2);
+  // Hold the actual POST while another administrator upgrades the collector.
+  // A background refresh before the click could already disable the old version.
+  await page.route("**/api/monitor/rules/"+rule.id+"/versions/1/reviews", async route => {
+    await post("collectors/"+collector.id+"/versions", {
+      name:"模拟用户 demo-user-09 采集器",expectedVersion:1, cadenceSeconds:90,
+      definition:{capabilityId:capability.id,objectType:"user_activity",sampleEvents:[],parameters:{}},
+    });
+    await post("collectors/"+collector.id+"/versions/2/reviews", {expectedVersion:2,decision:"approve"});
+    await collectorAction("activate",2);
+    await route.continue();
+  }, {times:1});
   await action("批准版本",409);
   await card.getByText(/原采集器版本或授权已变化/).waitFor();
   assert(await card.getByRole("button",{name:"批准版本"}).isDisabled());
@@ -206,7 +210,7 @@ try {
   await click("对话工具");
   const tools = page.getByRole("dialog",{name:"对话工具"});
   // Manual sessions start from the sidebar. File tools need a local Bot.
-  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["附加文件","做到完成","Show and tell"]);
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["附加文件","做到完成","截屏说明"]);
   assert(await tools.getByRole("button",{name:"附加文件"}).isDisabled());
   assert.equal(await input.inputValue(),"");
   assert.equal(calls.length,0);
@@ -273,6 +277,7 @@ try {
   assert.equal(await input.inputValue(),"不要把这条未发草稿传到目标线程");
   await page.setViewportSize({width:1280,height:800});
   // The right column is the current session's detail, not a second task list.
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   const rail = page.locator(".mb-rail");
   const box = await rail.boundingBox();
   assert(box.x > 900 && box.height > 600, "detail rail should occupy the right column");
@@ -390,20 +395,21 @@ try {
   for (let n=0;n<20;n++) await post("chats/messages",{message:"你是谁？"});
   const legacy=await post("chats/messages",{message:"我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成."});
   await page.reload();
+  await page.getByRole("button", { name: "展开会话栏" }).click();
   const side = page.locator(".mb-side");
   // Design round 11: the left column is one list of every sub-session, newest first (no groups, no search).
   await side.locator(".mb-sub-row").first().waitFor();
   assert((await side.locator(".mb-sub-row").count()) >= 20);
   assert.match(await side.locator(".mb-sub-row").first().innerText(),/我要监控每次发版/);
   await side.locator(".mb-sub-row").filter({hasText:"我要监控每次发版"}).first().click();
-  await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
+  await page.locator(".mb-reply").getByText(/已记录到「监控缺口」/).waitFor();
   assert.equal(await page.getByLabel("给 moni 发消息").count(),0);
   await page.locator(".sub-readonly").getByText(/只读/).waitFor();
   assert.equal(new URL(page.url()).hash,"#chat/"+legacy.id);
-  await click("查看 AI 述求");
+  await click("查看监控缺口");
   await page.locator(".gap-row").getByText("缺少 用户故事 数据能力").waitFor();
   await click("Bot 对话");
-  await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
+  await page.locator(".mb-reply").getByText(/已记录到「监控缺口」/).waitFor();
   await page.locator(".sub-readonly").getByRole("button",{name:"在主会话里说"}).click();
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
@@ -415,7 +421,7 @@ try {
   }
   // An old #chat/<id> link still opens that conversation, read-only.
   await page.goto(url+"/#chat/"+legacy.id);
-  await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
+  await page.locator(".mb-reply").getByText(/已记录到「监控缺口」/).waitFor();
   await page.locator(".sub-readonly").waitFor();
   await page.goto(url+"/#chat/"+chatId);
   await page.getByLabel("给 moni 发消息").waitFor();
@@ -436,9 +442,8 @@ try {
     assert.equal(await page.locator(".sub-readonly").count(),0);
     await page.waitForFunction(()=>document.activeElement?.matches(".mb-compose textarea"));
     const tabs=page.getByRole("group",{name:"子会话视图"});
-    await tabs.getByRole("button",{name:"审核与提问"}).click();
-    await page.locator("#chat-reviews").getByText("暂时没有需要回复的事项").waitFor();
-    await tabs.getByRole("button",{name:"对话",exact:true}).click();
+    assert.equal(await tabs.getByRole("button",{name:"审核与提问"}).count(),0);
+    await tabs.getByText("新会话",{exact:true}).waitFor();
     const id=new URL(page.url()).hash.slice("#chat/".length);
     assert.notEqual(id,chatId);
     assert.deepEqual((await pool.query("SELECT kind,task_id,owner_bot,legacy_at FROM monitor_chats WHERE id=$1",[id])).rows,
@@ -501,6 +506,35 @@ try {
   assert.deepEqual(decisions,[{actionId:responses[0].id,behavior:"allow"},
     {actionId:responses[1].id,behavior:"answer",message:"仅标题"},{actionId:responses[2].id,behavior:"deny"}]);
   assert.equal(await page.locator(".mb-action").count(),0);
+  // File gestures use local, synthetic bytes. They never send a chat message or replace context.
+  const posted = [];
+  page.on("request", r => { if (r.method()==="POST" && r.url().endsWith("/chats/messages")) posted.push(r.url()); });
+  const giveFiles = (event,names) => input.evaluate((el,{event,names})=>{
+    const data = new DataTransfer();
+    for (const name of names) data.items.add(new File(["local example"],name,{type:"text/plain"}));
+    const transfer = type => el.dispatchEvent(type==="paste"
+      ? new ClipboardEvent(type,{clipboardData:data,bubbles:true,cancelable:true})
+      : new DragEvent(type,{dataTransfer:data,bubbles:true,cancelable:true}));
+    if(event==="drop")transfer("dragover");
+    return !transfer(event);
+  },{event,names});
+  await input.fill("这份草稿要保留");
+  assert(await giveFiles("drop",["一.txt","二.txt"]));
+  await page.getByText(/一次只能附加一个文件/).waitFor();
+  assert.equal(await page.locator(".composer-choice").count(),0);
+  assert(await giveFiles("drop",["一.txt"]));
+  await page.locator(".composer-choice").getByText("一.txt").waitFor();
+  assert(await giveFiles("paste",["二.txt"]));
+  await page.getByText(/已有附件、引用或其他操作/).waitFor();
+  assert.equal(await page.locator(".fp-draft").innerText(),"一.txt");
+  await click("移除对话工具");
+  assert(await giveFiles("paste",["二.txt"]));
+  await page.locator(".composer-choice").getByText("二.txt").waitFor();
+  await click("移除对话工具");
+  assert.equal(await input.inputValue(),"这份草稿要保留");
+  assert.equal(await page.locator(".mb-compose .mb-error, .drag-file").count(),0);
+  assert.deepEqual(posted,[]);
+  console.log("PASS: draft-only file drop and paste, no auto-send or replacement");
   // The main session is bound to a local Bot again: file tools are available.
   await click("对话工具");
   const chooser=page.waitForEvent("filechooser");

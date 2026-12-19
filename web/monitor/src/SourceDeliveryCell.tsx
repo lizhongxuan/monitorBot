@@ -5,6 +5,6 @@ export function SourceDeliveryCell({ delivery }: { delivery?: SourceDelivery | u
   if (!delivery) return <>—</>;
   return <>
     {delivery.label}
-    <small>{delivery.reason}</small>
+    {delivery.reason && <details className="source-reason"><summary>查看说明</summary><small>{delivery.reason}</small></details>}
   </>;
 }

@@ -190,7 +190,11 @@ export async function pollMonitors(tx: StoreTransaction): Promise<PollMonitor[]>
 /** The cadence a collector runs at now: the member's setting, else the version's. */
 export async function collectorCadence(tx: StoreTransaction, collectorId: string, versionCadence: number): Promise<number> {
   const r = await row(tx, CADENCE + collectorId);
-  const n = r ? Number(r.value) : NaN;
+  return effectiveCollectorCadence(versionCadence, r?.value);
+}
+
+export function effectiveCollectorCadence(versionCadence: number, override: unknown): number {
+  const n = Number(override);
   return Number.isSafeInteger(n) && n >= CADENCE_MIN && n <= CADENCE_MAX ? n : Math.max(CADENCE_MIN, Math.min(CADENCE_MAX, versionCadence || 60));
 }
 

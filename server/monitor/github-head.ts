@@ -49,3 +49,11 @@ export function headTarget(objectType: unknown, scope: Record<string, unknown>):
   const repo = scope.description;
   return objectType === HEAD_OBJECT && validRepository(repo) && isDeepStrictEqual(scope, headScope(repo)) ? repo : undefined;
 }
+
+// Used for draft creation and verification before offering the public read controls.
+export function headChecks(repository: string) {
+  return [
+    { id: "head-changed", field: "transition.hasPrevious", operator: "equals", value: true, outcome: "RISK", reason: `${repository} 默认分支最新提交发生变化。` },
+    { id: "first-head", field: "transition.hasPrevious", operator: "equals", value: false, outcome: "PASS", reason: "首次采集，记下当前提交作为基准。" },
+  ];
+}

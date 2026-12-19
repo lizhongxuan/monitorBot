@@ -12,6 +12,7 @@ import { initializeLocal } from "./monitor/personal.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
+import { registerGrowth } from "./routes/monitor/growth.ts";
 import { registerMonitorRoutes } from "./routes/monitor/index.ts";
 import { storeScope } from "./routes/monitor/shared.ts";
 import { AJV_OPTIONS, rejectUnknownFields } from "./strict-schemas.ts";
@@ -20,6 +21,7 @@ export interface MonitorAppOptions {
   config: AppConfig;
   database: MonitorDatabase;
   webRoot?: string;
+  automaticGrowth?: boolean;
   // Test hook: every route with the parts closed to unknown fields and its final schema.
   onRouteSchema?: (route: string, parts: string[], schema: unknown) => void;
 }
@@ -68,6 +70,7 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
 
   await registerAuthRoutes(app, config, database);
   await registerMonitorRoutes(app, { config, database });
+  if (config.personal) registerGrowth(app, config.personal, database, options.automaticGrowth === true && config.nodeEnv !== "test");
 
   const webRoot = options.webRoot ?? resolve(process.cwd(), "dist/web");
   if (existsSync(resolve(webRoot, "index.html"))) {
@@ -104,7 +107,7 @@ export async function start(): Promise<void> {
   try {
     await verifyRuntimeDatabase(pool, config);
     if (config.localFixtureAuth) await seedLocalFixture(pool);
-    const app = await createMonitorApp({ config, database });
+    const app = await createMonitorApp({ config, database, automaticGrowth: true });
     await app.listen({ host: config.host, port: config.port });
     process.stdout.write(`monitor API listening on ${config.host}:${config.port}\n`);
     const shutdown = async () => {

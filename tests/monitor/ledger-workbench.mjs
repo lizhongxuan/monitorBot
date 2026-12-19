@@ -122,6 +122,7 @@ try {
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
 
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
   // Design round 11: the right column is the task list (no 这次交办 rows there); a hand-over is opened from its result line.

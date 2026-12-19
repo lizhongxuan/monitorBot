@@ -38,6 +38,8 @@ export interface ReminderView {
   target?: { type: "rule" | "collector" | "task" | "event" | "bot" | "chat" | "setting" | "plugin" | "tool"; id: string };
   /** 定法 18: told in quiet hours (shown at once, without sound, never sent to a channel). */
   quiet?: boolean;
+  /** Triage exhausted its allowance. The owner must check the event, but there is no separate pending card. */
+  reviewRequired?: true;
   /** D1: how many notices about the same thing this one line stands for (merged within 10 seconds). */
   mergedCount?: number;
   /** Flywheel S1/S6: a task result's files as they passed acceptance, opened from the main session (the kept copy). */

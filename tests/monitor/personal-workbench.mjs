@@ -174,7 +174,16 @@ try{
   assert.equal(await composer.inputValue(),"未发送的草稿");
   await composer.fill("现在有哪些未关闭的告警？");
   await composer.press("Enter");
-  await page.getByText(/异常记录 · 共 0 条/).first().waitFor();
+  // There is no semantic router on this second server. A rejected turn stays editable.
+  await page.getByRole("alert").filter({hasText:"本机助手服务未连接"}).waitFor();
+  assert.equal(await composer.inputValue(),"现在有哪些未关闭的告警？");
+  await page.getByRole("link",{name:"检查 Bot 设置"}).click();
+  await page.getByLabel("主 Bot 名称").first().waitFor();
+  await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"异常"}).click();
+  await page.getByText("还没有异常",{exact:true}).first().waitFor();
+  await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"Bot 对话"}).click();
+  assert.equal(await composer.inputValue(),"现在有哪些未关闭的告警？");
+  assert.equal(await page.locator(".mb-mine").filter({hasText:"现在有哪些未关闭的告警？"}).count(),0);
   assert.doesNotMatch(await page.locator("body").innerText(),/演示角色|登录|超级管理|企业账号|提醒管理员/);
   assert.deepEqual(errors,[]);
   console.log("PASS: fresh personal PC, no login or roles, two bots, automatic web read, restart and pinned chat");

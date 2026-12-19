@@ -12,6 +12,7 @@ import type { AppConfig } from "../config.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { decideTriage, listTriage, openInvestigation, readVerdict, sweepInvestigations, triageBrief, triagePerRuleDay, VERDICT_FILE } from "./investigations.ts";
 import { SOURCE_EVENT_MODEL } from "./model-budget.ts";
+import { listReminders } from "./local-reminders.ts";
 import { pendingDecisions } from "./notice-reminders.ts";
 import {
   claimJobs, createCollectorWithVersion, createRuleWithVersion, enqueueJob, reviewCollectorVersion, reviewRuleVersion,
@@ -142,6 +143,8 @@ describe("D2 limits and verdict files", () => {
     expect(await open("build-x10")).toBeUndefined();
     const limited = await q<{ title: string; body: string }>(`SELECT title, body FROM monitor_reminders WHERE kind='NOTICE' AND notice_event='TRIAGE_LIMIT'`);
     expect(limited).toEqual([{ title: "规则「构建必须通过」今天细查次数用完了，要你看", body: expect.stringContaining("今天细查了 2 次，每条规则每天最多 2 次") }]);
+    const reminders = await f.database.transaction(f.scope, tx => listReminders(tx));
+    expect(reminders.items.find(item => item.title === limited[0]!.title)?.reviewRequired).toBe(true);
     // Told once a day: another limited triage adds no second line.
     expect(await open("build-x11")).toBeUndefined();
     expect(await q(`SELECT 1 FROM monitor_reminders WHERE notice_event='TRIAGE_LIMIT'`)).toHaveLength(1);

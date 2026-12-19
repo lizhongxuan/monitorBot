@@ -2060,18 +2060,23 @@ export async function appendAudit(
 
 export async function listAudit(
   tx: StoreTransaction,
-  options: { limit?: number; objectType?: string; objectId?: string; action?: string } = {},
+  options: { limit?: number; objectType?: string; objectId?: string; action?: string; groupGrowth?: boolean } = {},
 ): Promise<Record<string, unknown>[]> {
   const limit = Math.max(1, Math.min(500, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
     `SELECT id, user_id AS "userId", action, object_type AS "objectType", object_id AS "objectId",
             outcome, authorization_ref AS "authorizationRef", details, occurred_at AS "occurredAt"
-       FROM audit_log WHERE organization_id = $1 AND project_id = $2
+       FROM audit_log a WHERE organization_id = $1 AND project_id = $2
          AND ($3::text IS NULL OR object_type = $3) AND ($4::text IS NULL OR object_id = $4)
          AND ($5::text IS NULL OR action = $5)
+         AND (NOT $7::boolean OR a.action <> 'growth.model.request' OR NOT EXISTS (
+           SELECT 1 FROM audit_log newer
+            WHERE newer.organization_id=$1 AND newer.project_id=$2 AND newer.action=a.action
+              AND newer.object_id=a.object_id AND (newer.occurred_at,newer.id) > (a.occurred_at,a.id)
+         ))
        ORDER BY occurred_at DESC, id DESC LIMIT $6`,
     [tx.scope.organizationId, tx.scope.projectId, options.objectType ?? null,
-      options.objectId ?? null, options.action ?? null, limit],
+      options.objectId ?? null, options.action ?? null, limit, options.groupGrowth ?? false],
   );
   return result.rows;
 }

@@ -80,12 +80,12 @@ export function endCommand(key: string, requestId: string) {
 export type CommandOutcome =
   | { ok: true; task: TaskView; command: TaskCommandView }
   | { ok: false; skipped: true }
-  | { ok: false; skipped?: false; text: string; conflict: boolean; retry: boolean; task?: TaskView };
+  | { ok: false; skipped?: false; text: string; detail?: string; conflict: boolean; retry: boolean; task?: TaskView };
 
 const lostReply = (e: unknown) => !(e instanceof MonitorApiError) || e.status === 408 || e.status === 429 || e.status >= 500;
 
-export const CONFLICT_TEXT = "任务刚有变化（可能在别处改过），已刷新到最新状态。请核对后再操作。";
-export const RETRY_TEXT = "没有收到回复。再点一次会用同一个请求编号重试，不会重复执行。";
+export const CONFLICT_TEXT = "任务已更新，请核对后再提交。";
+export const RETRY_TEXT = "暂时没收到回复。可以重试，不会重复执行。";
 
 // One command per task at a time. The set is checked synchronously, so a
 // double click or a fast second click never sends a second request.
@@ -114,7 +114,8 @@ export function createCommandRunner(deps: {
         const latest = conflict ? await deps.get(task.id).catch(() => undefined) : undefined;
         const server = e instanceof Error && e.message ? e.message : "";
         return { ok: false, conflict, retry: false, ...(latest ? { task: latest } : {}),
-          text: conflict ? CONFLICT_TEXT + (server ? "（" + server + "）" : "") : server || "操作没有完成，请稍后再试。" };
+          text: conflict ? (latest ? CONFLICT_TEXT : "任务有变化，暂时读不到最新进度。请稍后再试。") : "操作没有完成，请检查后再试。",
+          ...(server && {detail:server}) };
       } finally { flying.delete(task.id); }
     },
   };

@@ -1,3 +1,5 @@
+import { GithubWatchCard } from "./GithubWatch";
+import { cadence, watchReceipt, watchState } from "./watch-state";
 import { PairingDialog, PairingPage } from "./BrowserPairing";
 import { SourceDetails } from "./SourceDetails";
 import { Records } from "./Records";
@@ -12,9 +14,9 @@ import { useAssistantStatus } from "./assistant-status";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
 import { SettingAskCards, useSettingAsks } from "./MySettings";
 import { mineHash } from "./my-settings-contract";
-import { OPEN_MAIN, OPEN_SESSION, type FinderSessions } from "./sessions";
+import { OPEN_MAIN, OPEN_SESSION, OPEN_SESSIONS, taskHash, type FinderSessions } from "./sessions";
 import { ConnectionReviewPanel } from "./Reminder";
-import { ChatWorkspace } from "./ChatWorkspace";
+import { ChatWorkspace, WATCH_STARTER } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { MonitorApiError, monitorApi } from "./api";
 import { activityRows, describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
@@ -56,8 +58,6 @@ interface Snapshot {
   notifications: Load<Notification[]>;
   health: Load<Health>;
 }
-
-type ReviewOrder = "rules-first" | "collectors-first";
 
 interface ReviewAdvance {
   kind: ReviewItem["kind"];
@@ -104,6 +104,11 @@ function items<T>(resource: Load<{ items: T[] }>): Load<T[]> {
   return resource;
 }
 
+function monitorTarget() {
+  const prefix = "#" + paths.reviews + "/";
+  return location.hash.startsWith(prefix) ? location.hash.slice(prefix.length) : "";
+}
+
 function reviewItemsFromSnapshot(snapshot: Snapshot): ReviewItem[] {
   return [
     ...(snapshot.rules.state === "ready" ? snapshot.rules.value.map((item) => ({ ...item, kind: "rules" as const })) : []),
@@ -130,19 +135,7 @@ function reviewItemKey(item: ReviewItem): string {
   return `${item.kind}:${item.id}:v${item.currentVersion}`;
 }
 
-function orderReviewItems(itemsToOrder: ReviewItem[], order: ReviewOrder): ReviewItem[] {
-  const kindRank = order === "rules-first"
-    ? { rules: 0, collectors: 1 }
-    : { collectors: 0, rules: 1 };
-  return [...itemsToOrder].sort((left, right) =>
-    kindRank[left.kind] - kindRank[right.kind]
-    || reviewObjectType(left).localeCompare(reviewObjectType(right), "zh-CN")
-    || left.name.localeCompare(right.name, "zh-CN")
-    || left.currentVersion - right.currentVersion
-    || left.id.localeCompare(right.id));
-}
-
-const NOTICE_KIND: Record<NonNullable<Notification["kind"]>, string> = { RISK_ALERT: "风险告警", REVIEW_REMINDER: "人工复核提醒", RECOVERY: "恢复通知" };
+const NOTICE_KIND: Record<NonNullable<Notification["kind"]>, string> = { RISK_ALERT: "异常提醒", REVIEW_REMINDER: "人工复核提醒", RECOVERY: "恢复通知" };
 
 // Design (library 触发条件): what makes it alert, in words: the rule's first RISK check (or its condition text).
 function configCondition(item: ReviewItem, kindLabel: string): string {
@@ -155,8 +148,7 @@ function configCondition(item: ReviewItem, kindLabel: string): string {
 // Design (library 采集方式): how often the data is read, from the collector's cadence.
 function configCadence(item: ReviewItem | undefined): string {
   const s = item && currentReviewVersion(item)?.cadenceSeconds;
-  if (!s) return "—";
-  return s % 3600 === 0 ? `每 ${s / 3600} 小时` : s % 60 === 0 ? `每 ${s / 60} 分钟` : `每 ${s} 秒`;
+  return s ? cadence(s) : "—";
 }
 
 function formatDate(value?: string, includeSeconds = false): string {
@@ -177,8 +169,8 @@ function labelForStatus(status?: string): string {
   const labels: Record<string, string> = {
     RECEIVED: "已登记",
     TRIALING: "试跑中",
-    // Design (monitor requests): a request held up by a missing permission or source is 「待补权限」.
-    GAPS: "待补权限",
+    // Design (monitor requests): a request held up by a missing permission or source is 「待补条件」.
+    GAPS: "待补条件",
     READY: "待配置",
     OPEN: "待回复",
     RESOLVED: "已解决",
@@ -254,12 +246,13 @@ function LoadState({ state, error, onRetry }: { state: "loading" | "error"; erro
   );
 }
 
-function EmptyState({ title, detail }: { title: string; detail: string }) {
+function EmptyState({ title, detail, children, icon }: { title: string; detail: string; children?: ReactNode; icon?:"reviews"|"tasks"|"events"|"health" }) {
   return (
-    <div className="empty-state">
-
+    <div className={"empty-state"+(icon?" ux-start":"")}>
+      {icon && <span className="ux-mark"><Glyph name={icon} /></span>}
       <strong>{title}</strong>
-      <p>{detail}</p>
+      {detail && <p>{detail}</p>}
+      {children}
     </div>
   );
 }
@@ -406,7 +399,8 @@ export function App() {
   const [editor, setEditor] = useState<"capability" | "sample">();
   const [linkedChat,setLinkedChat]=useState<string|undefined>(chatLink);
   // Design (quickFind): sub-sessions and sub-Bots for ⌘K, published by the chat workspace (one source).
-  const [found,setFound]=useState<FinderSessions>({sessions:[],bots:[]});
+  const [found,setFound]=useState<FinderSessions>({sessions:[],bots:[],tasks:[]});
+  const [fileTarget,setFileTarget]=useState<{id:string;name:string}>();
   const [citation,setCitation]=useState<Pick<MonitorEvent,"id"|"title">>();
   const [prefill,setPrefill]=useState<string>();
   const [assistantName,setAssistantName]=useState(assistantApi.cached);
@@ -414,7 +408,12 @@ export function App() {
   const [showFilters,setShowFilters]=useState(false);
   const [reviewQuery,setReviewQuery]=useState("");
   const [statusFilter,setStatusFilter]=useState("");
-  const [focusConfig,setFocusConfig]=useState("");
+  const [focusConfig,setFocusConfig]=useState(monitorTarget);
+  function clearMonitorFocus() {
+    setFocusConfig("");
+    setPanelTarget(undefined);
+    if (monitorTarget()) history.replaceState(null, "", "#" + paths.reviews);
+  }
   const [requestSearch,setRequestSearch]=useState("");
   const [listStatus,setListStatus]=useState("");
   useEffect(()=>{
@@ -440,7 +439,7 @@ export function App() {
   const revision = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string; detail?: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [operationReadError, setOperationReadError] = useState<string | null>(null);
@@ -449,8 +448,7 @@ export function App() {
   const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
   const [reviewReuseCollectors, setReviewReuseCollectors] = useState<Record<string, string>>({});
   const [reviewReuseReasons, setReviewReuseReasons] = useState<Record<string, string>>({});
-  const [reviewOrder, setReviewOrder] = useState<ReviewOrder>("rules-first");
-  const [reviewAdvance, setReviewAdvance] = useState<ReviewAdvance | null>(null);
+
   const [rollbackTargets, setRollbackTargets] = useState<Record<string, string>>({});
   const [rulePreviews, setRulePreviews] = useState<Record<string, Load<RulePreviewResult>>>({});
   const [capabilityFilterDraft, setCapabilityFilterDraft] = useState<CapabilityFilters>({});
@@ -529,10 +527,6 @@ export function App() {
       notifications: items(notifications),
       health,
     };
-    if (snapshot.rules.state==="ready" && snapshot.collectors.state==="ready" &&
-        !reviewItemsFromSnapshot(snapshot).some(item=>!item.connectionManaged && ["DRAFT","PENDING_REVIEW"].includes(reviewItemStatus(item)))) {
-      setReviewAdvance(null);
-    }
     setFilteredCapabilities(filtered ? items(filtered) : undefined);
     setData(snapshot);
     setGeneration(n=>n+1);
@@ -581,7 +575,7 @@ export function App() {
       setDestination(locationView());setRequestSearch("");setListStatus("");
       const link = chatLink();
       if (link) setLinkedChat(link);
-      setOverlay(undefined); setShowFilters(false); setReviewQuery(""); setStatusFilter(""); setFocusConfig("");
+      setOverlay(undefined); setShowFilters(false); setReviewQuery(""); setStatusFilter(""); setFocusConfig(monitorTarget());
       setPanelTarget(undefined);
       setReviewTarget(undefined);
       setNotice(null);
@@ -618,22 +612,18 @@ export function App() {
     const seen = seenEvents.current;
     seenEvents.current = new Set(rows.map(row=>row.id));
     if (!seen) return;
-    const arrived = rows.find(row => !seen.has(row.id) && activeEvent(row) && row.verdict!=="PASS" &&
+    const arrived = rows.find(row => !seen.has(row.id) && !row.viewed && activeEvent(row) && row.verdict!=="PASS" &&
       row.status!=="SILENCED" && (!row.silencedUntil || Date.parse(row.silencedUntil)<=Date.now()));
     if (arrived) setIncoming(arrived);
-    else setIncoming(old=>old && rows.some(row=>row.id===old.id && activeEvent(row) && row.status!=="SILENCED") ? old : undefined);
+    else setIncoming(old=>old && rows.some(row=>row.id===old.id && !row.viewed && activeEvent(row) && row.status!=="SILENCED") ? old : undefined);
   },[data.events]);
-  useEffect(()=>{
-    if (!incoming) return;
-    const timer = window.setTimeout(()=>setIncoming(undefined),15000);
-    return ()=>clearTimeout(timer);
-  },[incoming]);
   useEffect(()=>{
     if (!actorScope || refreshing || leaving) return;
     let disposed = false;
     let reading = false;
     const controller = new AbortController();
     const options = {signal:controller.signal,timeoutMs:10000};
+    const monitorPage = ["reviews","requests","gaps"].includes(destination);
     async function sync(){
       if (disposed || reading || document.hidden || mutation.current) return;
       reading = true;
@@ -643,19 +633,31 @@ export function App() {
         const current = await monitorApi.session(options);
         if (stale()) return;
         if (draftKey(current.actor)!==actorScope) { void refresh(); return; }
-        const [events,notifications] = await Promise.all([
-          monitorApi.events(options),
-          destination==="notifications" || destination==="overview" ? monitorApi.notifications(options) : undefined,
+        const [events,notifications,rules,collectors] = await Promise.all([
+          capture(monitorApi.events(options)),
+          destination==="notifications" || destination==="overview" ? capture(monitorApi.notifications(options)) : undefined,
+          monitorPage ? capture(monitorApi.rules(options)) : undefined,
+          monitorPage ? capture(monitorApi.collectors(options)) : undefined,
         ]);
         if (stale()) return;
-        setData(old=>({...old,events:{state:"ready",value:events.items},
-          notifications:notifications ? {state:"ready",value:notifications.items} : old.notifications}));
+        if ([events,notifications,rules,collectors].some(r=>r?.state==="error" && [401,403].includes(r.status ?? 0))) {
+          void refresh();
+          return;
+        }
+        setData(old=>({...old,
+          events: events.state==="ready" ? items(events) : old.events,
+          notifications: notifications?.state==="ready" ? items(notifications) : old.notifications,
+          ...(rules && collectors ? {rules:items(rules),collectors:items(collectors)} : {}),
+        }));
       } catch(e) {
-        if (!stale() && e instanceof MonitorApiError && [401,403].includes(e.status)) void refresh();
+        if (stale()) return;
+        if (e instanceof MonitorApiError && [401,403].includes(e.status)) void refresh();
+        else if (monitorPage) setData(old=>({...old, rules:{state:"error",error:"无法确认当前状态"}}));
       } finally { reading=false; }
     }
     document.addEventListener("visibilitychange",sync);
-    const timer = window.setInterval(sync,12000);
+    if (monitorPage) void sync();
+    const timer = window.setInterval(sync,destination==="reviews" ? 5000 : 12000);
     return ()=>{ disposed=true; controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange",sync); };
   },[actorScope,refreshing,leaving,destination,generation]);
   const isAdmin = Boolean(actor && (actor.authMode==="local" || actor.roles.includes("super_admin") || actor.roles.includes("admin")));
@@ -743,7 +745,8 @@ export function App() {
       return true;
     } catch (error) {
       if (sessionKey.current !== scope) return false;
-      setNotice({ kind: "error", text: errorText(error) });
+      setNotice({ kind: "error", text: error instanceof MonitorApiError && error.status === 409
+        ? "内容已更新，请核对后再操作。" : "操作未确认，请先查看当前状态。", detail: errorText(error) });
       if (error instanceof MonitorApiError && [401, 403, 409].includes(error.status)) await refresh();
       return false;
     } finally {
@@ -808,7 +811,7 @@ export function App() {
       setDestination("chat");
       setData({ ...emptySnapshot(), session: { state: "error", status:401, error: "已退出登录。" } });
     } catch (error) {
-      setNotice({ kind: "error", text: errorText(error) });
+      setNotice({ kind: "error", text: "未能确认是否已退出，请检查当前账号。", detail: errorText(error) });
       await refresh();
     } finally { setLeaving(false); setRefreshing(false); }
   }
@@ -820,16 +823,15 @@ export function App() {
       currentActor.current = undefined;
       setEditor(undefined);
       setLinkedChat(undefined); setCitation(undefined); setRequestSearch("");setListStatus("");
+      setPrefill(undefined); setFileTarget(undefined); setFound({sessions:[],bots:[],tasks:[]});
       setOverlay(undefined); setStatusFilter(""); setReviewQuery(""); setFocusConfig("");
       setFailedOnly(false);
-      setReviewOrder("rules-first");
       setPanelTarget(undefined);
       setReviewTarget(undefined);
       setReviewComments({});
       setReviewErrors({});
       setReviewReuseReasons({});
       setReviewReuseCollectors({});
-      setReviewAdvance(null);
       setCapabilityFilterDraft({});
       filters.current = {};
       setFilteredCapabilities(undefined);
@@ -851,13 +853,17 @@ export function App() {
   const allConfigurations = reviewItemsFromSnapshot(data);
   const canManagePairs = isAdmin && (actor.authMode==="fixture" || (data.session.state==="ready" && data.session.value.localSamples===true));
   const readOnlyPairs = canManagePairs ? [] : allConfigurations.filter(item => item.connectionManaged);
-  const reviewItems = orderReviewItems(allConfigurations.filter(item => !item.connectionManaged), reviewOrder);
-  const waitingReviewItems = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(item)));
-  const activeReviewKey = waitingReviewItems[0] ? reviewItemKey(waitingReviewItems[0]) : null;
+  const standalone = allConfigurations.filter(item => !item.connectionManaged);
+  const watches = standalone.flatMap(({id, watch}) =>
+    watch ? [{id, watch}] : []);
+  const grouped = new Set(watches.flatMap(({id, watch}) => [id, watch.collectorId]));
+  const reviewItems = standalone.filter(item => !grouped.has(item.id));
   const activeEvents = eventList.filter(activeEvent);
   const deliveryProblems = noticeList.filter(n=>["FAILED","UNKNOWN"].includes(n.status));
   const openGaps = gapList.filter(unresolved);
   const configured = new Set(allConfigurations.flatMap(item => reviewAssociation(item, []).requestIds));
+  const watchByRequest = new Map(standalone.flatMap(item=>item.watch
+    ? reviewAssociation(item,[]).requestIds.map(id=>[id,{item, state:watchState(item.watch!)}] as const) : []));
   const pendingMonitors = requestList.filter(r => !configured.has(r.id) && ["GAPS","RECEIVED","TRIALING"].includes(r.status));
   const visiblePending = pendingMonitors.filter(r => !focusConfig && (!statusFilter || statusFilter === "未启用")
     && [r.title, r.id, r.scope, r.objectType].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase()));
@@ -867,10 +873,19 @@ export function App() {
       reload={()=>void refresh()} notify={text=>setNotice({kind:"success", text})}/>;
   }
   const reload = () => { setNotice(null); void refresh(); };
+  function draftInMain(text:string) {
+    setPrefill(text);
+    navigate("chat");
+  }
+  const addWatch = canChat && <button className="button button-primary add-watch" type="button"
+    onClick={()=>draftInMain(WATCH_STARTER)}><Glyph name="plus"/>添加监控</button>;
   const listMatch=(...values:string[])=>values.join(" ").toLowerCase().includes(requestSearch.trim().toLowerCase());
   function listTools(name:string,hint:string,choices:Record<string,string>,buttons?:ReactNode) {
     // Links from chat select an exact id, even when two requests have the same title.
-    const selected = view==="requests" && requestSearch ? requestList.find(r=>r.id===requestSearch) : undefined;
+    const selected = !requestSearch ? undefined
+      : view==="requests" ? requestList.find(r=>r.id===requestSearch)
+      : view==="gaps" ? gapList.find(g=>g.id===requestSearch) ?? requestList.find(r=>r.id===requestSearch)
+      : undefined;
     return <div className="monitor-search">
       <input type="search" aria-label={"搜索"+name} placeholder={hint} value={selected?.title ?? requestSearch}
         onChange={e=>setRequestSearch(e.target.value)}/>
@@ -886,15 +901,16 @@ export function App() {
   function renderRequests(resource: Load<MonitorRequest[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
     if (!resource.value.length && (requestSearch.trim()||listStatus)) return <EmptyState title="没有匹配的需求" detail="请更换搜索词。" />;
-    if (resource.value.length === 0) return <EmptyState title="还没有监控需求" detail="在 Bot 对话中说「添加监控需求」并描述触发条件。" />;
+    if (resource.value.length === 0) return <EmptyState icon="tasks" title="还没有监控需求" detail={canChat ? "告诉助手要关注什么、何时提醒你。发送前可以修改。" : "登记后的监控需求会显示在这里。"}>{addWatch}</EmptyState>;
     return (
       <Records items={resource.value} key={listKey}>{items=><div className="record-table requests-table">
         <div className="record-head"><span>需求</span><span>原始记录</span><span>监控范围</span><span>状态</span><span>操作</span></div>
-        {items.map((item) => (
-          <article className="record-entry request-row" key={item.id}>
-            <div><h3>{item.title}</h3><small>{item.objectType} · {formatDate(item.createdAt)}</small>
+        {items.map((item) => {
+          const watch = watchByRequest.get(item.id);
+          return <article className="record-entry request-row" key={item.id}>
+            <div><h3>{item.title}</h3><small>{watch ? "GitHub 默认分支" : item.objectType} · {formatDate(item.createdAt)}</small>
               {openGaps.some(g=>g.requestIds.includes(item.id)) &&
-                <button className="text-button" onClick={()=>{navigate("gaps");setRequestSearch(item.id)}}>查看 AI 述求</button>}
+                <button className="text-button" onClick={()=>{navigate("gaps");setRequestSearch(item.id)}}>查看监控缺口</button>}
             </div>
               <RequestConversationPanel
                 requestId={item.id}
@@ -909,11 +925,13 @@ export function App() {
               />
             <div>{item.scope || "范围待明确"}{item.timeWindow?.from && item.timeWindow.to &&
               <small>{formatDate(item.timeWindow.from)} 至 {formatDate(item.timeWindow.to)}</small>}</div>
+            {watch ? <span className="watch-state" data-state={watch.state.tone}>{watch.state.title}</span> :
             <StatusPill status={item.trialStatus ?? item.status}>
               {item.trialStatus==="FAILED" ? "试跑失败" : item.trialStatus && ["SUBMIT_UNKNOWN","WAITING_APPROVAL","DONE"].includes(item.trialStatus)
                 ? labelForStatus(item.trialStatus) : labelForStatus(item.status)}
-            </StatusPill>
-            {canOperate && (item.status !== "TRIALING" || item.trialStatus==="FAILED") && <div className="row-actions">
+            </StatusPill>}
+            {watch ? <div className="row-actions"><button className="text-button" onClick={()=>focusReview(watch.item)}>查看监控</button></div> :
+              canOperate && (item.status !== "TRIALING" || item.trialStatus==="FAILED") && <div className="row-actions">
               <button
                 className="button button-secondary"
                 disabled={!actor || busyId === item.id}
@@ -921,8 +939,8 @@ export function App() {
               >{busyId === item.id ? "提交中…" : item.trialStatus==="FAILED" ? "重新试跑" : "发起试跑"}</button>
             </div>}
             {item.description !== item.title && <SourceDetails className="record-more" label="需求说明"><p>{item.description}</p></SourceDetails>}
-          </article>
-        ))}
+          </article>;
+        })}
       </div>}</Records>
     );
   }
@@ -932,33 +950,44 @@ export function App() {
     const inTab=view==="gaps";
     const open = !inTab ? resource.value : resource.value.filter(g=>(!listStatus || listStatus===g.status) && listMatch(g.id,g.title,g.reason,...g.requestIds));
     if(!open.length && inTab && (requestSearch || listStatus)) return <EmptyState title="没有匹配的缺口" detail="请更换筛选条件。" />;
-    if (open.length === 0) return <EmptyState title="暂无缺口" detail="当能力、权限、字段或数据时效不满足需求时，缺口会在这里列出。" />;
+    if (open.length === 0) return <EmptyState icon="reviews" title="暂无缺口" detail="当监控还缺少数据、权限或采集条件时，可以在这里查看原因。"><button className="text-button" onClick={()=>navigate("reviews")}>查看监控</button></EmptyState>;
     return (
       <>{sourceApprovals(open.filter(unresolved))}
       <Records items={open} key={listKey}>{items=><div className="record-table gaps-table">
         {inTab && <div className="record-head"><span>缺口</span><span>受影响需求</span><span>原因与建议</span><span>状态</span><span>操作</span></div>}
-        {items.map(gap=>(
-          <article className="record-entry gap-row" key={gap.id}>
+        {items.map(gap=>{
+          const watch = gap.status==="RESOLVED" && gap.requestIds.length===1 ? watchByRequest.get(gap.requestIds[0]!) : undefined;
+          return <article className="record-entry gap-row" key={gap.id}>
             <strong>{gap.title}</strong>
-            <span>{gap.requestIds.length} 条</span>
+            <div>{gap.requestIds.length===1
+              ? <button className="text-button" onClick={()=>{navigate("requests");setRequestSearch(gap.requestIds[0]!);}}>查看需求</button>
+              : gap.requestIds.length ? <details className="gap-requests">
+                <summary>查看 {gap.requestIds.length} 条需求</summary>
+                {gap.requestIds.map((id,i)=><button key={id} className="text-link" onClick={()=>{navigate("requests");setRequestSearch(id);}}>
+                  {requestList.find(r=>r.id===id)?.title ?? "需求 "+(i+1)}</button>)}
+              </details> : "无关联需求"}</div>
             <div aria-live="polite">
               {gap.recheck && <strong>{gap.recheck.passed ? "复检通过" : "复检未通过"} · {formatDate(gap.recheck.at,true)}<br/></strong>}
-              {gap.status==="RECHECKING" ? "正在核对原范围内可用的数据源…" : gap.reason}
+              {watch ? <>已找到匹配的数据源。<small>监控状态 · {watch.state.title}</small></> :
+                gap.status==="RECHECKING" ? "正在核对原范围内可用的数据源…" : gap.reason}
               {gap.status==="OPEN" && gap.impact && <small>影响 · {gap.impact}</small>}
               {gap.status==="OPEN" && gap.recommendation && <small>建议 · {gap.recommendation}</small>}
+              {canOperate && gap.status==="OPEN" && <small>复检只核对现有条件，不会授权或开启监控。</small>}
             </div>
             <StatusPill status={gap.status==="RECHECKING"?"TRIALING":gap.status}>
               {gapLabels[gap.status] ?? "状态未知"}
             </StatusPill>
+            {watch && <button className="text-button" onClick={()=>focusReview(watch.item)}>查看监控</button>}
             {canOperate && gap.status==="OPEN" && <div className="row-actions">
               <button className="button button-secondary" disabled={busyId !== null}
-                title={!canOperate ? "当前会话没有复检权限" : undefined}
+                title="仅重新检查当前条件是否满足，不会授予权限或开启监控"
                 onClick={() => void perform(gap.id, () => monitorApi.recheckGap(gap.id, crypto.randomUUID(), gap.version), "复检任务已提交")}>
-                复检
+                {busyId === gap.id ? "提交中…" : "复检"}
               </button>
+              {canChat && <a className="text-link" href={mineHash("sources")}>查看数据来源</a>}
             </div>}
-          </article>
-        ))}
+          </article>;
+        })}
       </div>}</Records></>
     );
   }
@@ -1008,45 +1037,45 @@ export function App() {
       return <LoadState state="loading" onRetry={() => void refresh()} />;
     }
     if (configsFailed) {
-      return <LoadState state="error" error="规则或采集器接口读取失败，请分别检查服务状态。" onRetry={() => void refresh()} />;
+      return <LoadState state="error" error="暂时无法读取监控状态，请重试。" onRetry={() => void refresh()} />;
     }
-    if (!reviewItems.length && pendingMonitors.length) return visiblePending.length ? null : <p>没有匹配的监控</p>;
-    if (reviewItems.length === 0) return <EmptyState title="还没有规则或采集器" detail="需求试跑通过后可生成草稿。规则与采集器需要分别审核并保留版本。" />;
+    if (!reviewItems.length && !watches.length) {
+      if (data.requests.state !== "ready") return null;
+      if (focusConfig || reviewQuery.trim() || statusFilter || pendingMonitors.length) return visiblePending.length ? null : <p role="status">没有匹配的监控</p>;
+      return <EmptyState icon="reviews" title="还没有监控" detail={canChat ? "告诉助手要关注什么、何时提醒你。确认采集范围后才会开始检查。" : "监控开启后，可以查看检查结果。"}>{addWatch}</EmptyState>;
+    }
+    const visibleWatches = watches.filter(({id, watch:w}) => {
+      if (focusConfig && focusConfig !== id && focusConfig !== w.collectorId) return false;
+      const state = watchState(w);
+      const pending = w.rule === "PENDING" || w.collection === "PENDING";
+      const filters = [state.title, state.tone==="ok" ? "运行中" : !w.collecting ? "未启用" : "", pending ? "待审核" : (!w.active && !w.paused && w.rule==="APPROVED" && w.collection==="APPROVED" ? "待启用" : ""),
+        state.tone === "error" ? "采集异常" : ""];
+      return (!statusFilter || filters.includes(statusFilter)) &&
+        ["GitHub",w.repo,id,w.collectorId,"默认分支 最新提交变化",state.title].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase());
+    });
+    const visibleItems = reviewItems.filter(matchesConfig);
+    const versionEditor = (item:ReviewItem) => <ConfigurationVersionEditor
+      key={reviewItemKey(item)} kind={item.kind} item={item} canEdit={canOperate} busy={busyId === item.id}
+      onSave={(draft: ConfigurationVersionDraft) => perform(item.id,
+        () => monitorApi.createConfigurationVersion(item.kind, item, draft), "新版本已保存，等待独立审核")} />;
     return (
       <>
-        {canReview && waitingReviewItems.length > 1 && <details className="review-order-details">
-          <summary>审核顺序</summary>
-          <div className="review-order-body">
-            <fieldset>
-              <legend>待审核配置顺序</legend>
-              <label><input type="radio" name="review-order" value="rules-first"
-                checked={reviewOrder === "rules-first"} onChange={() => setReviewOrder("rules-first")} />提醒规则优先</label>
-              <label><input type="radio" name="review-order" value="collectors-first"
-                checked={reviewOrder === "collectors-first"} onChange={() => setReviewOrder("collectors-first")} />采集方式优先</label>
-            </fieldset>
-          </div>
-        </details>}
-        {canReview && waitingReviewItems.length > 0 && <div className="review-queue-status" role="status">
-          <span>待审核 {waitingReviewItems.length} 项{waitingReviewItems[0]
-            ? ` · 下一项：${waitingReviewItems[0].kind === "rules" ? "提醒规则" : "采集方式"} · ${reviewObjectType(waitingReviewItems[0])} · v${waitingReviewItems[0].currentVersion}`
-            : " · 当前没有待审核配置"}</span>
-          {reviewAdvance && waitingReviewItems.length > 0 && (
-            <div className="review-advance-prompt">
-              <p>已提交“{reviewAdvance.kind === "rules" ? "提醒规则" : "采集方式"} · {reviewAdvance.name} · v{reviewAdvance.version}”的审核。确认后再处理下一项。</p>
-              <button className="button button-secondary" type="button" onClick={() => {setReviewAdvance(null);setFocusConfig(waitingReviewItems[0]?.id??"");setReviewQuery("");setStatusFilter("");}}>继续审核下一项</button>
-            </div>
-          )}
-        </div>}
-        <div className="review-grid">
+        {visibleWatches.map(({id,watch}) => <GithubWatchCard key={id} watch={watch} disabled={busyId !== null || refreshing}
+          onAction={action=>void perform(id,()=>monitorApi.watchAction(id,watch.revision,action),watchReceipt[action])}
+          versions={()=>standalone.filter(item=>item.id===id || item.id===watch.collectorId).map(item=><div key={item.id}>
+            <strong>{item.kind==="rules" ? "提醒条件" : "采集方式"} · v{item.currentVersion} · {labelForStatus(reviewItemStatus(item))}</strong>
+            {versionEditor(item)}
+          </div>)} />)}
+        {!visiblePending.length && !visibleWatches.length && !visibleItems.length && <p>没有匹配的监控</p>}
+        {visibleItems.length > 0 && <div className="review-grid">
         <div className="config-head" aria-hidden="true"><span>监控 / 范围</span><span>触发条件</span><span>采集方式</span><span>状态</span><span>操作</span></div>
-        {!visiblePending.length && !reviewItems.some(matchesConfig) && <p>没有匹配的配置</p>}
-        {reviewItems.filter(matchesConfig).map((item) => {
+        {visibleItems.map((item) => {
           const version = currentReviewVersion(item);
           const reviewKey = reviewItemKey(item);
           const commentKey = actor ? draftKey(actor) + "review:" + reviewKey : "";
           const commentDraft = actor && canReview ? reviewComments[commentKey] ?? readDraft(commentKey) : "";
-          const association = reviewAssociation(item, reviewItems);
-          const reuseCandidates = reusableCollectorCandidates(item, reviewItems);
+          const association = reviewAssociation(item, standalone);
+          const reuseCandidates = reusableCollectorCandidates(item, standalone);
           const selectionKey = commentKey + ":reuse";
           const selectedBinding = canReview ? reviewReuseCollectors[selectionKey] ?? readDraft(selectionKey) : "";
           const selectedReuseCollector = reuseCandidates.find(candidate => reuseSelectionKey(candidate) === selectedBinding);
@@ -1060,16 +1089,7 @@ export function App() {
           const previewState = rulePreviews[reviewKey];
           const reviewStatus = version?.status ?? item.status;
           const waiting = ["DRAFT", "PENDING_REVIEW"].includes(reviewStatus);
-          const waitingIndex = waitingReviewItems.findIndex((candidate) => reviewItemKey(candidate) === reviewKey);
-          const isNextReview = waiting && reviewKey === activeReviewKey;
-          const reviewDisabled = !canReview || busyId !== null || Boolean(reviewAdvance) || !isNextReview;
-          const reviewDisabledReason = !canReview
-            ? "规则和采集器审核仅对服务端授权的审核角色开放"
-            : reviewAdvance
-              ? "请先确认上一项审核结果，再继续队列"
-              : !isNextReview
-                ? "请按队列顺序先处理前一项"
-                : undefined;
+          const reviewDisabled = !canReview || busyId !== null || !waiting;
           const dedicated = Boolean(item.connectionManaged);
           const canActivate = !dedicated && item.approvedVersion === item.currentVersion
             && reviewStatus === "APPROVED" && (item.status !== "ACTIVE" || item.runningVersion !== item.currentVersion);
@@ -1085,7 +1105,7 @@ export function App() {
             ? rollbackTargets[reviewKey]! : String(rollbackVersions[0]?.version ?? "");
           const kindLabel = item.kind === "rules" ? "监控规则" : "数据采集器";
           const submitReview = (decision: "approve" | "reject") => {
-            if (!isNextReview || reviewAdvance || busyId !== null) return;
+            if (reviewDisabled) return;
             const comment = commentDraft.trim();
             const reuseReason = reasonDraft.trim();
             if (decision === "approve" && staleSelection) return;
@@ -1108,16 +1128,11 @@ export function App() {
             });
             void perform(item.id, () => monitorApi.review(item.kind, item, decision, comment, reusedCollector),
               decision === "reject" ? "已提交退回意见" : "已提交审核",
-              (snapshot) => {
+              () => {
                 saveDraft(commentKey);
                 saveDraft(selectionKey);
                 saveDraft(reasonKey);
                 setReviewComments((current) => ({ ...current, [commentKey]: "" }));
-                const nextPending = reviewItemsFromSnapshot(snapshot)
-                  .filter((candidate) => !candidate.connectionManaged && ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(candidate)));
-                setReviewAdvance(nextPending.length > 0 ? {
-                  kind: item.kind, id: item.id, version: item.currentVersion, name: reviewName(item),
-                } : null);
               });
           };
           return (
@@ -1127,11 +1142,11 @@ export function App() {
                 <span className="config-condition" data-label="触发条件">{configCondition(item, kindLabel)}<small>v{item.currentVersion}{waiting ? " · 新版本" : ""}</small></span>
                 <span className="config-cadence" data-label="采集方式">{configCadence(item.kind === "collectors" ? item : association.peer)}</span>
                 <span className="config-state" data-label="状态"><StatusPill status={item.status === "ACTIVE" ? "ACTIVE" : reviewStatus}/></span><span className="config-toggle"/></summary>
-            <article className={"review-card" + (isNextReview ? " review-card-next" : "")}>
-              <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
+            <article className="review-card">
+              <div className="review-topline"><span className="eyebrow">{kindLabel}</span><StatusPill status={reviewStatus} /></div>
               <h3>{reviewName(item)}</h3>
               <div className="review-version"><span>审核对象 · {display(reviewObjectType(item))}</span><strong>v{item.currentVersion}</strong></div>
-              {version?.reuse && <ReuseEvidence version={version} collectors={reviewItems}
+              {version?.reuse && <ReuseEvidence version={version} collectors={standalone}
                 running={item.runningVersion} active={item.status === "ACTIVE"} />}
               {association.requestIds.length > 0 && (
                 <div className="review-association">
@@ -1252,14 +1267,12 @@ export function App() {
                 {canReview && waiting && (
                   <div className="button-group">
                     <button className="button button-quiet" disabled={reviewDisabled}
-                      title={reviewDisabledReason}
                       onClick={() => submitReview("reject")}>退回</button>
                     <button className="button button-primary" disabled={reviewDisabled || staleSelection}
-                      title={reviewDisabledReason}
                       onClick={() => submitReview("approve")}>批准版本</button>
                   </div>
                 )}
-                {isAdmin && canActivate && needsCollector && !reviewAdvance && (
+                {isAdmin && canActivate && needsCollector && (
                   <button className="button button-secondary" disabled={busyId !== null}
                     onClick={() => { setReviewQuery(""); setStatusFilter(""); setFocusConfig(githubPeer.id); }}>
                     {githubPeer.approvedVersion ? "先去启用采集器" : "先去审核采集器"}
@@ -1307,23 +1320,12 @@ export function App() {
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", Number(selectedRollbackVersion)), "回滚并启用请求已提交")}>回滚并启用</button>
                 </div>
               )}
-              {canOperate && !dedicated && <ConfigurationVersionEditor
-                key={item.kind + item.id + item.currentVersion}
-                kind={item.kind}
-                item={item}
-                canEdit={canOperate}
-                busy={busyId === item.id}
-                onSave={(draft: ConfigurationVersionDraft) => perform(
-                  item.id,
-                  () => monitorApi.createConfigurationVersion(item.kind, item, draft),
-                  "新版本已保存，等待独立审核",
-                )}
-              />}
+              {canOperate && !dedicated && versionEditor(item)}
             </article>
             </details>
           );
         })}
-        </div>
+        </div>}
       </>
     );
   }
@@ -1336,8 +1338,9 @@ export function App() {
       <div className="list-filters" role="group" aria-label="送达情况">
         <button aria-pressed={!failedOnly} onClick={()=>setFailedOnly(false)}>全部 <span>{noticeList.length}</span></button>
         <button aria-pressed={failedOnly} onClick={()=>setFailedOnly(true)}>送达异常 <span>{deliveryProblems.length}</span></button>
+        {canChat && <a className="text-link receipt-settings" href={mineHash("sources")}>查看通知渠道</a>}
       </div>
-      {selected.length===0 && <EmptyState title={failedOnly?"没有送达异常":"暂无通知"} detail="" />}
+      {selected.length===0 && <EmptyState icon="health" title={failedOnly?"没有送达异常":"暂无通知"} detail={failedOnly?"已受理的通知可在全部记录中查看。":"通知发出后，可在这里核对发送结果。"}/>}
       <Records items={selected} key={String(failedOnly)}>{items=><div className="record-table receipts-table">
         {!!items.length && <div className="record-head"><span>异常</span><span>通知</span><span>通道</span><span>时间</span><span>状态</span><span>操作</span></div>}
         {items.map(item=><article key={item.id} className="record-entry">
@@ -1346,7 +1349,7 @@ export function App() {
             {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <small>{item.objectRef}</small>}
           </div>
           {/* Design (notifications 通知): what kind of notice it was (076). */}
-          <span>{item.kind ? NOTICE_KIND[item.kind] : "风险告警"}</span>
+          <span>{item.kind ? NOTICE_KIND[item.kind] : "异常提醒"}</span>
           {/* Design (notifications 通道): 「站内 · 我」, not the raw channel name. */}
           <span>{!item.channel ? "未记录" : /^(in[-_]app|站内通知)$/i.test(item.channel) ? (actor?.authMode === "local" ? "站内 · 我" : "站内") : item.channel === "feishu" ? "飞书" : item.channel}</span>
           <div>{formatDate(item.createdAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(item.createdAt).slice(-5) : formatDate(item.createdAt)}
@@ -1363,7 +1366,7 @@ export function App() {
   function renderOverview() {
     const tiles = [
       {name:"运行中规则",value:data.rules.state==="ready"?data.rules.value.filter(r=>r.status==="ACTIVE").length:null,go:()=>navigate("reviews")},
-      {name:"未关闭告警",value:data.events.state==="ready"?activeEvents.length:null,go:()=>{navigate("events");}},
+      {name:"未关闭异常",value:data.events.state==="ready"?activeEvents.length:null,go:()=>{navigate("events");}},
       {name:"待补充需求",value:data.requests.state==="ready"?requestList.filter(r=>r.status==="GAPS").length:null,go:()=>navigate("requests")},
       {name:"送达异常",value:data.notifications.state==="ready"?deliveryProblems.length:null,go:()=>{setFailedOnly(true);navigate("notifications");}},
     ];
@@ -1373,9 +1376,9 @@ export function App() {
           <strong>{tile.value ?? "—"}</strong></button>)}
       </div>
       <div className="overview-columns">
-        <Panel title="最近告警" action={<button className="text-button" onClick={()=>{navigate("events");}}>查看全部</button>}>
+        <Panel title="最近异常" action={<button className="text-button" onClick={()=>{navigate("events");}}>查看全部</button>}>
           {data.events.state !== "ready" ? <LoadState state={data.events.state} onRetry={reload}/> :
-            !eventList.length ? <EmptyState title="暂无告警" detail="" /> :
+            !eventList.length ? <EmptyState title="暂无异常" detail="" /> :
             eventList.slice(0,5).map(event=><button className="mini-alert" key={event.id} onClick={()=>openEventDetails(event.id)}>
               <span><strong>{event.title}</strong><small>{formatDate(event.observedAt)}</small></span>
               <StatusPill status={activeEvent(event)?event.verdict:event.status}>{event.repository && activeEvent(event) && event.verdict==="RISK" ? "提交变化" : undefined}</StatusPill>
@@ -1404,9 +1407,10 @@ export function App() {
   function focusReview(r:ReviewItem) {
     navigate("reviews",r.connectionManaged ? {kind:r.kind,id:r.id,version:r.currentVersion,name:r.name} : undefined);
     setFocusConfig(r.id);
+    history.replaceState(null, "", "#" + paths.reviews + "/" + r.id);
   }
-  const configRows:Entry[]=allConfigurations.map(r=>({
-    id:r.id,title:r.name,kind:"审核",detail:(r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
+  const configRows:Entry[]=allConfigurations.filter(r=>!grouped.has(r.id) || r.watch).map(r=>({
+    id:r.id,title:r.name,kind:r.watch?"监控":"审核",detail:r.watch ? watchState(r.watch).title : (r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
     target:()=>focusReview(r),
   }));
   const eventProblem=data.events.state!=="ready" && <LoadState state={data.events.state} onRetry={reload}/>;
@@ -1427,9 +1431,9 @@ export function App() {
         {["DONE","FAILED","SUBMIT_UNKNOWN"].includes(operation.status) &&
           <button className="text-button" onClick={()=>setOperation(null)}>收起</button>}
       </div>}
-      {listTools("需求","搜索名称、对象或编号",{RECEIVED:"已登记",TRIALING:"试跑中",GAPS:"待补权限",READY:"待配置"})}
+      {listTools("需求","搜索名称、对象或编号",{RECEIVED:"已登记",TRIALING:"试跑中",GAPS:"待补条件",READY:"待配置",WATCH:"已有监控记录"})}
       <section className="panel">{renderRequests(data.requests.state==="ready" ? {state:"ready",value:requestList.filter(r=>
-        (!listStatus || r.status===listStatus) && listMatch(r.id,r.title,r.objectType,r.scope,r.description))} : data.requests)}</section>
+        (!listStatus || (watchByRequest.has(r.id) ? "WATCH" : r.status)===listStatus) && listMatch(r.id,r.title,r.objectType,r.scope,r.description))} : data.requests)}</section>
     </>;
   } else if (view==="gaps") {
     pageContent=<>{listTools("缺口","搜索缺口、来源或编号",gapLabels)}
@@ -1477,13 +1481,13 @@ export function App() {
       <>
         {(showFilters || focusConfig) && <div className="monitor-search">
           <input type="search" autoFocus={showFilters} aria-label="搜索监控" placeholder="搜索名称、条件或编号" value={reviewQuery}
-            onChange={e=>{ setShowFilters(true);setReviewQuery(e.target.value);setFocusConfig(""); }}/>
-          <select aria-label="监控状态" value={statusFilter} onChange={e=>{setShowFilters(true);setStatusFilter(e.target.value);setFocusConfig("");}}>
-            {["","运行中","未启用","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部"}</option>)}
+            onChange={e=>{ setShowFilters(true);setReviewQuery(e.target.value);clearMonitorFocus(); }}/>
+          <select aria-label="监控状态" value={statusFilter} onChange={e=>{setShowFilters(true);setStatusFilter(e.target.value);clearMonitorFocus();}}>
+            {["","运行中","等待首次检查","采集异常","未启用","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部"}</option>)}
           </select>
-          {focusConfig && <button className="text-button" onClick={()=>{setFocusConfig("");setPanelTarget(undefined);}}>全部监控</button>}
+          {focusConfig && <button className="text-button" onClick={clearMonitorFocus}>全部监控</button>}
         </div>}
-        {data.requests.state==="error" && <LoadState state="error" error={data.requests.error} onRetry={reload}/>}
+        {data.requests.state==="error" && <LoadState state="error" error="监控需求暂时无法读取，部分待处理事项可能未显示。" onRetry={reload}/>}
         {visiblePending.length>0 && <section className="panel">
           {visiblePending.map(r=>{
             const gap = openGaps.find(g=>g.requestIds.includes(r.id)) ?? gapList.find(g=>g.status==="REJECTED" && g.requestIds.includes(r.id));
@@ -1511,7 +1515,7 @@ export function App() {
             </div><StatusPill status={item.status}/>
           </article>)}
         </Panel>}
-        {(reviewItems.length > 0 || (allConfigurations.length === 0 && !visiblePending.length) ||
+        {(watches.length > 0 || reviewItems.length > 0 || (allConfigurations.length === 0 && !visiblePending.length) ||
           data.rules.state !== "ready" || data.collectors.state !== "ready") &&
           <section className="panel">{renderReviewList()}</section>}
       </>
@@ -1525,13 +1529,14 @@ export function App() {
   else if (view==="audit") pageContent=<Audit revision={generation}/>;
   else if (view === "notifications") pageContent = renderNotifications();
   else pageContent = data.health.state === "ready"
-    ? <HealthPage receipts={()=>{setFailedOnly(false);navigate("notifications");}} key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
+    ? <HealthPage canChat={canChat} receipts={()=>{setFailedOnly(false);navigate("notifications");}} key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
     : <LoadState state={data.health.state} error={data.health.state==="error"?data.health.error:undefined} onRetry={reload}/>;
 
   function openBotSettings() { location.hash = mineHash("bot"); }
 
   function navigate(next: Destination, target?: ReviewAdvance) {
     setOverlay(undefined);
+    setFileTarget(undefined);
     setShowFilters(false);setReviewQuery("");setStatusFilter("");setFocusConfig("");setRequestSearch("");setListStatus("");
     setPanelTarget(target);
     setDestination(next);
@@ -1541,8 +1546,10 @@ export function App() {
     if (next !== "chat") void refresh();
   }
 
-  const toast = notice && <div className={"toast toast-" + notice.kind} role={notice.kind==="error"?"alert":"status"}>
-    <p>{notice.text}</p><button onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>;
+  const feedback = notice && <div className="action-feedback" role={notice.kind==="error" ? "alert" : "status"}>
+    <div>{notice.text}{notice.detail && <SourceDetails label="查看详情">{notice.detail}</SourceDetails>}</div>
+    <button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button>
+  </div>;
   const title = editor==="sample"?"模拟采集":"登记能力";
   const closeEditor = () => { setNotice(null); setEditor(undefined); };
   const saved = () => {
@@ -1560,7 +1567,10 @@ export function App() {
       {/* Design (quickFind): things first (异常, 监控, 需求), then settings, then pages. */}
       {/* Design order: open 异常 → 子会话 → 监控 → 需求 → closed 异常 → Bot → 主会话 / 子会话 / Bot 设置 → 设置 → pages. */}
       {overlay==="pair" && <PairingDialog close={()=>setOverlay(undefined)}/>}
-      {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
+      {overlay==="search" && <Finder close={()=>setOverlay(undefined)}
+        openFile={canChat ? file=>{navigate("chat");setFileTarget(file);} : undefined} items={[
+        ...(canChat ? found.tasks.map(t=>({id:"task:"+t.id,title:t.title,kind:"任务",detail:"任务 · "+t.status+" · "+t.exec,
+          target:()=>{location.hash=taskHash(t.id);}})) : []),
         ...eventRows.filter((_,i)=>activeEvent(eventList[i]!)),
         ...(canChat ? found.sessions.map(s=>({id:"session:"+s.id,title:s.title,kind:"子会话",detail:`子会话 · ${s.exec} · ${s.status}`,
           target:()=>{navigate("chat");window.dispatchEvent(new CustomEvent(OPEN_SESSION,{detail:s.id}));}})) : []),
@@ -1570,30 +1580,26 @@ export function App() {
           {id:"bot:main",title:assistantName,kind:"Bot",detail:"主 Bot 设置",target:openBotSettings},
           ...found.bots.map(b=>({id:"bot:"+b,title:b,kind:"Bot",detail:"子 Bot 信息",target:openBotSettings})),
           {id:"open:main",title:"主会话",kind:"会话",detail:assistantName,target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_MAIN));}},
-          {id:"open:subs",title:"子会话",kind:"会话",detail:"查看全部子会话",target:()=>navigate("tasks")},
+          {id:"open:subs",title:"子会话",kind:"会话",detail:"查看全部子会话",target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_SESSIONS));}},
           {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"操作",target:openBotSettings},
         ] : []),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「设置」.
         ...(canChat ? [
           {id:"mine-settings",title:"设置 · 通用",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、系统通知、每日上限",target:()=>{location.hash=mineHash("settings");}},
-          {id:"mine-sources",title:"设置 · 数据来源和通知渠道",kind:"设置",detail:"插件、飞书、钥匙",target:()=>{location.hash=mineHash("sources");}},
+          {id:"mine-sources",title:"设置 · 数据来源和通知渠道",kind:"设置",detail:"GitHub、插件、飞书、密钥",target:()=>{location.hash=mineHash("sources");}},
           {id:"mine-tools",title:"设置 · 工具",kind:"设置",detail:"工具权限、子 Bot 可调的接口、登记接口",target:(query?:string)=>{location.hash=mineHash("tools",query && "子 Bot 可调的接口、登记接口".includes(query) ? "endpoints" : undefined);}},
           {id:"mine-prefs",title:"设置 · 偏好",kind:"设置",detail:"记忆与偏好、称呼、关注、习惯决定、最近删除",target:(query?:string)=>{location.hash=mineHash("prefs",query && "习惯决定".includes(query) ? "habits" : undefined);}},
         ] : []),
         ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && id!=="todo" && (canChat || (id!=="chat" && id!=="tasks")) && (isAdmin||id!=="audit"))
           .map(id=>({id,title:id==="chat"?"Bot 对话":id==="tasks"?"任务":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
       ]}/>}
-      {!editor && toast}
-      {!editor && !selectedEventId && !notice && incoming && !isDesk(destination) &&
-        <div className={chatOpen ? "toast incoming-alert chat-alert" : "toast incoming-alert"} role="status">
-          <button type="button" onClick={()=>openEventDetails(incoming.id)}>新告警 · {incoming.title}</button>
-          <button type="button" aria-label="收起告警提示" onClick={()=>setIncoming(undefined)}>×</button>
-        </div>}
+      {!editor && !chatOpen && feedback}
       {canChat && actor && <div hidden={!chatOpen && !tasksOpen && !settingsOpen}>
         <ChatWorkspace
           personal={actor.authMode==="local"}
+          feedback={chatOpen && !editor ? feedback : null} incoming={incoming}
           page={tasksOpen ? "tasks" : settingsOpen ? "settings" : "chat"}
-          sayFromSettings={text=>{ setPrefill(text); navigate("chat"); }}
+          sayFromSettings={draftInMain}
           key={draftKey(actor)}
           scope={draftKey(actor)}
           linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)} publishFinder={setFound}
@@ -1604,6 +1610,7 @@ export function App() {
           target={reviewTarget}
           clearTarget={() => setReviewTarget(undefined)}
           visible={chatOpen || tasksOpen}
+          searching={overlay==="search"} fileTarget={fileTarget} clearFileTarget={()=>setFileTarget(undefined)}
           simulator={canManagePairs}
           events={eventList} unread={unreadRows} eventProblem={eventProblem}
           refresh={() => void refresh()}
@@ -1619,12 +1626,14 @@ export function App() {
           <div className="tab-strip">
             <SectionTabs view={view} navigate={navigate} canAudit={isAdmin} count={openGaps.length}/>
             <div className="page-actions">
+              {((view==="reviews" && !!(reviewItems.length || watches.length || pendingMonitors.length)) ||
+                (view==="requests" && requestList.length>0)) && addWatch}
               {view==="reviews" && <button className="refresh-button" aria-expanded={showFilters || !!focusConfig}
                 aria-label={showFilters || focusConfig ? "清除监控筛选" : "搜索与筛选监控"}
                 onClick={()=>{
                   setShowFilters(!showFilters && !focusConfig);
                   setStatusFilter(""); setReviewQuery("");
-                  if (focusConfig) { setFocusConfig(""); setPanelTarget(undefined); }
+                  if (focusConfig) clearMonitorFocus();
                 }}>{showFilters || focusConfig ? "×" : <Glyph name="search"/>}</button>}
               {refreshButton}
             </div>
@@ -1634,7 +1643,7 @@ export function App() {
       </main>}
       {editor && <Dialog title={title} busy={!!busyId} close={closeEditor}>
         <button className="drawer-close" aria-label="关闭表单" disabled={!!busyId} onClick={closeEditor}>×</button>
-        {toast}
+        {feedback}
         <fieldset disabled={busyId!==null}>
           {editor==="capability" && isAdmin && <CapabilityForm busy={!!busyId}
             onSubmit={payload=>perform("new-capability",()=>monitorApi.createCapability(payload),"能力已登记",saved)}/>}

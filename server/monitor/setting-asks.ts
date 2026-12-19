@@ -373,7 +373,7 @@ export async function settleAskTrial(tx: StoreTransaction, pluginId: string, ok:
  */
 export async function settleDraftAsks(tx: StoreTransaction): Promise<number> {
   const rows = (await tx.query<{ id: string; approved: boolean }>(`SELECT a.id,
-      bool_or(x.review_status='APPROVED') AS approved
+      bool_and(x.review_status='APPROVED') AS approved
     FROM monitor_setting_asks a JOIN monitor_plugins p ON p.organization_id=a.organization_id AND p.project_id=a.project_id
       AND p.user_id=a.user_id AND p.id=a.object_key
     JOIN LATERAL (

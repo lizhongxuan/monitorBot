@@ -160,7 +160,34 @@ export interface ConfigurationVersionDraft {
 
 export type ConfigurationKind = "rules" | "collectors";
 
+export type WatchAction = "confirmRule" | "start" | "pause" | "check" | "decline";
+export type WatchDecision = "PENDING" | "APPROVED" | "REJECTED";
+export interface GithubWatch {
+  repo: string;
+  revision: string;
+  seconds: number;
+  ready: boolean;
+  collecting: boolean;
+  active: boolean;
+  paused: boolean;
+  rule: WatchDecision;
+  collection: WatchDecision;
+  collectorId: string;
+  collectorVersion: number;
+  nextAt: string | null;
+  checking: boolean;
+  resuming: boolean;
+  overdue: boolean;
+  checkedAt: string | null;
+  failedAt: string | null;
+  failure: string | null;
+  sha: string | null;
+  previous: string | null;
+  observedAt: string | null;
+}
+
 export interface ReviewedConfiguration {
+  watch?: GithubWatch;
   connectionManaged?: boolean;
   id: string;
   name: string;

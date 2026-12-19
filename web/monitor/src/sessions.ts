@@ -391,11 +391,13 @@ export function mergeTasks(current: TaskView[], changes: TaskView[]) {
  * (useSessionData); it hands this summary to the app's finder, and the finder asks it back by window event.
  */
 export type FinderSession = { id: string; title: string; exec: string; status: string };
-export type FinderSessions = { sessions: FinderSession[]; bots: string[] };
+export type FinderSessions = { sessions: FinderSession[]; bots: string[]; tasks: FinderSession[] };
 export const OPEN_SESSION = "mb-open-session";
+export const OPEN_SESSIONS = "mb-open-sessions";
 export const OPEN_MAIN = "mb-open-main";
-export function finderSessions(rows: SubRow[]): FinderSessions {
-  return { sessions: rows.map(r => ({ id: r.id, title: r.title, exec: r.exec, status: rowMeta(r).label })),
+export function finderSessions(rows: SubRow[], tasks: SubRow[]): FinderSessions {
+  return { tasks: tasks.map(r=>({id:r.taskId!,title:r.title,exec:r.exec,status:rowMeta(r).label})),
+    sessions: rows.map(r => ({ id: r.id, title: r.title, exec: r.exec, status: rowMeta(r).label })),
     bots: subBots(rows).map(b => b.name) };
 }
 

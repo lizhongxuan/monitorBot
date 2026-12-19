@@ -97,6 +97,7 @@ try {
   await page.route(/\/api\/monitor\/sessions(\?.*)?$/, route => route.fulfill({ json: { main: null, items: [] } }));
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
+  await page.getByRole("button", { name: "展开会话栏" }).click();
   const side = page.locator(".mb-workspace > .mb-side");
 
   // D2: the UNKNOWN triage is one 待回复 card with three ways out; the RISK one is not a card.

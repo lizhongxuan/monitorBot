@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Actor } from "./types";
 
 export const sections = {
-  reviews: "监控列表", requests: "监控需求", gaps: "AI 述求箱", capabilities: "能力目录",
-  todo: "异常", events: "异常", health: "运行概览", notifications: "通知回执", audit: "操作记录",
-  overview: "运行总览",
+  reviews: "监控列表", requests: "监控需求", gaps: "监控缺口", capabilities: "能力目录",
+  todo: "异常", events: "异常", health: "服务状态", notifications: "通知回执", audit: "操作记录",
+  overview: "监控概况",
 };
 export type View = keyof typeof sections;
 export type Destination = View | "chat" | "settings" | "tasks";
@@ -105,7 +105,7 @@ export function Header({ actor, view, navigate, logout, pair, canChat, role, bus
             menu.current!.querySelector("summary")?.focus();
             pair();
           }}>授权新浏览器</button>}
-          <button onClick={()=>{menu.current!.open=false; navigate("overview");}}>运行总览</button>
+          <button onClick={()=>{menu.current!.open=false; navigate("overview");}}>监控概况</button>
           {!local && <button type="button" disabled={busy} onClick={logout}>退出</button>}
         </div>
       </details>
@@ -115,7 +115,13 @@ export function Header({ actor, view, navigate, logout, pair, canChat, role, bus
 export function SectionTabs({view,navigate,canAudit,count=0}:Nav & {canAudit:boolean;count?:number}) {
   const order: View[] = isHealth(view) ? [...(view==="overview" ? ["overview" as const] : []),"health","notifications",...(canAudit?["audit" as const]:[])]
     : ["reviews","requests","gaps","capabilities"];
-  return <nav className="section-nav" aria-label="分类">
+  const nav=useRef<HTMLElement>(null);
+  useLayoutEffect(()=>{
+    const el=nav.current?.querySelector<HTMLElement>("[aria-current]");
+    if (el && nav.current && nav.current.scrollWidth>nav.current.clientWidth)
+      el.scrollIntoView({inline:"nearest",block:"nearest"});
+  },[view,count]);
+  return <nav ref={nav} className="section-nav" aria-label="分类">
     {order.map(id=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id)}>
       {sections[id]}{id==="gaps" && count>0 && <small aria-label={count + " 条"}>{count}</small>}
     </button>)}

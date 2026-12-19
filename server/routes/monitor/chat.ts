@@ -20,7 +20,7 @@ import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import type { ChatDecision, ChatDetail, ChatMessage, ChatReference, ChatSummary, SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
+import { ASSISTANT_NOT_CONNECTED, type ChatDecision, type ChatDetail, type ChatMessage, type ChatReference, type ChatSummary, type SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
@@ -476,7 +476,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       semantic:true,primary:!readOnly && !original,targets:[],...(original ? {original} : {}),...(reply ? {reply} : {})});
   }
   if (personal && !scripted && !body.localOnly && !toolRequest && !file && !profile)
-    reject(409,"本机助手服务未连接，消息尚未发出。请在「Bot 设置」检查连接后重试。");
+    reject(409, ASSISTANT_NOT_CONNECTED);
   // With no semantic router the explicit card can still show a local preview.
   if (file) {
     if (SECRET.test(message)) reject(400,SECRET_REFUSED);

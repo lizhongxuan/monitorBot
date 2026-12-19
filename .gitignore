@@ -7,4 +7,5 @@ coverage/
 *.log
 .DS_Store
 .postgres-data/
+.growth-local/
 tests

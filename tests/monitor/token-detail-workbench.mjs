@@ -80,6 +80,7 @@ try {
   const openWide = title => open([measured, estimate].find(t => t.title === title));
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   // The right column's row opens the same detail.
   await page.locator(".mb-workspace > .mb-rail .task-row").filter({ hasText: measured.title }).click();
   await rail.locator("h1").getByText(measured.title, { exact: true }).waitFor();

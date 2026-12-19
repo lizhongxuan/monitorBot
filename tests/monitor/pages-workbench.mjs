@@ -64,6 +64,14 @@ try {
   });
   await page.goto(url);
   await login("fixture-super-admin");
+  await page.locator(".mb-welcome").waitFor();
+  const panels = page.locator(".mb-side:visible, .mb-rail:visible");
+  assert.equal(await panels.count(), 0);
+  await click("展开会话栏");
+  await click("展开详情栏");
+  await page.reload();
+  await page.locator(".mb-welcome").waitFor();
+  assert.equal(await panels.count(), 2, "Both explicit sidebar choices survive reload");
   const checkSidebars = async width => {
     const header = page.locator(".mb-chat > header");
     assert.equal(await header.locator("h1").count(),0);
@@ -136,7 +144,7 @@ try {
   await invalid("capabilities",{name:" ",sourceType:"api"});
   for(const width of [1320,1112,768,713,375,320]) {
     await page.setViewportSize({width,height:720});
-    for(const tab of ["Bot 对话","监控","监控需求","AI 述求箱","能力目录","系统健康","通知回执","操作记录","异常"]) {
+    for(const tab of ["Bot 对话","监控","监控需求","监控缺口","能力目录","系统健康","通知回执","操作记录","异常"]) {
       await visit(tab);
       assert.equal(await page.locator('nav[aria-label="主导航"] [aria-current]').count(),1);
       assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="Bot 对话" || tab==="异常"?0:1);
@@ -206,7 +214,7 @@ try {
     return route.continue();
   });
   await click("发送");
-  await page.locator(".mb-compose [role=alert]").waitFor();
+  await page.locator("#chat-feed .chat-feedback [role=alert]").waitFor();
   // The unacknowledged turn owns the original text. A new draft must survive its retry.
   const pendingTurn = page.locator(".mb-mine[role=status]");
   assert.ok((await pendingTurn.innerText()).includes(description));

@@ -1,13 +1,15 @@
-// Roles review P1-8 (D8 "安静时段只管响不响", 定法 18). The design draft shows the 静音 mark but draws no "响"; the app had
-// no sound or system notice, so quiet hours changed nothing anyone could see. This is the smallest ring a browser page
-// has: while the page is in the background, the tab title shows the count of new things and, when the owner allowed it
-// in 「我的设置」, the system shows a notice. An alert and a card (待回复) always ring; a one-line notice or a result
-// told in quiet hours is shown in the page only (reminder.quiet), never rung, and never rung later.
+// The conversation always carries the record. Background popups are reserved
+// for subscribed alerts, recovery and decisions. Ordinary results only count in the tab.
+import type { PendingItem } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
+import { noticeBrief } from "./monitor-notice";
 
 /** The new reminders that ring now: not yet rung, not yet shown, not quiet. */
 export function toRing(items: readonly ReminderView[], rung: ReadonlySet<string>): ReminderView[] {
-  return items.filter(i => !rung.has(i.id) && i.state === "GENERATED" && !i.quiet);
+  // File choices and inconclusive investigations already have a pending card.
+  // An exhausted investigation allowance has only its notice.
+  return items.filter(i => !rung.has(i.id) && i.state === "GENERATED" && !i.quiet &&
+    !i.choice && !i.chosen && (i.kind !== "NOTICE" || i.reviewRequired));
 }
 
 /** "(2) MonitorBot" while `count` things rang since the page was last looked at. */
@@ -35,7 +37,7 @@ export async function setSystemRing(on: boolean): Promise<boolean> {
 const bell = { unseen: 0, base: "" };
 
 function notify(title: string, body: string, tag: string) {
-  if (!systemRingOn()) return;
+  if (!systemRingOn() || (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus())) return;
   try { new Notification(title.slice(0, 120), { body: body.slice(0, 200), tag }); } catch { /* the page still shows it */ }
 }
 
@@ -53,17 +55,28 @@ export function ringSeen() {
   if (bell.unseen && typeof document !== "undefined") { document.title = bell.base; bell.unseen = 0; }
 }
 
-/** Ring these: one system notice each (when on), and the title count while the page is hidden. */
+/** Mark each item once, including results with no popup. */
 export function ring(items: readonly ReminderView[], rung: Set<string>): number {
-  for (const i of items) { rung.add(i.id); notify(i.title, i.body ?? "", "monitor-" + i.id); }
+  for (const i of items) {
+    rung.add(i.id);
+    const tag = "monitor-" + i.id;
+    if (i.kind === "ALERT" || i.kind === "RECOVERY") {
+      notify(i.kind === "ALERT" ? "监控异常" : "监控恢复", noticeBrief(i.kind, i.title), tag);
+    } else if (i.reviewRequired) notify(i.title, i.body, tag);
+  }
   return bump(items.length);
 }
 
-/** Roles rereview P1-N1: a 待回复 card (task confirm, moni's own ask, revoke) is not a reminder, so it rings here when
- * the one pending total grows. The first read (`before` undefined) only learns the number; nothing old rings. */
-export function ringPending(before: number | undefined, total: number): number {
-  const rise = before === undefined ? 0 : total - before;
-  if (rise <= 0) return bell.unseen;
-  notify(`有 ${rise} 件新的待回复`, `一共 ${total} 件待回复`, "monitor-pending");
-  return bump(rise);
+type PendingIdentity = Pick<PendingItem, "kind" | "id" | "decisionKeys">;
+const decisions = (item: PendingIdentity) => item.decisionKeys ?? [item.kind + ":" + item.id];
+
+// One answer can leave at the same time another question arrives. Compare the
+// records, not the change in the total. Reordering or refreshing a card is silent.
+export function ringPending(before: readonly PendingIdentity[] | undefined, items: readonly PendingIdentity[]): number {
+  if (!before || !items.length) return bell.unseen;
+  const known = new Set(before.flatMap(decisions));
+  const added = items.filter(item => decisions(item).some(key => !known.has(key))).length;
+  if (!added) return bell.unseen;
+  notify(`有 ${added} 件事等你决定`, `一共 ${items.length} 件待回复`, "monitor-pending");
+  return bump(added);
 }

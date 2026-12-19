@@ -1,6 +1,6 @@
 import { quotedCheck, eventFacts } from "../../monitor/incident.ts";
 import { taskListReply, type ListPage } from "./task-list-reply.ts";
-import { acceptsReview, reviewPrompt } from "./proposal-review.ts";
+import { acceptsReview, rejectedExcerpt, reviewPrompt } from "./proposal-review.ts";
 import { syncMainQuery } from "../../monitor/main-queries.ts";
 import { deliveredFiles, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { randomUUID } from "node:crypto";
@@ -107,6 +107,7 @@ interface Routing {
   taskDigest?:string;
   original?: string;
   rechecked?: boolean;
+  rejectedExcerpt?: string;
   inspections?: number;
   review?: {order?:TimelineOrder};
   thread?: string;
@@ -238,8 +239,10 @@ ${row.routing.files?.length ? `先区分用户要的成果和做这份成果用�
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务，也不能说已改设置、已开工具、以后不问或不再弹卡。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 remember。" : ""}不得虚构操作和进度。
 ${extra.later ? '优先遵守本段。本轮只处理「新消息」这一条。「随后收到」是已经到达、会分别处理的后续原话，必须一起理解，但不可替它们执行或回复。若本条的请求已被随后某条撤销、更正、合并或补充而不能独立执行，用 {"action":"superseded","by":随后收到的序号从1起} 留给那条结合本条处理。不重复交办已撤销的事项。独立的要求照常处理。' : ""}
 ${extra.inputs ? "新消息是你还没回复时按顺序收到的多条原话。通读整组，分清补充、更正和独立的问题。能用文字回答的一起用一个 answer 自然回应，重复的意思只答一次，不逐条打招呼、编号或评论发送次数。需要澄清只问影响结果的那一点。若任何一条需要实际操作，按上面对应动作提议，系统会逐条重新核对后再执行，不能声称已办。" : ""}
-${row.routing.rechecked ? "上次未通过校验。核对任务归属，表格数据不同且没有要求覆盖原任务时用 work。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。记住用 remember（quote 逐字摘录），忘掉用 forget。":""}
+${row.routing.rechecked ? "上次未通过校验。核对任务归属，表格数据不同且没有要求覆盖原任务时用 work。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。记住用 remember（quote 逐字摘录），忘掉用 forget。"+(linkedResult ? "涉及跟进的稿件重新按已知事实精简撰写。只保留用户最新选择与确有依据的内容，正文和给用户的说明分开。" : "") : ""}
 ${!linkedResult && targets.some(t=>t.watching) ? reuseGuide+"\n" : ""}${linkedResult ? followGuide+"\n" : ""}${JSON.stringify({消息时间:row.created_at?.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}),主人档案:card,可操作记忆:extra.memories,答复资料:reply,...facts,回答中没有选择的列:Array.isArray(row.routing.needsGroup) ? row.routing.needsGroup.map(k=>redactSecrets(k)) : undefined,近期对话:history.map((h,i)=>({轮次:i+1,...h})),任务:targets.map(({title,spec,receipt,status,question,linked,watching,minutes},i)=>({序号:i+1,title,receipt,status:watching?"WATCHING":status,...(watching ? {间隔分钟:minutes} : {}),question,...(linked?{当前会话关联任务:true}:{}),现有要求:redactSecrets(spec)})),
+    ...(linkedResult && !extra.inputs && !extra.later && row.routing.rechecked && row.routing.rejectedExcerpt
+      ? {上次复核指出的无依据原文:row.routing.rejectedExcerpt} : {}),
     ...(consolidate ? {待整理的完整要求:overflowFull.map(({i,spec})=>({序号:i+1,完整要求:redactSecrets(spec)}))} : {}),
     任务近况:tasks,正在回复:original && redactSecrets(original.slice(0,2000)),
     已交付文件:row.routing.files?.map((file,i)=>({文件序号:i+1,文件名:redactSecrets(file.name),成果:redactSecrets(file.title),
@@ -302,6 +305,7 @@ export async function reconsider(tx:StoreTransaction, actor:Actor, row:Row, fall
       ...(row.routing.semantic ? {semantic:true,primary:!!row.routing.primary} : {}),
       ...(row.routing.original ? {original:row.routing.original} : {}),
       ...(row.routing.needsGroup ? {needsGroup:row.routing.needsGroup} : {}),
+      ...(row.routing.rejectedExcerpt ? {rejectedExcerpt:row.routing.rejectedExcerpt} : {}),
       ...(row.routing.planner ? {planner:row.routing.planner} : {})
     };
     await tx.query(`UPDATE monitor_chat_turns SET routing=$5,updated_at=clock_timestamp()
@@ -835,8 +839,7 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
       delivery:row.reply_to?.file?.deliveryId}) : undefined;
     const tracking=route.proposal.action==="work" && (route.proposal.track || route.proposal.items.some(i=>i.kind==="watch" && i.depends));
     const context={
-      ...(liveFacts ? {跟进资料:liveFacts.planner.facts,
-        跟进复核:"follow.target 是跟进结果的序号。follow.choice 只在原话明确另选方案时写入该选择，follow.detach 只解除独立检查与结果的关联。这两种 answer 都会在回复时保存操作，不改检查。核实原话与意图。写作不得承诺未通过的方案或步骤，按用户选择写时不用重复原风险。"} : {}),
+      ...(liveFacts ? {跟进资料:liveFacts.planner.facts} : {}),
       ...(tracking ? {检查复核:"track 是按原频率沿用编号任务里正在运行的检查，不新建。watch 是新检查，自带编写并执行脚本的工作。depends 为 true 时应恰好一份建议和一项检查，完整检查要求不得拆到别的任务或与建议重叠。确认同一对象、期限和用户要求，二者互斥。"} : {}),
       可操作记忆:memories?.entries.flatMap((entry,i)=>{
       const index=route.memories?.findIndex(m=>m.id===memories.refs[i]!.id && m.revision===memories.refs[i]!.revision);
@@ -856,7 +859,7 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
     const github = route.proposal.action==="work" && route.proposal.items.some(i=>i.kind==="monitor" && i.githubRepo);
     return reviewPrompt(route.proposal,inputs, github ? {...context,
       监控操作说明:"monitor 的 githubRepo 表示登记或继续处理这个仓库的提交监控，按仓库复用已有需求和只读接入卡。登记回执完成只代表收到了需求。未接入时请主人确认匿名试读公开仓库，试读后还要另审采集和提醒规则。没有代为授权或直接启用。核对 quote 是否为本轮原话，prior 是否引用了用户此前同一仓库的要求，以及默认分支最新提交变化是否符合目标。若指向不同仓库或丢失用户限定条件，应拒绝。"
-    } : context);
+    } : context, !!liveFacts);
   }
   // Persist exactly the target order and versions used in the prompt.
   const targets=await withQuestions(tx,await activeTargets(tx,row.chat_id,route.semantic));
@@ -973,8 +976,12 @@ export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:str
     }
     if (route.state!=="watch" || !acceptsReview(raw,1+(route.batch?.length ?? 0))) {
       markOutput(route,"review_rejected");
+      if (route.state==="watch" && !route.rechecked && !route.batch?.length && linkIds(route.facts?.baseline.live).length) {
+        const excerpt=rejectedExcerpt(raw,route.proposal);
+        if (excerpt) route.rejectedExcerpt=redactSecrets(excerpt);
+      }
       if (!route.rechecked && await inspectionAvailable(tx)) return reconsider(tx,actor,row);
-      return complete(tx,actor,row,"没有执行该操作，未收到可核实的操作请求。","unavailable");
+      return complete(tx,actor,row,"本次复核未通过，答复未交付，也没有执行操作。原消息已保留，请重试。","unavailable");
     }
     return applyChoice(tx,actor,origin,row,route.proposal,learning,workspaceRoot);
   }

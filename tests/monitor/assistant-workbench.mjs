@@ -114,18 +114,25 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
   await field().fill("你是谁");
   assert.equal(await page.locator(".mb-compose button[type=submit]").isDisabled(), true);
+  const sideButton = page.getByRole("button", { name: "展开会话栏" });
+  await sideButton.focus();
   releaseMain();
 
   // Personal-assistant home, no guide, no assistant picker or direct chat.
   // The composer appears before the main transcript finishes loading; wait for the welcome.
   await page.getByText("今天要我帮你做点什么？").waitFor();
   await expectValue("你是谁");
+  assert(await sideButton.evaluate(el => document.activeElement === el), "late history must not steal keyboard focus");
   const body = await page.locator("body").innerText();
   assert.match(body, /今天要我帮你做点什么？/);
   assert.match(body, /moni · 你的个人助理/);
   assert.doesNotMatch(body, /使用指南|今天想聊点什么|查告警|设置提醒|新对话|历史对话|置顶/);
-  assert.deepEqual(await page.locator(".mb-starters button").allTextContents(), ["交代一件事", "看看进度", "设个提醒"]);
-  assert.equal(await field().getAttribute("placeholder"), "交代一件事，或问我任何问题…");
+  assert.equal(await page.locator(".mb-starters button").count(), 0);
+  // The fixture already has three tasks waiting for the owner, even before the first turn.
+  await page.getByRole("button", { name: /^审核与提问/ }).waitFor();
+  assert.equal(await page.locator(".mb-side:visible,.mb-rail:visible").count(), 0);
+  assert.equal(await page.locator(".mb-compose button:visible").count(), 2);
+  assert.equal(await field().getAttribute("placeholder"), "交代任务或提问…");
   assert.equal(await page.locator(".native-picker,.native-select,.new-thread,.nav-guide").count(), 0);
   await page.getByLabel("这台电脑").or(page.getByLabel("账号菜单")).first().click();
   assert.doesNotMatch(await page.locator(".account-sheet").innerText(), /使用指南/);
@@ -181,7 +188,7 @@ try {
   assert.match(await strip.innerText(), /正在回复 moni/);
   await page.route("**/api/monitor/chats/messages", route => route.fulfill({status:503, body:""}), {times:1});
   await field().press("Enter");
-  await page.locator(".mb-compose [role=alert]").waitFor();
+  await page.locator("#chat-feed .chat-feedback [role=alert]").waitFor();
   await expectValue("");
   assert.match(await strip.innerText(), /正在回复 moni/);
   const retryId = sent.at(-1).requestId;
@@ -257,6 +264,8 @@ try {
 
   // 20+ sub-sessions. Design round 11: the left column is moni (with the one 待回复 number) and every sub-session
   // in one list, newest first; the right column is the same recent task list as the task page.
+  await page.getByRole("button", { name: "展开会话栏" }).click();
+  await page.getByRole("button", { name: "展开详情栏" }).click();
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
   await side.locator(".mb-sub-row").first().waitFor();
@@ -327,8 +336,12 @@ try {
   assert.equal(new URL(page.url()).hash, "#tasks/t/00000000-0000-4000-8000-000000000006");
   // A task in the address that is not in the list is never swapped for another one (its controls would act on that one).
   await page.evaluate(() => { location.hash = "#tasks/t/00000000-0000-4000-8000-000000000999"; });
-  await page.locator(".task-reader").getByText(/正在读取这件任务/).waitFor();
+  await page.locator(".task-reader").getByText("列表中找不到这件任务").waitFor();
+  assert.equal(await page.locator(".task-reader .task-actions, .task-reader h1").count(),0);
   assert.equal(await page.locator(".task-dock").count(), 0);
+  await page.locator(".task-reader").getByRole("button",{name:"返回任务列表"}).click();
+  assert.equal(new URL(page.url()).hash, "#tasks");
+  await page.locator(".task-reader h1").waitFor();
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
 
   // Keyboard: arrows move through the list, focus is visible; completed tasks stay visible after reload.
@@ -356,6 +369,33 @@ try {
   assert.deepEqual(await readList(rail), mainList);
   assert.equal(new URL(page.url()).hash, "#chat/" + legacyId);
   if (shots) await page.screenshot({ path: shots + "/1440-sub.png" });
+  // In a sub-session the main feed must still poll, but cannot mark an alert as displayed.
+  const noticeId = randomUUID();
+  const mockAlert = { id:noticeId, kind:"ALERT", state:"GENERATED", title:"异步检查出现异常",
+    body:"仅用于测试", createdAt:new Date().toISOString(), eventId:null, notificationId:null, task:null };
+  const reminders = "**/api/monitor/reminders";
+  await page.route(reminders, route => route.fulfill({ json:{items:[mockAlert]} }));
+  const refreshAlerts = async (leave = false) => {
+    const response = page.waitForResponse(r => r.url().endsWith("/api/monitor/reminders"));
+    await page.evaluate(leave => {
+      // A visible window wakes the poller. Hide it before the response gets back.
+      delete document.visibilityState;
+      window.dispatchEvent(new Event("focus"));
+      if (leave) Object.defineProperty(document, "visibilityState", {configurable:true,value:"hidden"});
+    }, leave);
+    await (await response).finished();
+  };
+  await refreshAlerts(true);
+  await page.waitForFunction(() => document.title.startsWith("(1) "));
+  await refreshAlerts(true);
+  assert.equal(await page.locator('[data-reminder="' + noticeId + '"]').count(),0);
+  assert.match(await page.title(), /^\(1\) /);
+  await page.unroute(reminders);
+  await refreshAlerts();
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expectValue("子会话草稿");
   await side.locator(".mb-main-entry").click();
   await page.getByRole("group", { name: "主会话视图" }).waitFor();
   await page.getByLabel("给 moni 发消息").waitFor();
@@ -446,7 +486,10 @@ try {
   // The event stream can end before history settles. Keep the preview and the next draft until then.
   const liveTurn = randomUUID();
   const liveMessage = {id:liveTurn,role:"USER",content:"讲个故事",createdAt:new Date().toISOString()};
-  const working = {...firstChat, nativeBot:"moni", status:"WORKING", liveTurn, messages:[liveMessage]};
+  const earlier = Array.from({length:16}, (_,i) => ({
+    id:randomUUID(), role:i%2 ? "ASSISTANT" : "USER", content:"先前的消息 " + i, createdAt:at(20-i),
+  }));
+  const working = {...firstChat, nativeBot:"moni", status:"WORKING", liveTurn, messages:[...earlier,liveMessage]};
   const historyUrl = "**/api/monitor/chats/" + firstChat.id;
   const afterInput = ms => new Date(Date.parse(liveMessage.createdAt) + ms).toISOString();
   const another = {...liveMessage,id:randomUUID(),content:"另外整理五月订单",createdAt:afterInput(1)};
@@ -465,11 +508,33 @@ try {
   await preview.getByText("小船靠岸",{exact:true}).waitFor();
   assert.equal(await preview.getByText("风停了。",{exact:true}).count(),1);
   assert.equal(await preview.locator(".message-tools").count(),0);
+  // A long history followed by a live reply must scroll only within the feed.
+  // Trying to scroll past the last message used to push the whole workspace off screen.
+  for (const size of [{width:1083,height:859},{width:390,height:844},{width:1440,height:900}]) {
+    await page.setViewportSize(size);
+    const frame = await page.locator("#chat-feed").evaluate(feed => {
+      feed.scrollTop = feed.scrollHeight;
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const bar = rect(".work-header"), head = rect(".mb-chat-head"), rail = rect(".mb-rail");
+      return {
+        longHistory: feed.scrollTop > 0,
+        pageOverflow: document.documentElement.scrollHeight - innerHeight,
+        pageOffset: window.scrollY,
+        headerVisible: head.top >= bar.bottom - 1,
+        inputAtBottom: Math.abs(rect(".mb-compose").bottom - innerHeight) <= 1,
+        railAligned: !rail.width || (Math.abs(rail.top - head.top) <= 1 && Math.abs(rail.bottom - innerHeight) <= 1),
+      };
+    });
+    if (shots) await page.screenshot({path:shots + "/" + size.width + "-stream.png"});
+    assert.deepEqual(frame,{longHistory:true,pageOverflow:0,pageOffset:0,headerVisible:true,inputAtBottom:true,railAligned:true},
+      "streaming with a long history at " + size.width);
+  }
   assert.equal(await field().getAttribute("placeholder"),"输入消息…");
   assert.equal(await page.locator(".mb-compose button[type=submit]").innerText(),"发送");
   await page.route("**/api/monitor/chats/messages", route => {
     assert.equal(route.request().postDataJSON().localOnly,undefined);
-    pending = {...working, routing:[another.id], messages:[liveMessage,another]};
+    pending = {...working, routing:[another.id], messages:[...earlier,liveMessage,another]};
     return route.fulfill({json:pending});
   },{times:1});
   await field().fill(another.content);
@@ -480,7 +545,7 @@ try {
   const history = await page.locator(".mb-transcript").innerText();
   assert.match(history, /讲个故事[\s\S]*另外整理五月订单[\s\S]*小船靠岸[\s\S]*正在回复…/);
   const both=[{id:liveTurn,queued:false},{id:another.id,queued:true}];
-  pending={...working,lookingUp:true,streams:both,messages:[liveMessage,another]};
+  pending={...working,lookingUp:true,streams:both,messages:[...earlier,liveMessage,another]};
   await page.getByText("已接收，等待执行…",{exact:true}).waitFor();
   await page.route(historyUrl+"/stream/"+another.id, route=>route.fulfill({
     contentType:"text/event-stream",body:'data: "订单共十条"\n\n'
@@ -489,10 +554,16 @@ try {
   await preview.getByText("订单共十条",{exact:true}).waitFor();
   assert.equal(await preview.count(),2);
   await field().fill("下一句");
-  pending={...working,messages:[liveMessage,another,orderReply]};
+  const feed = page.locator("#chat-feed");
+  await feed.evaluate(el => { el.scrollTop = 50; });
+  await page.locator(".mb-latest").waitFor();
+  pending={...working,messages:[...earlier,liveMessage,another,orderReply]};
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
   assert.equal(await preview.count(),1);
   assert.equal(await preview.getByText("小船靠岸",{exact:true}).count(),1);
+  assert.equal(await feed.evaluate(el => el.scrollTop),50, "a second reply must respect the reading position");
+  await click("↓ 回到最新");
+  await page.locator(".mb-latest").waitFor({state:"hidden"});
   settled = true;
   await waitingAfter(another.content).waitFor({state:"hidden"});
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
@@ -547,14 +618,14 @@ try {
   await delayedDone;
   await page.locator(".mb-receipt").waitFor({state:"hidden"});
   assert.equal(await field().inputValue(),"留着的第三句");
-  assert.equal(await page.locator(".mb-compose [role=alert]").count(),0);
+  assert.equal(await page.locator("#chat-feed .chat-feedback [role=alert]").count(),0);
   await checking.waitFor();
   // Even an older server's rejection must leave the text editable and avoid monitoring-only advice.
   await page.route("**/api/monitor/chats/messages", route => route.fulfill({
     status: 409, json: { message: "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。" },
   }), { times: 1 });
   await field().press("Enter");
-  const rejected = page.locator(".mb-compose [role=alert]");
+  const rejected = page.locator("#chat-feed .chat-feedback [role=alert]");
   await rejected.waitFor();
   assert.equal(await rejected.innerText(), "这条消息没发出。请刷新页面后重新发送。");
   await expectValue("留着的第三句");
@@ -647,7 +718,7 @@ try {
   });
   await field().press("Enter");
   await field().fill("下一句草稿");
-  await page.locator(".mb-compose [role=alert]").waitFor();
+  await page.locator("#chat-feed .chat-feedback [role=alert]").waitFor();
   const ms = await page.evaluate(() => window.echoMs);
   console.log("optimistic echo ms", ms);
   assert(ms >= 0 && ms < 100);
@@ -684,7 +755,7 @@ try {
   }, { times: 1 });
   await field().fill("你是谁？");
   await field().press("Enter");
-  await page.locator(".mb-compose [role=alert]").waitFor();
+  await page.locator("#chat-feed .chat-feedback [role=alert]").waitFor();
   await page.reload();
   await ready();
   await page.locator(".mb-mine").filter({ hasText: "你是谁？" }).first().waitFor();
@@ -720,8 +791,7 @@ try {
   assert.notEqual(await field().inputValue(), "窄屏草稿");
   await page.locator(".reply-strip").getByText(/正在回复/).waitFor();
   await click("取消引用");
-  await click("查看会话");
-  await sessions.locator(".mb-main-entry").click();
+  await click("主会话");
   await page.getByRole("group", { name: "主会话视图" }).waitFor();
   await expectValue("窄屏草稿");
   await click("查看详情");

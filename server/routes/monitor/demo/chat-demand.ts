@@ -74,8 +74,8 @@ export async function chatDemand(tx: StoreTransaction, actor: Actor, message: st
   const saved = `已登记监控需求「${item.title}」。`;
   if (plan.status === "FAILED") throw new Error(plan.reason);
   if (plan.status === "GAPS") {
-    references.push({kind:"gap",id:plan.gapIds[0]!,title:"AI 述求"});
-    return { content:saved+(stories ? "" : missingSourceLine(text))+plan.reason+"已记录到 AI 述求箱，监控尚未启用。"+
+    references.push({kind:"gap",id:plan.gapIds[0]!,title:"监控缺口"});
+    return { content:saved+(stories ? "" : missingSourceLine(text))+plan.reason+"已记录到「监控缺口」，监控尚未启用。"+
       "\n接入这个来源后，我会自动建采集器和告警规则的草稿，你在「监控」页审核后启用。", references };
   }
   const collector = plan.newCollector ? "新建采集器草稿" : "复用已有采集器";
