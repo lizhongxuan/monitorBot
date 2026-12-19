@@ -14,7 +14,9 @@ import { listDecisions, recordDecision } from "./decisions.ts";
 import { knownProjects } from "../provenance.ts";
 import { liveChanges } from "../revoke.ts";
 import { mySettings } from "../my-settings.ts";
-import { ensureMainSession } from "../tasks.ts";
+import { acceptTask, ensureMainSession } from "../tasks.ts";
+import { recordProxyAnswer } from "../proxy-answer.ts";
+import { toolSweep } from "../tools/sweeps.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -48,7 +50,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 memory store (loc
     expect((await tx(listPreferences)).items.map(p => p.value)).toEqual(["乙的结果用 CSV"]);
     expect((await tx(t => preferencesFor(t, "乙"))).map(p => p.value)).toEqual(["乙的结果用 CSV"]);
     expect(await tx(knownProjects)).toEqual(["乙"]);
-    expect((await tx(liveChanges)).filter(c => c.type === "preference").map(c => c.before.value)).toEqual(["乙的结果用 CSV"]);
+    // The revoke card lists a forget as 忘掉「topic」 (L1 block 3), never with the value forgotten.
+    const changes = (await tx(liveChanges)).filter(c => c.type === "preference");
+    expect(changes.map(c => c.before.value).filter(Boolean)).toEqual(["乙的结果用 CSV"]);
+    expect(changes.map(c => c.what).sort()).toEqual(["忘掉「结果格式」", "忘掉「饮食」", "记住「结果格式」：乙的结果用 CSV"].sort());
+    expect(changes.map(c => c.what).join("\n")).not.toMatch(/Excel|香菜/);
     expect((await tx(t => mySettings(t))).preferences.map(p => p.value)).toEqual(["乙的结果用 CSV"]);
   });
 
@@ -199,6 +205,35 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
       VALUES ($1,$2,$3,$4,'健康','对花生过敏，交付的结果别提','chat','交付',true)`, [ORG, PROJECT, user.userId, randomUUID()]));
     await tx(t => t.query("UPDATE monitor_preferences SET use='交付' WHERE topic='怎么跟你说事'"));
     expect(await tx(t => briefPreferences(t, ""))).toEqual(["怎么跟你说事：先说结论", "结果格式：结果都用 CSV 文件"]);
+  });
+
+  it("§5.2 copies: a proxy answer from a forgotten item loses its source words; its silent notice never had them", async () => {
+    const pref = (await keep("以后表格都加一列来源", [{ kind: "preference", topic: "表格来源列", value: "表格都加一列来源", quote: "以后表格都加一列来源" }])).saved[0]!;
+    const { task } = await tx(t => acceptTask(t, { requestId: randomUUID(), message: "合并两张表", sessionId: chat, title: "合并两张表" }, null));
+    const proxyId = await tx(t => recordProxyAnswer(t, { taskId: task.id, revision: 1, attempt: 1, question: "要不要加来源列？", title: "合并两张表",
+      proxied: { answer: "要加。", quote: "表格都加一列来源", source: { kind: "preference", id: pref.id, label: "偏好「表格来源列」", text: "表格来源列：表格都加一列来源" } } }));
+    const notice = (await tx(t => t.query<{ details: { detail: string } }>("SELECT details FROM audit_log WHERE action='notice.silent' ORDER BY occurred_at DESC LIMIT 1"))).rows[0]!;
+    expect(notice.details.detail).toMatch(/\n出处：偏好「表格来源列」$/);
+    expect(notice.details.detail).not.toContain("加一列来源」");
+    const turnId = await said("忘掉表格加来源列这条");
+    expect(await tx(t => forget(t, { quote: "忘掉表格加来源列这条", topic: "表格来源列", chatId: chat, turnId }))).toMatchObject({ forgotten: [{ id: pref.id }] });
+    const kept = (await tx(t => t.query("SELECT question,answer,quote,source_text FROM monitor_proxy_answers WHERE id=$1", [proxyId]))).rows[0];
+    expect(kept).toEqual({ question: "要不要加来源列？", answer: "要加。", quote: "（这条你让我忘了）", source_text: "（这条你让我忘了）" });
+  });
+
+  it("the 7-day cleanup: a forgotten item older than 7 days is deleted, and the turns that said it stay masked", async () => {
+    const said1 = await said("我喜欢周报用表格");
+    const item = (await tx(t => remember(t, { items: [{ kind: "preference", topic: "周报格式", value: "周报用表格", quote: "周报用表格" }],
+      chatId: chat, turnId: said1, message: "我喜欢周报用表格", by: "chat" }))).saved[0]!;
+    await tx(t => forget(t, { topic: "周报格式", quote: "忘掉周报格式", chatId: chat }));
+    const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: user.userId }, { learning: true });
+    expect((await sweep()).purged).toBe(0);
+    await tx(t => t.query("UPDATE monitor_preferences SET forgotten_at=clock_timestamp()-interval '8 days' WHERE id=$1", [item.id]));
+    expect((await sweep()).purged).toBe(1);
+    expect((await tx(t => t.query("SELECT 1 FROM monitor_preferences WHERE id=$1", [item.id]))).rowCount).toBe(0);
+    expect((await tx(t => t.query<{ forgotten_at: Date | null }>("SELECT forgotten_at FROM monitor_chat_turns WHERE id=$1", [said1]))).rows[0]!.forgotten_at)
+      .toBeInstanceOf(Date);
+    expect(await tx(t => forgottenTurns(t, chat))).toContain(said1);
   });
 
   it("forgetAll forgets the name, preferences and focus, never a decision", async () => {

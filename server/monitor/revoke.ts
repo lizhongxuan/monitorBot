@@ -8,6 +8,7 @@ import { rollback as rollbackBot } from "./managed-bots/runner.ts";
 const UNREADABLE = ["source", "samples"];
 const AUTH = "authorization";
 import { correctProxyAnswer } from "./proxy-answer.ts";
+import { changeKey, FORGET_DAYS, labelOf, restoreForgotten, type Row } from "./memory/preferences.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
@@ -43,17 +44,24 @@ interface Change {
 }
 
 async function preferenceChanges(tx: StoreTransaction): Promise<Change[]> {
-  const rows = (await tx.query<{ id: string; topic: string; value: string; previous_value: string | null; source: string; updated_at: Date }>(
-    `SELECT id, topic, value, previous_value, source, updated_at FROM monitor_preferences WHERE ${scoped} AND status='active'
-     ORDER BY updated_at DESC LIMIT 20`, owner(tx))).rows;
+  // Memory line L1 (§5.2, §5.3): a forget is a change of its own for 7 days; taking it back puts the item back.
+  const rows = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND (status='active'
+      OR (status='forgotten' AND forgotten_at > clock_timestamp() - make_interval(days => $4)))
+     ORDER BY coalesce(forgotten_at, updated_at) DESC LIMIT 20`, [...owner(tx), FORGET_DAYS])).rows;
   // A preference never decides an alert, so taking it back never changes one.
-  return rows.map((r) => ({
-    key: `preference:${r.id}:${r.updated_at.getTime()}`, type: "preference", objectId: r.id, by: "you", at: r.updated_at,
+  return rows.map((r): Change => r.status === "forgotten" ? {
+    // Named by its kind or topic, never the value the owner had moni forget; no topic or value for L0's pin to match.
+    key: changeKey(r), type: "preference", objectId: r.id, by: "you", at: r.forgotten_at!, what: `忘掉「${labelOf(r)}」`,
+    changeClass: "result_preserving", effect: null, before: { forgotten: true, kind: r.kind }, after: { restored: true },
+  } : {
+    key: changeKey(r), type: "preference", objectId: r.id, by: "you", at: r.updated_at,
     what: r.previous_value === null ? `记住「${r.topic}」：${r.value}` : `「${r.topic}」从「${r.previous_value}」改成「${r.value}」`,
     changeClass: "result_preserving", effect: null,
-    before: { topic: r.topic, value: r.value, previousValue: r.previous_value },
+    // What 恢复 needs to put a removed item back whole; ids, never the owner's words (§7).
+    before: { topic: r.topic, value: r.value, previousValue: r.previous_value, project: r.subject_project, kind: r.kind, use: r.use,
+      sensitive: r.sensitive, source: r.source, ...(r.chat_id ? { chatId: r.chat_id } : {}), ...(r.turn_id ? { turnId: r.turn_id } : {}) },
     after: r.previous_value === null ? { deleted: true } : { topic: r.topic, value: r.previous_value },
-  }));
+  });
 }
 
 interface PairRow {
@@ -371,11 +379,13 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
   if (change.changeClass !== "result_preserving" && !confirm) fail(409, `撤回${CLASS_HEAD[change.changeClass] ?? "会改告警结果"}，需要你确认。`);
   let trial: string | undefined;
   if (change.type === "preference") {
-    const restored = change.after.deleted
-      ? await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id = $4`, [...owner(tx), change.objectId])
-      // updated_at is kept: the revoke is not a new change of its own (定法 13).
-      : await tx.query(`UPDATE monitor_preferences SET value = previous_value, previous_value = NULL WHERE ${scoped} AND id = $4 AND previous_value IS NOT NULL`,
-        [...owner(tx), change.objectId]);
+    if (change.after.restored) await restoreForgotten(tx, change.objectId);
+    const restored = change.after.restored ? { rowCount: 1 } : change.after.deleted
+      ? await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id = $4 AND status = 'active'`, [...owner(tx), change.objectId])
+      // updated_at is kept: the revoke is not a new change of its own (定法 13). shortcut: chat_id/turn_id stay those of
+      // the newer words (there is one pair of columns); the page links that turn.
+      : await tx.query(`UPDATE monitor_preferences SET value = previous_value, quote = previous_quote, previous_value = NULL, previous_quote = NULL
+          WHERE ${scoped} AND id = $4 AND status = 'active' AND previous_value IS NOT NULL`, [...owner(tx), change.objectId]);
     if (!restored.rowCount) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
   } else if (change.type === "lesson") {
     if (!await applyLesson(tx, change.objectId, change.before.kind as LessonChange, "revoke")) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
@@ -514,12 +524,20 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
   const restoreClass: RevokeClass = slower ? "alert.criteria.change" : botWidens ? "access.widen" : row.change_class;
   if (widens && !confirm) fail(409, `恢复${CLASS_HEAD[restoreClass] ?? "会改告警结果"}，需要你确认。`);
   if (row.object_type === "preference") {
-    const before = record(row.before_value);
-    const ok = record(row.after_value).deleted
-      ? await tx.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source)
-          VALUES ($1,$2,$3,$4,$5,$6,'chat') ON CONFLICT DO NOTHING`, [...owner(tx), row.object_id, String(before.topic), String(before.value)])
-      : await tx.query(`UPDATE monitor_preferences SET previous_value = value, value = $5, updated_at = clock_timestamp() WHERE ${scoped} AND id = $4`,
-        [...owner(tx), row.object_id, String(before.value)]);
+    const before = record(row.before_value), after = record(row.after_value);
+    const str = (v: unknown, fallback: string) => typeof v === "string" ? v : fallback;
+    // Memory L1: 恢复 of a taken-back forget forgets it again (7 more days); a removed item comes back with its kind, use,
+    // project and where it was said (a row revoked before L1 has none of these: the defaults).
+    const ok = after.restored
+      ? await tx.query(`UPDATE monitor_preferences SET status = 'forgotten', forgotten_at = clock_timestamp() WHERE ${scoped} AND id = $4 AND status = 'active'`,
+        [...owner(tx), row.object_id])
+      : after.deleted
+      ? await tx.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source,subject_project,kind,use,sensitive,chat_id,turn_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`, [...owner(tx), row.object_id, String(before.topic), String(before.value),
+          str(before.source, "chat"), str(before.project, ""), str(before.kind, "preference"), str(before.use, "说话"), before.sensitive === true,
+          typeof before.chatId === "string" ? before.chatId : null, typeof before.turnId === "string" ? before.turnId : null])
+      : await tx.query(`UPDATE monitor_preferences SET previous_value = value, previous_quote = quote, quote = NULL, value = $5, updated_at = clock_timestamp()
+          WHERE ${scoped} AND id = $4 AND status = 'active'`, [...owner(tx), row.object_id, String(before.value)]);
     if (!ok.rowCount) fail(409, "这一项后来又改过了，不能恢复。");
   } else if (row.object_type === "lesson") {
     if (!await applyLesson(tx, row.object_id, record(row.before_value).kind as LessonChange, "restore")) fail(409, "这一项后来又改过了，不能恢复。");

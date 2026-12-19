@@ -11,7 +11,9 @@ import type { StoreTransaction } from "../store/types.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { oneItemGoal } from "../ledger/test-fixtures.ts";
 import { delegateDecision, delegationFor, normalizePattern, patternDigest, recordDecision, type DecisionRecord } from "./decisions.ts";
-import type { DecisionPatternView, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+import type { DecisionPatternView, MemoryPage, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+import { recall, remember, type MemoryItem } from "./owner-memory.ts";
+import { ensureMainSession } from "../tasks.ts";
 import { rememberedAnswer, withPreferences } from "../../routes/monitor/chat.ts";
 
 const auto: Evaluation = { decision: "auto", reason: "在任务文件夹内", grantIds: [] };
@@ -155,9 +157,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
     expect((await api("POST", "/preferences/" + id + "/delete", {})).statusCode).toBe(404);
     items = (await api("GET", "/preferences")).json<{ items: PreferenceView[] }>().items;
     expect(items.map(p => p.topic)).toEqual(["提醒时间"]);
+    // Memory L1: 删除 is a forget (7 days to put it back, §5.3); the row is gone from every prompt at once.
+    expect((await api("GET", "/items")).json<MemoryPage>().forgotten.map(p => p.id)).toEqual([id]);
     const audit = await tx(t => t.query<{ action: string }>("SELECT action FROM audit_log WHERE object_type='preference' ORDER BY occurred_at"));
     expect(audit.rows.map(r => r.action)).toEqual(["memory.preference.created", "memory.preference.updated", "memory.preference.created",
-      "memory.preference.updated", "memory.preference.deleted"]);
+      "memory.preference.updated", "memory.preference.forgotten"]);
+    // Cleared for the page test below, which expects no forgotten item at first.
+    await tx(t => t.query("DELETE FROM monitor_preferences WHERE id=$1", [id]));
     // Another user sees none of it.
     const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-admin" } });
     const other = await app.inject({ method: "GET", url: "/api/monitor/memory/preferences",
@@ -247,6 +253,55 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
       const view = (await patterns()).find(v => v.pattern.action === action)!;
       expect(view.alwaysConfirm).toBe(true);
     }
+  });
+
+  it("memory L1 settings page: what moni keeps by kind, with the owner's words and where; forget, put back, and the same counts as recall", async () => {
+    const chat = await tx(ensureMainSession);
+    const turn = randomUUID();
+    const keep = (message: string, items: MemoryItem[]) => tx(t => remember(t, { items, chatId: chat, turnId: turn, message, by: "chat" }));
+    await keep("你叫我李老板", [{ kind: "name", topic: "称呼", value: "李老板", quote: "你叫我李老板" }]);
+    const diet = (await keep("我不吃香菜", [{ kind: "preference", topic: "饮食", value: "不吃香菜", quote: "我不吃香菜" }])).saved[0]!;
+    await keep("我在关注油价", [{ kind: "focus", topic: "关注", value: "油价", quote: "我在关注油价" }]);
+    await tx(t => t.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source,kind,status,quote)
+      VALUES ($1,$2,$3,$4,'AI 大事件','AI 大事件','records','focus','candidate','你点了记下（来自 3 件任务）')`, [ORG, PROJECT, USER, randomUUID()]));
+    const page = async () => (await api("GET", "/items")).json<MemoryPage>();
+    let view = await page();
+    expect(view.name).toMatchObject({ kind: "name", value: "李老板", quote: "你叫我李老板", chatId: chat, turnId: turn, source: "chat" });
+    expect(view.preferences.map(p => p.topic)).toEqual(expect.arrayContaining(["饮食", "提醒时间"]));
+    expect(view.focus.map(p => p.topic)).toEqual(["油价"]);
+    expect(view.candidates.map(p => p.topic)).toEqual(["AI 大事件"]);
+    expect(view.forgotten).toEqual([]);
+    expect(view.counts).toEqual((await tx(recall)).counts);
+    // 撤回 on a row goes through the one revoke card (/my-settings/revoke) with the row's key.
+    expect(view.preferences.find(p => p.id === diet.id)!.key).toBe(diet.key);
+
+    expect((await api("POST", `/items/${diet.id}/forget`, {})).json()).toMatchObject({ forgotten: { id: diet.id, label: "饮食" } });
+    expect((await api("POST", `/items/${diet.id}/forget`, {})).statusCode).toBe(404);
+    view = await page();
+    const gone = view.forgotten.find(p => p.id === diet.id)!;
+    expect(gone).toMatchObject({ status: "forgotten", topic: "饮食" });
+    expect(Date.parse(gone.restoreBy!) - Date.parse(gone.forgottenAt!)).toBe(7 * 86_400_000);
+    expect(view.counts).toMatchObject({ forgotten: 1, preference: view.preferences.length });
+    expect((await api("POST", `/items/${diet.id}/restore`, {})).json()).toMatchObject({ item: { id: diet.id, status: "active" } });
+    expect((await api("POST", `/items/${diet.id}/restore`, {})).statusCode).toBe(404);
+    // Not over one said after it, and not past 7 days.
+    await api("POST", `/items/${diet.id}/forget`, {});
+    await keep("我不吃葱", [{ kind: "preference", topic: "饮食", value: "不吃葱", quote: "我不吃葱" }]);
+    expect((await api("POST", `/items/${diet.id}/restore`, {})).statusCode).toBe(409);
+    await tx(t => t.query("DELETE FROM monitor_preferences WHERE id<>$1 AND topic='饮食'", [diet.id]));
+    await tx(t => t.query("UPDATE monitor_preferences SET forgotten_at=clock_timestamp()-interval '8 days' WHERE id=$1", [diet.id]));
+    expect((await api("POST", `/items/${diet.id}/restore`, {})).statusCode).toBe(409);
+
+    // 改 may set where a preference applies; anything else is refused.
+    const tip = view.preferences.find(p => p.topic === "提醒时间")!;
+    expect((await api("PATCH", "/preferences/" + tip.id, { use: "交付" })).json().preference).toMatchObject({ use: "交付" });
+    expect((await api("PATCH", "/preferences/" + tip.id, { use: "随便" })).statusCode).toBe(400);
+    // The page's words never go past the do-not-remember list either.
+    expect((await api("POST", "/preferences", { topic: "银行卡", value: "6222021234567890123" })).statusCode).toBe(400);
+
+    const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-admin" } });
+    const other = await app.inject({ method: "GET", url: "/api/monitor/memory/items", headers: { cookie: String(login.headers["set-cookie"]).split(";")[0]! } });
+    expect(other.json<MemoryPage>()).toMatchObject({ preferences: [], focus: [], forgotten: [], counts: { active: 0 } });
   });
 
   it("refuses bad input and other people's tasks", async () => {
