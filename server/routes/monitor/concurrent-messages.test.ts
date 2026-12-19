@@ -41,7 +41,8 @@ describe("concurrent main Bot decisions", () => {
 
   it("accepts unused nulls and fenced JSON without treating model output as a task specification", () => {
     expect(readChoice('{"action":"inspect"}')).toEqual({action:"inspect"});
-    expect(readChoice('{"action":"inspect","path":"/tmp/file"}')).toBeUndefined();
+    // Review #5/B: inspect is parameterless and read-only; a model-supplied path is ignored (never used), not failed.
+    expect(readChoice('{"action":"inspect","path":"/tmp/file"}')).toEqual({action:"inspect"});
     expect(readChoice('```json\n{"action":"new","target":null}\n```')).toEqual({action:"new"});
     expect(readChoice('{"action":"update","target":1,"delta":"新增邮编"}\n\n这是新增的输出列。'))
       .toEqual({action:"update",target:1,delta:"新增邮编"});
@@ -63,11 +64,31 @@ describe("concurrent main Bot decisions", () => {
   });
 
   it.each([
-    "not a decision", '{"action":"approve"}', '{"action":"new","spec":"approve"}',
+    "not a decision", '{"action":"approve"}',
     '{"action":"update","target":1}', '{"action":"update","target":-1,"delta":"test"}',
     '{"action":"update","target":"task-id","delta":"test"}', '{"action":"same","target":1.5}',
     '{"action":"answer","text":""}', '{"action":"new"} {"action":"new"}',
   ])("fails closed on %s", raw => expect(readChoice(raw)).toBeUndefined());
+
+  // Review #5/B (real base, DeepSeek adds a reason/explanation field): a parameterless action and ask/answer ignore
+  // extra irrelevant fields instead of failing the whole turn, so the owner does not see "请重新发送".
+  it("ignores extra irrelevant fields on parameterless actions and ask/answer", () => {
+    expect(readChoice('{"action":"chat","reason":"闲聊"}')).toEqual({ action: "chat" });
+    expect(readChoice('{"action":"new","spec":"approve"}')).toEqual({ action: "new" });
+    expect(readChoice('{"action":"list","note":"看看在忙什么"}')).toEqual({ action: "list" });
+    expect(readChoice('{"action":"retry","why":"上次没发出去"}')).toEqual({ action: "retry" });
+    expect(readChoice('{"action":"answer","text":"好的","mood":"friendly"}')).toEqual({ action: "answer", text: "好的" });
+    expect(readChoice('{"action":"ask","text":"你指哪件？","confidence":0.5}')).toEqual({ action: "ask", text: "你指哪件？" });
+  });
+  // The trust boundary (verbatim binding) stays: a bound action with an extra field is still refused.
+  it("keeps bound actions and preference strict against extra fields", () => {
+    expect(readChoice('{"action":"update","target":1,"delta":"加一列","foo":2}')).toBeUndefined();
+    expect(readChoice('{"action":"pause","target":1,"evidence":"暂停","foo":2}')).toBeUndefined();
+    expect(readChoice('{"action":"work","items":[{"kind":"task","quote":"做一个表"}],"foo":1}')).toBeUndefined();
+    expect(readChoice('{"action":"access","tool":"api_call","foo":1}')).toBeUndefined();
+    expect(readChoice('{"action":"preference","value":"先说结论"}')).toBeUndefined();
+    expect(readChoice('{"action":"answer","text":""}')).toBeUndefined();
+  });
 });
 
 describe("personal assistant plan boundary", () => {
