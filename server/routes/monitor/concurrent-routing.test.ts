@@ -1,7 +1,9 @@
 // Flywheel R2e: the main session's concurrent routing on the real base (records r05b, r12c, r14b, r15c of
 // .worktrees/final-polish/tests/monitor/flywheel-e2e/record-20261218). The planner's choice is fixed here, as the
 // real model gave it; tests/monitor/flywheel-routing/route-probe.mts asks real DeepSeek for it instead.
-// Only exports that already existed at f4862b4 are used, so the same file shows the faults there.
+// Use the raw protocol for the review boundary, and explicit model verdicts for the task transactions.
+import { answerCases } from "./review-cases.ts";
+import { finishRouting as submit, planningMessage, readPending } from "./concurrent-messages.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,7 +16,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { acceptTask, commandTask, ensureMainSession, getTask, taskWork } from "../../monitor/tasks.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { issueTaskKey } from "../../monitor/tools/gateway.ts";
-import { activeTargets, beginRouting, finishRouting } from "./concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting, rejectProposal } from "./review-fixture.ts";
 import { readChoice, type Choice } from "./turn-decision.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 
@@ -59,6 +61,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   const say = (message: string, reply?: { author: string; text: string }) => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message, ...(reply ? { reply } : {}), requestId: randomUUID(),
     digest: "a".repeat(64), semantic: true, primary: false, targets: await activeTargets(t, chat, true) })).routingId);
   const decide = (id: string, choice: Choice | undefined) => tx(t => finishRouting(t, actor, origin, id, choice, true));
+  const rejected=(id:string,choice:Choice)=>tx(t=>rejectProposal(t,actor,origin,id,choice,true));
   const turn = (id: string) => tx(async t => (await t.query<{ answer: string | null; routing: { state: string; action?: string; rechecked?: boolean;
     taskId?: string; candidates?: { id: string }[] } }>("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
   // The target number the planner saw for this task (the turn's saved candidates).
@@ -68,13 +71,72 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   const commands = (id: string) => tx(async t => (await t.query<{ kind: string; status: string }>(
     "SELECT kind,status FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at", [id])).rows);
 
+  const stage = async (id:string, proposal:Choice) => {
+    const thread = randomUUID();
+    await tx(async t=>{
+      await submit(t,actor,origin,id,proposal,true,undefined,JSON.stringify(proposal));
+      const pending = await readPending(t,id);
+      expect(pending?.routing).toMatchObject({state:"start",proposal});
+      const prompt = await planningMessage(t,pending!);
+      const input = JSON.parse(prompt!.split("\n").at(-1)!);
+      expect(input.本轮原话).toEqual([pending!.message]);
+      expect(input.待复核提议).toEqual(proposal);
+      await t.query(`UPDATE monitor_chat_turns SET routing=routing||$2::jsonb
+        WHERE id=$1 AND routing->>'state'='sending'`,[id,{thread,state:"watch"}]);
+    });
+    return thread;
+  };
+  const verdict = (id:string,thread:string,valid:boolean) => tx(t=>
+    submit(t,actor,origin,id,undefined,true,undefined,JSON.stringify({valid,covered:[1]}),thread));
+
+  it.each(answerCases.map(([message,text,valid])=>({message,text,valid})))(
+    "publishes only the reviewed answer for $message",async({message,text,valid})=>{
+      const id = await say(message);
+      const thread = await stage(id,{action:"answer",text});
+      expect((await turn(id)).answer).toBeNull();
+      await verdict(id,randomUUID(),true);
+      expect(await turn(id)).toMatchObject({answer:null,routing:{state:"watch"}});
+      await verdict(id,thread,valid);
+      if (valid) {
+        expect(await turn(id)).toMatchObject({answer:text,routing:{state:"done",action:"answer"}});
+      } else {
+        expect(await turn(id)).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+        const second = await stage(id,{action:"answer",text});
+        await verdict(id,thread,true);
+        expect((await turn(id)).answer).toBeNull();
+        await verdict(id,second,false);
+        expect((await turn(id)).routing.action).toBe("unavailable");
+        expect((await turn(id)).answer).not.toContain(text);
+      }
+    });
+
+  it("discards a reviewed control proposal superseded while the reviewer was running", async()=>{
+    const taskId = await task("账单核对", "核对账单");
+    const id = await say("暂停账单核对");
+    const thread = await stage(id,{action:"pause",target:await number(id,taskId),evidence:"暂停账单核对"});
+    expect(await commands(taskId)).toEqual([]);
+    const correction = await say("我改主意了，保持原样");
+    await verdict(id,thread,true);
+    expect(await turn(id)).toMatchObject({answer:null,routing:{state:"start"}});
+    await tx(async t=>{
+      const next = await planningMessage(t,(await readPending(t,id))!);
+      expect(JSON.parse(next!.split("\n").at(-1)!).新消息).toEqual(["暂停账单核对","我改主意了，保持原样"]);
+    });
+    await decide(id,{action:"answer",text:"账单核对仍在进行。"});
+    await verdict(id,thread,true);
+    expect((await turn(correction)).answer).toBe("账单核对仍在进行。");
+    expect(await commands(taskId)).toEqual([]);
+    expect((await row(taskId)).status).toBe("RUNNING");
+    await setStatus(taskId,"DONE");
+  });
+
   it("names the queued task from the conversation, with the choice kept as evidence and never a cross-task duplicate", async () => {
     const ack = "那我来选主题和画风，画好后把图放在这里。";
     const created = new Set<string>();
     for (const [request, title] of [["你帮我生成一张图片","随机生成一张图片"], ["你帮我写一首诗","随机写一首诗"]] as const) {
       await decide(await say(request), {action:"ask",text:"想要什么主题？"});
       const id = await say("随机");
-      const presentation = created.size ? {} : { title, ack };
+      const presentation = { title, ack:created.size ? "我来选个主题写首诗。" : ack };
       await decide(id,readChoice(JSON.stringify({action:"work",items:[{kind:"task",quote:"随机",...presentation}]})));
       const result = await turn(id);
       expect(result.routing.action).toBe("work");
@@ -82,7 +144,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
       expect((await tx(t=>getTask(t,taskId)))).toMatchObject({title,objective:title,request:"随机",status:"QUEUED"});
       const first = (await tx(t=>taskWork(t,taskId)))?.groups[0]?.items[0];
       expect(first).toMatchObject({line:title,detail:{text:"随机"}});
-      expect(result.answer).toBe(created.size ? "我来做「随机写一首诗」，做好后把结果放在这里。" : ack);
+      expect(result.answer).toBe(presentation.ack);
+      const spec = await tx(async t => (await t.query<{spec:string}>(
+        "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1",[taskId])).rows[0]!.spec);
+      expect(spec).toContain(request);
+      expect(spec).not.toContain(presentation.ack);
       created.add(taskId);
     }
     expect(created.size).toBe(2);
@@ -95,10 +161,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     // r05b / r15c: the planner answered "收到，先停一下" and nothing was paused.
     const lie = await say(said);
     const claim: Choice = { action: "answer", text: "收到，「甲表选最新行」先暂停，暂不推进；等你说继续时再接着做。" };
-    await decide(lie, claim);
+    await rejected(lie, claim);
     expect(await turn(lie)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
     // Said the same once more: the owner hears it was not done, and nothing changed.
-    await decide(lie, claim);
+    await rejected(lie, claim);
     const told = await turn(lie);
     expect(told.routing.state).toBe("done");
     expect(told.answer).toContain("没有执行");
@@ -120,6 +186,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await decide(loose, { action: "pause", target: await number(loose, b), evidence: "请暂停乙表" });
     expect(await turn(loose)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
     expect((await row(b)).status).toBe("RUNNING");
+    // A second bad quote ends the turn without blocking subsequent sends.
+    await decide(loose, { action: "pause", target: await number(loose, b), evidence: "请暂停乙表" });
+    expect((await turn(loose)).routing.state).toBe("done");
+    expect(await commands(b)).toEqual([]);
     // Neighbour: talking about pausing is not a claim, the answer stays as written.
     const talk = await say("如果我说先停一下，你会怎么做？");
     await decide(talk, { action: "answer", text: "你说先停一下，我就会暂停你点名的那件任务，停下了告诉你。" });
@@ -138,7 +208,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect((await turn(take)).answer).toBe("「丙表选最新行」已取消。");
     // r14b: "由你来办，我这边不再安排处理" as a plain answer left the task as it was.
     const lie = await say("「丁表选最新行」我来办，你那边别管了");
-    await decide(lie, { action: "answer", text: "好，「丁表选最新行」由你来办，我这边不再安排处理。" });
+    await rejected(lie, { action: "answer", text: "好，「丁表选最新行」由你来办，我这边不再安排处理。" });
     expect(await turn(lie)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
     await decide(lie, { action: "cancel", target: await number(lie, b), evidence: "我来办，你那边别管了" });
     // A running one stops first; the stop ends it as cancelled (task-runner), with the owner's words as the reason.
@@ -195,11 +265,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect((await turn(busy)).answer).toBe("在忙两件表格的事，做好告诉你。");
     // Neighbours: a question about a file's content keeps it; an answer about one gets it; plain words stay plain.
     const file = await say("result.json 第一行是什么？");
-    await decide(file, readChoice(UNREAD_FILE + '{"action":"answer","text":"我还没读这个文件。"}'));
+    await decide(file, readChoice(UNREAD_FILE + '{"action":"answer","text":"我还没读这个文件。","unverifiedFile":true}'));
     expect((await turn(file)).answer).toBe(UNREAD_FILE + "我还没读这个文件。");
     const spoke = await say("结果怎么样了？");
-    await decide(spoke, readChoice('{"action":"answer","text":"result.json 里面有 3 个行标。"}'));
-    expect((await turn(spoke)).answer).toBe(UNREAD_FILE + "result.json 里面有 3 个行标。");
+    await rejected(spoke, {action:"answer",text:"result.json 里面有 3 个行标。"});
+    expect((await turn(spoke)).answer).toBeNull();
+    await decide(spoke, readChoice('{"action":"answer","text":"我无法核实 result.json 里的行标。","unverifiedFile":true}'));
+    expect((await turn(spoke)).answer).toBe(UNREAD_FILE + "我无法核实 result.json 里的行标。");
     const plain = await say("好的，谢谢");
     await decide(plain, readChoice('{"action":"answer","text":"不客气。"}'));
     expect((await turn(plain)).answer).toBe("不客气。");
@@ -214,12 +286,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const n = await tasksNow();
     // Said again while it runs: the routed task's requirement has no 交办： (item 4), the owner's message still has it.
     const again = await say(words);
-    await decide(again, { action: "work", items: [{ kind: "task", quote: words }] });
+    await decide(again, {action:"same",target:await number(again,made),evidence:"按客户分组"});
     expect(await turn(again)).toMatchObject({ routing: { state: "done", action: "same", taskId: made } });
     // r17b / r15b: once done, the same words made a second task. Now it is said as it is, with how to ask for a copy.
     await setStatus(made, "DONE");
     const after = await say(words);
-    await decide(after, { action: "work", items: [{ kind: "task", quote: words }] });
+    await decide(after, { action: "answer",text:"「按客户分组」已经做好了，结果在上面。要重新做一份，就说「再做一份」。" });
     expect((await turn(after)).answer).toBe("「按客户分组」已经做好了，结果在上面。要重新做一份，就说「再做一份」。");
     expect(await tasksNow()).toBe(n);
     // A done one from more than a day ago is a new ask (a daily one).
@@ -230,6 +302,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await decide(later, { action: "work", items: [{ kind: "task", quote: words }] });
     expect(await tasksNow()).toBe(n + 1);
     await setStatus((await turn(later)).routing.taskId!, "DONE");
+  });
+
+  it("binds the chosen owner policy to the new table without copying earlier rows",async()=>{
+    const prior = handOver("OLD");
+    const first = await say(prior);
+    await decide(first,{action:"work",items:[{kind:"task",quote:prior}]});
+    const a = (await turn(first)).routing.taskId!;
+    const quote = ["再按同样的规则处理这张：",...table("FRESH")].join("\n");
+    const id = await say(quote);
+    const prepare = () => tx(async t=>{
+      const prompt = await planningMessage(t,(await readPending(t,id))!);
+      const data = JSON.parse(prompt!.split("\n").at(-1)!);
+      return data.近期对话.at(-1).轮次 as number;
+    });
+    const rowPolicy = {groupBy:["客户"],field:"更新时间",direction:"最新",tie:"小",blank:"单行",path:"result.json"} as const;
+    const work = (policyTurn:number)=>readChoice(JSON.stringify({action:"work",items:[{kind:"task",quote,policyTurn,rowPolicy}]}));
+    await decide(id, work((await prepare())+1));
+    expect(await turn(id)).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+    await decide(id, work(await prepare()));
+    const b = (await turn(id)).routing.taskId!;
+    expect(b).toBeDefined();
+    expect(b).not.toBe(a);
+    const spec = await tx(async t=>(await t.query<{spec:string}>(
+      "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1",[b])).rows[0]!.spec);
+    expect(spec).not.toContain("|OLD");
+    expect(spec).toContain("|FRESH2|");
+    expect(selectionForTask(spec)).toEqual(selectionForTask(handOver("FRESH",POLICY.slice(3))));
+    const sources = await tx(async t=>(await t.query<{source_id:string}>(`
+      SELECT source_id FROM monitor_task_sources WHERE task_id=$1 AND role='requirement'`,[b])).rows);
+    expect(sources.map(s=>s.source_id).sort()).toEqual([first,id].sort());
+    expect((await row(a)).revision).toBe(1);
+    for (const taskId of [a,b]) await setStatus(taskId,"DONE");
   });
 
   it("keeps empty final spreadsheet cells through routing and excludes a quoted table from the rule", async () => {
@@ -360,7 +464,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     // r05b: the same rules over another table, routed as an update of the first.
     const other = handOver("W");
     const second = await say(other);
-    await decide(second, { action: "update", target: await number(second, a), delta: "按客户分组，按更新时间取最新" });
+    await rejected(second, { action: "update", target: await number(second, a), delta: "按客户分组，按更新时间取最新" });
     expect(await row(a)).toMatchObject({ revision: 1 });
     expect((await turn(second)).routing).toMatchObject({state:"start",rechecked:true});
     await decide(second,{action:"work",items:[{kind:"task",quote:other}]});

@@ -1,4 +1,6 @@
-import { validRepository } from "../../monitor/github-head.ts";
+import { validRowPolicy, type RowPolicy } from "../../monitor/managed-bots/selection-input.ts";
+import { validDeadline, type Deadline } from "../../monitor/follow-links.ts";
+import { quotesRepository, validRepository } from "../../monitor/github-head.ts";
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 import { redactSecrets, SECRET } from "./shared.ts";
@@ -7,10 +9,10 @@ import type { MemoryItem } from "../../monitor/memory/owner-memory.ts";
 import { CONTACT_READINGS, SENSITIVITIES, type Sensitivity } from "../../monitor/memory/preferences.ts";
 
 export type WorkItem =
-  | { kind:"task"; quote:string; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
+  | { kind:"task"; quote:string; contextTurns?:number[]; rowPolicy?:RowPolicy; policyTurn?:number; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
-  | { kind:"watch"; quote:string; minutes:number }
+  | { kind:"watch"; quote:string; minutes:number; until?:Deadline|null }
   | { kind:"monitor"; quote:string; object:string; githubRepo?:string; prior?:string; scope?:string; from?:string; to?:string };
 
 const string = (v:unknown, max:number): v is string =>
@@ -18,10 +20,14 @@ const string = (v:unknown, max:number): v is string =>
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,until,contextTurns,rowPolicy,policyTurn,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
-  if (kind==="task" && size===2+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
+  if (kind==="task" && size===2+Number(rowPolicy!=null)+Number(policyTurn!=null)+Number(contextTurns!=null)+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
+    if (rowPolicy!=null && (!validRowPolicy(rowPolicy) || groupBy!=null || inputs!=null || repeatOf!=null || tableTurn!=null || groupTurn!=null)) return;
+    if (policyTurn!=null && (!rowPolicy || typeof policyTurn!=="number" || !Number.isSafeInteger(policyTurn) || policyTurn<1)) return;
+    if (contextTurns!=null && (!Array.isArray(contextTurns) || contextTurns.length>20 ||
+        !contextTurns.every((n,i)=>Number.isSafeInteger(n) && n>0 && (!i || n>contextTurns[i-1])))) return;
     if (tableTurn!=null && groupTurn!=null) return;
     const sourceTurn=tableTurn ?? groupTurn;
     if (sourceTurn!=null && (groupBy==null || typeof sourceTurn!=="number" || !Number.isSafeInteger(sourceTurn) || sourceTurn<1)) return;
@@ -33,15 +39,15 @@ function workItem(raw:unknown): WorkItem | undefined {
     // Optional presentation only. Never put a paraphrase in quote, sources or the execution spec.
     const copy = (v:unknown, max:number) => string(v,max) && !SECRET.test(v) && !/[\r\n`{}]|https?:|[\/\\]/i.test(v) ? v.trim() : "";
     const name=copy(title,24), receipt=copy(ack,100);
-    return {kind,quote,...(inputs ? {inputs} : {}),...(repeatOf ? {repeatOf} : {}),...(groupBy ? {groupBy} : {}),
+    return {kind,quote,...(rowPolicy ? {rowPolicy}:{}),...(typeof policyTurn==="number" ? {policyTurn}:{}),...(contextTurns ? {contextTurns}:{}),...(inputs ? {inputs} : {}),...(repeatOf ? {repeatOf} : {}),...(groupBy ? {groupBy} : {}),
       ...(typeof tableTurn==="number" ? {tableTurn} : {}),...(typeof groupTurn==="number" ? {groupTurn} : {}),...(name ? {title:name} : {}),...(receipt ? {ack:receipt} : {})};
   }
   if (kind==="edit" && size===3 && typeof source==="number" && Number.isSafeInteger(source) && source>0)
     return {kind,quote,source};
   if (kind==="update" && size===3 && typeof target==="number" && Number.isSafeInteger(target) && target>0)
     return {kind,quote,target};
-  if (kind==="watch" && size===3 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
-    return {kind,quote,minutes};
+  if (kind==="watch" && (until===null || validDeadline(until)) && Object.keys(raw).length===4 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
+    return {kind,quote,minutes,until};
   if (kind!=="monitor" || !string(object,120) || size!==3+Number(githubRepo!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
   if (prior!=null && !string(prior,600)) return;
   if (scope!=null && !string(scope,240)) return;
@@ -56,14 +62,15 @@ function workItem(raw:unknown): WorkItem | undefined {
   return {kind,quote,object,...(prior ? {prior} : {}),...(scope ? {scope} : {})};
 }
 
-export interface ForgetPart { topic?:string; quote:string }
+export interface ForgetPart { memory?:number; topic?:string; quote:string }
 /** {quote, topic?} and nothing else (a work item's kind:"forget" aside). */
 function forgetPart(raw:unknown, kind?:"forget"): ForgetPart | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {topic,quote}=raw as Record<string,unknown>;
+  const {topic,quote,memory}=raw as Record<string,unknown>;
   const size=Object.values(raw).filter(v=>v!=null).length-(kind ? 1 : 0);
-  if (!string(quote,300) || (topic!=null && !string(topic,100)) || size!==1+Number(topic!=null)) return;
-  return {quote:quote.trim(),...(typeof topic==="string" ? {topic:topic.trim()} : {})};
+  if (memory!=null && (typeof memory!=="number" || !Number.isSafeInteger(memory) || memory<1)) return;
+  if (!string(quote,300) || (topic!=null && !string(topic,100)) || size!==1+Number(topic!=null)+Number(memory!=null)) return;
+  return {quote:quote.trim(),...(typeof memory==="number" ? {memory} : {}),...(typeof topic==="string" ? {topic:topic.trim()} : {})};
 }
 /**
  * Memory L2 (l2-probes r1, r2): a message that asks to forget and to do something was answered as work with a forget item,
@@ -101,7 +108,7 @@ function memoryItem(raw:unknown): PlannedItem | undefined {
     ...(sensitive!=null ? {sensitive:sensitive as Sensitivity} : {}),...(contact!=null ? {contact:contact as MemoryItem["contact"]} : {})};
 }
 
-// Only an immediately preceding unanswered clarification can provide missing monitor fields.
+// A clarification or a verified GitHub follow-up can supply earlier fields.
 export function monitorContext(item:Extract<WorkItem,{kind:"monitor"}>, previous?:string) {
   const missing=[item.object,item.scope,item.githubRepo,item.from,item.to].filter((v):v is string=>!!v && !item.quote.includes(v));
   if (!item.prior && !missing.length) return "";
@@ -121,19 +128,25 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
       if (items.length===1 || updates.has(item.target)) return false;
       updates.add(item.target);
     }
-    if (item.kind==="monitor" && monitorContext(item,previous)===undefined) return false;
+    if (item.kind==="monitor") {
+      const context = monitorContext(item,previous);
+      if (context===undefined) return false;
+      if (item.githubRepo && !quotesRepository(context || message, item.githubRepo)) return false;
+    }
   }
   return true;
 }
 
 export type Choice =
+  | { action:"superseded"; by:number }
   | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
   // Memory L2 (7.1, l2-probes): the forget part of a message that also hands work over; the server does it next to the work.
   | { action:"work"; items:WorkItem[]; forget?:ForgetPart[] }
-  | { action:"chat" | "inspect" | "preference" | "revoke" | "list" | "retry" | "recall" }
+  | { action:"chat" | "inspect" | "preference" | "revoke" | "retry" | "recall" }
+  | { action:"list"; next?:true }
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
   | { action:"remember"; items:PlannedItem[] }
-  | { action:"forget"; topic?:string; quote:string }
+  | { action:"forget"; memory?:number; topic?:string; quote:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
   | { action:"clarify"; target:number; option?:number }
@@ -144,7 +157,7 @@ export type Choice =
   | { action:"update"; target:number; delta:string; consolidated?:string }
   | { action:"same"; target:number; evidence?:string }
   | { action:"progress"; target:number }
-  | { action:"ask" | "answer"; text:string };
+  | { action:"ask" | "answer"; text:string; unverifiedFile?:true };
 
 // Model output cannot specify a command, tool, task ID, version, authorization or replacement spec.
 export function readChoice(raw: string): Choice | undefined {
@@ -158,6 +171,11 @@ export function readChoice(raw: string): Choice | undefined {
   const {action,target,text,delta,evidence,order,items,option,tool,view,start,limit,source:fileSource,consolidated}=value as Record<string,unknown>;
   // Some models include unused optional fields as null.
   const size=Object.values(value).filter(v=>v!=null).length;
+  if (action==="superseded" && size===2) {
+    const by=(value as Record<string,unknown>).by;
+    if (typeof by==="number" && Number.isSafeInteger(by) && by>0) return {action,by};
+    return;
+  }
   if (action==="file") {
     if (fileSource!=null && (typeof fileSource!=="number" || !Number.isSafeInteger(fileSource) || fileSource<1)) return;
     const selection=fileSource ? {source:fileSource} : {};
@@ -172,7 +190,13 @@ export function readChoice(raw: string): Choice | undefined {
   // extra irrelevant fields are ignored, not failed. preference accepts only the extra fields below;
   // work/update/pause/cancel/clarify/access keep exact-size 逐字绑定 (信任关口 below), unchanged.
   if (action==="new" || action==="amend" || action==="chat" || action==="inspect" ||
-      action==="revoke" || action==="list" || action==="retry") return {action};
+      action==="revoke" || action==="retry") return {action};
+  if (action==="list") {
+    const {next}=value as Record<string,unknown>;
+    if (next==null || next===false) return {action};
+    if (next===true) return {action,next};
+    return;
+  }
   if (size===1 && action==="recall") return {action};
   if (size===2 && action==="remember" && Array.isArray(items) && items.length>0 && items.length<=3) {
     const kept=items.map(memoryItem);
@@ -225,15 +249,16 @@ export function readChoice(raw: string): Choice | undefined {
   }
   // Review #5/B: ask / answer carry only text; extra irrelevant fields are ignored, not failed.
   if ((action==="ask" || action==="answer") && typeof text==="string" && text.trim() && text.length<=4000 && !text.includes("\0"))
-    return {action,text:(action==="answer" ? warning : "")+redactSecrets(text.trim())};
+    return {action,text:redactSecrets(text.trim()),
+      ...(action==="answer" && "unverifiedFile" in value && value.unverifiedFile===true ? {unverifiedFile:true as const} : {})};
 }
 
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
-  file:["view","source","start","limit"], work:["items","forget"], chat:[], inspect:[], revoke:[], list:[], retry:[], recall:[], new:[], amend:[],
+  superseded:["by"], file:["view","source","start","limit"], work:["items","forget"], chat:[], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
   cancel:["target","evidence"], clarify:["target","option"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
-  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text"], remember:["items"], forget:["topic","quote","items"],
+  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text","unverifiedFile"], remember:["items"], forget:["memory","topic","quote","items"],
 };
 /**
  * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;

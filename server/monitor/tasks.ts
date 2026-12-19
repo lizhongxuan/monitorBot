@@ -186,7 +186,9 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
 }
 const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
-  t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
+  t.kind,t.watch_every_minutes,
+  CASE WHEN t.status='DONE' AND t.watch_until<=clock_timestamp() THEN coalesce(t.watch_state,'{}'::jsonb)||'{"ended":"deadline","nextAt":null}'::jsonb
+    ELSE t.watch_state END AS watch_state,t.workspace_path,
   t.kind='triage.run' AS triage,
   EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=t.organization_id AND s.project_id=t.project_id AND s.user_id=t.user_id
     AND s.task_id=t.id AND s.revision=t.revision AND s.changed AND s.choice IS NULL) AND t.status='DONE' AS changed_after_pass,
@@ -267,7 +269,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
-    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request,
+    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.status==="DONE" && row.watch_state?.ended==="deadline" ? WATCH_ENDED : row.summary, request,
     ...(objective !== request ? { objective } : {}),
     ...(row.result_chat_id ? { resultSessionId: row.result_chat_id } : {}),
     ...(row.original_request ? { originalRequest: taskInstruction(row.original_request) } : {}),
@@ -713,9 +715,20 @@ const watching = (t: Pick<LockedTask, "kind" | "status" | "acceptance" | "watch_
   t.kind === "monitor" && t.status === "DONE" && t.acceptance === "PASSED" && !t.watch_state?.paused && !t.watch_state?.ended;
 /** watching() in SQL over the monitor_tasks alias `t` (R2-test F7: such a task is still at work, though DONE). */
 export const watchingSql = (t: string) => `(${t}.kind='monitor' AND ${t}.status='DONE' AND ${t}.acceptance='PASSED'
+  AND (${t}.watch_until IS NULL OR ${t}.watch_until>clock_timestamp())
   AND coalesce(${t}.watch_state->>'paused','false')='false' AND coalesce(${t}.watch_state->>'ended','')='')`;
 
 /** The next watch run of a monitor (one job per task revision and holder). */
+// A separate wake-up survives a restart and runs even if setup has not finished.
+export async function scheduleWatchEnd(tx:StoreTransaction,taskId:string,deadline:{at:Date;quote:string}) {
+  const saved=await tx.query(`UPDATE monitor_tasks SET watch_until=$5,watch_until_quote=$6
+    WHERE ${scoped} AND id=$4 AND kind='monitor' AND watch_until IS NULL`,[...owner(tx),taskId,deadline.at,deadline.quote]);
+  if (!saved.rowCount) throw new Error("WATCH_DEADLINE_NOT_SAVED");
+  await enqueueJob(tx,{id:randomUUID(),kind:TASK_WATCH,aggregateType:"task",aggregateId:taskId,
+    dedupeKey:`${TASK_WATCH}:end:${taskId}`,payload:{taskId,userId:tx.scope.userId,deadline:true},
+    availableAt:deadline.at,maxAttempts:TASK_JOB_MAX_ATTEMPTS});
+}
+
 export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
   await enqueueJob(tx, { id: randomUUID(), kind: TASK_WATCH, aggregateType: "task", aggregateId: input.taskId,
@@ -768,7 +781,7 @@ export const needsName = (title: string) => title === PENDING_TITLE || title ===
  * answer is final and not replaced) let the task record who said what (provenance.ts handoverPieces); handoverSpec
  * reads said and answer only, so its text is the same with or without them.
  */
-export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean;
+export interface HandoverTurn { pendingQuestion?:boolean; said: string; answer: string | null; id?: string; version?: number; settled?: boolean;
   /** R3 P1-3 (design P0-02): the tasks this turn already became (provenance.ts withHanded); named, never quoted. */
   handed?: readonly { receipt: string; title: string }[] }
 const clipTurn = (s: string, max: number, tableRow = false) => {
@@ -817,7 +830,7 @@ export function handoverSpec(said: string, history: readonly HandoverTurn[], nam
     const turn = t.handed?.length ? ["（" + t.handed.map(h => `${h.receipt}「${clipTurn(safe(h.title), 60)}」`).join("、") + "已交办）",
         // R3b N1: the table that turn pasted, when the new words point back at it (the owner's own rows, as pasted).
         ...(back?.turn === t ? [TABLE_BACK, ...back.rows.slice(0, 200).map(r => clipTurn(safe(r), 600, true))] : [])]
-      : [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
+      : [`用户：${clipTurn(safe(t.said), t.pendingQuestion ? HANDOVER_CHARS : 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
     const size = turn.reduce((n, l) => n + l.length + 1, 0);
     if (lines.length && used + size > HANDOVER_CHARS) break;
     // Certify only a full contiguous table, never a clipped or redacted subset of the rows.

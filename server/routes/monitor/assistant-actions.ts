@@ -1,14 +1,15 @@
+import { taskPhaseSql } from "./task-list-reply.ts";
 import { basename } from "node:path";
-import { acceptTask, needsName, taskTitle, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, HANDOVER_CHARS, scheduleWatchEnd, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { QUOTE_BACKGROUND, tableLines, trimRequest } from "../../monitor/task-handoff.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
-import { effectiveSelection, groupedSelection, selectionForTask, ungroupedSelection } from "../../monitor/managed-bots/selection-input.ts";
+import { withRowPolicy, effectiveSelection, groupedSelection, selectionForTask, ungroupedSelection } from "../../monitor/managed-bots/selection-input.ts";
 import { handoverPieces, recordSources, taskSources, withHanded, type SourceInput } from "../../monitor/provenance.ts";
 import { FOLLOW_PROTOCOL, fixChildren, type SplitItem } from "../../monitor/dispatch-keys.ts";
 import { checkedPaths, type FileCheck } from "../../monitor/task-files.ts";
 import { independentInput, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
-import { HEAD_OBJECT, headManifest, headScope } from "../../monitor/github-head.ts";
+import { HEAD_OBJECT, headManifest, headScope, quotesRepository } from "../../monitor/github-head.ts";
 import { requestInstall } from "../../monitor/setting-asks.ts";
 import { prepareRequest } from "../../monitor/request-analysis.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
@@ -17,7 +18,7 @@ import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requestDigest, requireRoles, SECRET } from "./shared.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
-import { linkHandOver } from "../../monitor/follow-links.ts";
+import { explicitUntil, linkHandOver, untilLabel } from "../../monitor/follow-links.ts";
 import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
 
 export interface Candidate {
@@ -81,6 +82,25 @@ async function repeatSelection(tx:StoreTransaction, chat:string, file:DeliveredF
 type GroupingResult = undefined | false | {unsupported:string[]} | {text:string;pieces:SourceInput[]};
 async function resolveGrouping(tx:StoreTransaction, chat:string, item:Extract<WorkItem,{kind:"task"}>, said:string, id:string,
     turns:HandoverTurn[], snapshot:string[]|undefined, clarifying:boolean):Promise<GroupingResult> {
+  if (item.rowPolicy) {
+    // The model may bind a new paste to an earlier owner's policy. Only
+    // the rule line crosses that boundary, never rows or an assistant reply.
+    let request=said;
+    const pieces:SourceInput[]=[];
+    if (item.policyTurn!==undefined) {
+      const offset=item.policyTurn-1;
+      const origin=snapshot?.[offset], source=turns[offset];
+      if (!origin || !source || source.id!==origin || source.said===FORGOTTEN_TURN) return false;
+      const rule=source.said.split("\n",1)[0]?.trim();
+      if (!rule || SECRET.test(rule) || tableLines(rule).length) return false;
+      request=rule+" "+said;
+      pieces.push({kind:"chat_turn",id:origin,speaker:"user",role:"requirement",body:rule});
+    }
+    const text=withRowPolicy(request,item.rowPolicy);
+    if (!text) return false;
+    pieces.push({kind:"chat_turn",id,speaker:"user",role:"requirement",body:said});
+    return {text,pieces};
+  }
   const last=turns.at(-1);
   const current=ungroupedSelection(said);
   const prior=clarifying && last?.id && !selectionForTask(said) ? ungroupedSelection(trimRequest(last.said).replace(HAND_OVER_STARTER,"")) : undefined;
@@ -154,16 +174,32 @@ async function resolveGrouping(tx:StoreTransaction, chat:string, item:Extract<Wo
 }
 
 export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;chat_id:string;message:string;reply_to:MessageQuote|null;
-    routing:{candidates:Pick<Candidate,"id"|"revision">[];files?:DeliveredFile[];viewedFile?:MessageQuote;tableTurns?:string[];needsGroup?:true|string[]}},
+    routing:{candidates:Pick<Candidate,"id"|"revision">[];files?:DeliveredFile[];viewedFile?:MessageQuote;tableTurns?:string[];usedTurns?:string[];needsGroup?:true|string[]}},
     items:WorkItem[], botId:string) {
-  const history=await previousMessages(tx,row.chat_id,row.id);
+  const {messages:history,turnIds}=await recentConversation(tx,row.chat_id,row.id);
+  const selected=items.flatMap(item=>item.kind==="task" ? item.contextTurns ?? [] : []);
+  if (selected.some(n=>!turnIds[n-1] || row.routing.tableTurns?.[n-1]!==turnIds[n-1] || history[n-1]?.said===FORGOTTEN_TURN)) return;
   const last=history.at(-1);
   const only = items.length===1 ? items[0] : undefined;
-  const prior = only?.kind==="monitor" && only.githubRepo && only.prior;
-  const previous = prior && only?.kind==="monitor" && prior.includes(only.githubRepo!)
+  const prior = only?.kind==="monitor" && only.githubRepo && only.prior && quotesRepository(only.prior,only.githubRepo) ? only.prior : undefined;
+  const previous = prior
     ? history.findLast(t=>t.said.includes(prior))?.said
     : last?.clarifying && items.length===1 ? last.said : undefined;
   if (!bindWork(items,row.message,previous)) return;
+  const deadlines=new Map<number,{at:Date;quote:string;label:string}>();
+  if (items.some(item=>item.kind==="watch" && item.until)) {
+    const {organizationId,projectId,userId}=tx.scope;
+    const said=(await tx.query<{created_at:Date}>(`SELECT created_at FROM monitor_chat_turns
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 AND id=$5`,
+      [organizationId,projectId,userId,row.chat_id,row.id])).rows[0]?.created_at;
+    if (!said) return;
+    for (const [index,item] of items.entries()) {
+      if (item.kind!=="watch" || !item.until) continue;
+      const deadline=explicitUntil(row.message,item.until,said);
+      if (!deadline || deadline.at.getTime()<=Date.now()) return;
+      deadlines.set(index,{...deadline,label:untilLabel(deadline.at,said)});
+    }
+  }
   const monitors=items.filter(i=>i.kind==="monitor");
   if (monitors.length && !requireRoles(actor,"operator","admin"))
     return {answer:"当前账号没有登记监控需求的权限，未执行本次请求。",refs:[],ids:[]};
@@ -182,8 +218,8 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   const targets=new Map<number,Pick<Candidate,"id"|"revision"|"title">>();
   const s=tx.scope;
   const edits=items.filter(i=>i.kind==="edit");
-  const selected=items.flatMap(i=>i.kind==="edit" ? [i.source] : i.kind==="task" ? i.repeatOf ? [i.repeatOf] : i.inputs ?? [] : []);
-  const files=await selectedFiles(tx,row.chat_id,row.routing.files,selected,row.reply_to?.file ?? row.routing.viewedFile?.file);
+  const fileNumbers=items.flatMap(i=>i.kind==="edit" ? [i.source] : i.kind==="task" ? i.repeatOf ? [i.repeatOf] : i.inputs ?? [] : []);
+  const files=await selectedFiles(tx,row.chat_id,row.routing.files,fileNumbers,row.reply_to?.file ?? row.routing.viewedFile?.file);
   if (!files) return;
   const repeat=items.find(i=>i.kind==="task" && i.repeatOf);
   const repeated=repeat?.kind==="task" && repeat.repeatOf && items.length===1 && !repeat.inputs
@@ -224,7 +260,15 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     const text=trimRequest(w);
     return (items.length>1 ? text.replace(ITEM_NUMBER,"") : text).replace(HAND_OVER_STARTER,"") || w;
   });
-  const turns=await withHanded(tx,await sourceTurns(tx,row.chat_id,row.id,history.length));
+  const turns=await withHanded(tx,await sourceTurns(tx,row.chat_id,row.id,turnIds));
+  if (turns.length!==turnIds.length || turns.some((t,i)=>t.id!==turnIds[i])) return;
+  // An unresolved request is visible for disambiguation. Only pass it to a
+  // sub-Bot when selected, or when it is still in the ordinary recent window.
+  const defaults=history.flatMap((_,i)=>i>=history.length-6 ? [i+1] : []);
+  for (const item of items) if (item.kind==="task" && item.contextTurns?.length) {
+    const required=item.contextTurns.map(n=>history[n-1]!);
+    if (required.some(h=>h.pendingQuestion) && required.reduce((n,h)=>n+h.said.length+(h.answer?.length ?? 0)+20,0)>HANDOVER_CHARS) return;
+  }
   // Resolve all keys before creating a goal, command, task or job.
   const selections=await Promise.all(items.map((item,i)=>item.kind==="task" && !item.repeatOf
     ? resolveGrouping(tx,row.chat_id,item,saids[i]!,row.id,turns,row.routing.tableTurns,!!previous) : undefined));
@@ -235,18 +279,9 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   }
   // R3 P2-4 (r19g S7): the goal was named by the message's first 120 characters (a table in it) and both items by the
   // same first clause. Items get names of their own (as splitDelegation's do) and the goal is named by them.
-  const titles=distinctTitles(items.map((item,i)=>{
-    const said=saids[i]!;
-    if (item.kind!=="task") return said;
-    if (item.title && !needsName(item.title)) return item.title;
-    // Older routers supply only the verbatim quote. Bind a choice only to the
-    // immediately preceding unanswered question, never a completed sibling task.
-    if (previous && needsName(said)) {
-      const subject=taskTitle(previous.replace(/^你帮我/, ""));
-      return /^(随机|随便)/.test(said) ? "随机"+subject : subject;
-    }
-    return said;
-  }));
+  // The planner names the outcome using the conversation. A legacy proposal
+  // without a title can only display an excerpt, never a guessed objective.
+  const titles=distinctTitles(items.map((item,i)=>item.kind==="task" && item.title ? item.title : saids[i]!));
   const goal=tasks>1 ? await createGoal(tx,{requestId:key,chatId:row.chat_id,
     title:goalTitle(items.flatMap((item,i)=>item.kind==="task" || item.kind==="watch" ? [titles[i]!] : []))}) : undefined;
   // R3 P2-4: with more than one item, each receipt line says which item it is.
@@ -285,9 +320,15 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       // task nor a similarly named repository is evidence of a running monitor.
       if (source) await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [s.userId+":"+source.id]);
       const existing = scope && (await tx.query<{id:string;title:string;task_id:string|null}>(`
-        SELECT id,title,task_id FROM monitor_requests WHERE organization_id=$1 AND project_id=$2 AND submitted_by=$3
-          AND source='chat' AND object_type=$4 AND scope=$5::jsonb ORDER BY created_at LIMIT 1`,
-        [s.organizationId,s.projectId,s.userId,HEAD_OBJECT,scope])).rows[0];
+        SELECT r.id,r.title,r.task_id FROM monitor_requests r
+        WHERE r.organization_id=$1 AND r.project_id=$2 AND r.submitted_by=$3 AND r.source='chat'
+          AND ((r.object_type=$4 AND r.scope=$5::jsonb) OR (r.scope='{}'::jsonb AND EXISTS (
+            SELECT 1 FROM monitor_setting_asks a JOIN gaps g
+              ON g.organization_id=a.organization_id AND g.project_id=a.project_id AND g.id=a.gap_id
+            WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.kind='plugin.install'
+              AND a.object_key=$6 AND a.status='OPEN' AND r.id=ANY(g.related_request_ids))))
+        ORDER BY r.created_at LIMIT 1`,
+        [s.organizationId,s.projectId,s.userId,HEAD_OBJECT,scope,scope.plugin])).rows[0];
       const saved=existing ?? await registerDemand(tx,actor,{requestId,title,description,
         objectType:source ? HEAD_OBJECT : item.object,scope:scope ?? item.scope ?? {},
         timeWindow:item.from && item.to ? {from:localTime(item.from)!,to:localTime(item.to)!} : {}},"chat");
@@ -315,36 +356,41 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
           lines.push(no(i)+plan.reason+(install.kind==="card" ? "请确认只读接入。试读通过后还需审核启用，当前未监控。" :
             install.kind==="refused" ? install.reason : install.notice));
         } else lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到 AI 述求箱，监控尚未启用。");
+      } else if (source && plan.rule?.status==="ACTIVE" && plan.rule.runningVersion &&
+          plan.collector.status==="ACTIVE" && plan.collector.runningVersion) {
+        lines.push(no(i)+item.githubRepo+" 的提交监控已启用，采集器和提醒规则都在运行。");
+      } else if (source && (plan.rule?.status==="PAUSED" || plan.collector.status==="PAUSED")) {
+        lines.push(no(i)+item.githubRepo+" 的提交监控已暂停。请在监控列表确认是否恢复。");
       } else lines.push(no(i)+"已登记「"+saved.title+"」。请在监控页核对来源和规则，审核后启用。");
     } else {
       const sources=item.kind==="task" ? item.inputs?.map(n=>files.get(n)!) ?? [] : [];
       const background=row.reply_to && !row.reply_to.file ? QUOTE_BACKGROUND+JSON.stringify(row.reply_to) : "";
       const resolved=selections[i];
       const selection=resolved && "text" in resolved ? resolved : undefined;
-      const message=selection?.text ?? repeated?.text ?? handoverSpec(said,brief,"主助手")+background;
+      const selectedTurns=(item.kind==="task" ? item.contextTurns : undefined) ?? defaults;
+      const sourcesForTask=selectedTurns.map(n=>turns[n-1]!);
+      const context=selectedTurns.map(n=>brief[n-1]!);
+      const message=selection?.text ?? repeated?.text ?? handoverSpec(said,context,"主助手")+background;
       if (SECRET.test(message)) throw new Error("PRIVATE_CONTEXT");
       const {task,replayed}=await acceptTask(tx,{requestId,title:titles[i]!,message,sessionId:row.chat_id,
         ...(item.kind==="watch" ? {kind:"monitor",everyMinutes:item.minutes} : {})},botId,goal,undefined,sources.map(independentInput));
+      const deadline=deadlines.get(i);
+      if (!replayed && deadline) await scheduleWatchEnd(tx,task.id,deadline);
       // P0-01: this item's own words are the owner's requirement; the earlier turns are context; a quoted message is a
       // snapshot the client sent (never evidence). Another item's words are not this task's.
       if (!replayed && selection) await recordSources(tx,task.id,1,selection.pieces);
       else if (!replayed && repeated) await recordSources(tx,task.id,1,[repeated.source,
         {kind:"chat_turn",id:row.id,speaker:"user",role:"context",body:words[i]!}]);
-      else if (!replayed) await recordSources(tx,task.id,1,[...handoverPieces(row.id,words[i]!,turns),
+      else if (!replayed) await recordSources(tx,task.id,1,[...handoverPieces(row.id,words[i]!,sourcesForTask),
         ...(row.reply_to ? [{kind:"quote" as const,id:row.id,speaker:"unknown" as const,role:"quote" as const,body:JSON.stringify(row.reply_to)}] : [])]);
       ids.push(task.id);
       // R3 P2-5: a row rule it cannot read means the task runs on the main Bot's own checks only; the owner hears so now.
       const rows=item.kind==="task" ? selectionForTask(message) : undefined;
       const sourceNote=sources.map(file=>file.name+" 第 "+file.revision+" 版").join("、");
       const ack=item.kind==="task" && item.ack;
-      const natural=ack && !/已|正在|接下|授权|批准|同意|拒绝|暂停|取消|发布|外发|上传|发送到|执行中|完成了|做好了/.test(ack);
-      // Liveliness v1 (C8) on release 3a2f46a's wording: a watch also says its interval; the deadline replaces this
-      // line below only once its link is saved (follow-links.ts linkHandOver).
       const reply=sourceNote ? `我会用 ${sourceNote}的副本来做「${task.title}」，保留原文件。` :
-        item.kind==="watch" ? `我先验证「${task.title}」的检查方式，跑通后每 ${item.minutes} 分钟检查一次，有变化就提醒你。` :
-        natural ? ack : needsName(task.title) ? "我会按刚才说的做，结果放在这里。" :
-        /^随机.*(?:图片|插画|图)$/.test(task.title) ? "那我来挑主题和画风，画好后把图放在这里。" :
-        `我来做「${task.title}」，做好后把结果放在这里。`;
+        item.kind==="watch" ? `我先验证「${task.title}」的检查方式，跑通后${deadline ? "到"+deadline.label+" 为止" : ""}每 ${item.minutes} 分钟检查一次，有变化就提醒你。` :
+        ack || `我来做「${task.title}」，做好后把结果放在这里。`;
       lines.push(no(i)+reply+
         (rows && "unread" in rows ? "这件没有逐行核对："+rows.unread+"，做好后请自己核对一下。" : ""));
     }
@@ -352,6 +398,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   // Liveliness v1: one task and one watch with a time the owner wrote: the result depends on the check until then.
   const follow=await linkHandOver(tx,{turnId:row.id,chatId:row.chat_id,message:row.message,items,ids});
   if (follow) lines[follow.index]=no(follow.index)+follow.line;
+  if (selected.length) row.routing.usedTurns=[...new Set(selected.map(n=>turnIds[n-1]!))];
   return {answer:lines.join("\n"),refs,ids};
 }
 
@@ -359,8 +406,8 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
 const SPLIT_KIND={task:"task",watch:"monitor",monitor:"demand",update:"task",edit:"task"} as const satisfies Record<WorkItem["kind"],SplitItem["kind"]>;
 
 /** The turns previousMessages reads (same rows, oldest first), uncut and with their ids, for recordSources. */
-async function sourceTurns(tx:StoreTransaction,chat:string,id:string,limit:number):Promise<HandoverTurn[]> {
-  if (!limit) return [];
+async function sourceTurns(tx:StoreTransaction,chat:string,id:string,ids:string[]):Promise<HandoverTurn[]> {
+  if (!ids.length) return [];
   const s=tx.scope;
   // Memory L2: a task's recorded sources never copy a forgotten item either (same rows, same order as the brief).
   const hidden=await masked(tx,chat);
@@ -368,8 +415,8 @@ async function sourceTurns(tx:StoreTransaction,chat:string,id:string,limit:numbe
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
       AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4)
       AND superseded_by IS NULL AND message IS NOT NULL AND status='READY'
-      AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT $6`,
-    [s.organizationId,s.projectId,s.userId,chat,id,limit])).rows.reverse()
+      AND (routing IS NULL OR routing->>'state'='done') AND id=ANY($6::uuid[]) ORDER BY seq DESC`,
+    [s.organizationId,s.projectId,s.userId,chat,id,ids])).rows.reverse()
     .map(t=>t.id && hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
 }
 
@@ -390,23 +437,37 @@ async function masked(tx:StoreTransaction,chat:string) {
 export async function recentConversation(tx:StoreTransaction,chat:string,id:string,onlyMissing=false) {
   const s=tx.scope;
   const hidden=await masked(tx,chat);
-  const rows=await tx.query<{id:string;said:string;answer:string|null;clarifying:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
+  const rows=await tx.query<{id:string;said:string;answer:string|null;clarifying:boolean;pending_question:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
+    WITH recent AS (
+      SELECT id FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
+        AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4)
+        AND superseded_by IS NULL AND message IS NOT NULL AND status='READY'
+        AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT 6
+    ), questions AS (
+      SELECT q.id FROM monitor_chat_turns q WHERE q.organization_id=$1 AND q.project_id=$2 AND q.user_id=$3 AND q.chat_id=$4
+        AND q.seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4) AND q.routing->>'action'='clarifying'
+        AND q.superseded_by IS NULL AND NOT (q.id=ANY($6::uuid[]))
+        AND NOT EXISTS (SELECT 1 FROM monitor_chat_turns response WHERE response.organization_id=$1 AND response.project_id=$2
+          AND response.user_id=$3 AND response.chat_id=$4 AND response.seq>q.seq AND response.routing->'usedTurns' ? q.id::text)
+        ORDER BY q.seq DESC LIMIT 4
+    )
     SELECT id,message AS said,CASE WHEN routing->>'action' IN ('timeout','unavailable') THEN NULL ELSE answer END AS answer,
-      native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
+      id IN (SELECT id FROM questions) AS pending_question,native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
       (routing->>'action'='clarifying' AND seq=(
         SELECT max(seq) FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
           AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5))) AS clarifying FROM monitor_chat_turns
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
       AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4)
       AND superseded_by IS NULL AND message IS NOT NULL AND status='READY'
-      AND (routing IS NULL OR routing->>'state'='done') ORDER BY seq DESC LIMIT 6`,
-    [s.organizationId,s.projectId,s.userId,chat,id]);
+      AND id IN (SELECT id FROM recent UNION SELECT id FROM questions) ORDER BY seq DESC`,
+    [s.organizationId,s.projectId,s.userId,chat,id,[...hidden]]);
   // Decisions handled locally do not exist in the native model's thread.
   const history=rows.rows.reverse().map(t=>hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
   const start=onlyMissing ? history.findLastIndex(t=>t.in_thread)+1 : 0;
-  const messages=history.slice(start).map(({said,answer,clarifying})=>({
+  const messages=history.slice(start).map(({said,answer,clarifying,pending_question})=>({
+    ...(pending_question ? {pendingQuestion:true} : {}),
     ...(clarifying ? {clarifying:true} : {}),
-    said:redactSecrets(said.slice(0,600)),answer:answer && redactSecrets(answer.slice(0,400))
+    said:redactSecrets(said.slice(0,pending_question ? HANDOVER_CHARS : 600)),answer:answer && redactSecrets(answer.slice(0,400))
   }));
   // Only an uninterrupted follow-up can reuse the last card. Keep its handle
   // separate from the dialogue shared with the model or a delegated task.
@@ -418,19 +479,19 @@ export async function recentConversation(tx:StoreTransaction,chat:string,id:stri
 // message has scrolled out of the six-turn history. These are not action targets.
 export async function conversationTasks(tx:StoreTransaction,chat:string) {
   const s=tx.scope;
-  const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null}>(`
+  const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null;total:number}>(`
     WITH scoped AS (
       -- R2-test F7: a check still re-running is not over though DONE (the planner read it as ended and found nothing to stop).
       SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,
         t.status IN ('DONE','FAILED','CANCELLED') AND NOT ${watchingSql("t")} AS ended,
-        CASE WHEN ${watchingSql("t")} THEN 'WATCHING' ELSE t.status END AS shown
+        ${taskPhaseSql} AS shown
       FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
         AND (t.parent_chat_id=$4 OR (t.chat_id=$4 AND t.owner_kind='sub'))
     ), ranked AS (
-      SELECT *,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
+      SELECT *,count(*) OVER (PARTITION BY ended)::int AS total,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
     )
-    SELECT t.title,t.shown AS status,t.ended,files.checks FROM ranked t
+    SELECT t.title,t.shown AS status,t.ended,t.total,files.checks FROM ranked t
     JOIN monitor_task_revisions v ON v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=t.id AND v.revision=t.revision
     LEFT JOIN LATERAL (${verifiedFiles}) files ON t.status='DONE'
@@ -442,5 +503,7 @@ export async function conversationTasks(tx:StoreTransaction,chat:string) {
     const files=checks && checkedPaths(checks).slice(0,5).map(path=>redactSecrets(basename(path)).slice(0,100));
     return {title:redactSecrets(title),status,...(files?.length ? {已验收文件:files} : {})};
   };
-  return {未结束:rows.filter(t=>!t.ended).map(describe),最近结束:rows.filter(t=>t.ended).map(describe)};
+  const active=rows.filter(t=>!t.ended);
+  const total=active[0]?.total ?? 0;
+  return {未结束:active.map(describe),...(total>active.length ? {未结束总数:total,未列出:total-active.length} : {}),最近结束:rows.filter(t=>t.ended).map(describe)};
 }

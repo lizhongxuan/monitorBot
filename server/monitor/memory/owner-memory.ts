@@ -129,18 +129,22 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
   return { saved, refused };
 }
 
-const NAME_WORDS = /称呼|叫法|名字|叫我|我叫(?!你)/;
 const active = async (tx: StoreTransaction) => (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active'
   ORDER BY updated_at DESC,id DESC LIMIT 200`, owner(tx))).rows;
 
-/** The items the words name: by topic or the value's core words (Chinese by substring), a name by its words, else a whole kind. */
-function named(rows: Row[], words: string): Row[] {
-  const hit = (r: Row) => (r.topic.length >= 2 && words.includes(r.topic)) || (core(r.value).length >= 2 && words.includes(core(r.value)));
-  const found = rows.filter(r => r.kind === "name" ? NAME_WORDS.test(words) || hit(r) : hit(r));
-  if (found.length) return found;
-  if (/关注/.test(words)) return rows.filter(r => r.kind === "focus");
-  if (/偏好|习惯/.test(words)) return rows.filter(r => r.kind === "preference");
-  return [];
+export interface MemoryRef { id:string; revision:string }
+export async function memoryTargets(tx: StoreTransaction, project:string) {
+  const rows = (await tx.query<Row & {revision:string}>(`SELECT *,xmin::text AS revision FROM monitor_preferences
+    WHERE ${scoped} AND status='active' AND subject_project IN ('',$4)
+    ORDER BY subject_project DESC,updated_at DESC,id LIMIT 40`, [...owner(tx),project])).rows;
+  return { refs:rows.map(({id,revision})=>({id,revision})),
+    entries:rows.map((r,i)=>({序号:i+1,类型:r.kind,主题:r.topic,项目:r.subject_project})) };
+}
+
+/** Resolve only the member's exact row at the version the routing model saw. Hold the lock through the mutation. */
+export async function lockMemory(tx:StoreTransaction, ref:MemoryRef) {
+  return (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active'
+    AND id=$4 AND xmin::text=$5 FOR UPDATE`,[...owner(tx),ref.id,ref.revision])).rows[0];
 }
 
 async function forgetRows(tx: StoreTransaction, rows: Row[], where: { chatId?: string; turnId?: string }): Promise<Item[]> {
@@ -190,10 +194,14 @@ export async function purgeForgotten(tx: StoreTransaction, now: Date = new Date(
  * §5.1 忘掉, D5 A: one item named is forgotten at once (7 days to put it back); several are returned as ambiguous and
  * nothing changes (L4 asks with a card, then forgetAll or forget per item); none named is { none: true }.
  */
-export async function forget(tx: StoreTransaction, { topic, quote, chatId, turnId }: { topic?: string; quote: string; chatId?: string; turnId?: string }):
+export async function forget(tx: StoreTransaction, { ref, topic, kind, chatId, turnId }: { ref?:MemoryRef; kind?:MemoryKind; topic?: string; quote: string; chatId?: string; turnId?: string }):
   Promise<{ forgotten: Item[] } | { ambiguous: Item[] } | { none: true }> {
-  const rows = named(await active(tx), [topic ?? "", quote].join("\n").normalize("NFC"));
-  if (!rows.length) return { none: true };
+  const row = ref && await lockMemory(tx,ref);
+  const rows = ref ? (row ? [row] : []) : (await active(tx)).filter(r =>
+    topic !== undefined ? r.topic===topic : kind!==undefined && r.kind===kind);
+  // A category is only a way to enumerate possibilities. Even a singleton
+  // category never authorizes deleting the sole remaining item.
+  if (!rows.length || (!ref && topic===undefined && rows.length===1)) return { none: true };
   if (rows.length > 1) return { ambiguous: rows.map(itemOf) };
   return { forgotten: await forgetRows(tx, rows, { ...(chatId ? { chatId } : {}), ...(turnId ? { turnId } : {}) }) };
 }

@@ -5,7 +5,7 @@
 // route); no Bot can answer, and a sub-Bot cannot open one either.
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
-import { headRepository, headScope, HEAD_OBJECT, headTarget } from "./github-head.ts";
+import { headRepository, headScope, HEAD_OBJECT, headTarget, quotesRepository } from "./github-head.ts";
 import { prepareRequest } from "./request-analysis.ts";
 import { appendAudit, listGaps, listMonitorRequests } from "./store/repositories.ts";
 import { changeSetting, SETTINGS, showSeconds, type SettingKey } from "./settings.ts";
@@ -192,7 +192,7 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
             AND o.current_version=v.version AND v.organization_id=$1 AND v.project_id=$2 AND v.review_status='PENDING' AND v.definition->>'capabilityId'=$3`,
           [tx.scope.organizationId, tx.scope.projectId, cap, tx.scope.userId]);
       }
-      if (r.gap_id && r.kind === "plugin.install") await tx.query(`UPDATE gaps SET status='REJECTED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status IN ('OPEN','RECHECKING')`,
+      if (r.gap_id && r.kind === "plugin.install") await tx.query(`UPDATE gaps SET status='REJECTED', version=version+1, updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status IN ('OPEN','RECHECKING')`,
         [tx.scope.organizationId, tx.scope.projectId, r.gap_id]);
       await close(tx, id, "DECLINED");
       notice = r.kind === "plugin.install" && r.stage === "draft" ? `先不建：${p.gapTitle ? `${p.gapTitle}的监控` : "监控"}没建。${(p.manifest as Manifest).name} 插件还装着，要建再跟我说。`
@@ -340,7 +340,7 @@ export async function settleAskTrial(tx: StoreTransaction, pluginId: string, ok:
       const requests = Array.isArray(ids) ? await listMonitorRequests(tx, { ids }) : [];
       if (!gap || !Array.isArray(ids) || !requests.length || requests.length !== ids.length ||
           requests.some(req => req.createdBy !== tx.scope.userId || req.source !== "chat"
-            || gap.gapKey !== "request-capability:" + req.groupKey || !String(req.description).includes(repository)
+            || gap.gapKey !== "request-capability:" + req.groupKey || !quotesRepository(String(req.description), repository)
             || (headTarget(req.objectType, record(req.scope)) !== repository && Object.keys(record(req.scope)).length)))
         fail(409, "关联的需求或范围已变化，请重新核对。");
       // Older chat requests recorded only the owner's free text and empty scope.

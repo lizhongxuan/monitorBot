@@ -273,8 +273,12 @@ export async function withStack(out, work, options = {}) {
     let link;
     procs.server = daemon("server", process.execPath, ["--experimental-strip-types", "server/main.ts"], { cwd: ROOT, env: menv, logs,
       onLine: l => { const m = /http:\/\/127\.0\.0\.1:\d+\/\?launch=[A-Za-z0-9_-]+/.exec(l); if (m) link = m[0]; } });
-    procs.worker = daemon("worker", process.execPath, ["--experimental-strip-types", "server/worker.ts"], { cwd: ROOT, env: menv, logs });
-    await appendFile(pidFile, `server ${procs.server.pid} ${ROOT}\nworker ${procs.worker.pid} ${ROOT}\n`);
+    await appendFile(pidFile, `server ${procs.server.pid} ${ROOT}\n`);
+    // Route-only probes inspect queue receipts without executing the synthetic jobs.
+    if (!options.routingOnly) {
+      procs.worker = daemon("worker", process.execPath, ["--experimental-strip-types", "server/worker.ts"], { cwd: ROOT, env: menv, logs });
+      await appendFile(pidFile, `worker ${procs.worker.pid} ${ROOT}\n`);
+    }
     await until("MonitorBot up", () => link, { timeout: 90_000 });
     ctx.url = `http://127.0.0.1:${port}`;
     ctx.restartWorker = async () => {

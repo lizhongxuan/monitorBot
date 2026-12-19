@@ -11,19 +11,8 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { createMainBotSession, ensureMainSession, renameAssistant } from "../../monitor/tasks.ts";
 import { savePreference } from "../../monitor/memory/preferences.ts";
 import { remember } from "../../monitor/memory/owner-memory.ts";
-import * as routing from "./concurrent-messages.ts";
+import * as routing from "./review-fixture.ts";
 import { readChoice, verdictOf, type Choice } from "./turn-decision.ts";
-import { toYou } from "./memory-shortcuts.ts";
-describe("Memory operation receipts", () => {
-  it("L3 check §6 item 4: the owner's words told back say 你, never 我 (「记下了，我不吃香菜」)", () => {
-    expect(toYou("记住我不吃香菜")).toBe("你不吃香菜");
-    expect(toYou("记住，以后给我的文件，文件名都用 qingzhu_ 开头")).toBe("以后给你的文件，文件名都用 qingzhu_ 开头");
-    expect(toYou("以后结果都给我 CSV")).toBe("以后结果都给你 CSV");
-    expect(toYou("你以后先说结论，记住了")).toBe("我以后先说结论");
-    expect(toYou("我在关注 AI 大事件，记住")).toBe("你在关注 AI 大事件");
-  });
-});
-
 describe("L2 new planner actions (no database)", () => {
   it("remember, forget and recall are read; extra or malformed fields are not", () => {
     expect(readChoice('{"action":"remember","items":[{"kind":"name","topic":"称呼","value":"李老板","quote":"你叫我李老板"}]}'))
@@ -59,7 +48,7 @@ describe("L2 new planner actions (no database)", () => {
     expect(readChoice('{"action":"remember","items":[{"topic":"t","value":"v","quote":"q"}]}')).toBeUndefined();
   });
   it("L1a recheck §1-§3: the planning prompt says when an item is a name and when it is private", async () => {
-    const { ROUTE_REMEMBER } = await import("./concurrent-messages.ts");
+    const { ROUTE_REMEMBER } = await import("./review-fixture.ts");
     // Conductor 2026-12-19 (L1a third recheck): required, four values; 无 says it is not private.
     expect(ROUTE_REMEMBER).toContain('"sensitive":"健康"或"家庭"或"钱"或"无"');
     expect(ROUTE_REMEMBER).toContain("房贷计算器的结果保留两位小数");
@@ -213,13 +202,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     expect((await turn(quoted)).routing.state).toBe("start");
   });
 
-  it("§5.1: the planner's remember is done by the server; the reply says 你 (L3 check item 4); no main-session query row (item 2)", async () => {
+  it("§5.1: the planner's remember is done by the server; only the persisted receipt is shown; no main-session query row (item 2)", async () => {
     await reset();
     const id = await say("记住我不吃香菜");
     await decide(id, { action: "remember", items: [{ kind: "preference", topic: "饮食", value: "不吃香菜", quote: "记住我不吃香菜" }] });
     const t = await turn(id);
     expect(t).toMatchObject({ status: "READY", routing: { state: "done", action: "remember" } });
-    expect(t.answer).toBe("记住了：你不吃香菜。\n记住了 · 饮食：不吃香菜 · 撤回");
+    expect(t.answer).toBe("记住了 · 饮食：不吃香菜 · 撤回");
     expect(await memory()).toEqual([expect.objectContaining({ kind: "preference", topic: "饮食", value: "不吃香菜" })]);
     expect(await tasks()).toBe(0);
     // Words that are not the owner's are read once more, never kept.
@@ -235,14 +224,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     // D6 A: explicit consent saves this for the main Bot only.
     const cancer = await say("记住我爸得了癌症，在做化疗");
     await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康" }] });
-    expect((await turn(cancer)).answer).toMatch(/^记住了：/);
+    expect((await turn(cancer)).answer).toMatch(/^记住了 · /);
     expect(await memory()).toEqual([expect.objectContaining({ topic: "饮食", sensitive: false }),
       expect.objectContaining({ topic: "家人健康", sensitive: true })]);
     // Work talk labelled 无 is kept though the word list has its words; on 0c1132d the real-chain labels probe saw this one
     // refused 3 of 3 times (7 of 24 work sentences in all).
     const report = await say("记住相亲网站的竞品分析报告写三页");
     await decide(report, { action: "remember", items: [{ kind: "preference", topic: "竞品分析报告篇幅", value: "相亲网站的竞品分析报告写三页", quote: "相亲网站的竞品分析报告写三页", sensitive: "无" }] });
-    expect((await turn(report)).answer).toMatch(/^记住了：相亲网站的竞品分析报告写三页。/);
+    expect((await turn(report)).answer).toContain("竞品分析报告篇幅：相亲网站的竞品分析报告写三页");
     expect((await memory()).map(m => m.topic)).toEqual(["饮食", "家人健康", "竞品分析报告篇幅"]);
   });
 
@@ -261,17 +250,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await reset();
     await tx(t => remember(t, { items: [{ contact: "无", kind: "name", topic: "称呼", value: "李老板", quote: "叫我李老板" }], message: "叫我李老板", by: "chat" }));
     const id = await say("忘掉我的称呼");
-    await decide(id, { action: "forget", topic: "称呼", quote: "忘掉我的称呼" });
+    await decide(id, { action: "forget", memory:1, topic: "称呼", quote: "忘掉我的称呼" });
     expect(await turn(id)).toMatchObject({ answer: "忘掉了。你说过的原话还在对话里。\n已忘掉 · 称呼 · 7 天内能撤回 · 撤回", routing: { action: "forget" } });
     expect((await memory())[0]).toMatchObject({ kind: "name", status: "forgotten" });
     const again = await say("忘掉我的称呼");
-    await decide(again, { action: "forget", quote: "忘掉我的称呼" });
+    await decide(again, { action: "answer", text: "这个我没记过。" });
     expect((await turn(again)).answer).toBe("这个我没记过。");
     // The planner cancelled or made it a task: it is still a forget; a second request in the message is done too.
     await tx(t => remember(t, { items: [{ contact: "无", kind: "name", topic: "称呼", value: "王总", quote: "叫我王总" }], message: "叫我王总", by: "chat" }));
     const before = (await tasks())!;
     const both = await say("忘掉我的称呼，再帮我做一份水果清单");
-    await decide(both, { action: "work", items:[{kind:"task",quote:"再帮我做一份水果清单"}],forget:[{quote:"忘掉我的称呼"}] });
+    await decide(both, { action: "work", items:[{kind:"task",quote:"再帮我做一份水果清单"}],forget:[{memory:1,topic:"称呼",quote:"忘掉我的称呼"}] });
     expect(await tasks()).toBe(before + 1);
     expect((await turn(both)).answer).toContain("忘掉了。");
     expect((await memory()).filter(m => m.status === "active")).toEqual([]);
@@ -283,7 +272,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await name();
     const before = (await tasks())!;
     const both = await say("忘掉我的称呼，再帮我做一份坚果清单");
-    await decide(both, { action: "work", items: [{ kind: "task", quote: "再帮我做一份坚果清单" }], forget: [{ topic: "称呼", quote: "忘掉我的称呼" }] });
+    await decide(both, { action: "work", items: [{ kind: "task", quote: "再帮我做一份坚果清单" }], forget: [{ memory:1, topic: "称呼", quote: "忘掉我的称呼" }] });
     expect(await tasks()).toBe(before + 1);
     expect((await turn(both)).answer).toMatch(/^我来做「.+」，做好后把结果放在这里。\n忘掉了。/);
     expect((await memory()).filter(m => m.status === "active")).toEqual([]);
@@ -295,9 +284,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     // The model, not a sentence splitter, must supply the missing task.
     await name();
     const only = await say("忘掉我的称呼，再帮我做一份蔬菜清单");
-    await decide(only, { action: "forget", topic: "称呼", quote: "忘掉我的称呼" });
+    await decide(only, { action: "forget", memory:1, topic: "称呼", quote: "忘掉我的称呼" });
     expect(await turn(only)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
-    await decide(only,{action:"work",items:[{kind:"task",quote:"再帮我做一份蔬菜清单"}],forget:[{quote:"忘掉我的称呼"}]});
+    await decide(only,{action:"work",items:[{kind:"task",quote:"再帮我做一份蔬菜清单"}],forget:[{memory:1,topic:"称呼",quote:"忘掉我的称呼"}]});
     expect(await tasks()).toBe(before + 2);
     expect((await turn(only)).answer).toMatch(/^我来做「.+」，做好后把结果放在这里。\n忘掉了。/);
   });
@@ -337,7 +326,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     const named = await say("你叫我李老板", fresh);
     await decide(named,{action:"remember",items:[{kind:"name",topic:"称呼",value:"李老板",quote:"你叫我李老板"}]});
     const forget = await say("忘掉我的称呼", fresh);
-    await decide(forget, { action: "forget", topic: "称呼", quote: "忘掉我的称呼" });
+    await decide(forget, { action: "forget", memory:1, topic: "称呼", quote: "忘掉我的称呼" });
     const next = await say("今天天气怎么样", fresh);
     const sent = (await plan(next))!;
     expect(sent).not.toContain("李老板");
@@ -394,5 +383,40 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     await decide(id,{action:"answer",text:"意思是把内容保存成可打开的文件。"});
     expect((await turn(id)).routing.action).toBe("answer");
     expect(await tasks()).toBe(before);
+  });
+
+  it("does not silently rebind a selected memory after a concurrent write",async()=>{
+    await reset();
+    const at=await session();
+    await tx(t=>savePreference(t,{topic:"周报格式",value:"表格",project:""},"chat"));
+    const quote="忘掉周报格式",id=await say(quote,at);
+    expect(await plan(id)).toContain("周报格式");
+    await tx(t=>savePreference(t,{topic:"周报格式",value:"分段",project:""},"chat"));
+    await decide(id,{action:"forget",quote,topic:"周报格式",memory:1});
+    expect((await turn(id)).routing).toMatchObject({state:"done",action:"stale"});
+    expect(await memory()).toMatchObject([{topic:"周报格式",status:"active",value:"分段"}]);
+  });
+
+  it.each([5,6,20])("recovers one pending request after %i interruptions without leaking the other request",async n=>{
+    const at=await session();
+    const one=await say("名单里只要 "+ "甲".repeat(610)+" 结尾的 KITE_81 项目",at);
+    await decide(one,{action:"ask",text:"用什么格式交付？"});
+    const two=await say("另做一份 RIVER_54 的月报",at);
+    await decide(two,{action:"ask",text:"覆盖哪几个月？"});
+    for(let i=1;i<=n;i++) await decide(await say("插话"+i,at),{action:"answer",text:"答复"+i});
+    const quote="回到名单，用 CSV",id=await say(quote,at);
+    const data=JSON.parse((await plan(id))!.split("\n").at(-1)!);
+    const selected=data.近期对话.find((h:{said:string})=>h.said.includes("KITE_81"));
+    expect(selected.pendingQuestion).toBe(true);
+    await decide(id,{action:"work",items:[{kind:"task",quote,contextTurns:[selected.轮次]}]});
+    const [r]=(await tx(t=>t.query<{spec:string}>("SELECT spec FROM monitor_task_revisions WHERE task_id=(SELECT (routing->>'taskId')::uuid FROM monitor_chat_turns WHERE id=$1)",[id]))).rows;
+    expect(r?.spec).toContain("KITE_81");
+    expect(r?.spec).not.toContain("RIVER_54");
+    expect(r?.spec).not.toContain("插话");
+    const next=await say("还剩什么？",at);
+    const rest=JSON.parse((await plan(next))!.split("\n").at(-1)!).近期对话;
+    expect(rest.some((h:{said:string})=>h.said.includes("KITE_81"))).toBe(false);
+    expect(rest.some((h:{said:string})=>h.said.includes("RIVER_54"))).toBe(true);
+    await close(next);
   });
 });

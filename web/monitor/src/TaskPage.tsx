@@ -103,7 +103,7 @@ function Group({ group, task, cardFor, open, record, openSession }: {
   return <section className="work-group" aria-label={label + " 做的"}>
     <h3 className={candidate ? "work-actor candidate" : "work-actor"}>{current && task.sessionId ? <button type="button" className="text-link work-session" onClick={openSession} title="查看这件任务的子会话">{actor}</button> : actor}
       <small>{count} 项</small>
-      {sub && !candidate && group.actor.botId && <button type="button" className="text-link work-record" onClick={() => record(group.actor.botId!, group.actor.name)}>档案与评价</button>}</h3>
+      {sub && !candidate && group.actor.botId && <button type="button" className="text-link work-record" onClick={() => record(group.actor.botId!, group.actor.name)}>改进档案</button>}</h3>
     {fold > 0 && <button type="button" className="text-link work-more" onClick={() => setAll(true)}>前面还有 {fold} 项 · 展开</button>}
     {serverHidden > 0 && (all || !fold) && <small className="work-note">更早的 {serverHidden} 步没列在这里，完整记录在子会话。</small>}
     <ol className="work-list">{items.map(item => {

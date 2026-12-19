@@ -308,7 +308,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         if (!await beginExternalSubmission(tx, { jobId: job.id, leaseToken: token })) stop("LEASE_LOST");
         const taken = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=$5,holder_seq=holder_seq+1,attempt=$6,
             summary='正在派发' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$7
-            AND holder_seq=$8 AND status='QUEUED' RETURNING holder_seq`,
+            AND holder_seq=$8 AND status='QUEUED' AND (watch_until IS NULL OR watch_until>clock_timestamp()) RETURNING holder_seq`,
           [user.organizationId, user.projectId, user.userId, p.taskId, job.id, p.attempt, p.revision, p.holderSeq]);
         if (!taken.rows[0]) stop("TASK_CHANGED");
         holderSeq = Number(taken.rows[0]!.holder_seq);

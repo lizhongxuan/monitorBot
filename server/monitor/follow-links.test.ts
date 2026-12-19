@@ -16,7 +16,7 @@ import { claimJobs } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import { commandTask, createMainBotSession, enqueueWatch, getTask, TASK_WATCH } from "./tasks.ts";
 import { listReminders, markReminderRead } from "./local-reminders.ts";
-import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/review-fixture.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
 import { endWatchIfDue, excerptOf, explicitUntil, factLine, factOf, followLimitLine, followStates, FOLLOW_LIMIT, ONCE_LIMIT, TOLD_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
@@ -115,54 +115,16 @@ describe("factOf: the planner's limit once the owner was told", () => {
   });
 });
 
-describe("explicitUntil: only one time the owner wrote counts", () => {
-  const thu = at("2026-12-17T16:20:00");
-  // The follow-up sentence itself names the time.
-  it.each([
-    ["明早十点演示", "2026-12-18T10:00:00"], ["明天上午九点半开会", "2026-12-18T09:30:00"], ["今晚八点前", "2026-12-17T20:00:00"],
-    ["后天下午3点", "2026-12-19T15:00:00"], ["明天10点15分", "2026-12-18T10:15:00"],
-  ])("%s", (text, want) => expect(explicitUntil(text, text, thu)?.at.toISOString()).toBe(at(want).toISOString()));
-  it.each([["开场前有变化告诉我"], ["明天演示，有变化告诉我"], ["明早十点演示，明天下午三点再演练"], ["明天三点"], ["今天十点"]])(
-    "%s: no deadline", text => expect(explicitUntil(text, text, thu)).toBeUndefined());
-  it("review P2-10: 明早 said between 0 and 5 o'clock may mean this morning, so it promises nothing", () => {
-    expect(explicitUntil("明早十点演示", "明早十点演示", at("2026-12-18T01:30:00"))).toBeUndefined();
-    expect(explicitUntil("明早十点演示", "明早十点演示", at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at("2026-12-19T10:00:00").toISOString());
+const morning={quote:"明早十点",days:1,hour:10,minute:0};
+describe("watch deadlines are resolved from typed, source-bound model output",()=>{
+  const thu=at("2026-12-17T16:00:00");
+  it("binds the instant to the message date in Shanghai, including relative intervals",()=>{
+    expect(explicitUntil(SAID,morning,thu)?.at).toEqual(at("2026-12-18T10:00:00"));
+    expect(explicitUntil("限十分钟",{quote:"十分钟",afterMinutes:10},thu)?.at).toEqual(at("2026-12-17T16:10:00"));
   });
-  // Conductor, 2026-12-19 (R3 N1): said between 0 and 5 o'clock with no date, 明天/明早/明晚 may all mean today,
-  // morning, afternoon or evening alike. At 05:30 they are clear again.
-  it.each([
-    ["明天十点演示", "2026-12-19T10:00:00"], ["明天上午十点演示", "2026-12-19T10:00:00"], ["明早十点演示", "2026-12-19T10:00:00"],
-    ["明天下午三点演示", "2026-12-19T15:00:00"], ["明晚八点演示", "2026-12-19T20:00:00"],
-  ])("night rule: %s said at 01:30 promises nothing, at 05:30 it is %s", (text, want) => {
-    expect(explicitUntil(text, text, at("2026-12-18T01:30:00"))).toBeUndefined();
-    expect(explicitUntil(text, text, at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at(want).toISOString());
-  });
-  it("night rule: 今天/今晚/后天 said at night are not 明天", () => {
-    expect(explicitUntil("今晚八点演示", "今晚八点演示", at("2026-12-18T01:30:00"))?.at.toISOString()).toBe(at("2026-12-18T20:00:00").toISOString());
-    expect(explicitUntil("后天下午3点演示", "后天下午3点演示", at("2026-12-18T01:30:00"))?.at.toISOString()).toBe(at("2026-12-20T15:00:00").toISOString());
-  });
-  it("review P1-4: a time outside the follow-up sentence counts only when that sentence says 前/之前/为止 of an event", () => {
-    const until = (message: string, quote: string) => explicitUntil(message, quote, thu)?.at.toISOString();
-    // The demo: 「开场前」 points at the one event time of the message.
-    expect(until(SAID, WATCH)).toBe(at("2026-12-18T10:00:00").toISOString());
-    expect(until("帮我挑条流程。明早十点前有变化告诉我，每 5 分钟看一次。", "明早十点前有变化告诉我，每 5 分钟看一次。")).toBe(at("2026-12-18T10:00:00").toISOString());
-    expect(until("明天上午十点开会，帮我写提纲。到开会为止，每 5 分钟跑一下 npm test", "到开会为止，每 5 分钟跑一下 npm test")).toBe(at("2026-12-18T10:00:00").toISOString());
-    // Another item's own due time never stops the watch.
-    expect(until("写周报明天下午三点前给我，另外每 5 分钟跑一下 npm test", "另外每 5 分钟跑一下 npm test")).toBeUndefined();
-    expect(until("明天下午三点前写好周报，之前有变化告诉我，每 5 分钟跑 npm test", "之前有变化告诉我，每 5 分钟跑 npm test")).toBeUndefined();
-    // 前端、之前那条、目前 are not a boundary.
-    expect(until("明早十点演示，帮我挑条流程。前端测试每 5 分钟跑一次", "前端测试每 5 分钟跑一次")).toBeUndefined();
-    expect(until("明早十点演示，帮我挑条流程。用之前那条测试每 5 分钟跑一次", "用之前那条测试每 5 分钟跑一次")).toBeUndefined();
-    expect(until("明早十点演示，帮我挑条流程。目前有变化就告诉我，每 5 分钟看一次", "目前有变化就告诉我，每 5 分钟看一次")).toBeUndefined();
-    // R3 N5: 前 with an amount after it is not the event's time (一小时前 of it would be another deadline); 此前 is "so far".
-    expect(until("明天上午十点开会，帮我写提纲。开会前一小时有变化告诉我，每 5 分钟跑一下 npm test", "开会前一小时有变化告诉我，每 5 分钟跑一下 npm test")).toBeUndefined();
-    expect(until("明天上午十点开会，帮我写提纲。开会前两个小时有变化告诉我，每 5 分钟跑一下 npm test", "开会前两个小时有变化告诉我，每 5 分钟跑一下 npm test")).toBeUndefined();
-    expect(until("明天上午十点开会，帮我写提纲。开会前 30 分钟有变化告诉我，每 5 分钟跑一下 npm test", "开会前 30 分钟有变化告诉我，每 5 分钟跑一下 npm test")).toBeUndefined();
-    expect(until("明早十点演示，帮我挑条流程。此前有变化告诉我，每 5 分钟看一次", "此前有变化告诉我，每 5 分钟看一次")).toBeUndefined();
-    expect(until("帮我挑条流程。明早十点前一小时有变化告诉我，每 5 分钟看一次。", "明早十点前一小时有变化告诉我，每 5 分钟看一次。")).toBeUndefined();
-    // 一 that is not an amount still counts: 开场前一有变化就告诉我.
-    expect(until("明早十点演示，帮我挑条流程。开场前一有变化就告诉我，每 5 分钟看一次", "开场前一有变化就告诉我，每 5 分钟看一次")).toBe(at("2026-12-18T10:00:00").toISOString());
-    expect(until(SAID, "不在这条消息里")).toBeUndefined();
+  it.each([{...morning,quote:"无此原话"},{...morning,hour:24},{...morning,minute:60},{...morning,days:-1},
+    {...morning,days:0},{...morning,afterMinutes:1},{quote:"明早十点",afterMinutes:0}])("rejects an invalid or past bound %j",d=>{
+    expect(explicitUntil(SAID,d,thu)).toBeUndefined();
   });
   it("review P2-10: a failure reminder says 异常; one written before the rename still counts as a problem", () => {
     expect(watchReminder("t", 1, 2, "退款测试", false)).toEqual({ dedupeKey: "watch:t:r1:2", title: "退款测试 · 异常" });
@@ -213,7 +175,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       return { id: routingId, answer };
     });
   }
-  const handOver = (message = SAID, items = [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5 }]) =>
+  const handOver = (message = SAID, items: {kind:string;quote:string;minutes?:number;until?:typeof morning|null}[] = [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5, until:morning }]) =>
     say(message, { action: "work", items } as Choice);
   async function tasksOf(turn: string) {
     return q<{ id: string; kind: string; title: string; revision: number }>(
@@ -266,12 +228,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect((await tx(t => getTask(t, watch!.id)))!.follow).toMatchObject({ role: "check", untilLabel: expect.stringMatching(/10:00$/) });
     expect((await tx(t => getTask(t, pick!.id)))!.follow).toMatchObject({ role: "result" });
     // 7.2 #4: the same turn applied again finds its link and says the same (review P1-4).
-    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5 }] }, true));
+    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5, until:morning }] }, true));
     expect(again).toBeUndefined();
     expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toHaveLength(1);
   });
 
-  it("C8 / 7.2 #7: no written time, two times, two results, or a watch alone: no link, the watch line only says its interval", async () => {
+  it("C8 / 7.2 #7: no written time, two times, two results, or a watch alone: only a linked pair gets a link, the standalone deadline persists", async () => {
     await fresh();
     const plain = (minutes = 5) => `跑通后每 ${minutes} 分钟检查一次，有变化就提醒你。`;
     const nodl = await handOver("明天演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。",
@@ -283,8 +245,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const pair = await handOver("明早十点演示，帮我挑条流程，再写个提纲。开场前有变化告诉我，每 5 分钟看一次。",
       [{ kind: "task", quote: "明早十点演示，帮我挑条流程，" }, { kind: "task", quote: "再写个提纲。" }, { kind: "watch", quote: WATCH, minutes: 5 }]);
     expect(pair.answer.endsWith(plain())).toBe(true);
-    const alone = await say("明早十点前每 5 分钟跑一次退款测试", { action: "work", items: [{ kind: "watch", quote: "明早十点前每 5 分钟跑一次退款测试", minutes: 5 }] });
-    expect(alone.answer.endsWith(plain())).toBe(true);
+    const alone = await say("明早十点前每 5 分钟跑一次退款测试", { action: "work", items: [{ kind: "watch", quote: "明早十点前每 5 分钟跑一次退款测试", minutes: 5, until:morning }] });
+    expect(alone.answer).toContain("到明天 10:00 为止");
+    const [standalone]=await tasksOf(alone.id);
+    expect(await q("SELECT watch_until_quote FROM monitor_tasks WHERE id=$1",[standalone!.id])).toEqual([{watch_until_quote:"明早十点"}]);
     // Review P1-4: the weekly report's own due time is not the watch's deadline.
     const report = await handOver("写周报明天下午三点前给我，另外每 5 分钟跑一下 npm test",
       [{ kind: "task", quote: "写周报明天下午三点前给我，" }, { kind: "watch", quote: "另外每 5 分钟跑一下 npm test", minutes: 5 }]);
@@ -295,7 +259,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(await q("SELECT 1 FROM monitor_follow_links WHERE chat_id=$1", [chat])).toEqual([]);
   });
 
-  it("review P0-3: a link that cannot be saved costs only the link: the hand-over is kept and says the plain line, with one audit row", async () => {
+  it("review P0-3: a link that cannot be saved costs only the link: the hand-over keeps its deadline, with one audit row", async () => {
     await fresh();
     await pool.query(`CREATE FUNCTION ${schema}.lv1_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'lv1 refused'; END $$`);
     await pool.query(`CREATE TRIGGER lv1_refuse BEFORE INSERT ON ${schema}.monitor_follow_links FOR EACH ROW EXECUTE FUNCTION ${schema}.lv1_refuse()`);
@@ -303,7 +267,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       const turn = await handOver();
       const tasks = await tasksOf(turn.id);
       expect(tasks.map(t => t.kind)).toEqual(["task", "monitor"]);
-      expect(turn.answer.endsWith("跑通后每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
+      expect(turn.answer.endsWith("跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
       expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toEqual([]);
       expect(await q("SELECT details->>'turnId' AS turn FROM audit_log WHERE action='follow.link.failed'")).toEqual([{ turn: turn.id }]);
     } finally {
@@ -383,6 +347,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await deliver(pick!.id, watch!.id);
     const failed = await run(watch!.id, false);
     expect((await reminders()).find(r => r.id === failed)!.impact).toBeTruthy();
+    await q("UPDATE monitor_tasks SET watch_until=clock_timestamp()-interval '1 minute' WHERE id=$1", [watch!.id]);
     await q("UPDATE monitor_follow_links SET until_at=clock_timestamp()-interval '1 minute' WHERE check_task_id=$1", [watch!.id]);
     // Opening the 9:12 line after 10:00: no fact (decision 4). The planner gets none either.
     expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
@@ -411,11 +376,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect((await tx(t => activeTargets(t, chat, true))).some(t => t.id === watch!.id)).toBe(false);
     // Only this check stopped; the result task is untouched.
     expect((await tx(t => getTask(t, pick!.id)))!.status).toBe("DONE");
-    // The owner's own change of the check lifts the end with the old deadline.
+    // Changing the interval cannot silently extend an expired watch.
     await tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "改成每 10 分钟" }));
     expect((await q<{ ended: string | null }>("SELECT watch_state->>'ended' AS ended FROM monitor_tasks WHERE id=$1", [watch!.id]))[0]!.ended).toBeNull();
-    // ...and the new revision is no longer governed by the old deadline when it passes and is scheduled again.
-    expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(false);
+    expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(true);
   });
 
   it("R2-test F7: a watching check is a candidate, 「停掉吧」 stops it, and only an explicit model action can change a check", async () => {
@@ -852,8 +816,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     } finally {
       await pool.query(`ALTER TABLE ${schema}.lv1_hidden_links RENAME TO monitor_follow_links`);
     }
-    // impact, task, watch, brief: one line each (the second impact read, markReminderRead, is within the hour; R3 N4).
-    expect(await audits()).toBe(before + 4);
+    // Standalone deadline is still readable. Impact, task, brief: one line each (the second impact read, markReminderRead, is within the hour; R3 N4).
+    expect(await audits()).toBe(before + 3);
     // reply-facts.ts's own reads and write (carriedOf, recordFacts, staleChatReply) fall back the same way.
     const id = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "再写一版", semantic: true, primary: true,
       targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
@@ -864,9 +828,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     } finally {
       await pool.query(`ALTER TABLE ${schema}.lv1_hidden_turns RENAME TO monitor_chat_turns`);
     }
-    expect(await audits()).toBe(before + 7);
-    // One audit line per place: withImpact, followView, endWatchIfDue, followLimitLine, carriedOf, recordFacts, staleChatReply.
-    expect(await places()).toEqual(["brief", "carried", "impact", "record", "stale", "task", "watch"]);
+    expect(await audits()).toBe(before + 6);
+    // One audit line per place: withImpact, followView, followLimitLine, carriedOf, recordFacts, staleChatReply.
+    expect(await places()).toEqual(["brief", "carried", "impact", "record", "stale", "task"]);
     // R3 N4: a place that keeps failing (the reminders poll every 15 s) writes at most one line an hour.
     const of = async (what: string) => (await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed' AND object_id=$1", [what]))[0]!.n;
     const briefs = await of("brief"), impacts = await of("impact");
@@ -882,9 +846,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
       expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
       expect(await of("brief")).toBe(briefs + 1);
-      // Another member's failure is its own line, though the owner's 'watch' line is less than an hour old.
+      // Another member cannot read this watch at all, even when link storage is unavailable.
       expect(await tx(t => endWatchIfDue(t, watch!.id), other)).toBe(false);
-      expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed' AND object_id='watch' AND user_id=$1", [OTHER]))[0]!.n).toBe(1);
+      expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed' AND object_id='watch' AND user_id=$1", [OTHER]))[0]!.n).toBe(0);
     } finally {
       await pool.query(`ALTER TABLE ${schema}.lv1_hidden_links RENAME TO monitor_follow_links`);
     }
@@ -898,7 +862,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     try {
       const turn = await handOver();
       expect((await tasksOf(turn.id)).map(t => t.kind)).toEqual(["task", "monitor"]);
-      expect(turn.answer.endsWith("跑通后每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
+      expect(turn.answer.endsWith("跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
       expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toEqual([]);
     } finally {
       await pool.query(`DROP TRIGGER lv1_refuse_audit ON ${schema}.audit_log`);

@@ -71,60 +71,27 @@ export function untilLabel(at: Date, said: Date): string {
   return `${day} ${hhmm(at)}`;
 }
 
-const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
-const TIME = /(今天|今晚|明天|明早|明晚|后天)(早上|上午|中午|下午|晚上)?(\d{1,2}|十[一二]?|[一二两三四五六七八九])(?:点|时)(半|(\d{1,2})分)?/g;
-
-// 「开场前」「演示之前」「到开会为止」 in the follow-up sentence; not 前端、之前那条、目前、提前、此前 (R3 N5), and not 前
-// with an amount after it (「开会前一小时」「前 30 分钟」 is another time than the event's, R3 N5).
-// shortcut: a word list, not a parser; a miss gives no deadline (the watch keeps running as before), widen it on a real miss.
-const AMOUNT = /\s*[\d一二两三四五六七八九十半几]+\s*个?\s*(?:小时|钟头|分钟|分|刻钟|刻|天|日|周|星期|秒)/.source;
-const BEFORE_EVENT = new RegExp(`(?<![目当以提眼此])(?:之前|前|为止)(?!${AMOUNT})(?=[有每都就一随如要若，,。；;！!\\s]|$)`);
-const DUE = /^(?:之前|前|为止)/;
-const AMOUNT_BEFORE = new RegExp(`^(?:之前|以前|前)${AMOUNT}`);
-
-/**
- * The deadline of the watch quoted by `quote` (review P1-4). Only a time the owner wrote counts, with an explicit
- * day and hour ("明早十点", "明天下午三点半"):
- * - the one time inside the follow-up sentence itself ("明早十点前有变化告诉我");
- * - or, when that sentence says 前/之前/为止 of an event ("开场前有变化告诉我"), the one time of the rest of the
- *   message, unless that time is itself followed by 前/之前/为止: then it is another item's own due time
- *   ("写周报明天下午三点前给我"), never the watch's.
- * Two times, an hour that could be morning or afternoon ("明天三点"), any time of 明天/明早/明晚 said between 0 and
- * 5 o'clock (it may mean today), or a time already past: none.
- */
-export function explicitUntil(message: string, quote: string, said: Date): { quote: string; at: Date } | undefined {
-  const start = message.indexOf(quote);
-  if (!quote || start < 0) return;
-  const hits = [...message.matchAll(TIME)].map(m => ({ m, from: m.index!, to: m.index! + m[0].length }));
-  const inside = hits.filter(h => h.from >= start && h.to <= start + quote.length);
-  // 「明早十点前一小时」 is not 10:00 either (R3 N5).
-  if (inside.length) return inside.length === 1 && !AMOUNT_BEFORE.test(message.slice(inside[0]!.to)) ? timeOf(inside[0]!.m, said) : undefined;
-  if (!BEFORE_EVENT.test(quote) || hits.length !== 1 || DUE.test(message.slice(hits[0]!.to))) return;
-  return timeOf(hits[0]!.m, said);
+// Semantics belong to the planner. Only verify its typed time and exact source span.
+export type Deadline = {quote:string} & ({days:number; hour:number; minute:number} | {afterMinutes:number});
+export function validDeadline(value:unknown):value is Deadline {
+  if (!value || typeof value!=="object" || Array.isArray(value)) return false;
+  const d=value as Record<string,unknown>;
+  const int=(v:unknown,max:number)=>typeof v==="number" && Number.isInteger(v) && v>=0 && v<=max;
+  return typeof d.quote==="string" && !!d.quote.trim() && d.quote.length<=240 &&
+    ("afterMinutes" in d ? Object.keys(d).length===2 && int(d.afterMinutes,5256000) && d.afterMinutes!==0 :
+      Object.keys(d).length===4 && int(d.days,3650) && int(d.hour,23) && int(d.minute,59));
 }
 
-function timeOf([quote, day, part, h, half, minutes]: RegExpMatchArray, said: Date): { quote: string; at: Date } | undefined {
-  let hour = /^\d+$/.test(h!) ? Number(h) : CN[h!]!;
-  const min = half === "半" ? 30 : minutes ? Number(minutes) : 0;
-  if (hour > 23 || min > 59) return;
-  const evening = part === "下午" || part === "晚上" || day === "今晚" || day === "明晚";
-  if (evening && hour < 12) hour += 12;
-  else if (part === "中午" && hour < 6) hour += 12;
-  // "明天三点" may be 03:00 or 15:00: ask nothing, promise nothing.
-  if (!part && day !== "今晚" && day !== "明晚" && day !== "明早" && hour >= 1 && hour <= 6) return;
-  const saidLocal = local(said);
-  // Said between 0 and 5 o'clock, 明天/明早/明晚 may mean today, whatever the hour (明天十点, 明天下午三点,
-  // 明晚八点): no deadline (R3 N1). 今天/今晚/后天 are not affected.
-  if (saidLocal.getUTCHours() < 5 && (day === "明天" || day === "明早" || day === "明晚")) return;
-  const offset = day === "今天" || day === "今晚" ? 0 : day === "后天" ? 2 : 1;
-  const at = new Date(Date.UTC(saidLocal.getUTCFullYear(), saidLocal.getUTCMonth(), saidLocal.getUTCDate() + offset, hour, min) - OFFSET_MS);
-  if (at.getTime() <= said.getTime()) return;
-  return { quote: quote!, at };
+export function explicitUntil(message:string, d:Deadline, said:Date) {
+  if (!validDeadline(d) || !message.includes(d.quote)) return;
+  const at="afterMinutes" in d ? new Date(said.getTime()+d.afterMinutes*60000) :
+    new Date((dayNumber(said)+d.days)*86400000+(d.hour*60+d.minute)*60000-OFFSET_MS);
+  if (at>said) return {quote:d.quote,at};
 }
 
 // ----- a hand-over makes the link -----
 
-type Item = { kind: string; quote: string; minutes?: number };
+type Item = { kind: string; quote: string; minutes?: number; until?:Deadline|null };
 
 /**
  * planWork, after it accepted every item of one routed hand-over: when the items are exactly one task and one watch
@@ -144,7 +111,8 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
   try {
     const said = (await tx.query<{ at: Date }>(`SELECT created_at AS at FROM monitor_chat_turns
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND chat_id=$5`, [...keys, input.turnId, input.chatId])).rows[0]?.at;
-    const until = said && explicitUntil(input.message, input.items[wi]!.quote, said);
+    const bound = input.items[wi]!.until;
+    const until = said && bound && explicitUntil(input.message, bound, said);
     if (!said || !until) { await tx.query("RELEASE SAVEPOINT follow_link"); return; }
     const rows = (await tx.query<{ id: string; kind: string; revision: number; title: string; minutes: number | null }>(
       `SELECT id,kind,revision,title,watch_every_minutes AS minutes FROM monitor_tasks
@@ -484,18 +452,20 @@ export const WATCH_ENDED = "到了你说的时间，不再检查";
  * candidate as a paused task) and watch_state.ended marks it; an owner's change of the check clears it (tasks.ts).
  * Called before a run of the checks and before the first scheduled run. Returns whether it stopped now or before.
  */
-export function endWatchIfDue(tx: StoreTransaction, taskId: string): Promise<boolean> {
-  // A failed read keeps the watch running as it always did (review P1-3).
-  return orNoLink(tx, "watch", false, () => endWatchNow(tx, taskId));
-}
-async function endWatchNow(tx: StoreTransaction, taskId: string): Promise<boolean> {
-  const keys = owner(tx);
-  // A link whose check the owner changed since no longer governs it: the new requirement keeps watching.
-  const links = (await tx.query<{ due: boolean }>(`SELECT l.until_at<=clock_timestamp() AS due FROM monitor_follow_links l
-    JOIN monitor_tasks c ON c.organization_id=l.organization_id AND c.project_id=l.project_id AND c.user_id=l.user_id AND c.id=l.check_task_id
-    WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3 AND l.check_task_id=$4 AND NOT ${ownerRevised("c", "check_revision")}`,
-  [...keys, taskId])).rows;
-  if (!links.length || links.some(l => !l.due)) return false;
+export async function endWatchIfDue(tx: StoreTransaction, taskId: string): Promise<boolean> {
+  const keys=owner(tx);
+  const row=(await tx.query<{due:boolean|null}>(`SELECT watch_until<=clock_timestamp() AS due FROM monitor_tasks
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND kind='monitor' FOR UPDATE`,[...keys,taskId])).rows[0];
+  if (!row) return false;
+  // Pre-102 checks only have the optional link. A failed read of a new deadline must abort the job.
+  const due=row.due ?? await orNoLink(tx,"watch",false,async()=>{
+    const links=await tx.query<{due:boolean}>(`SELECT l.until_at<=clock_timestamp() AS due FROM monitor_follow_links l
+      JOIN monitor_tasks c ON c.organization_id=l.organization_id AND c.project_id=l.project_id AND c.user_id=l.user_id AND c.id=l.check_task_id
+      WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3 AND l.check_task_id=$4 AND NOT ${ownerRevised("c","check_revision")}`,
+      [...keys,taskId]);
+    return links.rows.length>0 && links.rows.every(l=>l.due);
+  });
+  if (!due) return false;
   const ended = await tx.query(`UPDATE monitor_tasks SET summary=$5,
       watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||jsonb_build_object('ended','deadline','nextAt',NULL)
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND kind='monitor' AND (watch_state->>'ended') IS NULL`,

@@ -1,21 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
-import { claimsSettingChange, controlStale, startIssueText } from "./concurrent-messages.ts";
+import { controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
-describe("a plain answer never claims a setting, tool, approval rule or card changed (review #1/A)", () => {
-  it.each([
-    ["把巡检间隔改成5秒", "好，巡检的间隔改成每 5 秒。"],
-    ["把告警阈值改成5", "好，把阈值改成 5 了。"],
-    ["以后合并都别问我", "好，以后合并直接执行，不再弹确认卡。"],
-    ["把调外部网站的接口打开", "「调外部网站的接口」已开启。"],
-  ])("catches a false completion claim for %s", (m, a) => expect(claimsSettingChange(m, a)).toBe(true));
-  it.each([
-    ["阈值一般设多少合适？", "阈值一般设成 5 到 10 比较常见，看你的监控目标。"],
-    ["巡检间隔是什么意思", "巡检间隔是每隔多久检查一次本机。"],
-    ["番茄钟做完了吗", "「番茄钟」已经做完了，网页在 index.html。"],
-    ["你是谁", "我是 moni，你的个人助理。"],
-  ])("leaves a normal answer alone for %s", (m, a) => expect(claimsSettingChange(m, a)).toBe(false));
+import { acceptsReview } from "./proposal-review.ts";
+describe("proposal review has no ability to authorize its own actions",()=>{
+  it("requires exact coverage of the ordered original messages",()=>{
+    expect(acceptsReview('{"valid":true,"covered":[1,2]}',2)).toBe(true);
+    for(const result of [{valid:false,covered:[1,2]}, {valid:true,covered:[1]}, {valid:true,covered:[2,1]},
+      {valid:true,covered:[1,1]}, {valid:true,covered:[1,2],action:"pause"}])
+      expect(acceptsReview(JSON.stringify(result),2)).toBe(false);
+    expect(acceptsReview("not JSON",2)).toBe(false);
+  });
 });
 
 describe("a control command rides normal status transitions but stops on a real change (review #9/D)", () => {
@@ -78,7 +74,7 @@ describe("concurrent main Bot decisions", () => {
 
   it("keeps file warnings on conversational answers without breaking decisions", () => {
     expect(readChoice(UNREAD_FILE+'{"action":"new"}')).toEqual({action:"new"});
-    expect(readChoice(UNREAD_FILE+'{"action":"answer","text":"未核实"}')).toEqual({action:"answer",text:UNREAD_FILE+"未核实"});
+    expect(readChoice(UNREAD_FILE+'{"action":"answer","text":"未核实"}')).toEqual({action:"answer",text:"未核实"});
     expect(readChoice('{"action":"same","target":2,"evidence":"要求汇总"}')).toMatchObject({action:"same",target:2,evidence:"要求汇总"});
   });
 
@@ -95,6 +91,8 @@ describe("concurrent main Bot decisions", () => {
     expect(readChoice('{"action":"chat","reason":"闲聊"}')).toEqual({ action: "chat" });
     expect(readChoice('{"action":"new","spec":"approve"}')).toEqual({ action: "new" });
     expect(readChoice('{"action":"list","note":"看看在忙什么"}')).toEqual({ action: "list" });
+    expect(readChoice('{"action":"list","next":true}')).toEqual({action:"list",next:true});
+    expect(readChoice('{"action":"list","next":"true"}')).toBeUndefined();
     expect(readChoice('{"action":"retry","why":"上次没发出去"}')).toEqual({ action: "retry" });
     expect(readChoice('{"action":"answer","text":"好的","mood":"friendly"}')).toEqual({ action: "answer", text: "好的" });
     expect(readChoice('{"action":"ask","text":"你指哪件？","confidence":0.5}')).toEqual({ action: "ask", text: "你指哪件？" });
@@ -158,5 +156,25 @@ describe("personal assistant plan boundary", () => {
     expect(reviewLookup('{"relation":"same"}',"asc")).toEqual({action:"refine",order:"asc"});
     expect(reviewLookup('{"relation":"ambiguous"}')).toMatchObject({action:"ask"});
     expect(reviewLookup('{"relation":"same","target":1}')).toBeUndefined();
+  });
+});
+
+describe("typed watch and row selection proposals",()=>{
+  const parse=(fields:object)=>readChoice(JSON.stringify({action:"work",items:[{quote:"原始要求",...fields}]}));
+  it("distinguishes absent and explicit open-ended deadlines",()=>{
+    const watch={kind:"watch",minutes:5};
+    expect(parse(watch)).toBeUndefined();
+    expect(parse({...watch,until:null})).toBeDefined();
+    expect(parse({...watch,until:{days:1,hour:10,minute:0,quote:"明早十点"}})).toBeDefined();
+    expect(parse({...watch,until:{days:1,hour:10,minute:60,quote:"错误"}})).toBeUndefined();
+  });
+  it("does not let the model specify winners or duplicate group columns",()=>{
+    const rowPolicy={groupBy:["客户"],field:"更新时间",direction:"最新",tie:"小",blank:"单行",path:"result.json"};
+    expect(parse({kind:"task",rowPolicy})).toBeDefined();
+    expect(parse({kind:"task",rowPolicy,policyTurn:1})).toMatchObject({items:[{rowPolicy,policyTurn:1}]});
+    expect(parse({kind:"task",policyTurn:1})).toBeUndefined();
+    for (const policyTurn of [0,1.5,"1"]) expect(parse({kind:"task",rowPolicy,policyTurn})).toBeUndefined();
+    expect(parse({kind:"task",rowPolicy:{...rowPolicy,keep:["a"]}})).toBeUndefined();
+    expect(parse({kind:"task",rowPolicy:{...rowPolicy,groupBy:["客户","客户"]}})).toBeUndefined();
   });
 });

@@ -206,8 +206,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
         {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small>
           {managed ? <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>
             : managedFailed && <small className="bot-sub-model">模型暂时读不到</small>}
-          {/* D6 + D7: the sub-Bot page, as the draft's 档案与评价 link. */}
-          {subBots.get(s.name) && <button className="text-link bot-sub-record" onClick={() => setRecordOf(subBots.get(s.name))}>档案与评价</button>}</span>
+          {subBots.get(s.name) && <button className="text-link bot-sub-record" onClick={() => setRecordOf(subBots.get(s.name))}>改进档案</button>}</span>
           <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
         {!subs.length && <small>暂无子 Bot。</small>}
       </div>

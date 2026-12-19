@@ -291,6 +291,13 @@ try {
   await layer.getByText(/文件存在 sample.csv/).first().waitFor();
   await layer.locator(".work-back").click();
   const coder = reader.getByLabel("子 Bot · 代码助手 做的");
+  await coder.getByRole("button", { name: "改进档案", exact: true }).click();
+  const archive = page.getByRole("dialog", { name: "子 Bot · 代码助手" });
+  await archive.getByRole("heading", { name: /改进档案/ }).waitFor();
+  assert.doesNotMatch(await archive.innerText(), /评价账|一次通过|返工次数|最近失败|自动挑子 Bot/);
+  await archive.getByRole("button", { name: "看它的子会话" }).waitFor();
+  await archive.getByRole("button", { name: "完成" }).click();
+  await archive.waitFor({ state: "hidden" });
   // 3 + 9 steps: the group folds the older ones and says how many; the newest step of the running attempt is 进行中.
   await coder.getByRole("button", { name: /前面还有 6 项 · 展开/ }).click();
   assert.deepEqual(await coder.locator(".work-attempt").allInnerTexts(), ["第 1 次执行 · 3 步", "第 2 次执行 · 9 步"]);

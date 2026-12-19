@@ -117,7 +117,13 @@ function reviewItemStatus(item: ReviewItem): string {
 
 function reviewObjectType(item: ReviewItem): string {
   const value = currentReviewVersion(item)?.definition?.objectType;
+  if (value === "github_default_head") return "GitHub 默认分支最新提交";
   return typeof value === "string" && value.trim() ? value.trim() : "未绑定对象";
+}
+
+function reviewName(item: ReviewItem): string {
+  return item.kind === "collectors" && currentReviewVersion(item)?.definition?.origin === "github-head"
+    ? item.name.replace(/ · [a-f0-9]{12}$/, "") : item.name;
 }
 
 function reviewItemKey(item: ReviewItem): string {
@@ -1049,6 +1055,8 @@ export function App() {
           const dedicated = Boolean(item.connectionManaged);
           const canActivate = !dedicated && item.approvedVersion === item.currentVersion
             && reviewStatus === "APPROVED" && (item.status !== "ACTIVE" || item.runningVersion !== item.currentVersion);
+          const githubPeer = version?.definition?.origin === "github-head" && !version.reuse ? association.peer : undefined;
+          const needsCollector = githubPeer?.kind === "collectors" && githubPeer.status !== "ACTIVE";
           const canResumeApproved = !dedicated && item.approvedVersion != null
             && item.approvedVersion !== item.currentVersion && item.status !== "ACTIVE";
           const rollbackVersions = item.versions
@@ -1090,20 +1098,20 @@ export function App() {
                 const nextPending = reviewItemsFromSnapshot(snapshot)
                   .filter((candidate) => !candidate.connectionManaged && ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(candidate)));
                 setReviewAdvance(nextPending.length > 0 ? {
-                  kind: item.kind, id: item.id, version: item.currentVersion, name: item.name,
+                  kind: item.kind, id: item.id, version: item.currentVersion, name: reviewName(item),
                 } : null);
               });
           };
           return (
             <details className="config-record" key={reviewKey} open={focusConfig===item.id} data-waiting={waiting || undefined}>
               {/* Design (library): 监控 / 范围 · 触发条件 · 采集方式 · 状态 · 操作, one row per configuration. */}
-              <summary><span className="config-name"><strong>{item.name}</strong><small>{boundCapability?.scope || display(reviewObjectType(item))}</small></span>
+              <summary><span className="config-name"><strong>{reviewName(item)}</strong><small>{boundCapability?.scope || display(reviewObjectType(item))}</small></span>
                 <span className="config-condition" data-label="触发条件">{configCondition(item, kindLabel)}<small>v{item.currentVersion}{waiting ? " · 新版本" : ""}</small></span>
                 <span className="config-cadence" data-label="采集方式">{configCadence(item.kind === "collectors" ? item : association.peer)}</span>
                 <span className="config-state" data-label="状态"><StatusPill status={item.status === "ACTIVE" ? "ACTIVE" : reviewStatus}/></span><span className="config-toggle"/></summary>
             <article className={"review-card" + (isNextReview ? " review-card-next" : "")}>
               <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
-              <h3>{item.name}</h3>
+              <h3>{reviewName(item)}</h3>
               <div className="review-version"><span>审核对象 · {display(reviewObjectType(item))}</span><strong>v{item.currentVersion}</strong></div>
               {version?.reuse && <ReuseEvidence version={version} collectors={reviewItems}
                 running={item.runningVersion} active={item.status === "ACTIVE"} />}
@@ -1111,7 +1119,7 @@ export function App() {
                 <div className="review-association">
                   <span>试跑需求 · {association.requestIds.map(id=>requestList.find(r=>r.id===id)?.title ?? id.slice(0,8)).join("、")}</span>
                   {version?.reuse ? <span>采集方式已复用，无需为此规则启用其他采集器。</span> : association.peer
-                    ? <span>关联{association.peer.kind === "rules" ? "规则" : "采集方式"}：{association.peer.name} · v{association.peer.currentVersion}</span>
+                    ? <span>关联{association.peer.kind === "rules" ? "规则" : "采集方式"}：{reviewName(association.peer)} · v{association.peer.currentVersion}</span>
                     : <span>{association.ambiguous ? "存在多个候选配置，无法唯一关联" : "未找到同需求、同能力和同对象的对应配置"}</span>}
                 </div>
               )}
@@ -1233,11 +1241,23 @@ export function App() {
                       onClick={() => submitReview("approve")}>批准版本</button>
                   </div>
                 )}
-                {isAdmin && canActivate && (
+                {isAdmin && canActivate && needsCollector && !reviewAdvance && (
+                  <button className="button button-secondary" disabled={busyId !== null}
+                    onClick={() => { setReviewQuery(""); setStatusFilter(""); setFocusConfig(githubPeer.id); }}>
+                    {githubPeer.approvedVersion ? "先去启用采集器" : "先去审核采集器"}
+                  </button>
+                )}
+                {isAdmin && canActivate && !needsCollector && (
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "启用配置仅对管理员开放；规则还要求数据能力与采集器已启用" : undefined}
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "activate"),
-                      version?.reuse ? "首批验证通过，规则已启用" : "启用请求已提交")}>
+                      version?.reuse ? "首批验证通过，规则已启用" : "启用请求已提交", snapshot => {
+                        if (githubPeer?.kind !== "rules" || githubPeer.runningVersion || !githubPeer.approvedVersion) return;
+                        if (reviewItemsFromSnapshot(snapshot).some(c=>c.id===item.id && c.status==="ACTIVE")) {
+                          setReviewQuery(""); setStatusFilter(""); setFocusConfig(githubPeer.id);
+                          setNotice({kind:"success", text:"采集器已启用。还需启用提醒规则，提交变化时才会通知你。"});
+                        }
+                      })}>
                     {version?.reuse ? (version.verification?.status === "FAILED" ? "重新验证并启用" : "验证并启用") : "启用"}
                   </button>
                 )}
@@ -1440,10 +1460,11 @@ export function App() {
         {data.requests.state==="error" && <LoadState state="error" error={data.requests.error} onRetry={reload}/>}
         {visiblePending.length>0 && <section className="panel">
           {visiblePending.map(r=>{
-            const gap = openGaps.find(g=>g.requestIds.includes(r.id));
+            const gap = openGaps.find(g=>g.requestIds.includes(r.id)) ?? gapList.find(g=>g.status==="REJECTED" && g.requestIds.includes(r.id));
             return <article className="event-row" key={r.id}>
               <div className="record-main"><h3>{r.title}</h3>
-                <div className="meta-line">{gap?.status==="RECHECKING" ? "复检中，尚未开始采集" : gap?.reason ?? labelForStatus(r.status)}</div>
+                <div className="meta-line">{gap?.status==="RECHECKING" ? "复检中，尚未开始采集" :
+                  gap?.status==="REJECTED" ? "已拒绝接入数据源" : gap?.reason ?? labelForStatus(r.status)}</div>
               </div>
               <StatusPill status="GAPS">未启用</StatusPill>
               <button className="text-button" onClick={()=>{ navigate(gap?"gaps":"requests"); setRequestSearch(r.id); }}>

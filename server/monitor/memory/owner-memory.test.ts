@@ -180,15 +180,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
   it("forget: one match is forgotten at once; several are asked first; none is said; the card keeps only the kind", async () => {
     await keep("我不吃香菜", [{ kind: "preference", topic: "饮食", value: "不吃香菜", quote: "我不吃香菜" }]);
     const turnId = await said("忘掉我不吃香菜这件事");
-    const one = await tx(t => forget(t, { quote: "忘掉我不吃香菜这件事", chatId: chat, turnId }));
+    const one = await tx(t => forget(t, { topic:"饮食",quote: "忘掉我不吃香菜这件事", chatId: chat, turnId }));
     expect(one).toMatchObject({ forgotten: [{ kind: "preference", topic: "饮食", label: "饮食" }] });
     const gone = "forgotten" in one ? one.forgotten[0]! : undefined;
     expect(await row(gone!.id)).toMatchObject({ status: "forgotten" });
     expect((await row(gone!.id)).forgotten_at).toBeInstanceOf(Date);
     expect(await tx(t => forget(t, { quote: "忘掉我的车牌", chatId: chat, turnId }))).toEqual({ none: true });
-    const many = await tx(t => forget(t, { quote: "忘掉我关注的", chatId: chat, turnId }));
+    const many = await tx(t => forget(t, { kind:"focus",quote: "忘掉我关注的", chatId: chat, turnId }));
     expect("ambiguous" in many && many.ambiguous.map(i => i.topic)).toEqual(expect.arrayContaining(["AI 大事件", "油价"]));
     expect((await tx(t => recall(t))).counts.focus).toBe(5);
+    expect(await tx(t => forget(t, { kind:"name", quote:"忘掉别的称呼", chatId:chat, turnId }))).toEqual({none:true});
     const name = await tx(t => forget(t, { topic: "称呼", quote: "忘掉我的称呼", chatId: chat, turnId }));
     expect(name).toMatchObject({ forgotten: [{ kind: "name", label: "称呼" }] });
     const card = (await tx(t => ownerCard(t, {}))).card;

@@ -1,4 +1,5 @@
 import { serviceText } from "./assistant-profile.ts";
+import { HEAD_OBJECT } from "../../monitor/github-head.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
@@ -112,6 +113,8 @@ export async function registerDemand(tx: StoreTransaction, actor: Actor,
   )).rowCount) return null;
   const groupKey = requestDigest({
     ...(source === "chat" ? { description: body.description } : {}),
+    // The repository can be shared, but its source authorization belongs to one member.
+    ...(body.objectType === HEAD_OBJECT ? { owner: tx.scope.userId } : {}),
     businessDomain: body.businessDomain?.trim() ?? "",
     objectType: body.objectType,
     scope: body.scope,

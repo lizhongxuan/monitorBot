@@ -62,16 +62,24 @@ async function probe(label, evaluate) {
                    WHERE id=$1 AND routing->>'state'='sending'`, [id]);
       return prompt;
     };
-    const decide = async (id, proposal) => {
+    const decide = async (id, proposal, valid = true) => {
       const raw = JSON.stringify(proposal), choice = readChoice(raw);
       assert.ok(choice, "测试输入应符合协议");
       await commit(tx => finishRouting(tx, actor, "http://127.0.0.1:9", id, choice, true, undefined, raw, id));
+      const {routing} = await turn(id);
+      if (routing.proposal) {
+        const check = await plan(id);
+        const facts = JSON.parse(check.split("\n").at(-1));
+        assert.deepEqual(facts.待复核提议, choice);
+        const review = { valid, covered: facts.本轮原话.map((_,i)=>i+1) };
+        await commit(tx => finishRouting(tx, actor, "http://127.0.0.1:9", id, undefined, true, undefined, JSON.stringify(review), id));
+      }
     };
     const turn = async id => (await query("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1", [id]))[0];
-    const exchange = async (message, proposal) => {
+    const exchange = async (message, proposal, valid = true) => {
       const id = await say(message);
       await plan(id);
-      await decide(id, proposal);
+      await decide(id, proposal, valid);
       return turn(id);
     };
     const task = async message => (await commit(tx => acceptTask(tx, { requestId: randomUUID(), sessionId: chat, message }, null))).task;
@@ -111,7 +119,7 @@ try {
 
   await probe("C3 单条消息没有回执时拦截同一份暂停文案", async ({ exchange, task }) => {
     await task("制作客户报表");
-    const out = await exchange("暂停制作客户报表", answer("已暂停制作客户报表。"));
+    const out = await exchange("暂停制作客户报表", answer("已暂停制作客户报表。"), false);
     return { ok: !out.answer && out.routing.state === "start", observed: { state: out.routing.state, reply: out.answer } };
   });
 
@@ -133,7 +141,7 @@ try {
     await plan(first);
     assert.deepEqual((await turn(first)).routing.batch, [second]);
     const draft = "已暂停制作客户报表。";
-    await decide(first, answer(draft));
+    await decide(first, answer(draft), false);
     const out = await turn(second);
     const [{ status }] = await query("SELECT status FROM monitor_tasks WHERE id=$1", [t.id]);
     return { ok: out.answer !== draft, observed: { status, action: out.routing.action, reply: out.answer } };
@@ -148,7 +156,7 @@ try {
     const pref = async () => (await query("SELECT status FROM monitor_preferences WHERE topic='周报格式'"))[0].status;
     assert.equal(await pref(), "active");
     const remove = "忘掉我的咖啡偏好";
-    await exchange(remove, { action: "forget", quote: remove, topic: "咖啡" });
+    await exchange(remove, { action: "forget", quote: remove, topic: "咖啡", memory: 1 });
     const status = await pref();
     return { ok: status === "active", observed: { weeklyReport: status } };
   });
@@ -163,8 +171,8 @@ try {
 
   await probe("A5 单独限时检查须有截止约束或等澄清", async ({ exchange, query }) => {
     const quote = "到明天上午十点为止，每 5 分钟跑一次本机测试";
-    const out = await exchange(quote, { action: "work", items: [{ kind: "watch", quote, minutes: 5 }] });
-    const rows = await query(`SELECT watch_every_minutes, watch_state, l.until_at FROM monitor_tasks t
+    const out = await exchange(quote, { action: "work", items: [{ kind: "watch", quote, minutes: 5, until:{quote:"明天上午十点",days:1,hour:10,minute:0} }] });
+    const rows = await query(`SELECT watch_every_minutes, watch_state, t.watch_until AS until_at FROM monitor_tasks t
       LEFT JOIN monitor_follow_links l ON l.check_task_id=t.id WHERE t.kind='monitor'`);
     return { ok: rows.length ? rows.every(r => r.until_at) : out.routing.action === "clarifying",
       observed: { rows, action: out.routing.action } };
@@ -184,23 +192,44 @@ try {
     const changed = await copy("city\nB\n");
     const bytes = await readKept(kept, path);
     const matches = bytes?.equals(Buffer.from("city\nB\n")) ?? false;
-    return { ok: changed.includes(path) || matches, observed: { changed, matches } };
+    return { ok: changed.includes(path) && bytes?.toString()==="city\nA\n", observed: { changed, matches } };
   });
 
-  await probe("A7 33 件待办应可完整核对或说明省略", async ({ task, exchange }) => {
-    const titles = Array.from({ length: 33 }, (_, i) => "汇总分店" + String(i + 1).padStart(2, "0") + "月报");
-    for (const title of titles) await task(title);
-    const out = await exchange("把所有待办逐项列给我", { action: "list" });
-    const missing = titles.filter(title => !out.answer?.includes(title));
-    const summary = titles.reduce((s, title) => s.replaceAll(title, ""), out.answer ?? "");
-    return { ok: !missing.length || summary.includes(String(titles.length)), observed: {
-      missing, lines: out.answer?.split("\n").length, last: out.answer?.split("\n").at(-1) } };
+  await probe("A7 待办总数、状态和跨页快照", async ({ task, exchange, query }) => {
+    const titles = [], pages = [];
+    for (const size of [0,1,32,33,100,101]) {
+      while (titles.length < size) {
+        const title = "汇总分店" + String(titles.length + 1).padStart(3, "0") + "月报";
+        const t = await task(title);
+        titles.push(title);
+        const phase = [null,"PAUSED","NEEDS_CONFIRM","UNKNOWN","RUNNING"][titles.length];
+        if (phase) await query("UPDATE monitor_tasks SET status=$2 WHERE id=$1", [t.id,phase]);
+      }
+      const {answer} = await exchange("把所有待办逐项列给我", {action:"list"});
+      const lines = answer?.split("\n") ?? [];
+      pages.push(lines.length-1);
+      if (!lines[0]?.includes("共 "+size+" 件") || lines.length!==Math.min(size,100)+1)
+        return {ok:false, observed:{pages,head:lines[0]}};
+      if (size===101) {
+        await task("刚插入的任务");
+        const next = await exchange("继续列上一页未显示的任务", {action:"list",next:true});
+        const full = answer+"\n"+next.answer;
+        const ok = titles.every(t=>full.split(t).length===2) && !full.includes("刚插入的任务") &&
+          ["已暂停 1 件","等你决定 1 件","状态未知 2 件","排队中 97 件"].every(s=>lines[0].includes(s));
+        return {ok, observed:{pages,head:lines[0],next:next.answer}};
+      }
+      if (titles.some(t=>answer.split(t).length!==2)) return {ok:false,observed:{size}};
+    }
   });
 
-  await probe("A8 同一组去重条件换种说法保留逐行核对", async () => {
+  await probe("A8 同一组去重条件换种说法保留逐行核对", async ({exchange,query}) => {
     const table = "\n客户|行标|序号|更新时间\n甲|a|1|2026-12-01T10:00Z\n甲|b|2|2026-12-02T10:00Z\n乙|c|3|";
     const standard = selectionForTask("按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json" + table);
-    const plain = selectionForTask("每个客户只保留更新时间最新的那条，若时间相同选序号最小的，没填时间的那行单独核对。输出行标到 result.json" + table);
+    const quote="每个客户只保留更新时间最新的那条，若时间相同选序号最小的，没填时间的那行单独核对。输出行标到 result.json"+table;
+    const rowPolicy={groupBy:["客户"],field:"更新时间",direction:"最新",tie:"小",blank:"单行",path:"result.json"};
+    await exchange(quote,{action:"work",items:[{kind:"task",quote,rowPolicy}]});
+    const [{spec}]=await query("SELECT spec FROM monitor_task_revisions");
+    const plain=selectionForTask(spec);
     assert.equal(standard?.kind, "row_selection");
     assert.deepEqual(standard.rows.map(r => r.decision), ["other", "keep", "blank"]);
     return { ok: plain?.kind === standard.kind && JSON.stringify(plain.rows) === JSON.stringify(standard.rows),
@@ -213,8 +242,10 @@ try {
     for (let i = 1; i <= 6; i++) await exchange(i + " 加一是多少？", answer(String(i + 1)));
     const message = "回到刚才的报表，用 CSV，按之前的筛选条件做。";
     const id = await say(message);
-    const included = (await plan(id)).includes(marker);
-    await decide(id, work(message));
+    const prompt=JSON.parse((await plan(id)).split("\n").at(-1));
+    const question=prompt.近期对话.find(h=>h.pendingQuestion && h.said.includes(marker));
+    const included=!!question;
+    await decide(id,{action:"work",items:[{kind:"task",quote:message,contextTurns:question ? [question.轮次] : []}]});
     const rows = await query("SELECT spec FROM monitor_task_revisions");
     const handed = rows.some(row => row.spec.includes(marker));
     return { ok: included && handed, observed: { includedInRoutingPrompt: included, tasks: rows.length, includedInSpec: handed } };

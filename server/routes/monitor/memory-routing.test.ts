@@ -15,7 +15,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { acceptTask, ensureMainSession } from "../../monitor/tasks.ts";
 import { savePreference } from "../../monitor/memory/preferences.ts";
 import { NOTHING_TO_REVOKE, REVOKE_PROMPT } from "../../../web/monitor/src/revoke-contract.ts";
-import * as routing from "./concurrent-messages.ts";
+import * as routing from "./review-fixture.ts";
 import { readChoice, type Choice } from "./turn-decision.ts";
 
 describe("L0 ①: a preference with the planner's own words is still a preference", () => {
@@ -41,57 +41,6 @@ describe("L0 ①: a preference with the planner's own words is still a preferenc
     expect(readChoice('{"action":"chat","text":"好的"}')).toEqual({ action: "chat" });
     expect(readChoice('{"action":"revoke","text":"好的"}')).toEqual({ action: "revoke" });
     expect(readChoice('{"action":"retry","reply":"好的"}')).toEqual({ action: "retry" });
-  });
-});
-
-describe("L0 ② and ③: which words count (no database)", () => {
-  it("an answer claims a save only when the owner asked to remember and it says it did", () => {
-    expect(routing.claimsMemory("记住我不吃香菜", "记下了：你不吃香菜。以后聊到吃什么时，我会避开香菜。")).toBe(true);
-    expect(routing.claimsMemory("你叫我李老板", "好的，李老板。以后我就这么称呼您。")).toBe(true);
-    expect(routing.claimsMemory("以后结果都给我 CSV", "好的李老板，以后的结果都用 CSV 格式发给您。")).toBe(true);
-    expect(routing.claimsMemory("记住我不吃香菜", "记住了，李老板——您不吃香菜。")).toBe(true);
-    // Neighbours: no claim, a question, nothing asked.
-    expect(routing.claimsMemory("你叫我李老板", "好的，李老板。")).toBe(false);
-    expect(routing.claimsMemory("我叫什么？", "你叫李老板，你之前让我记下了。")).toBe(false);
-    expect(routing.claimsMemory("你会记住我的称呼吗？", "会记住的，你说一声就行。")).toBe(false);
-    expect(routing.claimsMemory("今天出门要注意什么", "记住了要带伞。")).toBe(false);
-    expect(routing.claimsMemory("如果我说以后都叫我王总，你会怎么做", "我会记下来，以后都这么叫你。")).toBe(false);
-  });
-  it("7.4: the promises, the asks and the polite questions the first word lists missed (L0 review §2)", () => {
-    expect(routing.claimsMemory("其实我姓王，叫我王总", "好的，王总，以后就称呼您为王总。")).toBe(true); // seg7 verbatim
-    expect(routing.claimsMemory("记住我不吃香菜", "收到，往后都不放香菜。")).toBe(true);
-    expect(routing.claimsMemory("我对花生过敏", "记住了，您对花生过敏。")).toBe(true);
-    expect(routing.claimsMemory("我是素食者，记得哦", "记住了，你吃素。")).toBe(true);
-    expect(routing.claimsMemory("喊我老王就行", "好的老王，记住了。")).toBe(true);
-    expect(routing.claimsMemory("以后叫我王总，好吗？", "好的王总，记住了。")).toBe(true);
-    expect(routing.claimsMemory("以后不管什么结果都给我 CSV", "好的，记住了，以后都用 CSV。")).toBe(true);
-    // Neighbours: a question is still a question.
-    expect(routing.claimsMemory("你还记得我叫什么吗", "记得，你叫李老板，记住了。")).toBe(false);
-    expect(routing.claimsMemory("你会记住我的称呼吗？", "会记住的。")).toBe(false);
-    expect(routing.claimsMemory("我以前对花生过敏，现在好了，你觉得为什么", "记住了。")).toBe(false);
-  });
-  it("7.5: forgetting is told from the owner forgetting and from dropping a task, in the cases the first lists got wrong", () => {
-    expect(routing.forgetsMemory("别记我叫李老板了")).toBe(true);
-    expect(routing.forgetsMemory("帮我忘掉我的称呼")).toBe(true);
-    expect(routing.forgetsMemory("给我忘掉我说的那个叫法")).toBe(true);
-    expect(routing.forgetsMemory("忘掉我的称呼，好吗")).toBe(true);
-    expect(routing.forgetsMemory("忘掉我的那张表，重新做")).toBe(false);
-    expect(routing.forgetsMemory("忘掉这个任务，按我的习惯重新做")).toBe(false);
-    expect(routing.forgetsMemory("忘掉我叫你做的那件事")).toBe(false);
-    // Neighbours kept: a habit alone is still what moni remembers; the owner forgetting is not.
-    expect(routing.forgetsMemory("忘掉我的习惯")).toBe(true);
-    expect(routing.forgetsMemory("我忘了我的称呼是什么")).toBe(false);
-  });
-  it("forgetting what moni remembers is told apart from dropping a task and from the owner forgetting", () => {
-    expect(routing.forgetsMemory("忘掉我的称呼")).toBe(true);
-    expect(routing.forgetsMemory("别记我的偏好了")).toBe(true);
-    expect(routing.forgetsMemory("把你记的关于我的都忘掉")).toBe(true);
-    expect(routing.forgetsMemory("忘记我说的那个叫法")).toBe(true);
-    expect(routing.forgetsMemory("忘掉这件任务")).toBe(false);
-    expect(routing.forgetsMemory("「甲表选最新行」不要了")).toBe(false);
-    expect(routing.forgetsMemory("我忘记了我的密码放哪")).toBe(false);
-    expect(routing.forgetsMemory("你会忘记我的称呼吗？")).toBe(false);
-    expect(routing.forgetsMemory("为什么你忘掉了我的称呼")).toBe(false);
   });
 });
 
@@ -140,6 +89,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await plan(id);
     return tx(t => routing.finishRouting(t, actor, origin, id, choice, true));
   };
+  const rejected = async (id:string, choice:Choice) => {
+    await plan(id);
+    return tx(t=>routing.rejectProposal(t,actor,origin,id,choice,true));
+  };
   const turn = (id: string) => tx(async t => (await t.query<{ answer: string | null; status: string; routing: { state: string; action?: string; rechecked?: boolean;
     primary?: boolean; candidates?: { id: string }[] } }>("SELECT answer,status,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
   // A turn handed to the main Bot stays SUBMITTING here (no native run in this test); put it back so the next one can start.
@@ -164,9 +117,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     const said = "记住我不吃香菜";
     const lie = await say(said);
     const claim: Choice = { action: "answer", text: "记下了：你不吃香菜。以后聊到吃什么时，我会避开香菜。" };
-    await decide(lie, claim);
+    await rejected(lie, claim);
     expect(await turn(lie)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
-    await decide(lie, claim);
+    await rejected(lie, claim);
     const handed = await turn(lie);
     expect(handed.routing).toMatchObject({ state: "done", action: "unavailable" });
     expect(handed.status).toBe("READY");
@@ -197,14 +150,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
       ["以后都叫我李老板，记住", "好的李老板，记住了，以后都这么称呼您。"],
     ] as const) {
       const id = await say(said);
-      await decide(id, { action: "answer", text: answer });
+      await rejected(id, { action: "answer", text: answer });
       expect(await turn(id), said).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
       await close(id);
     }
     // Said again, the rename goes to the main Bot as a preference (it saves 王总 with its tool, then says so).
     const rename = await say("别叫我李老板了，叫我王总");
-    await decide(rename, { action: "answer", text: "好的王总，记住了，以后不叫您李老板了。" });
-    await decide(rename, { action: "answer", text: "好的王总，记住了。" });
+    await rejected(rename, { action: "answer", text: "好的王总，记住了，以后不叫您李老板了。" });
+    await rejected(rename, { action: "answer", text: "好的王总，记住了。" });
     expect(await turn(rename)).toMatchObject({status:"READY",routing:{state:"done",action:"unavailable"}});
     await settle(rename);
   });
@@ -212,9 +165,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
   it("② 7.3: with another turn really running, the preference is not lost silently: moni says so in Codex X17's words", async () => {
     const busy = await running();
     const id = await say("记住我不吃葱");
-    await decide(id, { action: "answer", text: "记下了：你不吃葱。" });
+    await rejected(id, { action: "answer", text: "记下了：你不吃葱。" });
     expect(await turn(id)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true, primary: false } });
-    await decide(id, { action: "answer", text: "记下了：你不吃葱。" });
+    await rejected(id, { action: "answer", text: "记下了：你不吃葱。" });
     expect(await turn(id)).toMatchObject({status:"READY",routing:{state:"done",action:"unavailable"}});
     // The planner's own preference action while busy says the same, not 「当前有其他请求正在执行……」 (L2: once read again).
     const asked = await say("以后结果都给我 CSV");
@@ -224,7 +177,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     // L2 (design N2 / M12): the planner's remember is kept at once, busy or not; no main Bot is needed.
     const kept = await say("记住我不吃葱");
     await decide(kept, { action: "remember", items: [{ kind: "preference", topic: "葱", value: "不吃葱", quote: "记住我不吃葱" }] });
-    expect(await turn(kept)).toMatchObject({ answer: "记住了：你不吃葱。\n记住了 · 葱：不吃葱 · 撤回", status: "READY", routing: { action: "remember" } });
+    expect(await turn(kept)).toMatchObject({ answer: "记住了 · 葱：不吃葱 · 撤回", status: "READY", routing: { action: "remember" } });
     // Neighbour: another busy hand-over keeps its own words.
     const other = await say("你写一段长一点的自我介绍");
     await decide(other, { action: "chat" });
@@ -240,10 +193,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await tx(t => savePreference(t, { topic: "饮食", value: "不吃香菜", project: "" }, "chat"));
     const forget = await say("忘掉我的称呼");
     await plan(forget);
-    await decide(forget, { action: "cancel", target: await number(forget, rename), evidence: "忘掉我的称呼" });
+    await rejected(forget, { action: "cancel", target: await number(forget, rename), evidence: "忘掉我的称呼" });
     expect(await status(rename)).toBe("RUNNING");
     expect((await turn(forget)).routing.state).toBe("start");
-    await decide(forget,{action:"forget",quote:"忘掉我的称呼"});
+    await decide(forget,{action:"forget",memory:2,topic:"称呼",quote:"忘掉我的称呼"});
     expect(await turn(forget)).toMatchObject({ answer: expect.stringMatching(/^忘掉了。/), routing: { state: "done", action: "forget" } });
     // The name is forgotten, though 饮食 was saved after it; the answer never says the name.
     const live = await tx(async t => (await t.query<{ topic: string; status: string }>("SELECT topic,status FROM monitor_preferences WHERE topic IN ('称呼','饮食')")).rows);
@@ -252,10 +205,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     // seg7: the planner made it a new task instead. No task is made; nothing is left to forget, and moni says so.
     const before = await taskCount();
     const again = await say("忘掉我的称呼");
-    await decide(again, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼" }] });
+    await rejected(again, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼" }] });
     expect((await turn(again)).routing.state).toBe("start");
-    await decide(again,{action:"forget",quote:"忘掉我的称呼"});
-    expect(await turn(again)).toMatchObject({ answer: "这个我没记过。", routing: { action: "forget" } });
+    await decide(again,{action:"answer",text:"这个我没记过。"});
+    expect(await turn(again)).toMatchObject({ answer: "这个我没记过。", routing: { action: "answer" } });
     expect(await taskCount()).toBe(before);
     await setStatus(rename, "DONE");
   });
@@ -267,10 +220,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     // The planner quotes the whole message for its one item (单项用完整新消息): the list is made, not swallowed.
     await named("称呼主人为「李老板」");
     const whole = await say("忘掉我的称呼，再帮我做一份水果清单");
-    await decide(whole, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼，再帮我做一份水果清单" }] });
+    await rejected(whole, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼，再帮我做一份水果清单" }] });
     expect(await taskCount()).toBe(before);
     expect(await name()).toBe("active");
-    await decide(whole,{action:"work",items:[{kind:"task",quote:"再帮我做一份水果清单"}],forget:[{quote:"忘掉我的称呼"}]});
+    await decide(whole,{action:"work",items:[{kind:"task",quote:"再帮我做一份水果清单"}],forget:[{memory:1,topic:"称呼",quote:"忘掉我的称呼"}]});
     expect((await turn(whole)).routing.action).toBe("work");
     expect(await taskCount()).toBe(before + 1);
     // The forget half is done too, after the list, and said.
@@ -279,7 +232,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     // Split in two: the forget item makes no task (it is not work); the other item does.
     await named("称呼主人为「王总」");
     const split = await say("忘掉我的称呼，再帮我整理一份蔬菜清单");
-    await decide(split, { action: "work", items:[{kind:"task",quote:"再帮我整理一份蔬菜清单"}],forget:[{quote:"忘掉我的称呼"}] });
+    await decide(split, { action: "work", items:[{kind:"task",quote:"再帮我整理一份蔬菜清单"}],forget:[{memory:1,topic:"称呼",quote:"忘掉我的称呼"}] });
     expect(await taskCount()).toBe(before + 2);
     expect((await turn(split)).answer).toContain("忘掉了。");
     // 「别管甲表了」 still cancels 甲表, with the cancel words or the whole message as evidence; the name is forgotten too.
@@ -287,15 +240,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await named("称呼主人为「老王」");
     const one = await say("别管甲表了，顺便忘掉我的称呼");
     await plan(one);
-    await decide(one, { action: "cancel", target: await number(one, a), evidence:"别管甲表了",forget:[{quote:"顺便忘掉我的称呼"}] });
+    await decide(one, { action: "cancel", target: await number(one, a), evidence:"别管甲表了",forget:[{memory:1,topic:"称呼",quote:"顺便忘掉我的称呼"}] });
     expect(await status(a)).toBe("PAUSING");
     expect((await turn(one)).answer).toMatch(/^「甲表合并」正在取消。\n忘掉了。/);
     const all = await say("别管乙表了，顺便忘掉我的称呼");
     await plan(all);
     await decide(all, { action: "cancel", target: await number(all, b), evidence:"别管乙表了",forget:[{quote:"顺便忘掉我的称呼"}] });
+    // No matching preference. The invalid combined proposal does not execute either mutation.
+    expect(await status(b)).toBe("RUNNING");
+    await decide(all,{action:"cancel",target:await number(all,b),evidence:"别管乙表了"});
     expect(await status(b)).toBe("PAUSING");
-    // Nothing named is left: moni says so, and the cancel stands.
-    expect((await turn(all)).answer).toBe("「乙表合并」正在取消。\n这个我没记过。");
+    expect((await turn(all)).answer).toBe("「乙表合并」正在取消。");
     await tx(t => t.query("UPDATE monitor_tasks SET status='DONE' WHERE status<>'DONE'"));
   });
 
@@ -323,15 +278,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
         await t2(t => savePreference(t, { topic, value, project: "" }, "chat"));
       await t2(t => savePreference(t, { topic: "表头", value: "表头用中文", project: "" }, "chat"));
       const gone = () => t2(async t => (await t.query<{ topic: string }>("SELECT topic FROM monitor_preferences WHERE status='forgotten' ORDER BY forgotten_at")).rows.map(r => r.topic));
-      const forget = async (message: string) => {
+      const forget = async (message: string,topic?:string) => {
         const id = await t2(async t => (await routing.beginRouting(t, actor, { chat: chat2, bot: "dev", message, requestId: randomUUID(),
           digest: "a".repeat(64), semantic: true, primary: false, targets: [] })).routingId);
-        await t2(t => routing.finishRouting(t, actor, origin, id,{action:"forget",quote:message},true));
+        const prompt=await t2(async t=>routing.planningMessage(t,(await routing.readPending(t,id,true))!));
+        const entries=JSON.parse(prompt!.split("\n").at(-1)!).可操作记忆 as {序号:number;主题:string}[];
+        const memory=entries.find(m=>m.主题===topic)?.序号;
+        await t2(t => routing.finishRouting(t, actor, origin, id,topic && memory ? {action:"forget",memory,topic,quote:message} :
+          {action:"ask",text:"对得上的有好几条：表头、结果格式。要忘掉哪一条？"},true));
         return (await t2(t => t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [id]))).rows[0]!.answer;
       };
-      expect(await forget("忘掉我的称呼")).toMatch(/^忘掉了。/);      // a name word, a name topic
+      expect(await forget("忘掉我的称呼","用户称呼")).toMatch(/^忘掉了。/);      // a name word, a name topic
       expect(await gone()).toEqual(["用户称呼"]);
-      expect(await forget("忘掉我说的不吃香菜")).toMatch(/^忘掉了。/); // by value
+      expect(await forget("忘掉我说的不吃香菜","饮食")).toMatch(/^忘掉了。/); // by value
       expect(await gone()).toEqual(["用户称呼", "饮食"]);
       // Two preferences are left: neither is picked for the owner (not the newest); asked by label, nothing forgotten.
       expect(await forget("忘掉我的偏好")).toBe("对得上的有好几条：表头、结果格式。要忘掉哪一条？");
@@ -365,7 +324,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
       const chat2 = await db2.transaction(user, ensureMainSession);
       const id = await db2.transaction(user, async t => (await routing.beginRouting(t, actor, { chat: chat2, bot: "dev", message: "忘掉我的称呼",
         requestId: randomUUID(), digest: "a".repeat(64), semantic: true, primary: false, targets: [] })).routingId);
-      await db2.transaction(user, t => routing.finishRouting(t, actor, origin, id,{action:"forget",quote:"忘掉我的称呼"},true));
+      await db2.transaction(user, t => routing.finishRouting(t, actor, origin, id,{action:"answer",text:"这个我没记过。"},true));
       const told = (await db2.transaction(user, t => t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [id]))).rows[0]!;
       expect(told.answer).toBe("这个我没记过。");
       expect((await db2.transaction(user, t => t.query("SELECT 1 FROM monitor_tasks"))).rowCount).toBe(0);

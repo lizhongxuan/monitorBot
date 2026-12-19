@@ -95,11 +95,16 @@ export async function tryPlugin(database: MonitorDatabase, scope: StoreScope, se
   });
   if (!loaded) throw Object.assign(new Error("没有这个插件。"), { statusCode: 404 });
   const { p, keys } = loaded;
+  if (p.status === "DISABLED") throw Object.assign(new Error("插件已停用，请先启用。"), { statusCode: 409 });
   const missing = p.manifest.needs.filter(n => !keys[n]);
   const trial: TrialResult = p.kind === "channel"
     ? missing.length ? { ok: false, count: 0, reason: `还没填钥匙：${missing.join("、")}。`, sample: [] } : { ok: true, count: 0, reason: "", sample: [] }
     : await readSource(p.manifest, keys, fetchImpl);
   const after = await database.transaction(scope, async tx => {
+    // Never apply an earlier network response to a replaced or disabled source.
+    const current = await tx.query(`SELECT id FROM monitor_plugins WHERE ${scoped} AND id=$4
+      AND manifest_hash=$5 AND status=$6 FOR UPDATE`, [...owner(tx), id, p.manifestHash, p.status]);
+    if (!current.rowCount) throw Object.assign(new Error("插件状态已变化，请刷新后核对。"), { statusCode: 409 });
     const row = await settleTrial(tx, id, trial);
     await settleAskTrial(tx, id, trial.ok, trial.reason);
     if (trial.ok && p.kind === "channel") await queueChannelSend(tx, { ref: "test:" + randomUUID(), tier: "test", title: `MonitorBot：${p.name}通知接上了` });

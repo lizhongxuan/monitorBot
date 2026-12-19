@@ -337,6 +337,8 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
     catch (e) { setError(x => ({ ...x, [a.id]: problem(e) })); }
     finally { setBusy(""); focus.current = a.id; void load(); pendingChanged(); }
   };
+  // Keep repository names and request URLs intact when the owner renames moni.
+  const assistantText = (text:string) => text.replace(/(?<![a-zA-Z0-9_./-])moni(?![a-zA-Z0-9_./-])/g, () => name);
   return <div className="task-confirms mine-cards">{visible.map(a => {
     const keying = a.stage === "key" || a.stage === "fail";
     // Roles review P2-11: the stage title (定法 20: 等你填钥匙 / 试读失败：原因 / 草稿等你审) is the server's, the same everywhere.
@@ -344,8 +346,8 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
     return <section key={a.id} data-ask={a.id} tabIndex={-1} className={"task-confirm mine-card" + (a.kind === "tool.blocked" ? " access-card" : "") + (a.categories.includes("alert.criteria.change") ? " critical" : "")}
       aria-label={"审核 · " + head}>
       <header className="mb-line"><strong>{head}</strong><small>审核 · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>
-      {a.said && <p className="said">{a.said.replaceAll("moni", name)}</p>}
-      {a.lines.map((l, i) => <p key={i} className="mine-line">{l.head && <b>{l.head}</b>}{l.text.replaceAll("moni", name)}</p>)}
+      {a.said && <p className="said">{assistantText(a.said)}</p>}
+      {a.lines.map((l, i) => <p key={i} className="mine-line">{l.head && <b>{l.head}</b>}{assistantText(l.text)}</p>)}
       {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}插件留在试用（TRIAL），这件还在等你。</div>}
       {/* 定法 20 stage 3b: still this one thing; the card to answer is the monitor draft's own review card. */}
       {a.stage === "draft" && <p className="mine-line">已接入数据源。审核并启用采集方式和提醒规则后，监控才会运行。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
@@ -366,7 +368,7 @@ export function SettingAskCards({ name, openTask, items, load, notify }: ReturnT
         <button className="mb-primary compact" disabled={!!busy}>{!a.needs.length ? "重新试读" : a.stage === "fail" ? "换这把钥匙再试" : "保存并试读一次"}</button>
         <small>试读成功后仍需审核才能启用监控。{a.needs.length>0 && <>钥匙只存在这台电脑，{name} 看不到原文。</>}</small></form>}
       {told[a.id] && <p className="task-picked" role="status">{told[a.id]}</p>}
-      {a.facts.length > 0 && <SourceDetails label="看详情"><dl className="mine-facts">{a.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v.replaceAll("moni", name)}</dd></div>)}</dl>
+      {a.facts.length > 0 && <SourceDetails label="看详情"><dl className="mine-facts">{a.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{assistantText(v)}</dd></div>)}</dl>
         {a.manifest != null && <SourceDetails label="看原始 manifest"><pre className="mine-manifest" tabIndex={0} aria-label="原始 manifest">{JSON.stringify(a.manifest, null, 2)}</pre></SourceDetails>}
         {a.kind !== "tool.blocked" && <p><a className="text-link" href={mineHash("sources")}>在设置里看</a></p>}</SourceDetails>}
       {error[a.id] && <p className="mb-error" role="alert">{error[a.id]}</p>}

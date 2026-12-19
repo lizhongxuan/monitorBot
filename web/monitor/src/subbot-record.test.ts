@@ -1,16 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { invalidateAsk, lessonMeta, lessonsFoot, lessonsHeader, scorecardCells, scorecardNote, type SubBotRecordView } from "./subbot-record";
+import { invalidateAsk, lessonMeta, lessonsFoot, lessonsHeader, type SubBotRecordView } from "./subbot-record";
 
 const view = (over: Partial<SubBotRecordView> = {}): SubBotRecordView => ({ capability: "order-export",
-  scorecard: { tasks: 12, firstPass: 8, reworks: 6, lastFailedAt: null }, lessons: [], total: 6, invalidated: 0, retired: 0, ...over });
+  lessons: [], total: 6, invalidated: 0, retired: 0, ...over });
 
-describe("D6/D7 sub-Bot page words (design draft roleBotPage)", () => {
-  it("the scorecard is four fixed numbers, no rates; under 20 tasks it says the numbers are only a reference", () => {
-    expect(scorecardCells(view().scorecard)).toEqual([["任务数", "12 个"], ["一次通过", "8 个"], ["返工次数", "6 次"], ["最近失败", "没有"]]);
-    expect(scorecardCells(view().scorecard).flat().join("")).not.toMatch(/%|率/);
-    expect(scorecardNote(view().scorecard, "moni")).toBe("按这类活算：同类活的子 Bot 共用这些数，重建子 Bot 也不清零。任务还不到 20 个，这些数只给 moni 交活时参考，不用来自动挑子 Bot。");
-    expect(scorecardNote({ ...view().scorecard, tasks: 25 }, "小助")).not.toContain("不到 20");
-  });
+describe("Sub-Bot improvement records (design draft roleBotPage)", () => {
   it("each lesson says how often and where it came from, and whether new tasks get it (飞轮 P0-02: by its kind, not its place)", () => {
     expect(lessonMeta({ id: "1", lesson: "x", hits: 2, carried: true, carry: "template", source: "「账单导出改金额格式」", lastHitAt: "" }))
       .toBe("犯过 2 次 · 最近一次：「账单导出改金额格式」返工");

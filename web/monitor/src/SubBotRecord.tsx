@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { MonitorApiError } from "./api";
-import { invalidateAsk, lessonMeta, lessonsFoot, lessonsHeader, scorecardCells, scorecardNote, subBotRecordApi, type SubBotRecordView } from "./subbot-record";
+import { invalidateAsk, lessonMeta, lessonsFoot, lessonsHeader, subBotRecordApi, type SubBotRecordView } from "./subbot-record";
 import "./subbot-record.css";
 
-/**
- * D6 + D7, the sub-Bot page of the design draft (roleBotPage): read-only, managed by the main Bot. The
- * scorecard and the lessons belong to the capability (定法 11), so every sub-Bot of that kind shares them.
- */
+// Improvement records are shared by sub-Bots with the same capability.
 export function SubBotRecord({ bot, main, close, openSessions }: {
   bot: { id: string; name: string; duty: string } | undefined; main: string; close: () => void; openSessions: (name: string) => void;
 }) {
@@ -28,7 +25,7 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
     const controller = new AbortController();
     setError("");
     subBotRecordApi.get(bot.id, controller.signal).then(setRecord)
-      .catch(e => { if (!controller.signal.aborted) setError(e instanceof MonitorApiError && e.status < 500 ? e.message : "暂时读不到档案和评价，稍后再打开。"); });
+      .catch(e => { if (!controller.signal.aborted) setError(e instanceof MonitorApiError && e.status < 500 ? e.message : "暂时读不到改进档案，稍后再打开。"); });
     return () => controller.abort();
   }, [bot?.id, revision]);
   useEffect(() => { setAsking(""); setStatus(""); setRecord(undefined); }, [bot?.id]);
@@ -54,12 +51,7 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
       <div className="sbr-who"><small>由 {main} 管理 · 只读</small>{bot?.duty && <p>{bot.duty}</p>}</div>
       {error && <p className="mb-error" role="alert">{error}</p>}
       {!record && !error && <p role="status">正在读取…</p>}
-      {record && <>
-        <section className="sbr-section" aria-labelledby="sbr-score">
-          <h3 id="sbr-score">评价账 ·「{kind}」这类活</h3>
-          <div className="sbr-stats">{scorecardCells(record.scorecard).map(([k, v]) => <div key={k}><b>{v}</b><small>{k}</small></div>)}</div>
-          <small>{scorecardNote(record.scorecard, main)}</small>
-        </section>
+      {record &&
         <section className="sbr-section sbr-lessons" aria-labelledby="sbr-lessons">
           <div className="mb-line"><h3 id="sbr-lessons" tabIndex={-1}>改进档案 ·「{kind}」这类活</h3><small>{lessonsHeader(record)}</small></div>
           {status && <p role="status" className="sbr-status">{status}</p>}
@@ -76,7 +68,7 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
           </li>)}</ul> : <small>还没有。验收没通过、要返工时，{main} 会记一条。</small>}
           <small>{lessonsFoot(record)}</small>
         </section>
-      </>}
+      }
     </div>
     <div className="up-actions">
       <button onClick={() => { close(); openSessions(kind); }}>看它的子会话</button>

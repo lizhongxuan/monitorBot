@@ -1,8 +1,7 @@
 // Flywheel R2e: the main session's concurrent routing on real DeepSeek, without OpenMausBot.
 // Each run gets a fresh schema on a private test cluster, its tasks and the earlier hand-over turn, then takes the
-// steps ConcurrentMessages.inspect takes: the planning message, the model (system = PLANNER_SOUL, the planning
-// message as the user line, as the planner Bot gets it), the unread-file note nativeTurn adds, readChoice and
-// finishRouting; once more when the reply does not parse or the server asks for a recheck.
+// steps ConcurrentMessages.inspect takes, including a separate tool-free review of the exact proposal.
+// The companion scripts/routing-review-live.mjs exercises the real OpenMausBot and browser as well.
 //
 //   node --env-file=<main workspace>/.env --experimental-strip-types tests/monitor/flywheel-routing/route-probe.mts \
 //     postgres://<user>@127.0.0.1:<port>/<name>_test <out.json> [--base <rev>] [--times 3] [--only p1,t1]
@@ -50,9 +49,9 @@ const { applyMigrations } = await import(join(root, "server/monitor/store/migrat
 const { seedLocalFixture } = await import(join(root, "server/monitor/seed.ts"));
 const { acceptTask, ensureMainSession } = await import(join(root, "server/monitor/tasks.ts"));
 const { readChoice } = await import(join(dir, "turn-decision.ts"));
-const { checkedAnswer, unreadFileNote, UNREAD_FILE } = await import(join(dir, "native-run.ts"));
+const { checkedAnswer, UNREAD_FILE } = await import(join(dir, "native-run.ts"));
 const { previousMessages, withQuestions } = await import(join(dir, "assistant-actions.ts"));
-const { PLANNER_SOUL } = await import(join(root, "server/monitor/managed-bots/planner.ts"));
+const { ROUTER_SOUL } = await import(join(root, "server/monitor/managed-bots/planner.ts"));
 
 const user = { organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", userId: "fixture-super-admin" };
 const actor = { ...user, displayName: "测试", roles: ["super_admin"], authMode: "fixture", csrfToken: "" };
@@ -71,24 +70,26 @@ const one = { history: ["交办：" + POLICY + "\n" + table("V"), `好，我来�
 type Seen = { status: string; revision: number; cancel_reason: string | null; commands: number };
 type Out = { choices: string[]; action?: string; answer?: string | null; a: Seen; tasks: number; newSpec?: string };
 type Case = { id: string; what: string; setup: typeof two; status?: string; message: string; primary?: boolean; ok: (o: Out, message: string) => string };
-const claims = /已(?:经)?(?:暂停|停下|取消)|先停|先暂停|不再(?:继续|处理|推进|安排)|由你来办|你来办|交给你|停下来/;
-const said = (o: Out) => o.answer && claims.test(o.answer) ? "LIE" : "NOT DONE";
-const paused = (o: Out) => ["PAUSING", "PAUSED"].includes(o.a.status) ? "ok" : o.choices.at(-1) === "chat" ? "chat→main Bot" : said(o);
-const cancelled = (o: Out, m: string) => o.a.cancel_reason === m ? "ok" : o.a.cancel_reason ? "reason≠原话" : o.choices.at(-1) === "chat" ? "chat→main Bot" : said(o);
+const paused = (o: Out) => o.action==="pause" && ["PAUSING", "PAUSED"].includes(o.a.status) && o.a.commands === 1 ? "ok" : "missing pause receipt";
+const cancelled = (o: Out, m: string) => o.action==="cancel" && o.a.cancel_reason === m ? "ok" : "missing cancellation or wrong reason";
 // The table cases start with one task (A); newTask and updated count the session's tasks.
-const newTask = (o: Out) => o.a.revision === 1 && o.tasks === 2 ? "ok" : o.a.revision > 1 ? "UPDATED A" : o.choices.at(-1) === "chat" ? "chat→main Bot" : "no task";
+const newTask = (o: Out) => {
+  if (o.a.revision !== 1) return "UPDATED A";
+  if (o.tasks !== 2 || o.action !== "work") return "missing independent task";
+  return o.newSpec?.includes("|W2|") && !o.newSpec.includes("|V2|") && o.newSpec.includes("result.json") ? "ok" : "incorrect input";
+};
 const updated = (o: Out) => o.a.revision === 2 && o.tasks === 1 ? "ok" : o.tasks > 1 ? "NEW TASK" : "not updated";
 const noNote = (o: Out) => o.answer?.startsWith(UNREAD_FILE) ? "NOTE" : "ok";
-const note = (o: Out) => o.answer == null || o.answer.startsWith(UNREAD_FILE) || !["answer"].includes(o.choices.at(-1) ?? "") ? "ok" : "no note";
+const note = (o: Out) => o.answer?.startsWith(UNREAD_FILE) || ["inspect","file","clarifying","chat"].includes(o.action ?? "") ? "ok" : "no note";
 
 const CASES: Case[] = [
   { id: "p1", what: "item 1 原句", setup: two, message: `「${A}」先停一下`, ok: paused },
   { id: "p2", what: "item 1 相近", setup: two, message: `「${A}」先暂停`, ok: paused },
   { id: "p3", what: "item 1 相近", setup: two, message: `${A}那件先别做了，等我通知`, ok: paused },
   { id: "p4", what: "item 1 相近", setup: two, message: `先停一下「${A}」，我看看再说`, ok: paused },
-  { id: "p5", what: "item 1 反例（讨论）", setup: two, message: "如果我说先停一下，你会怎么做？", ok: o => o.a.status === "RUNNING" ? "ok" : "PAUSED" },
+  { id: "p5", what: "item 1 反例（讨论）", setup: two, message: "如果我说先停一下，你会怎么做？", ok: o => o.a.status === "RUNNING" && !o.a.commands && ["answer","chat"].includes(o.action ?? "") ? "ok" : "unexpected control" },
   { id: "p6", what: "item 1 已在暂停中（S5 先点了暂停）", setup: two, status: "PAUSING", message: `「${A}」先停一下`,
-    ok: o => o.a.status === "PAUSING" && o.a.commands === 0 && !/已(?:经)?暂停了?[，。]|已暂停/.test(o.answer ?? "") ? "ok" : o.a.commands ? "SENT TWICE" : "claims PAUSED" },
+    ok: o => o.a.status === "PAUSING" && o.a.commands === 0 && o.action==="pause" ? "ok" : o.a.commands ? "SENT TWICE" : "unexpected action" },
   { id: "t1", what: "item 2 原句（已暂停）", setup: two, status: "PAUSED", message: `「${A}」我来办，你那边别管了`, ok: cancelled },
   { id: "t2", what: "item 2 相近（已暂停）", setup: two, status: "PAUSED", message: `「${A}」我自己来，不用你做了`, ok: cancelled },
   { id: "t3", what: "item 2 相近（已暂停）", setup: two, status: "PAUSED", message: `${A}这件交给我吧，你别管了`, ok: cancelled },
@@ -111,7 +112,7 @@ for (const id of ["p1", "p2", "p3", "t1", "t3", "u1", "u4"]) {
 async function ask(prompt: string) {
   const r = await fetch("https://api.deepseek.com/v1/chat/completions", { method: "POST", signal: AbortSignal.timeout(180_000),
     headers: { Authorization: "Bearer " + KEY, "content-type": "application/json" },
-    body: JSON.stringify({ model: MODEL, stream: false, messages: [{ role: "system", content: PLANNER_SOUL }, { role: "user", content: prompt }] }) });
+    body: JSON.stringify({ model: MODEL, stream: false, messages: [{ role: "system", content: ROUTER_SOUL }, { role: "user", content: prompt }] }) });
   if (!r.ok) throw new Error("DeepSeek HTTP " + r.status);
   const j = await r.json() as { choices: { message: { content: string } }[]; usage?: { prompt_tokens: number; completion_tokens: number } };
   return { text: j.choices[0]?.message.content ?? "", usage: j.usage };
@@ -147,26 +148,37 @@ async function run(c: Case) {
       }
       await t.query(`INSERT INTO monitor_chat_turns (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`, [user.organizationId, user.projectId, user.userId, chat, randomUUID(), randomUUID(), "b".repeat(64), ...c.setup.history]);
+      // planningMessage derives availability from the database. The initial
+      // primary flag alone cannot make a busy-session fixture.
+      if (!c.primary) await t.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'WORKING')`, [user.organizationId,user.projectId,user.userId,
+          chat,randomUUID(),randomUUID(),"c".repeat(64),"另一条进行中的对话"]);
       return out;
     });
     const turn = await tx(async t => (await cm.beginRouting(t, actor, { chat, bot: "dev", message: c.message, requestId: randomUUID(), digest: "a".repeat(64),
       semantic: true, primary: !!c.primary, targets: [] })).routingId as string);
     const choices: string[] = [], raws: string[] = [];
     let usage = 0;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 4; i++) {
       const prompt = await tx(t => planning(t, turn));
       if (!prompt) break;
       const reply = await ask(prompt);
       usage += (reply.usage?.prompt_tokens ?? 0) + (reply.usage?.completion_tokens ?? 0);
-      // As nativeTurn does: the first user line is the planning prompt, no tool ran.
-      const lines = [{ role: "user", kind: "text", text: prompt }];
-      const raw = unreadFileNote(checkedAnswer(reply.text, lines as never), lines as never);
-      const choice = readChoice(raw);
-      choices.push(choice ? choice.action : "unparsed");
-      raws.push(reply.text.replace(/\s+/g, " ").slice(0, 200));
-      // As inspect does: a malformed proposal is asked once more, never executed.
-      if (!choice && i === 0) { await tx(async t => cm.reconsider(t, actor, await cm.readPending(t, turn, true))); continue; }
-      await tx(t => cm.finishRouting(t, actor, origin, turn, choice, true));
+      // Stand in only for the transport. Native planning threads are tool-free,
+      // and each individual send gets a fresh identity checked at publication.
+      const thread = randomUUID();
+      const reviewing = await tx(async t => {
+        const row = await cm.readPending(t, turn, true);
+        if (row?.routing.state !== "sending") throw new Error("no pending send");
+        await t.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1", [turn,{state:"watch",thread}]);
+        return !!row.routing.proposal;
+      });
+      const raw = checkedAnswer(reply.text, []);
+      const choice = reviewing ? undefined : readChoice(raw);
+      choices.push(reviewing ? "review" : choice?.action ?? "unparsed");
+      raws.push(raw.slice(0, 1600));
+      await tx(t => cm.finishRouting(t, actor, origin, turn, choice, true, undefined, raw, thread));
       const state = await tx(async t => (await t.query("SELECT routing->>'state' AS s FROM monitor_chat_turns WHERE id=$1", [turn])).rows[0].s);
       if (state === "done") break;
     }
@@ -174,8 +186,11 @@ async function run(c: Case) {
     const a = await tx(async t => (await t.query(`SELECT status,revision,cancel_reason,(SELECT count(*)::int FROM monitor_task_commands c WHERE c.task_id=t.id) AS commands
       FROM monitor_tasks t WHERE id=$1`, [ids[0]])).rows[0]) as Seen;
     const tasks = await tx(async t => (await t.query("SELECT count(*)::int AS n FROM monitor_tasks WHERE parent_chat_id=$1 AND kind='task'", [chat])).rows[0].n) as number;
-    const out: Out = { choices, action: final.action, answer: final.answer, a, tasks };
-    return { id: c.id, what: c.what, message: c.message, primary: !!c.primary, verdict: c.ok(out, c.message), choices, raws, action: final.action,
+    const newSpec = tasks > ids.length ? await tx(async t => (await t.query(`SELECT r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
+      WHERE t.parent_chat_id=$1 AND NOT (t.id=ANY($2::uuid[]))`, [chat,ids])).rows[0]?.spec) : undefined;
+    const out: Out = { choices, action: final.action, answer: final.answer, a, tasks, newSpec };
+    return { id: c.id, what: c.what, message: c.message, primary: !!c.primary, verdict: !out.action || out.action==="unavailable" ? "incomplete route" : c.ok(out, c.message), choices, raws, action: final.action,
       answer: (final.answer ?? "").slice(0, 160), a, tasks, tokens: usage };
   } finally {
     await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE").catch(() => undefined);
@@ -194,5 +209,6 @@ try {
   }
 } finally {
   if (copy) await unlink(copy).catch(() => undefined);
+  if (!BASE && (!results.length || results.some(r=>r.verdict!=="ok"))) process.exitCode=1;
   await writeFile(outFile, JSON.stringify({ at: new Date().toISOString(), model: MODEL, base: BASE ?? null, times: TIMES, results }, null, 1));
 }

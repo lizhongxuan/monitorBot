@@ -12,6 +12,16 @@ export function validRepository(value: unknown): value is string {
     && ![".", ".."].includes(value.split("/")[1]!);
 }
 
+// Check a structured selection against the full source text. A quoted prefix
+// of another owner or repository must never direct the trial to a different URL.
+export function quotesRepository(text: string, repo: string): boolean {
+  if (!validRepository(repo)) return false;
+  for (let at = text.indexOf(repo); at >= 0; at = text.indexOf(repo, at + 1)) {
+    if (!/[a-z0-9_.-]/i.test(text[at - 1] ?? "") && !/[a-z0-9_.-]/i.test(text[at + repo.length] ?? "")) return true;
+  }
+  return false;
+}
+
 export function headManifest(repository: string): Manifest {
   if (!validRepository(repository)) throw new Error("Invalid GitHub repository");
   return {

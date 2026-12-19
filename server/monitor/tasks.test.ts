@@ -22,7 +22,7 @@ import { conversationTasks, planWork } from "../routes/monitor/assistant-actions
 import { deliveryFile, readDelivery } from "./task-files.ts";
 import { deliveredFiles, stageInputs, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
-import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/review-fixture.ts";
 
 // The routed turn with learning on (AppConfig.learning as loadConfig sets it by default); root: release's workspace root.
 type Route = Parameters<typeof routeTurn>;
@@ -1574,10 +1574,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       const matches=tasks.filter(t=>t.spec.includes(words));
       expect(matches).toHaveLength(1);
       const id=matches[0]!.id, target=tasks.findIndex(t=>t.id===id)+1;
-      const pause=await begin("Hold Ω"), stale=await begin("Cancel Ω");
+      const pause=await begin("Hold Ω");
       await finishRouting(tx,actor,origin,await begin("What does hold mean?"),{action:"pause",target,evidence:"Hold Ω"});
       expect((await getTask(tx,id))?.status).toBe("QUEUED");
       await finishRouting(tx,actor,origin,pause,{action:"pause",target,evidence:"Hold Ω"});
+      // Deliver the stale snapshot without scheduling a second pending chat turn ahead of it.
+      const stale=(await beginRouting(tx,actor,{chat,message:"Cancel Ω",bot:"dev",semantic:true,primary:true,targets:tasks,
+        requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
       await finishRouting(tx,actor,origin,stale,{action:"cancel",target,evidence:"Cancel Ω"});
       expect((await getTask(tx,id))?.status).toBe("PAUSED");
       const resume=await begin("Ωを再開");
@@ -1753,15 +1756,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       const begin=async (message:string)=>(await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,
         targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
       const first=await begin("核对两份报表");
-      const change=await begin("按更新时间去重");
+      const beforeFirst=await activeTargets(tx,chat,true);
       const pending=async (id:string)=>(await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1",[id])).rows[0]?.routing;
       await finishRouting(tx,actor,origin,first,{action:"inspect"});
+      // Deliver the stale snapshot without scheduling a second pending chat turn ahead of it.
+      const change=(await beginRouting(tx,actor,{chat,message:"按更新时间去重",bot:"dev",semantic:true,primary:true,targets:beforeFirst,
+        requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
       await finishRouting(tx,actor,origin,change,{action:"lookup"});
       expect(await pending(change)).toMatchObject({state:"start",rechecked:true});
-      const separate=await begin("另存一份说明");
+      const beforeRevision=await activeTargets(tx,chat,true);
       const id=(await activeTargets(tx,chat,true))[0]!.id;
       await finishRouting(tx,actor,origin,change,{action:"update",target:1,delta:"按更新时间去重"});
       expect(await pending(change)).toMatchObject({action:"update",taskId:id});
+      // Deliver the stale snapshot without scheduling a second pending chat turn ahead of it.
+      const separate=(await beginRouting(tx,actor,{chat,message:"另存一份说明",bot:"dev",semantic:true,primary:true,targets:beforeRevision,
+        requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
       const plan={action:"work",items:[{kind:"task",quote:"另存一份说明"}]} as const;
       await finishRouting(tx,actor,origin,separate,readChoice(JSON.stringify(plan)));
       expect(await pending(separate)).toMatchObject({state:"start",rechecked:true});
@@ -2089,7 +2098,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     await decide(next.id,{action:"update",target,delta:"加上下单时间"});
     expect(await task(original.id)).toMatchObject({revision:3,request:expect.stringMatching(/汇总订单.*退款金额.*下单时间/s)});
     const repeated = await begin("再加上下单时间");
-    await decide(repeated.id,{...update,target:repeated.target});
+    await decide(repeated.id,{action:"same",target:repeated.target,evidence:"下单时间"});
     expect(await state(repeated.id)).toMatchObject({action:"same"});
     const invented = await begin("Which fields are included?");
     await decide(invented.id,{action:"update",target:invented.target,delta:"Add a contact column"});

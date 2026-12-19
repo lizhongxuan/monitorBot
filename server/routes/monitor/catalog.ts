@@ -54,7 +54,8 @@ function publicGap(row: Record<string, unknown>): Record<string, unknown> {
   return {
     id: row.id,
     title: row.title,
-    reason: row.reason,
+    reason: row.status === "OPEN" && Array.isArray(row.evidence) && row.evidence[0]?.kind === "recheck_interrupted"
+      ? "复检中断，请重试。" + row.reason : row.reason,
     impact: row.impact,
     recommendation: row.recommendation,
     status: row.status,

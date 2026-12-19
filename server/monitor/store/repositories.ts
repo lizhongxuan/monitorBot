@@ -485,6 +485,15 @@ export async function claimFairScopeTurn(
   return projects.get(projectId)!;
 }
 
+// Final failure, including a crashed worker's last lease, must leave a retry
+// button for this exact check. Never reopen a newer check or a resolved gap.
+const reopenFailedRechecks = `
+  UPDATE gaps g SET status='OPEN', version=g.version+1, updated_at=now(),
+    evidence=jsonb_build_array(jsonb_build_object('kind','recheck_interrupted','checkedAt',clock_timestamp()))
+  FROM exhausted j WHERE j.status='FAILED' AND j.kind='gap.recheck'
+    AND g.organization_id=j.organization_id AND g.project_id=j.project_id AND g.id=j.aggregate_id
+    AND g.status='RECHECKING' AND g.version::text=j.payload->>'version'`;
+
 export async function claimJobs(tx: StoreTransaction, options: ClaimJobsOptions): Promise<StoredJob[]> {
   const limit = Math.max(1, Math.min(100, Math.trunc(options.limit)));
   const leaseMs = Math.max(1_000, Math.min(300_000, Math.trunc(options.leaseMs)));
@@ -496,8 +505,8 @@ export async function claimJobs(tx: StoreTransaction, options: ClaimJobsOptions)
               version = version + 1, updated_at = now()
         WHERE organization_id = $1 AND project_id = $2
           AND status = 'RUNNING' AND lease_until <= now() AND attempts >= max_attempts
-        RETURNING organization_id, project_id, operation_id
-     )
+        RETURNING organization_id, project_id, operation_id, status, kind, aggregate_id, payload
+     ), reopened AS (${reopenFailedRechecks})
      UPDATE operations AS operation SET status = 'FAILED',
        error = COALESCE(operation.error, '{"code":"LEASE_EXHAUSTED"}'::jsonb),
        version = version + 1, updated_at = now(), completed_at = now()
@@ -584,14 +593,17 @@ export async function rescheduleJob(
 ): Promise<boolean> {
   const delayMs = Math.max(0, Math.min(86_400_000, Math.trunc(input.delayMs)));
   const result = await tx.query<{ status: "QUEUED" | "FAILED"; operation_id: string | null }>(
-    `UPDATE jobs
+    `WITH exhausted AS (
+       UPDATE jobs
         SET status = CASE WHEN attempts >= max_attempts THEN 'FAILED' ELSE 'QUEUED' END,
             available_at = now() + make_interval(secs => $5::double precision / 1000.0),
             lease_owner = NULL, lease_token = NULL, lease_until = NULL,
             last_error = $6::jsonb, version = version + 1, updated_at = now()
       WHERE organization_id = $1 AND project_id = $2 AND id = $3
         AND lease_token = $4 AND status = 'RUNNING' AND lease_until > now()
-      RETURNING status, operation_id`,
+      RETURNING organization_id, project_id, operation_id, status, kind, aggregate_id, payload
+     ), reopened AS (${reopenFailedRechecks})
+     SELECT status, operation_id FROM exhausted`,
     [tx.scope.organizationId, tx.scope.projectId, input.jobId, input.leaseToken, delayMs,
       input.error === undefined ? null : JSON.stringify(input.error)],
   );

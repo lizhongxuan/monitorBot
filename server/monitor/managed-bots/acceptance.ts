@@ -2,7 +2,7 @@ import { SaxesParser } from "saxes";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rename, rm, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { frozenChecksDir, runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
@@ -108,15 +108,45 @@ export async function deliveryCheck(workspace: string | null, taskId: string, re
 export async function keepAccepted(workspace: string, results: CheckResult[], dir: string): Promise<string[]> {
   const changed: string[] = [];
   const judged = new Map<string, string>();
-  for (const r of results) if (r.ok && r.path && r.sha256) judged.set(r.path, r.sha256);
-  for (const [path, sum] of judged) {
-    const file = await readInside(workspace, path, 0);
-    if (!("sha256" in file) || file.sha256 !== sum) { changed.push(path); continue; }
-    const to = join(dir, safeRelative(path)!);
-    await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-    await writeFile(to, file.bytes, { mode: 0o400, flag: "wx" }).catch(async (e: NodeJS.ErrnoException) => { if (e.code !== "EEXIST") throw e; });
+  for (const r of results) if (r.ok && r.path && r.sha256) {
+    const path=safeRelative(r.path);
+    if (!path || (judged.has(path) && judged.get(path)!==r.sha256)) return [r.path];
+    judged.set(path,r.sha256);
   }
-  return changed;
+  if (!judged.size) return [];
+  // Publish the whole attempt together. Concurrent retries either win the rename
+  // or must prove the already published bytes match every check.
+  const parent=dirname(dir);
+  await mkdir(parent,{recursive:true,mode:0o700});
+  const staging=await mkdtemp(join(parent,".accept-"));
+  try {
+    for (const [path,sum] of judged) {
+      const file=await readInside(workspace,path,0);
+      if (!("sha256" in file) || file.sha256!==sum) { changed.push(path); continue; }
+      const to=join(staging,path);
+      await mkdir(dirname(to),{recursive:true,mode:0o700});
+      await writeFile(to,file.bytes,{mode:0o400,flag:"wx"});
+      if (await fileDigest(staging,path)!==sum) changed.push(path);
+    }
+    if (changed.length) return changed;
+    try { await rename(staging,dir); }
+    catch (e) {
+      const code=(e as NodeJS.ErrnoException).code;
+      if (code!=="EEXIST" && code!=="ENOTEMPTY") throw e;
+      if (!(await lstat(dir)).isDirectory()) return [...judged.keys()];
+      // A retry with fewer checks must not inherit additional files from
+      // a different manifest. Do not follow links in an existing archive.
+      for (const entry of await readdir(dir,{recursive:true,withFileTypes:true})) {
+        if (entry.isDirectory()) continue;
+        const path=relative(dir,join(entry.parentPath,entry.name));
+        if (!entry.isFile() || !judged.has(path)) changed.push(path);
+      }
+      for (const [path,sum] of judged) if (await fileDigest(dir,path)!==sum) changed.push(path);
+    }
+    return changed;
+  } finally {
+    await rm(staging,{recursive:true,force:true});
+  }
 }
 
 /** The bytes of a kept copy (acceptedDir), only a regular file inside that folder. */

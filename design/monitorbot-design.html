@@ -1029,9 +1029,6 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
 .proxy-card .picked,.role-card .picked{color:var(--violet);font-weight:600}
 .role-quote{line-height:1.8}
 .role-quote mark{background:var(--sand);color:var(--ink);padding:1px 2px;border-radius:3px}
-.role-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.role-stats>div{display:grid;gap:2px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
-.role-stats b{font-size:18px;color:var(--ink);line-height:1.3}
 .lesson{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)}
 .lesson:last-child{border:0}
 .lesson p{font-size:13.5px;color:var(--ink)}
@@ -1202,7 +1199,7 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .role-jump:hover:not(:disabled){background:var(--pick-bg)}
 @keyframes role-flash{from{box-shadow:0 0 0 4px var(--pick-line)}to{box-shadow:0 0 0 0 transparent}}
 .role-flash{animation:role-flash 1.2s ease-out}
-@media(max-width:760px){.role-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.revoke-card,.proxy-card{max-width:100%}}
+@media(max-width:760px){.revoke-card,.proxy-card{max-width:100%}}
 @media(prefers-reduced-motion:reduce){.role-flash{animation:none;outline:3px solid #8579f5}.chat-notice.quiet details>summary:before{transition:none}}
 /* 2026-12-17 夜间稿：模型出错的告知、打字答卡后的小标、做不下去的卡、任务详情顶部那句「现在」。颜色全走变量，暗色自动跟。 */
 .model-err .bubble{text-wrap:pretty}
@@ -1893,6 +1890,15 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     db.roles.fmt??='Markdown';db.fmtSeed=true;
   }
   // C3、K1：模型登录过期时，说清怎么办，带「重试」；重试后接着答原来那句。放在主会话最后，打开就能看到。
+  if(!db.agentReviewSeed){
+    mainChat().messages.push(['me','先别做刚才那份表了。',null,null,'10:07'],
+      ['bot','好的，刚才的报表没有开始做。',null,null,'10:07'],
+      ['me','查一下本机测试，每 5 分钟一次，明天上午十点停。',null,null,'10:08'],
+      ['bot','我先验证检查方式，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。',null,null,'10:08'],
+      ['me','现在还有哪些待办？',null,null,'10:09'],
+      ['bot','共 2 件，已暂停 1 件、检查中 1 件。\n「客户报表」已暂停\n「本机测试」检查中',null,null,'10:09']);
+    db.agentReviewSeed=true;
+  }
   if(!db.modelErrSeed){
     mainChat().messages.push(['me',MODEL_ERR_ASK,null,null,'10:58'],['bot','','modelErr',['kiro',MODEL_ERR_ANSWER,'10:58']]);
     db.modelErrSeed=true;
@@ -2114,7 +2120,7 @@ function botSettingsContent(prefix='bot-page'){
     ${subs.map(b=>`<div class="stack tight"><div class="picker-item"><div class="picker-choice">${tile('chat','blue')}
       <span class="grow"><span class="line"><strong class="truncate">${esc(b.name)}</strong></span>
       <small><span class="truncate">${esc(engine(b))}</span><span class="truncate">${esc(model(b))}</span><span class="truncate">思考 ${esc(b.effort||'默认')}</span></small>
-      </span></div>${(n=>link(n?`${n} 个子会话`:'暂无子会话',`subBot:${b.id}`))(subChats().filter(t=>t.bot===b.id).length)}</div><small>${esc(b.role)} ${link('档案与评价','roleBot:'+b.name)}</small></div>`).join('')||'<small>暂无子 Bot。</small>'}
+      </span></div>${(n=>link(n?`${n} 个子会话`:'暂无子会话',`subBot:${b.id}`))(subChats().filter(t=>t.bot===b.id).length)}</div><small>${esc(b.role)} ${link('改进档案','roleBot:'+b.name)}</small></div>`).join('')||'<small>暂无子 Bot。</small>'}
     ${subs.length?'':'<small>暂无子 Bot。</small>'}
     </section>
   </div>`;
@@ -2819,7 +2825,7 @@ const ROLE_TRIAGE={title:'核查助手 · 细查记录',goal:'规则判不了的
   messages:['**10:47 · demo-user-02 访问销售汇总报表**\n规则算不出风险分：设备记录缺 10:20–10:30 这一段。\n查了 10:15–10:35 的登录日志：同一台没登记的设备 demo-device-09，10 分钟内认证失败 6 次。\n结论：风险。证据已交回，moni 会马上提醒你。',
     '**10:52 · 测试报告已过期**\n规则判不了：最新测试报告停在 09:10。\n找了测试目录和构建记录，没有更新的报告。\n结论：判不了，已请 moni 交给你看。']};
 const ROLE_BOTS={
-  '代码助手':{cap:'写代码',role:'改本机项目代码，跑通测试后交回结果。',stats:[12,8,6,'12/15 16:20'],lessons:[
+  '代码助手':{cap:'写代码',role:'改本机项目代码，跑通测试后交回结果。',lessons:[
     // 4th item (飞轮 P0-02): template = a reviewed check, filled from each new task's own requirement and carried when it
     // fits; over_count = such a check past the first 5; free_text = moni's own note, only kept here, never carried.
     ['交付前逐列对照这次需求核对 CSV 表头（列名和顺序）',2,'最近一次：「账单导出改金额格式」返工','template'],
@@ -2828,11 +2834,11 @@ const ROLE_BOTS={
     ['不要动 package-lock.json 里和任务无关的依赖',1,'「登录提示改文案」返工','free_text'],
     ['交回前先跑类型检查，有类型错误不算完成',1,'「订单分页」返工','free_text'],
     ['改完先在本机打开导出文件看一眼',1,'「订单导出去掉空行」返工','free_text']]},
-  '发版核对助手':{cap:'发版核对',role:'对照发布范围与候选制品，区分遗漏和证据不足。',stats:[6,6,0,''],lessons:[]},
-  '测试看护':{cap:'看测试',role:'盯本机测试结果，失败时整理原因。',stats:[8,7,1,'12/14 11:05'],lessons:[
+  '发版核对助手':{cap:'发版核对',role:'对照发布范围与候选制品，区分遗漏和证据不足。',lessons:[]},
+  '测试看护':{cap:'看测试',role:'盯本机测试结果，失败时整理原因。',lessons:[
     ['测试失败要附上第一行报错，只说「失败」不算交回',1,'「本机测试第 3 轮」返工','free_text']]},
-  '日常助手':{cap:'日常整理',role:'整理消息、文件、日历这类日常小事。',stats:[9,8,1,'12/16 09:40'],lessons:[]},
-  '核查助手':{cap:'细查',role:'规则判不了的事，去查清楚、带上证据交回。不能把规则判出的风险改成正常。',stats:[3,3,0,''],lessons:[]}
+  '日常助手':{cap:'日常整理',role:'整理消息、文件、日历这类日常小事。',lessons:[]},
+  '核查助手':{cap:'细查',role:'规则判不了的事，去查清楚、带上证据交回。不能把规则判出的风险改成正常。',lessons:[]}
 };
 function roleInit(){
   db.roles??={seq:1,fmt:'Markdown',tells:{},cards:{},revoked:{},hold:{},proxy:{},ask:'',unknown:'',repair:'',repairAt:0,lessonAsk:null,
@@ -3188,7 +3194,7 @@ function roleBubble(kind,refs){
 function roleBotPage(name){
   const b=ROLE_BOTS[name],n=esc(roleName()),r=db.roles;
   if(!b)return toast('没有这个子 Bot');
-  const lessons=r.lessons[name]||[],[tasks,first,rework,last]=b.stats,ask=r.lessonAsk;
+  const lessons=r.lessons[name]||[],ask=r.lessonAsk;
   const carryNote={template:'',over_count:' · 暂不带上（同类检查最多带 5 条）',free_text:' · 只记下，不带给新任务'};
   const row=(x,i)=>`<div class="lesson ${(x[3]||'free_text')!=='template'?'muted-row':''}"><div class="grow"><p>${esc(x[0])}</p><small>犯过 ${x[1]} 次 · ${esc(x[2])}${carryNote[x[3]||'free_text']}</small>
     ${ask?.name===name&&ask.i===i?`<div class="inline-action"><p>作废以后，交给它做「${esc(b.cap)}」这类活时不再带上这条。同类活的子 Bot 共用这一份，会一起作废。想放回来，在主会话说「撤回」。</p>
@@ -3196,8 +3202,6 @@ function roleBotPage(name){
     ${ask?.name===name&&ask.i===i?'':btn('作废',`roleLessonAsk:${name}:${i}`,'compact ghost')}</div>`;
   const voided=(r.voided?.[name]||[]).length;
   modal('子 Bot · '+name,`<div class="stack tight"><small>由 ${n} 管理 · 只读</small><p>${esc(b.role)}</p></div>
-    <section class="stack tight"><h3>评价账 ·「${esc(b.cap)}」这类活</h3><div class="role-stats">${[['任务数',tasks+' 个'],['一次通过',first+' 个'],['返工次数',rework+' 次'],['最近失败',last||'没有']].map(([k,v])=>`<div><b>${esc(v)}</b><small>${k}</small></div>`).join('')}</div>
-    <small>按这类活算：同类活的子 Bot 共用这些数，重建子 Bot 也不清零。任务还不到 20 个，这些数只给 ${n} 交活时参考，不用来自动挑子 Bot。</small></section>
     <section class="stack tight"><div class="between"><h3>改进档案 ·「${esc(b.cap)}」这类活</h3><small>审过的检查按新任务的要求带上，最多 5 条 · 共 ${lessons.length} 条</small></div>
     ${lessons.length?`<div>${lessons.map(row).join('')}</div>`:`<small>还没有。验收没通过、要返工时，${n} 会记一条。</small>`}
     <small>犯得多的在前。换了子 Bot，档案还在。连续 30 个同类活没再犯，会自动去掉。${voided?`另有 ${voided} 条已作废，在主会话说「撤回」可以放回来。`:''}</small></section>`,
@@ -3685,7 +3689,7 @@ function workGroupHtml(j,g){
   const actor=`<span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span><span>${esc(label)}</span>`;
   return `<section class="work-group" aria-label="${esc(label)} 做的">
     <h3 class="work-actor${candidate?' candidate':''}">${sub&&!candidate?`<button type="button" class="link work-session" data-do="jobInfo:${j.id}" title="查看这件任务的子会话">${actor}</button>`:actor}${g.ver?`（第 ${g.ver} 版）`:''}<small>${g.items.length} 项</small>
-      ${sub&&!candidate?link('档案与评价','roleBot:'+g.name,'work-record'):''}</h3>
+      ${sub&&!candidate?link('改进档案','roleBot:'+g.name,'work-record'):''}</h3>
     ${hidden?`<button type="button" class="link work-more" data-do="roleWorkMore:${j.id}-${g.who}">前面还有 ${hidden} 项 · 展开</button>`:''}
     <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}</ol></section>`;
 }

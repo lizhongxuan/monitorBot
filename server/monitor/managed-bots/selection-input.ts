@@ -6,6 +6,19 @@ import { TABLE_BACK, COMPLETE_TABLE, tableLines, trimRequest, withoutQuoteBackgr
 // exception from prose. Complex handoffs can pass a per-group rule table directly.
 const policy = /^(?:请)?(?:按([^，。]+)分组，)?按([^，。]+?)(?:取|保留)(最新|最早)(?:一行|一条)?，(?:时间相同|并列)(?:时)?取序号最?(大|小)(?:的)?，(?:比较时间)?缺失(?:时)?(单行|整组)核对[。，]输出行标到\s*([^\s，。]+\.json)。?$/u;
 
+// For new handovers the model supplies only the interpretation of the rule.
+// No rows or expected answers cross this interface. Rebuild them from the immutable source.
+export type RowPolicy={groupBy:string[];field:string;direction:"最新"|"最早";tie:"小"|"大";blank:"单行"|"整组";path:string};
+export function validRowPolicy(raw:unknown):raw is RowPolicy {
+  if (!raw || typeof raw!=="object" || Array.isArray(raw) || Object.keys(raw).length!==6) return false;
+  const p=raw as Partial<RowPolicy>;
+  const column=(s:unknown)=>typeof s==="string" && s.length>0 && s.length<=120 && s.trim()===s && !/[\r\n\t|、]/u.test(s);
+  return Array.isArray(p.groupBy) && p.groupBy.length>0 && p.groupBy.every(column) &&
+    new Set(p.groupBy).size===p.groupBy.length && column(p.field) &&
+    (p.direction==="最新" || p.direction==="最早") && (p.tie==="小" || p.tie==="大") &&
+    (p.blank==="单行" || p.blank==="整组") && typeof p.path==="string" && p.path.endsWith(".json") && !/[\r\n\t|]/u.test(p.path);
+}
+
 interface Terms { group: string; field: string; direction: string; tie: string; blank: string; path: string }
 interface Simple { terms: Terms; header: string; lines: string[] }
 /** A requirement this module reads: a check, a question for the owner, or a request it cannot read with the reason. */
@@ -22,6 +35,21 @@ export function currentRequest(spec: string): string {
     if (now && spec.endsWith("\n用户：" + now)) return now;
   }
   return spec;
+}
+
+const ROW_BINDING="本次选行验收依据（仅校验本轮原表）：";
+function bindOriginal(request:string,p:RowPolicy): Simple | undefined {
+  const [rule,header,...lines]=trimRequest(request).split(/\r?\n/);
+  if (!header || !lines.length || !rule || ![...p.groupBy,p.field,p.path].every(k=>rule.includes(k))) return;
+  const {groupBy,...rest}=p;
+  return {terms:{...rest,group:groupBy.join("、")},header,lines};
+}
+
+export function withRowPolicy(request:string,p:RowPolicy) {
+  const input=validRowPolicy(p) && bindOriginal(request,p);
+  if (!input || !("rows" in build(input))) return;
+  // Use the existing handover envelope. taskInstruction still displays the exact owner's request.
+  return REQUEST_START+request+HANDOVER_SEP+ROW_BINDING+JSON.stringify(p)+"\n用户："+request;
 }
 
 // The marker tasks.ts revisedSpec writes before each change; the versions must run 2, 3, ... in order.
@@ -180,7 +208,16 @@ export function effectiveSelection(spec: string): CurrentSelection | undefined {
   };
   const request = withoutQuoteBackground(parts.base);
   const base = currentRequest(request);
-  let now: CurrentSelection | undefined = one(base);
+  const bound=REQUEST_START+base+HANDOVER_SEP+ROW_BINDING;
+  let now: CurrentSelection | undefined;
+  if (request.startsWith(bound)) {
+    const raw=request.slice(bound.length,-("\n用户："+base).length);
+    let p:unknown;
+    try {p=JSON.parse(raw);} catch {return {check:{error:"选行依据不完整，请重新确认规则。"}};}
+    const original=validRowPolicy(p) && bindOriginal(base,p);
+    if (!original) return {check:{error:"选行依据与原表不一致，请确认列名和输出文件。"}};
+    now={simple:original,check:build(original)};
+  } else now=one(base);
   // Use the new rule in full, without importing any condition from the earlier task.
   if (!now && !base.includes("\n") && request.includes("\n" + TABLE_BACK + "\n")
     && request.startsWith(REQUEST_START + base + HANDOVER_SEP + COMPLETE_TABLE + "\n")

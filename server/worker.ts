@@ -1567,7 +1567,7 @@ async function recheckGap(tx: StoreTransaction, job: StoredJob): Promise<Record<
     const updated = await upsertGap(tx, {
       id: gapId, gapKey: String(gap.gapKey), kind: String(gap.kind), title: String(gap.title),
       reason: allAvailable ? "复检通过：范围内存在可读取、参数已校验的数据能力。" : (missing.map((b) => b.reason).join("；") || "仍缺可用数据能力。"),
-      impact: String(gap.impact ?? ""), recommendation: allAvailable ? "" : missing.map((b) => b.recommendation).filter(Boolean).join("；"),
+      impact: allAvailable ? "" : String(gap.impact ?? ""), recommendation: allAvailable ? "" : missing.map((b) => b.recommendation).filter(Boolean).join("；"),
       relatedRequestIds: requestIds, evidence: [{ kind: "capability_recheck", available: allAvailable,
         requests: assessed.map((a) => ({ id: a.r.id, available: a.available, blocker: a.readiness.blocker })), checkedAt: new Date().toISOString() }],
       status: allAvailable ? "RESOLVED" : "OPEN",

@@ -87,6 +87,27 @@ describe("D8-D10 rules without the database", () => {
     expect(pickMonitor(all, { words: "「支付监控」每 1 分钟查一次" })).toMatchObject({ kind: "push", monitor: { id: "c" } });
   });
 
+  it("accepts a GitHub monitor only for an exact repository quoted by the owner", async () => {
+    const { bindWork, readChoice } = await import("../routes/monitor/turn-decision.ts");
+    const { headManifest, headRepository } = await import("./github-head.ts");
+    const repo = "demo/box", quote = "盯 GitHub " + repo + "的提交";
+    const item = {kind:"monitor" as const, quote, object:repo, githubRepo:repo};
+    const plan = (extra:object) => readChoice(JSON.stringify({action:"work",items:[{...item,...extra}]}));
+    expect(plan({})).toEqual({action:"work",items:[item]});
+    expect(bindWork([item],quote)).toBe(true);
+    expect(bindWork([{...item, quote:repo}],repo+"-archive")).toBe(false);
+    const followUp = {...item, quote:"帮我解决", prior:quote};
+    expect(bindWork([followUp],followUp.quote,quote)).toBe(true);
+    expect(bindWork([followUp],followUp.quote)).toBe(false);
+    expect(plan({scope:"other/repo"})).toBeUndefined();
+    expect(plan({githubRepo:"demo/../box"})).toBeUndefined();
+    expect(plan({from:"2026-01-01",to:"2026-02-01"})).toBeUndefined();
+    const m = headManifest(repo);
+    expect(headRepository(m)).toBe(repo);
+    expect(headRepository({...m,needs:["TOKEN"]})).toBeUndefined();
+    expect(headRepository({...m,endpoints:[{...m.endpoints[0]!,url:"https://example.org/repos/demo/box/commits"}]})).toBeUndefined();
+  });
+
   it("red line 12: a plugin is configuration only; code, a non-GET source and a channel any Bot could send through are refused", () => {
     expect(validateManifest(GITHUB).ok).toBe(true);
     expect(validateManifest(FEISHU).ok).toBe(true);
@@ -1256,12 +1277,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const { registerDemand } = await import("../routes/monitor/requests.ts");
     const { prepareRequest } = await import("./request-analysis.ts");
     const { requestInstall } = await import("./setting-asks.ts");
-    const { claimJobs, listRules, listCollectors } = await import("./store/repositories.ts");
-    const { headManifest, validRepository } = await import("./github-head.ts");
-    const { pollCollector, processJob, evaluateSourceEvent } = await import("../worker.ts");
+    const { claimJobs, listRules, listCollectors, rescheduleJob } = await import("./store/repositories.ts");
+    const { headManifest } = await import("./github-head.ts");
+    const { pollCollector, processJob } = await import("../worker.ts");
     const repo = "example/mon-test";
     const words = "帮我盯 GitHub " + repo + " 的提交";
-    expect(validRepository("evil.org/../bad")).toBe(false);
     const gapId = await tx(async t => {
       const saved = await registerDemand(t, { ...user, displayName: "owner", roles: ["super_admin"], authMode: "fixture", csrfToken: "" },
         { requestId: randomUUID(), title: words, description: words, objectType: repo, scope: {}, timeWindow: {} }, "chat");
@@ -1275,12 +1295,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const clicks = await Promise.all([recheck(before.version),recheck(before.version)]);
     expect(clicks.map(c=>c.statusCode).sort()).toEqual([202,409]);
     expect(await gap()).toMatchObject({status:"RECHECKING"});
-    const run = async () => {
+    const claim = async () => {
       const jobs = await database.transaction(worker, t=>claimJobs(t,{workerId:"gap-test",limit:10,leaseMs:30000,kinds:["gap.recheck"]}));
       expect(jobs).toHaveLength(1);
-      await processJob(database, worker, jobs[0]!, pool, config(), undefined);
+      return jobs[0]!;
     };
-    await run();
+    const interrupted = await claim();
+    await database.transaction(worker, async t => {
+      await t.query("UPDATE jobs SET attempts=max_attempts WHERE id=$1",[interrupted.id]);
+      await rescheduleJob(t,{jobId:interrupted.id,leaseToken:interrupted.lease_token!,delayMs:0});
+    });
+    const retryable = await gap();
+    expect(retryable).toMatchObject({status:"OPEN",reason:expect.stringContaining("复检中断")});
+    expect((await recheck(retryable.version)).statusCode).toBe(202);
+    await processJob(database, worker, await claim(), pool, config(), undefined);
     expect(await gap()).toMatchObject({status:"OPEN",recheck:{passed:false,at:expect.any(String)}});
     const offer = await tx(t => requestInstall(t, headManifest(repo), { gapId, gapTitle: repo+" 提交监控", words }));
     if (offer.kind !== "card") throw Error("expected install approval");
@@ -1319,11 +1347,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       const events = await q<{id:string;payload:Record<string,unknown>}>(`select id,payload from source_events where object_ref=$1 order by snapshot_sequence`,[repo]);
       expect(events).toHaveLength(2);
       expect(JSON.stringify(events)).not.toContain("not stored");
+      const evaluations = await database.transaction(worker, async t => {
+        // Other plugin tests leave a backlog of unrelated sample events.
+        await t.query("UPDATE jobs SET priority=99 WHERE kind='source.event.evaluate' AND aggregate_id=ANY($1::uuid[])",
+          [events.map(e=>e.id)]);
+        return claimJobs(t, { workerId:"github-poll",limit:2,leaseMs:30000,kinds:["source.event.evaluate"] });
+      });
       for (const [index,event] of events.entries()) {
-        const evaluated = await evaluateSourceEvent(database, worker, {
-          payload:{sourceEventId:event.id,objectType:"github_default_head",objectRef:repo}
-        } as StoredJob);
-        expect(evaluated).toMatchObject({status:"DONE",results:[{outcome:index ? "RISK" : "PASS"}]});
+        const job = evaluations.find(j=>j.aggregate_id===event.id)!;
+        await processJob(database,worker,job,pool,config(),undefined);
+        const [op] = await q<{result:{results:{eventId:string;outcome:string}[]}}>(
+          "SELECT result FROM operations WHERE id=$1", [job.operation_id]);
+        expect(op?.result.results).toMatchObject([{outcome:index ? "RISK" : "PASS"}]);
+        const notification = await q("SELECT id FROM notifications WHERE notification_key=$1",
+          ["event:"+op!.result.results[0]!.eventId+":initial"]);
+        expect(notification).toHaveLength(index);
       }
     } finally { reply=prior; }
   });
