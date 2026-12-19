@@ -45,8 +45,9 @@ const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
 const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monitor-worker" };
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+// Release 3a2f46a adds objective (taskGoal) to every task view; this list was not updated there.
 const taskKeys = ["id", "receipt", "title", "status", "acceptance", "revision", "attempt", "owner", "sessionId",
-  "parentSessionId", "dependsOn", "summary", "request", "createdAt", "updatedAt", "work"].sort();
+  "parentSessionId", "dependsOn", "summary", "request", "objective", "createdAt", "updatedAt", "work"].sort();
 function expectTaskShape(task: TaskView) {
   expect(Object.keys(task).sort()).toEqual(taskKeys);
   expect(TASK_STATUSES).toContain(task.status);

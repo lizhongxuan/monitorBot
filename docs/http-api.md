@@ -245,7 +245,7 @@ POST /api/monitor/chats/<chatId>/refresh
 
 **模型启动失败**　助手消息可含 `startIssue`。其中 `detail` 只给出固定诊断和已知状态码。`retryable` 表示最近一轮普通消息未执行，可由用户明确回复“重试”。重发仍要经过正常的权限检查。
 
-**回复消息**　`POST /api/monitor/chats/messages` 可带 `"replyTo":{"author":"moni","text":"按下单时间还是更新时间排序？"}`，`message` 只传本轮输入，例如“按更新时间”。作者最多 128 字，引用快照最多 4000 字。历史中的用户消息原样返回 `replyTo`。引用来自客户端，只作为对话背景，不解析为指令或授权。引用与 `eventId`、附件和目标模式互斥。开启托管的本机主会话在回复期间也能引用消息。其他会话忙时返回 409，保留草稿后可再发。
+**回复消息**　`POST /api/monitor/chats/messages` 可带 `"replyTo":{"author":"moni","text":"按下单时间还是更新时间排序？"}`，`message` 只传本轮输入，例如“按更新时间”。作者最多 128 字，引用快照最多 4000 字。历史中的用户消息原样返回 `replyTo`。引用来自客户端，只作为对话背景，不解析为指令或授权。带引用的这一轮，主 Bot 的工具权限请求一律自动拒绝，所以它读不了文件。引用的是本会话一份交付结果的完成消息（「标题」已完成，…文件已生成；第 N 版写「第 N 版 · 」），且规划器把这轮交给主 Bot 写（`chat`）时，服务端按交付时的版本读出它的文本文件（`.md`、`.markdown`、`.txt`、`.csv`、`.json`），把开头最多 1200 字作为数据附给主 Bot，并告诉它不用再读文件、不要向用户提读文件的事。对不上唯一一份结果、版本对不上、交付后文件改过，就不附。不加工具、不加权限、不多调模型。引用与 `eventId`、附件和目标模式互斥。开启托管的本机主会话在回复期间也能引用消息。其他会话忙时返回 409，保留草稿后可再发。
 
 **对话登记监控需求**　`POST /api/monitor/chats/messages` 发送 `{"requestId":"demand-0001","message":"帮我添加一个监控需求：支付接口 5 分钟内失败 3 次就提醒我"}`。最终答复带 `"references":[{"kind":"request","id":"…","title":"支付接口 5 分钟内失败 3 次就提醒我"}]`，可用该 ID 读取 `GET /api/monitor/requests/:id`。只发“添加监控需求”时先返回追问，续答带原 `chatId` 和新 `requestId`。同一次重试沿用原编号及内容。
 
@@ -353,7 +353,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | POST `/tasks` | `{"requestId":"task-20261215-01","message":"做订单导出 S1"}`，可选 `title`（≤120）、`sessionId`（默认主会话，子会话 403）、`dependsOn`（本人已有任务，≤32）、`kind`（`task` 默认，或 `monitor` 持续监控，可配 `everyMinutes` 1–1440，默认 10；没开 `MONITOR_MANAGED_BOTS=1` 时 `monitor` 返回 409）。只写本机库，不等执行端。返回 `{"task":TaskView,"replayed":false}`。同 requestId 同内容返回原任务且 `replayed:true`，内容不同 409；并发同 requestId 只落一行。受理号 `receipt` 如 `T-000042` 由服务端生成。 |
 | GET `/tasks` | 返回 `{"items":[TaskView],"counts":TaskCounts,"cursor":"…"}`，最近更新的 200 条。 |
 | GET `/tasks?since=<cursor>` | 只返回上次 `cursor` 之后变化的任务（最多 500 条）。可能重复，按 `id` 合并、保留较新的 `updatedAt`；不会漏掉晚提交的变更。`counts` 总是全量：`running` 含 PAUSING，`unknown` 为待核对。 |
-| GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。 |
+| GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。生命感首版：任务是一条跟进的结果或检查时多 `follow: {role:"result"\|"check", until, untilLabel, ended?}`，`ended` 为 `deadline`（到了原话写的时间）、`stopped`（检查或结果停了）或 `changed`（主人改了要求；回答子 Bot 的提问、改正代答不算）。检查过了时间就停：`monitor.ended:true`、`watching:false`、状态仍是 `DONE`、摘要「到了你说的时间，不再检查」，不能暂停或继续，主人改要求后才重新检查。 |
 | POST `/tasks/:id/commands` | `{"requestId":"…","kind":"revise","expectedRevision":1,"message":"S1 加客户名称列"}`。`expectedRevision` 不是当前版本返回 409，同 requestId 重放返回原结果。返回 `{"task":TaskView,"command":TaskCommandView}`。见下方三种命令。 |
 | GET `/sessions?before=<id>` | `{"main":SessionView|null,"items":[SessionView],"nextCursor"?}`。`items` 只有子会话，每页 20 条，按最后活动倒序。`SessionView.id` 就是 `monitor_chats.id`，用 `GET /chats/:id` 打开。`direct` 为 true 的是左栏「+」开的会话（可以直接说话）；没有任务、`direct` 为 false 的是旧对话，只读。 |
 | POST `/sessions/main` | 传 `{}`。创建唯一主会话（并发只成一个），之后的站内告警归入主会话。返回 `SessionView`。 |
@@ -502,6 +502,15 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | `POST /api/monitor/reminders/links` | `{taskId,ruleId}`，仅 admin/operator | `{taskId,ruleId}`；任务不属于本人或规则不存在 404，规则已关联其他任务 409 `RULE_ALREADY_LINKED` |
 
 别人的提醒返回 404。未知顶层字段返回 400。`GET /api/monitor/notifications` 的每项可带 `reminder: {state, task?: {id, receipt}}`。站内通道投递就是在本机写入提醒；送达未知时先查这些记录，缺了才补写提醒，不重新研判、不重发通知。任务修订以 `DONE`/`FAILED` 结束时，Worker 每 5 秒只读 `monitor_tasks` 生成一条结果提醒；首次扫描只建游标，不回放历史。
+
+**生命感首版：检查失败和影响说明（迁移 `100_follow_links.sql`）**　`ReminderView` 多两个可选字段，列表、`shown`、`read`、`show-failed` 的返回都一样带：
+
+- `problem: true`：本机检查（watch 任务，去重键以 `watch:` 开头、标题以「 · 异常」结尾；改名前写下的「 · 发现问题」也算）没通过。网页上标红、叫「异常」，标题打开那件任务。它仍是 `kind:"RESULT"`，标题、正文、时间和安静时段规则都不变，不进「异常」页，也不算进 `GET /pending`。
+- `impact`：只在本人那条上、只在这项检查最新的那条失败提醒上，读的时候现算，不写进 `title` 和 `body`。条件：同一次交办里有一件结果依赖这项检查（见下），结果已交付，检查还在跑且最近一次没通过，原话写明的时间还没到，两件任务都没被主人改过要求。内容只写事实，例如「交付于昨天 16:24 的「挑演示流程」结果依赖这项检查，当时的结果是：……」（时间是结果交付的时间）。「当时的结果」取第一个有内容的：子 Bot 交付那次的 done 汇报；不是验收那一行（「独立验收通过（N 项检查）」）的修订或任务摘要；交付的文本文件（`.md`/`.markdown`/`.txt`，先取最后一次通过验收时留存的副本，再取任务文件夹）里写明「推荐：…」「推荐流程：…」「结论：…」的那一行；没有就取说「推荐」「建议」的句子（不取标题和表格行），再取这样的标题，都没有取第一行；最多 120 字。文件只在列提醒和回复时读，不调模型。三样都没有，就写「……结果依赖这项检查，这项检查现在没通过」。给规划器和主线程的依据照同样取，取不到就不写这一项。之后恢复、过了时间、检查停了、主人改了要求，就不再带。
+
+关联只在一种情况下建：规划器把一句话拆成恰好一项 `task` 加一项 `watch`，并且能定出检查的截止。截止只认原话写明日期和钟点的时间（「明早十点」「今晚八点」「后天下午3点」之类；只说「明天」不算；凌晨 0–5 点说「明天」「明早」「明晚」加几点也不算，上午、下午、晚上一样，可能指的是今天）：跟进那句里只有一处这样的时间，就用它；跟进那句没写时间、但说了某件事「前」「之前」「为止」（「开场前有变化告诉我」），就用整句话里唯一的那处时间，那处时间自己后面紧跟「前」「之前」「为止」时除外，那是另一件事的交付时间（「写周报明天下午三点前给我」）。建上了，交办回复里检查那一行写「跑通后到明天 10:00 为止每 5 分钟检查一次」；没建上就照原说法「跑通后每 5 分钟检查一次」。建关联失败只丢关联（审计 `follow.link.failed`），交办照常。
+
+首轮通过、还在定时检查的 watch 状态是 `DONE`，但仍算本会话的候选任务：规划器的「任务」和「任务近况·未结束」里它的状态写 `WATCHING`，可以对它出 `pause`/`cancel`/`progress`。整句话说某件事取消了（「演示取消了」「明早的演示不办了」「取消演示」；问句、假设不算），而本会话恰好有一条还没结束的关联，它的检查是为这件事设的（交办原话里写明的时间后面紧跟的那几个字，如「明早十点演示」的「演示」），服务端不管规划器怎么答，直接暂停这项检查，回复「好的。为它设的检查「…」已经停了，不再定时检查。要恢复就说「继续检查」。」。停了以后关联不再出 `impact`、不再给依据；别的监控和任务不动。对得上的关联有两条以上时交给规划器。
 
 ## 本机启动器与旧会话（PA-18）
 

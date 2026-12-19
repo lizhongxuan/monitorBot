@@ -24,6 +24,7 @@ import { delegationFor, normalizePattern, patternDigest, recordDecision } from "
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
+import { endWatchIfDue, followLimitLine, watchReminder } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
@@ -840,10 +841,13 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database } = deps;
   const p = payloadOf(job);
   const user = { ...scope, userId: p.userId };
-  const live = (t: TaskRow | undefined) => current(t, p, "DONE") && t!.kind === "monitor" && t!.acceptance === "PASSED" && !t!.watch_state?.paused;
+  const live = (t: TaskRow | undefined) => current(t, p, "DONE") && t!.kind === "monitor" && t!.acceptance === "PASSED" && !t!.watch_state?.paused
+    && !t!.watch_state?.ended;
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!live(task)) return;
+    // Liveliness v1 (review P0-2): past the time the owner wrote, the check stops before its commands run again.
+    if (await endWatchIfDue(tx, p.taskId)) return;
     const criteria = (await tx.query<CriteriaRow>(`SELECT checks,workspace_path,task_revision,frozen_inputs,check_files FROM monitor_task_acceptance_criteria
       WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     return criteria && { task: task!, criteria };
@@ -877,10 +881,10 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
     if (prev?.lastOk === ok) return;
     // The result changed: one reminder, named after the task (PA-15 RESULT reminders carry the task).
+    const reminder = watchReminder(p.taskId, p.revision, runs, locked!.title, ok);
     await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
       VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
-      [randomUUID(), ...owner(tx), `watch:${p.taskId}:r${p.revision}:${runs}`, p.taskId, p.revision,
-        `${locked!.title.slice(0, 260)} · ${ok ? "已恢复正常" : "发现问题"}`, detail]);
+      [randomUUID(), ...owner(tx), reminder.dedupeKey, p.taskId, p.revision, reminder.title, detail]);
     await appendAudit(tx, { action: "task.watch.changed", objectType: "task", objectId: p.taskId, outcome: ok ? "SUCCEEDED" : "FAILED",
       details: { revision: p.revision, runs, ok } });
   });
@@ -1270,6 +1274,8 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
     (brief ? `\n\n${brief}\n` : "") + table +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
+    // Liveliness v1: only while a result of this chat depends on a check that is not passing; the spec text is unchanged.
+    await followLimitLine(tx, taskId) +
     (description ? amendment : `\n\n需求：\n${requirement}`);
   return { message, manifest: lessons.manifest };
 }
@@ -1426,8 +1432,9 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7,
             watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail',$8::text,'nextAt',$9::text)
           WHERE ${where} RETURNING holder_seq`, [...key, `首次检查通过，之后每 ${every} 分钟自动检查一次`, watchDetail(recorded.checks), nextAt]);
-        if (moved.rows[0]) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
-          attempt: task.attempt }, every * 60_000);
+        // Liveliness v1 (review P2-11): a check that passed only after the owner's deadline is not scheduled at all.
+        if (moved.rows[0] && !await endWatchIfDue(tx, p.taskId)) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision,
+          holderSeq: Number(moved.rows[0].holder_seq), attempt: task.attempt }, every * 60_000);
         return;
       }
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7 WHERE ${where}`,

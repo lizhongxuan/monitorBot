@@ -918,7 +918,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(broken.status).toBe("DONE");
       expect(fake.messages.length).toBe(planned); // no model call
       const reminders = await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'watch:%'", [watched!.id]);
-      expect(reminders.map(r => r.title)).toEqual([expect.stringContaining("发现问题")]);
+      // Review P2-10: what monitoring finds is called 异常.
+      expect(reminders.map(r => r.title)).toEqual([expect.stringMatching(/ · 异常$/)]);
       // Pause stops the checks; resume runs one at once.
       const paused = (await api("POST", `/tasks/${watched!.id}/commands`, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 })).json<{ task: TaskView }>().task;
       expect(paused).toMatchObject({ status: "PAUSED", monitor: { watching: false } });
@@ -2673,4 +2674,291 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await offered("HTTP 和 HTTPS 有什么区别？")).toBe(true);
     expect(await offered("帮我同时想两个名字：1) 猫 2) 狗")).toBe(true);
   });
+
+  // R2-test F5: the pick as the real chain delivers it (882c0a7 full-1..3; local case 1-real): the verifier's line as
+  // its summary, no done report (none/missing), the recommendation only in recommendation.md in its folder.
+  const REAL_RECOMMENDATION = "# 演示流程\n\n推荐：退款流程\n两条测试都通过；退款流程多一步主管审批，演示更完整。\n";
+  async function deliverReal(scope: typeof user, id: string, text = REAL_RECOMMENDATION) {
+    const ws = join(root, "lv1-delivered", id);
+    await mkdir(ws, { recursive: true });
+    await writeFile(join(ws, "recommendation.md"), text);
+    await database.transaction(scope, async tx => {
+      await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary='独立验收通过（2 项检查）',workspace_path=$2 WHERE id=$1", [id, ws]);
+      await tx.query(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
+        VALUES ($1,$2,$3,$4,1,1,'none','missing','')`, [scope.organizationId, scope.projectId, scope.userId, id]);
+      await tx.query("UPDATE monitor_task_revisions SET result_attempt=1,result_summary='独立验收通过（2 项检查）' WHERE task_id=$1 AND revision=1", [id]);
+    });
+  }
+
+  // Liveliness v1 (R2-prep §2.4): the planner input itself, as the planner Bot receives it. Imports stay inside the
+  // test so this file's import lines are untouched (they belong to the flywheel line).
+  it("liveliness v1: the planner's watch sentence builds a watch from a hand-over plus 「有变化告诉我，每 N 分钟」, and its facts come only while a linked check fails", async () => {
+    const { finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { FOLLOW_LIMIT } = await import("../follow-links.ts");
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    const chat = await database.transaction(user, async tx => {
+      const id = await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+      return id;
+    });
+    const promptOf = async (message: string) => {
+      plans.set(message, () => ({ action: "answer", text: "好。" }));
+      const from = fake.messages.length;
+      const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,
+        targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+      for (let i=0; i<3; i++) { const router = new ConcurrentMessages(database,origin,async()=>{},true); router.start(actor,routingId); await router.close(); }
+      plans.delete(message);
+      return fake.messages.slice(from).find(m => m.bot === "planner")!.text;
+    };
+    // The one sentence about watch (memory line §11.3: this line owns it): the item format, then when to build it at once.
+    const plain = await promptOf("lv1 快照：今天天气怎么样");
+    const sentence = plain.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
+    // Review P1-6: a watch said on its own reads as before (release's sentence is the start of this one).
+    const BEFORE = '{"kind":"watch","quote":"原文","minutes":整数} 明确要求按固定间隔重复执行本机检查，间隔不明先问';
+    expect(sentence.startsWith(BEFORE)).toBe(true);
+    expect(sentence).toContain("业务数据的变化仍用 monitor");
+    // Smoke run 1 (R1c): without this the planner folded the pick into the watch, and no result depended on anything.
+    expect(sentence).toContain("同一消息另有 task 又说「有变化告诉我，每 N 分钟」时，task 照常一项，另加这项 watch，quote 只摘跟进那句");
+    expect(sentence).toContain("检查取对话里说过的测试或命令，截止不问，直接建");
+    // Asking only what to check is limited to that case: same clause, no semicolon before it.
+    expect(sentence).toMatch(/「有变化告诉我，每 N 分钟」时，[^；]*找不到检查才只问检查什么；$/);
+    expect(sentence).not.toMatch(/服务端|主人/);
+    // The cost of this line on every semantic routing round: 120 characters over release's sentence (R1c-handover).
+    expect(sentence.length - (BEFORE + "；").length).toBe(120);
+    // No link: not a byte of facts.
+    expect(plain).not.toContain("有效依据");
+    // A hand-over with a written time, its result delivered, then the check fails: the planner gets the fact.
+    const said = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
+    const link = await database.transaction(user, async tx => {
+      const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message:said,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+      await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
+        THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
+        ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
+      await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5}]},true);
+      const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
+      await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
+        'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
+      return link!;
+    });
+    await deliverReal(user, link.r);
+    const told = await promptOf("lv1 快照：帮我写一下十点的开场白。");
+    expect(told).toContain('"有效依据":[{');
+    // R2-test F5: what the pick recommended, read from its delivered file (never 没有摘要).
+    expect(told).toContain('"当时结果":"推荐：退款流程"');
+    expect(told).not.toContain("没有摘要");
+    // Round 6: the planner's one limit is the one it can write by (it asked which flow first with FOLLOW_LIMIT).
+    const { WRITE_LIMIT } = await import("../follow-links.ts");
+    expect(told).toContain(WRITE_LIMIT);
+    expect(told).not.toContain(FOLLOW_LIMIT);
+    // R2-test F7, through the router: the watching check is a numbered task the planner sees as WATCHING and not over,
+    // and 「演示取消了。」 stops it though the planner only answers.
+    const data = JSON.parse(told.split("\n").at(-1)!) as { 任务: { title: string; status: string }[]; 任务近况: { 未结束: { title: string; status: string }[] } };
+    const [check] = await q<{ title: string }>("SELECT title FROM monitor_tasks WHERE id=$1", [link.c]);
+    expect(data.任务).toContainEqual(expect.objectContaining({ title: check!.title, status: "WATCHING" }));
+    expect(data.任务近况.未结束).toContainEqual({ title: check!.title, status: "WATCHING" });
+    await promptOf("演示取消了。");
+    const [off] = await q<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE chat_id=$1 AND message='演示取消了。'", [chat]);
+    expect(off!.answer).toBe(`好的。为它设的检查「${check!.title}」已经停了，不再定时检查。要恢复就说「继续检查」。`);
+    expect(await q("SELECT status FROM monitor_tasks WHERE id=$1", [link.c])).toEqual([{ status: "PAUSED" }]);
+  });
+
+  // Review P1-5 / P1-7: the personal chat route end to end (semantic router, chat.ts's revise callback, runTurn).
+  it("liveliness v1 through the personal chat route: the main thread gets the facts (a quoted message too) once per change, and a reply written while the check changed says so", async () => {
+    const { finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { FOLLOW_LIMIT } = await import("../follow-links.ts");
+    const { internalHeaders } = await import("../auth.ts");
+    const { localActor } = await import("../personal.ts");
+    // The local member of a personal install (its own rows), on the same fake executor and main Bot.
+    const personal = await createMonitorApp({ database, webRoot: "/nonexistent", config: { ...cfg, localFixtureAuth: false, personal: "local" } });
+    const actor = localActor("local", "");
+    const me = { organizationId: actor.organizationId, projectId: actor.projectId, userId: actor.userId };
+    const saved = new Map(plans);
+    plans.clear();
+    plans.set("[lv1接线]", () => ({ action: "chat" }));
+    try {
+      // The router's background pass (followChats, every 750 ms) starts on listen; requests still go through inject.
+      await personal.listen({ port: 0, host: "127.0.0.1" });
+      const auth = internalHeaders(personal, actor);
+      const http = (url: string, payload: object) => personal.inject({ method: "POST", url: "/api/monitor" + url, headers: auth, payload });
+      // A binding belongs to one member: this member's main Bot is a copy of the fixture's under its own id.
+      fake.bots.set("lv1main", { ...fake.bots.get("main")!, id: "lv1main" });
+      const chat = await database.transaction(me, async tx => {
+        await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile) VALUES ($1,$2,$3,$4,'lv1main',$5)`,
+          [me.organizationId, me.projectId, me.userId, origin, JSON.stringify({ id: "lv1main", name: "moni", instanceId: "local", model: "demo", intensity: "" })]);
+        const id = await createMainBotSession(tx,randomUUID());
+        await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/lv1main"]);
+        return id;
+      });
+      // A hand-over with a written time in this chat, its result delivered, its check failing.
+      const check = await database.transaction(me, async tx => {
+        const said = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
+        const {routingId} = await beginRouting(tx,actor,{chat,bot:"lv1main",message:said,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+        await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
+          THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
+          ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
+        await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5}]},true);
+        const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
+        await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
+          'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
+        return link!;
+      }).then(async link => { await deliverReal(me, link.r); return link.c; });
+      const toMain = () => fake.messages.filter(m => m.bot === "lv1main").map(m => m.text);
+      const send = async (message: string, extra: object = {}, action = "chat") => {
+        await new Promise(r => setTimeout(r, 15));
+        const n = toMain().length;
+        const requestId = randomUUID();
+        const r = await http("/chats/messages", { requestId, chatId: chat, message, ...extra });
+        expect(r.statusCode, r.body).toBe(200);
+        // The router runs in the background: refresh until this very turn holds its saved reply.
+        let turn: { status: string; answer: string | null; action: string | null } | undefined;
+        // followChats moves a routed turn on every 750 ms (planner sent, planner read, main Bot read).
+        for (let i = 0; i < 200 && !(turn?.status === "READY" && turn.answer && turn.action === action); i++) {
+          await new Promise(r => setTimeout(r, 50));
+          await http(`/chats/${chat}/refresh`, {});
+          [turn] = (await database.transaction(me, tx => tx.query<{ status: string; answer: string | null; action: string | null }>(
+            "SELECT status,answer,routing->>'action' AS action FROM monitor_chat_turns WHERE request_id=$1", [requestId]))).rows;
+        }
+        expect(turn, message).toMatchObject({ status: "READY", action });
+        expect(toMain().length, message).toBe(n + (action === "chat" ? 1 : 0));
+        return { sent: toMain().at(-1)!, answer: turn!.answer! };
+      };
+      // P1-5: a quoted message still gets the facts on the main thread.
+      const quoted = await send("[lv1接线] 按这个写开场白", { replyTo: { author: "moni", text: "我建议演示退款。" } });
+      // R2-test F5: what the pick said then, from its delivered file (the real chain leaves no done report).
+      expect(quoted.sent).toContain("当时的结果是：推荐：退款流程");
+      expect(quoted.sent).not.toContain("没有摘要");
+      // Round 6: on the main thread the one limit is the one it can write by, and the reason is said once.
+      // R2-test F11: the reason is for this one reply (the line stays in the thread's history).
+      const { ONCE_LIMIT, TOLD_LIMIT } = await import("../follow-links.ts");
+      expect(quoted.sent).toContain(ONCE_LIMIT);
+      expect(quoted.sent).not.toContain(FOLLOW_LIMIT);
+      // The revise callback tells the thread only what changed: the same facts are not sent twice.
+      const again = await send("[lv1接线] 再写短一点");
+      expect(again.sent).not.toContain("这条结果现在未定");
+      // R2-test F8: the quoted reply told the owner, so the planner's next round has the fact marked as told.
+      const { ALREADY_TOLD } = await import("../follow-links.ts");
+      const plannerSaw = fake.messages.filter(m => m.text.includes('"新消息":"[lv1接线] 再写短一点"')).at(-1)!.text;
+      expect(plannerSaw).toContain(`"提示":"${ALREADY_TOLD}"`);
+      // R2-test F11: told, the planner's limit asks for no reason.
+      expect(plannerSaw).toContain(TOLD_LIMIT);
+      // The check's result changes right after a baseline is kept: by the revise callback ([lv1翻转], the check passes)
+      // or by inspect() before the planner is asked ([lv1答], it fails again).
+      await pool.query(`CREATE FUNCTION ${schema}.lv1_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.message LIKE '%[lv1翻转]%' AND NEW.routing->'facts' ? 'carried' AND NOT coalesce(OLD.routing->'facts' ? 'carried', false) THEN
+            UPDATE monitor_tasks SET watch_state=watch_state||jsonb_build_object('runs',3,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','通过')
+              WHERE id='${check}';
+          ELSIF NEW.message LIKE '%[lv1答]%' AND NEW.routing->>'state'='sending' AND NEW.routing->'facts' ? 'baseline'
+              AND OLD.routing->>'state' IS DISTINCT FROM 'sending' THEN
+            UPDATE monitor_tasks SET watch_state=watch_state||jsonb_build_object('runs',4,'lastRunAt',clock_timestamp(),'lastOk',false,'lastDetail','退出码 1')
+              WHERE id='${check}';
+          END IF; RETURN NEW; END $$`);
+      await pool.query(`CREATE TRIGGER lv1_flip AFTER UPDATE ON ${schema}.monitor_chat_turns FOR EACH ROW EXECUTE FUNCTION ${schema}.lv1_flip()`);
+      try {
+        // runTurn, before the chat reply is saved: the reply notes the result that changed while it was written.
+        const flipped = await send("[lv1接线][lv1翻转] 开场白定稿");
+        expect(flipped.answer).toContain("刚有新结果");
+        expect(flipped.answer).toContain("已通过");
+        // inspect() kept the planner's baseline; complete() notes the change on the planner's own answer.
+        // The planner reads the earlier turns too: only this tag may answer now.
+        plans.clear();
+        plans.set("[lv1答]", () => ({ action: "answer", text: "可以照这个讲。" }));
+        const answered = await send("[lv1答] 开场白能用吗", {}, "answer");
+        expect(answered.answer).toContain("可以照这个讲。");
+        expect(answered.answer).toContain("没通过，以最新结果为准");
+      } finally {
+        await pool.query(`DROP TRIGGER lv1_flip ON ${schema}.monitor_chat_turns`);
+      }
+    } finally {
+      plans.clear();
+      for (const [k, v] of saved) plans.set(k, v);
+      fake.bots.delete("lv1main");
+      await personal.close();
+    }
+  }, 90_000);
+
+  // Review P1-7: the worker's own entries. check() with the deadline already past schedules no re-run; managedMessage
+  // gives a sub-Bot of the same chat the limit line while a linked check fails.
+  it("liveliness v1 through the worker: a check passing after the deadline is never scheduled, and a brief of the same chat carries the limit line", async () => {
+    const { activeTargets, finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { FOLLOW_LIMIT } = await import("../follow-links.ts");
+    const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR", "MONITOR_TASK_DAILY_LIMIT"] as const;
+    const savedEnv = env.map(k => process.env[k]);
+    delete process.env.MONITOR_SANDBOX_FALLBACK;
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox");
+    // Earlier tests of this file spend the fixture member's default daily budget.
+    process.env.MONITOR_TASK_DAILY_LIMIT = "100000";
+    await simulatedSandbox();
+    const savedPlans = new Map(plans);
+    const sub = fake.hooks.sub;
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    try {
+      const chat = await database.transaction(user, async tx => {
+        const id = await createMainBotSession(tx,randomUUID());
+        await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+        return id;
+      });
+      // One routed message of this chat, dated so that 明早 is tomorrow; returns the tasks it made, in item order.
+      // The candidates are this chat's open tasks, as the router snapshots them (R2-test F7: a watching check is one).
+      const hand = (message: string, items: object[]) => database.transaction(user, async tx => {
+        const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
+          THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
+          ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
+        await finishRouting(tx,actor,origin,routingId,{action:"work",items} as never,true);
+        return (await tx.query<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", ["follow:" + routingId + "%"])).rows.map(r => r.id);
+      });
+      // The pick is never run here: it is delivered by hand, in the real chain's shape (R2-test F5).
+      const deliverPick = async (id: string) => {
+        await pool.query(`DELETE FROM ${schema}.jobs WHERE aggregate_id=$1 AND status='QUEUED'`, [id]);
+        await deliverReal(user, id);
+      };
+      // 1. The watch's first check passes only after the owner's time: it is ended, and no re-run is queued.
+      plans.clear();
+      plans.set("[lv1截止]", () => ({ capability: "lv1-watch", subBot: spec("lv1-watch"),
+        acceptance: { checks: [{ kind: "exit_code", command: ["node", "-e", "process.exit(0)"] }] } }));
+      const [pick, watch] = await hand("明早十点演示，帮我挑条流程。[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。",
+        [{ kind: "task", quote: "明早十点演示，帮我挑条流程。" }, { kind: "watch", quote: "[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。", minutes: 5 }]);
+      await deliverPick(pick!);
+      expect(await q("SELECT 1 FROM monitor_follow_links WHERE check_task_id=$1", [watch])).toHaveLength(1);
+      await q("UPDATE monitor_follow_links SET until_at=clock_timestamp()-interval '1 minute' WHERE check_task_id=$1", [watch]);
+      const [checked] = await settle([watch!]);
+      expect(checked).toMatchObject({ status: "DONE", acceptance: "PASSED", follow: { ended: "deadline" } });
+      expect((await q<{ ended: unknown }>("SELECT watch_state->'ended' AS ended FROM monitor_tasks WHERE id=$1", [watch]))[0]!.ended).toBeTruthy();
+      expect(await q("SELECT 1 FROM jobs WHERE aggregate_id=$1 AND kind='task.watch' AND status='QUEUED'", [watch])).toEqual([]);
+      // 2. A second hand-over whose check now fails; then a third task of the same chat: its sub-Bot is told the limit.
+      plans.clear();
+      const [pick2, watch2] = await hand("后天下午3点再演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。",
+        [{ kind: "task", quote: "后天下午3点再演示，帮我挑条流程。" }, { kind: "watch", quote: "开场前有变化告诉我，每 5 分钟看一次。", minutes: 5 }]);
+      await deliverPick(pick2!);
+      await pool.query(`DELETE FROM ${schema}.jobs WHERE aggregate_id=$1 AND status='QUEUED'`, [watch2]);
+      await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
+        'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`, [watch2]);
+      let brief = "";
+      fake.hooks.sub = (soul, text, ws, latest) => {
+        if (!text.includes("opening.md")) return sub(soul, text, ws, latest);
+        brief = text;
+        return { files: { "opening.md": "开场白" }, reply: "写好了" };
+      };
+      // The spec carries this chat's earlier turns, so the plan writes its own brief (never the main-session record).
+      plans.set("[lv1开场白]", () => ({ capability: "lv1-opening", subBot: spec("lv1-opening"),
+        brief: { goal: "写一份演示开场白 opening.md", context: "用户要在演示开场时用", userWords: ["存成文件"],
+          deliverable: "任务工作区里的 opening.md", done: "opening.md 含「开场」", limits: "只在任务工作区读写" },
+        acceptance: { checks: [{ kind: "file_contains", path: "opening.md", text: "开场" }] } }));
+      const [write] = await hand("[lv1开场白] 帮我写一下开场白，存成文件。", [{ kind: "task", quote: "[lv1开场白] 帮我写一下开场白，存成文件。" }]);
+      const [written] = await settle([write!]);
+      expect(written, written!.summary).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect(brief).toContain("已知限制");
+      expect(brief).toContain(FOLLOW_LIMIT);
+      expect(brief).toContain("的结果依赖「开场前有变化告诉我，每 5 分钟看一次」");
+      // The ended link of step 1 is not told.
+      expect(brief.match(/的结果依赖/g)).toHaveLength(1);
+    } finally {
+      plans.clear();
+      for (const [k, v] of savedPlans) plans.set(k, v);
+      fake.hooks.sub = sub;
+      simulateSandboxForTests(undefined);
+      env.forEach((k, i) => { if (savedEnv[i] === undefined) delete process.env[k]; else process.env[k] = savedEnv[i]; });
+    }
+  }, 90_000);
 });
