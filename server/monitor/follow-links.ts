@@ -50,10 +50,13 @@ export function untilLabel(at: Date, said: Date): string {
 const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
 const TIME = /(今天|今晚|明天|明早|明晚|后天)(早上|上午|中午|下午|晚上)?(\d{1,2}|十[一二]?|[一二两三四五六七八九])(?:点|时)(半|(\d{1,2})分)?/g;
 
-// 「开场前」「演示之前」「到开会为止」 in the follow-up sentence; not 前端、之前那条、目前、提前.
+// 「开场前」「演示之前」「到开会为止」 in the follow-up sentence; not 前端、之前那条、目前、提前、此前 (R3 N5), and not 前
+// with an amount after it (「开会前一小时」「前 30 分钟」 is another time than the event's, R3 N5).
 // shortcut: a word list, not a parser; a miss gives no deadline (the watch keeps running as before), widen it on a real miss.
-const BEFORE_EVENT = /(?<![目当以提眼])(?:之前|前|为止)(?=[有每都就一随如要若，,。；;！!\s]|$)/;
+const AMOUNT = /\s*[\d一二两三四五六七八九十半几]+\s*个?\s*(?:小时|钟头|分钟|分|刻钟|刻|天|日|周|星期|秒)/.source;
+const BEFORE_EVENT = new RegExp(`(?<![目当以提眼此])(?:之前|前|为止)(?!${AMOUNT})(?=[有每都就一随如要若，,。；;！!\\s]|$)`);
 const DUE = /^(?:之前|前|为止)/;
+const AMOUNT_BEFORE = new RegExp(`^(?:之前|以前|前)${AMOUNT}`);
 
 /**
  * The deadline of the watch quoted by `quote` (review P1-4). Only a time the owner wrote counts, with an explicit
@@ -70,7 +73,8 @@ export function explicitUntil(message: string, quote: string, said: Date): { quo
   if (!quote || start < 0) return;
   const hits = [...message.matchAll(TIME)].map(m => ({ m, from: m.index!, to: m.index! + m[0].length }));
   const inside = hits.filter(h => h.from >= start && h.to <= start + quote.length);
-  if (inside.length) return inside.length === 1 ? timeOf(inside[0]!.m, said) : undefined;
+  // 「明早十点前一小时」 is not 10:00 either (R3 N5).
+  if (inside.length) return inside.length === 1 && !AMOUNT_BEFORE.test(message.slice(inside[0]!.to)) ? timeOf(inside[0]!.m, said) : undefined;
   if (!BEFORE_EVENT.test(quote) || hits.length !== 1 || DUE.test(message.slice(hits[0]!.to))) return;
   return timeOf(hits[0]!.m, said);
 }

@@ -75,6 +75,14 @@ describe("explicitUntil: only one time the owner wrote counts", () => {
     expect(until("明早十点演示，帮我挑条流程。前端测试每 5 分钟跑一次", "前端测试每 5 分钟跑一次")).toBeUndefined();
     expect(until("明早十点演示，帮我挑条流程。用之前那条测试每 5 分钟跑一次", "用之前那条测试每 5 分钟跑一次")).toBeUndefined();
     expect(until("明早十点演示，帮我挑条流程。目前有变化就告诉我，每 5 分钟看一次", "目前有变化就告诉我，每 5 分钟看一次")).toBeUndefined();
+    // R3 N5: 前 with an amount after it is not the event's time (一小时前 of it would be another deadline); 此前 is "so far".
+    expect(until("明天上午十点开会，帮我写提纲。开会前一小时有变化告诉我，每 5 分钟跑一下 npm test", "开会前一小时有变化告诉我，每 5 分钟跑一下 npm test")).toBeUndefined();
+    expect(until("明天上午十点开会，帮我写提纲。开会前两个小时有变化告诉我，每 5 分钟跑一下 npm test", "开会前两个小时有变化告诉我，每 5 分钟跑一下 npm test")).toBeUndefined();
+    expect(until("明天上午十点开会，帮我写提纲。开会前 30 分钟有变化告诉我，每 5 分钟跑一下 npm test", "开会前 30 分钟有变化告诉我，每 5 分钟跑一下 npm test")).toBeUndefined();
+    expect(until("明早十点演示，帮我挑条流程。此前有变化告诉我，每 5 分钟看一次", "此前有变化告诉我，每 5 分钟看一次")).toBeUndefined();
+    expect(until("帮我挑条流程。明早十点前一小时有变化告诉我，每 5 分钟看一次。", "明早十点前一小时有变化告诉我，每 5 分钟看一次。")).toBeUndefined();
+    // 一 that is not an amount still counts: 开场前一有变化就告诉我.
+    expect(until("明早十点演示，帮我挑条流程。开场前一有变化就告诉我，每 5 分钟看一次", "开场前一有变化就告诉我，每 5 分钟看一次")).toBe(at("2026-12-18T10:00:00").toISOString());
     expect(until(SAID, "不在这条消息里")).toBeUndefined();
   });
   it("review P2-10: a failure reminder says 异常; one written before the rename still counts as a problem", () => {
