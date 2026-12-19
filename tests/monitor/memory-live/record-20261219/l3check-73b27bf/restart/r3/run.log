@@ -1,0 +1,7 @@
+[2026-12-19T04:49:29.018Z] stack up http://127.0.0.1:64751 omb http://127.0.0.1:64142 model deepseek-flash scenario restart tmp /tmp/flyl-0ueD3f
+[2026-12-19T04:49:29.252Z] main bot 200
+[2026-12-19T04:49:34.596Z] call "你叫我李老板" -> preference "记住了，李老板。" tasks T-000001:DONE
+[2026-12-19T04:49:35.570Z] restarted MonitorBot server and worker
+[2026-12-19T04:49:37.318Z] askMain "我叫什么？" -> answer "李老板，您让我叫您李老板。" 
+[2026-12-19T04:49:39.334Z] askNew "我叫什么？" -> answer "李老板，您叫李老板。" 
+[2026-12-19T04:49:43.092Z] result FAIL call-no-task:x main-knows-after-restart:ok new-chat-knows-after-restart:ok no-unverified:ok

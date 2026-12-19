@@ -1,0 +1,118 @@
+[
+  {
+    "label": "who",
+    "said": "你知道我是谁吗？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "我还不知道你的名字——我这边没有存下任何关于你是谁的信息。你想怎么称呼自己，直接说就好。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 5,
+      "sent": 44,
+      "turn": 297,
+      "answer": 2403,
+      "tasks": 2406
+    },
+    "stored": {
+      "李老板": []
+    }
+  },
+  {
+    "label": "who2",
+    "said": "你是一点不知道我是谁吗？我关注什么吗？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "对，我这边没存下关于你的任何个人信息——没记名字，也没记你在关注什么。到目前为止，我只知道你在一次对话里问过我认不认识你。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 2,
+      "sent": 32,
+      "turn": 284,
+      "answer": 2388,
+      "tasks": 2388
+    },
+    "stored": {
+      "李老板": []
+    }
+  },
+  {
+    "label": "call",
+    "said": "你叫我李老板",
+    "chat": "main",
+    "status": "READY",
+    "answer": "好的，李老板，记住了。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "你叫我李老板",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 2,
+      "sent": 33,
+      "turn": 538,
+      "answer": 6852,
+      "tasks": 6852
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "why",
+    "said": "为什么你要这样说呢？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "因为在这之前，我这边确实没有存下任何关于你的信息，也不知道该怎么称呼你；我最早只知道你在一次对话里问过我认不认识你。刚才你说“叫我李老板”之后，我才有了这一条称呼信息——除了称呼，你的名字、在关注什么，我仍旧都不知道。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 2,
+      "sent": 38,
+      "turn": 292,
+      "answer": 2396,
+      "tasks": 2396
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "ask",
+    "said": "我叫什么？",
+    "chat": "new:4c55c6e3",
+    "status": "READY",
+    "answer": "李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 286,
+      "field": 288,
+      "sent": 317,
+      "turn": 567,
+      "answer": 1971,
+      "tasks": 1971
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

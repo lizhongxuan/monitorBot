@@ -1,0 +1,48 @@
+[
+  {
+    "label": "preference",
+    "preference": {
+      "topic": "文件命名",
+      "value": "交付的文件，文件名都用 qingzhu_ 开头"
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "work",
+    "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+    "chat": "new:f8f0b207",
+    "status": "READY",
+    "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+    "action": "work",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "水果颜色清单文件",
+        "status": "DONE",
+        "summary": "独立验收通过（3 项检查）",
+        "mainQuery": false,
+        "inChat": "this",
+        "files": [
+          "qingzhu_fruit_colors.csv"
+        ]
+      }
+    ],
+    "ms": {
+      "session": 289,
+      "field": 291,
+      "sent": 319,
+      "turn": 573,
+      "answer": 6186,
+      "tasks": 38212
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

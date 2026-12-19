@@ -1,0 +1,68 @@
+[
+  {
+    "label": "pref",
+    "said": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，以后给你的文件名都用 qingzhu_ 开头。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "记住",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 5,
+      "sent": 55,
+      "turn": 309,
+      "answer": 6622,
+      "tasks": 6624
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "work",
+    "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+    "chat": "new:40756561",
+    "status": "READY",
+    "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+    "action": "work",
+    "tasks": [
+      {
+        "receipt": "T-000002",
+        "title": "三种水果颜色清单",
+        "status": "NEEDS_CONFIRM",
+        "summary": "工作区已只有 qingzhu_水果颜色清单.md 且内容核对无误，没有可清理的脚本或配置文件；验收失败源于冻结的 check.mjs 自身在 ES module 作用域使用 r…",
+        "mainQuery": false,
+        "inChat": "this",
+        "files": [
+          "qingzhu_水果颜色清单.md"
+        ]
+      }
+    ],
+    "ms": {
+      "session": 285,
+      "field": 286,
+      "sent": 317,
+      "turn": 570,
+      "answer": 1972,
+      "tasks": 64032
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

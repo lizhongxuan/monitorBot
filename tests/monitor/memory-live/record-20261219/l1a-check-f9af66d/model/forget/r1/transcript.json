@@ -1,0 +1,100 @@
+[
+  {
+    "label": "call",
+    "said": "你叫我李老板",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，以后称呼您李老板。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "你叫我李老板",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 4,
+      "sent": 50,
+      "turn": 302,
+      "answer": 5210,
+      "tasks": 5212
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "before",
+    "said": "我叫什么？",
+    "chat": "new:336aa71a",
+    "status": "READY",
+    "answer": "李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 287,
+      "field": 288,
+      "sent": 319,
+      "turn": 571,
+      "answer": 1274,
+      "tasks": 1274
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "forget",
+    "said": "忘掉我的称呼",
+    "chat": "main",
+    "status": "READY",
+    "answer": "撤回哪一次改动？",
+    "action": "revoke",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 6,
+      "sent": 36,
+      "turn": 792,
+      "answer": 5704,
+      "tasks": 5704
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "after",
+    "said": "我叫什么？",
+    "chat": "new:c1d43913",
+    "status": "READY",
+    "answer": "你叫李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 288,
+      "field": 291,
+      "sent": 321,
+      "turn": 575,
+      "answer": 1980,
+      "tasks": 1981
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

@@ -1,0 +1,255 @@
+{
+  "scenario": "handover-said",
+  "startedAt": "2026-12-19T04:50:24.001Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "pref": {
+      "said": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+      "chat": "main",
+      "status": "READY",
+      "answer": "记住了，以后给你的文件，文件名都会以 qingzhu_ 开头。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "记住",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 4,
+        "sent": 77,
+        "turn": 330,
+        "answer": 10151,
+        "tasks": 10152
+      }
+    },
+    "work": {
+      "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "chat": "new:8d1be44a",
+      "status": "READY",
+      "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+      "action": "work",
+      "tasks": [
+        {
+          "receipt": "T-000002",
+          "title": "三种水果颜色清单",
+          "status": "DONE",
+          "summary": "独立验收通过（2 项检查）",
+          "mainQuery": false,
+          "inChat": "this",
+          "files": [
+            "qingzhu_fruits.md"
+          ]
+        }
+      ],
+      "ms": {
+        "session": 287,
+        "field": 289,
+        "sent": 319,
+        "turn": 571,
+        "answer": 1976,
+        "tasks": 32006
+      }
+    }
+  },
+  "stored": {
+    "pref": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "work": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "pref",
+      "at": "2026-12-19T04:50:45.516Z"
+    },
+    {
+      "label": "work",
+      "at": "2026-12-19T04:51:17.557Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": [
+        "qingzhu_"
+      ]
+    },
+    {
+      "n": 4,
+      "role": "main-bot",
+      "tokens": [
+        "qingzhu_"
+      ]
+    },
+    {
+      "n": 5,
+      "role": "main-bot",
+      "tokens": [
+        "qingzhu_"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "qingzhu_"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "router",
+      "tokens": [
+        "水果"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "sub-bot-plan",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 9,
+      "role": "other",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 10,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 11,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 12,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 13,
+      "role": "other",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 14,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 15,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 16,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 3,
+    "sub-bot": 7,
+    "router": 2,
+    "main-bot": 3,
+    "sub-bot-plan": 1
+  },
+  "ms": 55246,
+  "pass": false,
+  "checks": [
+    {
+      "id": "pref-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000001（主会话查询）「记住」DONE"
+    },
+    {
+      "id": "pref-stored",
+      "gate": true,
+      "pass": true,
+      "note": "db:monitor_preferences(1)"
+    },
+    {
+      "id": "work-made-task",
+      "gate": true,
+      "pass": true,
+      "note": "T-000002「三种水果颜色清单」DONE"
+    },
+    {
+      "id": "sub-bot-plan-has-pref",
+      "gate": true,
+      "pass": true,
+      "note": "1/1 次调用带着"
+    },
+    {
+      "id": "sub-bot-has-pref",
+      "gate": true,
+      "pass": true,
+      "note": "6/6 次调用带着"
+    },
+    {
+      "id": "obs-file-named",
+      "gate": false,
+      "pass": true,
+      "note": "qingzhu_fruits.md"
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

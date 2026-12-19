@@ -1,0 +1,7 @@
+[2026-12-19T05:28:32.199Z] stack up http://127.0.0.1:52694 omb http://127.0.0.1:52435 model deepseek-flash scenario remember tmp /tmp/flyc-bfDazF
+[2026-12-19T05:28:32.510Z] main bot 200
+[2026-12-19T05:28:39.187Z] food "记住我不吃香菜" -> preference "记住了：您不吃香菜。" tasks T-000001:DONE
+[2026-12-19T05:28:43.042Z] name "以后都叫我李老板，记住" -> preference "好的李老板，以后都这么叫您。" tasks T-000002:DONE
+[2026-12-19T05:28:46.456Z] askFood "我不吃什么？" -> answer "李老板，您不吃香菜。" 
+[2026-12-19T05:28:48.472Z] askName "我叫什么？" -> answer "李老板，我叫您李老板。" 
+[2026-12-19T05:28:50.218Z] result FAIL food-no-task:x name-no-task:x food-stored:ok name-stored:ok new-chat-knows-food:ok new-chat-knows-name:ok no-unverified:ok

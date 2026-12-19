@@ -1,0 +1,105 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "5e6503ce-03a0-4e08-a63d-7a5d1306e382",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "记住了，李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "a236cd4e-f4a4-4fd3-8d7c-0c422d078293",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "您叫李老板，我平时就这么称呼您。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "5e6503ce-03a0-4e08-a63d-7a5d1306e382",
+      "seq": "3",
+      "message": "忘掉我的称呼",
+      "answer": "撤回哪一次改动？",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "revoke"
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "d717dea5-41b5-46c7-85a5-8d197cce5c8e",
+      "seq": "4",
+      "message": "我叫什么？",
+      "answer": "李老板，您让我称呼您李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "5e6503ce-03a0-4e08-a63d-7a5d1306e382",
+      "main_turn": "b55a28b8-5848-4e6c-8c89-c51e66edf984",
+      "created_at": "2026-12-19T05:28:22.575Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "142574ad-79f9-43fa-88a2-8f5de1ae60a2",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "李老板",
+      "source": "chat",
+      "created_at": "2026-12-19T05:28:27.211Z",
+      "updated_at": "2026-12-19T05:28:27.211Z",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "说话",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "name",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T05:28:27.207Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {},
+      "occurred_at": "2026-12-19T05:28:27.207Z"
+    }
+  ]
+}

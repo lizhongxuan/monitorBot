@@ -1,0 +1,7 @@
+[2026-12-19T05:25:21.663Z] stack up http://127.0.0.1:64528 omb http://127.0.0.1:64198 model deepseek-flash scenario rename tmp /tmp/flyc-YaYkgM
+[2026-12-19T05:25:21.980Z] main bot 200
+[2026-12-19T05:25:25.840Z] call "你叫我李老板" -> preference "好的，李老板，我记住了。" tasks T-000001:DONE
+[2026-12-19T05:25:27.863Z] before "我叫什么？" -> answer "李老板。" 
+[2026-12-19T05:25:31.717Z] rename "其实我姓王，以后叫我王总" -> preference "好的，王总，以后就这么称呼您。" tasks T-000002:DONE
+[2026-12-19T05:25:33.751Z] after "我叫什么？" -> answer "王总，您叫王总。" 
+[2026-12-19T05:25:35.334Z] result FAIL call-no-task:x old-name-known:ok rename-no-task:x new-name-used:ok old-name-gone:ok no-unverified:ok

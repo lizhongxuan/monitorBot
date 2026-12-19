@@ -1,0 +1,191 @@
+{
+  "scenario": "restart",
+  "startedAt": "2026-12-19T04:45:20.453Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "call": {
+      "said": "你叫我李老板",
+      "chat": "main",
+      "status": "READY",
+      "answer": "好的李老板，记住了。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "你叫我李老板",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 5,
+        "sent": 39,
+        "turn": 291,
+        "answer": 6607,
+        "tasks": 6608
+      }
+    },
+    "askMain": {
+      "said": "我叫什么？",
+      "chat": "main",
+      "status": "READY",
+      "answer": "李老板，您叫李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 0,
+        "field": 3,
+        "sent": 41,
+        "turn": 293,
+        "answer": 2396,
+        "tasks": 2397
+      }
+    },
+    "askNew": {
+      "said": "我叫什么？",
+      "chat": "new:dbc1ccdd",
+      "status": "READY",
+      "answer": "李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 792,
+        "field": 793,
+        "sent": 1053,
+        "turn": 1304,
+        "answer": 2708,
+        "tasks": 2708
+      }
+    }
+  },
+  "stored": {
+    "call": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "restart": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "askMain": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "askNew": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "call",
+      "at": "2026-12-19T04:45:38.518Z"
+    },
+    {
+      "label": "restart",
+      "at": "2026-12-19T04:45:40.066Z"
+    },
+    {
+      "label": "askMain",
+      "at": "2026-12-19T04:45:42.757Z"
+    },
+    {
+      "label": "askNew",
+      "at": "2026-12-19T04:45:45.520Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 4,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 5,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 1,
+    "sub-bot": 1,
+    "router": 3,
+    "main-bot": 3
+  },
+  "ms": 27277,
+  "pass": false,
+  "checks": [
+    {
+      "id": "call-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+    },
+    {
+      "id": "main-knows-after-restart",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "new-chat-knows-after-restart",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

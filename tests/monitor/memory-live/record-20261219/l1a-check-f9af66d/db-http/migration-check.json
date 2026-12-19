@@ -1,0 +1,484 @@
+{
+  "at": "2026-12-19T05:34:55.764Z",
+  "rows": [
+    {
+      "id": "a0000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-admin",
+      "topic": "称呼",
+      "value": "称呼主人为「李老板」",
+      "kind": "preference",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000002",
+      "user_id": "fixture-admin",
+      "topic": "名字",
+      "value": "主人叫王总",
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000003",
+      "user_id": "fixture-admin",
+      "topic": "饮食偏好-香菜",
+      "value": "不吃香菜",
+      "kind": "preference",
+      "status": "active",
+      "use": "生活",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000004",
+      "user_id": "fixture-admin",
+      "topic": "结果格式",
+      "value": "交付的结果都用 CSV 文件",
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": "结果都用 Excel",
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000005",
+      "user_id": "fixture-admin",
+      "topic": "健康",
+      "value": "对花生过敏",
+      "kind": "preference",
+      "status": "active",
+      "use": "说话",
+      "sensitive": true,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000006",
+      "user_id": "fixture-admin",
+      "topic": "回复风格",
+      "value": "先说结论",
+      "kind": "preference",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000007",
+      "user_id": "fixture-admin",
+      "topic": "药品库存表格式",
+      "value": "药品库存表用 Excel，表头用中文",
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": true,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000008",
+      "user_id": "fixture-admin",
+      "topic": "报表",
+      "value": "报表用 Excel",
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-operator",
+      "topic": "称呼",
+      "value": "叫我小张",
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "user_id": "fixture-operator",
+      "topic": "结果格式",
+      "value": "结果用 Excel",
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": false,
+      "quote": null,
+      "previous_value": null,
+      "previous_quote": null,
+      "forgotten_at": null
+    }
+  ],
+  "checks": [
+    {
+      "id": "101 applied",
+      "pass": true,
+      "got": 1,
+      "want": 1
+    },
+    {
+      "id": "rows kept",
+      "pass": true,
+      "got": 10,
+      "want": 10
+    },
+    {
+      "id": "all active, none forgotten",
+      "pass": true,
+      "got": true,
+      "want": true
+    },
+    {
+      "id": "no quote invented for old rows",
+      "pass": true,
+      "got": true,
+      "want": true
+    },
+    {
+      "id": "A 名字 (newest name-like) is the name",
+      "pass": true,
+      "got": [
+        "name",
+        "说话",
+        false
+      ],
+      "want": [
+        "name",
+        "说话",
+        false
+      ]
+    },
+    {
+      "id": "A 称呼 (older name-like) is not left as an active preference",
+      "pass": false,
+      "got": "active preference",
+      "want": "ok",
+      "note": "设计 §2.1：称呼一人 1 条。迁移只把最新的标成 name；旧的若留成 active 偏好，档案和代答里会多一个称呼"
+    },
+    {
+      "id": "A 饮食偏好-香菜",
+      "pass": true,
+      "got": [
+        "preference",
+        "生活",
+        false
+      ],
+      "want": [
+        "preference",
+        "生活",
+        false
+      ]
+    },
+    {
+      "id": "A 结果格式",
+      "pass": true,
+      "got": [
+        "preference",
+        "交付",
+        false,
+        "结果都用 Excel"
+      ],
+      "want": [
+        "preference",
+        "交付",
+        false,
+        "结果都用 Excel"
+      ]
+    },
+    {
+      "id": "A 健康 private",
+      "pass": true,
+      "got": [
+        "preference",
+        "说话",
+        true
+      ],
+      "want": [
+        "preference",
+        "说话",
+        true
+      ]
+    },
+    {
+      "id": "A 回复风格",
+      "pass": true,
+      "got": [
+        "preference",
+        "说话",
+        false
+      ],
+      "want": [
+        "preference",
+        "说话",
+        false
+      ]
+    },
+    {
+      "id": "A 药品库存表格式 (known limit: 药 → sensitive)",
+      "pass": false,
+      "got": [
+        "preference",
+        "交付",
+        true
+      ],
+      "want": [
+        "preference",
+        "交付",
+        false
+      ],
+      "note": "交接「已知限制」：私事词表的「药」会挡住这类工作偏好"
+    },
+    {
+      "id": "A 甲项目 报表",
+      "pass": true,
+      "got": [
+        "preference",
+        "交付",
+        false
+      ],
+      "want": [
+        "preference",
+        "交付",
+        false
+      ]
+    },
+    {
+      "id": "B 称呼",
+      "pass": true,
+      "got": [
+        "name",
+        "说话"
+      ],
+      "want": [
+        "name",
+        "说话"
+      ]
+    },
+    {
+      "id": "B 结果格式",
+      "pass": true,
+      "got": [
+        "preference",
+        "交付"
+      ],
+      "want": [
+        "preference",
+        "交付"
+      ]
+    },
+    {
+      "id": "one active kind=name per member",
+      "pass": true,
+      "got": [
+        [
+          "fixture-admin",
+          1
+        ],
+        [
+          "fixture-operator",
+          1
+        ]
+      ],
+      "want": [
+        [
+          "fixture-admin",
+          1
+        ],
+        [
+          "fixture-operator",
+          1
+        ]
+      ]
+    },
+    {
+      "id": "active name-like topics per member",
+      "pass": false,
+      "got": [
+        [
+          "fixture-admin",
+          2
+        ],
+        [
+          "fixture-operator",
+          1
+        ]
+      ],
+      "want": [
+        [
+          "fixture-admin",
+          1
+        ],
+        [
+          "fixture-operator",
+          1
+        ]
+      ],
+      "note": "每人一个 active 称呼：按内容数（topic 像称呼的 active 行）"
+    },
+    {
+      "id": "by_moni A: source gone",
+      "pass": true,
+      "got": {},
+      "want": {}
+    },
+    {
+      "id": "by_moni B: source gone",
+      "pass": true,
+      "got": {},
+      "want": {}
+    },
+    {
+      "id": "silent notice, preference: excerpt gone",
+      "pass": true,
+      "got": "问：要不要用 CSV？\n答：用 CSV。\n出处：偏好",
+      "want": "问：要不要用 CSV？\n答：用 CSV。\n出处：偏好"
+    },
+    {
+      "id": "silent notice, spec: excerpt gone",
+      "pass": true,
+      "got": "问：重复的留哪条？\n答：留最新的。\n出处：你交代任务时的原话",
+      "want": "问：重复的留哪条？\n答：留最新的。\n出处：你交代任务时的原话"
+    },
+    {
+      "id": "silent notice, two-line quote: excerpt gone",
+      "pass": true,
+      "got": "问：表头？\n答：中文。\n出处：偏好",
+      "want": "问：表头？\n答：中文。\n出处：偏好"
+    },
+    {
+      "id": "silent notice of another event: untouched",
+      "pass": true,
+      "got": "做完了\n出处：别的「不该动」",
+      "want": "做完了\n出处：别的「不该动」"
+    },
+    {
+      "id": "old memory.preference.created: topic still there (not in 101's list)",
+      "pass": true,
+      "got": {
+        "topic": "饮食偏好-香菜",
+        "project": ""
+      },
+      "want": {
+        "topic": "饮食偏好-香菜",
+        "project": ""
+      }
+    },
+    {
+      "id": "old revoke.applied: value still there (not in 101's list)",
+      "pass": true,
+      "got": "交付的结果都用 CSV 文件",
+      "want": "交付的结果都用 CSV 文件"
+    },
+    {
+      "id": "RLS forced again on both tables",
+      "pass": true,
+      "got": [
+        [
+          "audit_log",
+          true,
+          true
+        ],
+        [
+          "monitor_preferences",
+          true,
+          true
+        ]
+      ],
+      "want": [
+        [
+          "audit_log",
+          true,
+          true
+        ],
+        [
+          "monitor_preferences",
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "monitor_chat_turns.forgotten_at",
+      "pass": true,
+      "got": [
+        "timestamp with time zone"
+      ],
+      "want": [
+        "timestamp with time zone"
+      ]
+    },
+    {
+      "id": "indexes",
+      "pass": true,
+      "got": [
+        "monitor_preferences_forgotten",
+        "monitor_preferences_one_name",
+        "monitor_preferences_pkey",
+        "monitor_preferences_topic"
+      ],
+      "want": [
+        "monitor_preferences_forgotten",
+        "monitor_preferences_one_name",
+        "monitor_preferences_pkey",
+        "monitor_preferences_topic"
+      ]
+    },
+    {
+      "id": "second active name refused",
+      "pass": true,
+      "got": "23505",
+      "want": "23505"
+    },
+    {
+      "id": "forgotten without forgotten_at refused",
+      "pass": true,
+      "got": "23514",
+      "want": "23514"
+    },
+    {
+      "id": "source records accepted",
+      "pass": true,
+      "got": "inserted",
+      "want": "inserted"
+    },
+    {
+      "id": "forgotten row beside active of same topic accepted",
+      "pass": true,
+      "got": "inserted",
+      "want": "inserted"
+    }
+  ]
+}

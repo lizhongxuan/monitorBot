@@ -1,0 +1,100 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "fac73bda-2c35-495d-aba5-190cf510eb39",
+      "seq": "1",
+      "message": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+      "answer": "记住了：以后交给你的文件，文件名都以 qingzhu_ 开头。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "7f17e0c3-ef92-496d-8132-e3cbbd80f21c",
+      "seq": "2",
+      "message": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "answer": "清单正在整理，文件做好后我会直接发给你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "chat",
+        "trackTools": true
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "记住",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "fac73bda-2c35-495d-aba5-190cf510eb39",
+      "main_turn": "fd42e349-3b65-43c7-a3ba-89a6cc5da6a3",
+      "created_at": "2026-12-19T06:38:48.464Z"
+    },
+    {
+      "receipt": "T-000002",
+      "title": "整理一份三种常见水果和它们颜色的清单，做成文件",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "7f17e0c3-ef92-496d-8132-e3cbbd80f21c",
+      "main_turn": "5201ecf9-c983-46ab-8072-adfa2971217f",
+      "created_at": "2026-12-19T06:38:55.405Z"
+    },
+    {
+      "receipt": "T-000003",
+      "title": "三种水果颜色清单",
+      "status": "DONE",
+      "summary": "独立验收通过（2 项检查）；用量超过子 Bot 的上限（165773 / 120000 tokens）",
+      "parent_chat_id": "fac73bda-2c35-495d-aba5-190cf510eb39",
+      "main_turn": null,
+      "created_at": "2026-12-19T06:39:10.397Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "70216d79-4800-4470-88f3-d288bf357c20",
+      "subject_project": "",
+      "topic": "文件命名",
+      "value": "给主人的所有文件，文件名一律以 qingzhu_ 开头。",
+      "source": "chat",
+      "created_at": "2026-12-19T06:38:53.881Z",
+      "updated_at": "2026-12-19T06:38:53.881Z",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "交付",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "preference",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T06:38:53.874Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {},
+      "occurred_at": "2026-12-19T06:38:53.874Z"
+    }
+  ]
+}

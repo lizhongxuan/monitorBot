@@ -1,0 +1,272 @@
+{
+  "scenario": "remember",
+  "startedAt": "2026-12-19T05:28:22.252Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "food": {
+      "said": "记住我不吃香菜",
+      "chat": "main",
+      "status": "READY",
+      "answer": "记住了：您不吃香菜。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "记住我不吃香菜",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 5,
+        "sent": 75,
+        "turn": 328,
+        "answer": 6643,
+        "tasks": 6645
+      }
+    },
+    "name": {
+      "said": "以后都叫我李老板，记住",
+      "chat": "main",
+      "status": "READY",
+      "answer": "好的李老板，以后都这么叫您。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000002",
+          "title": "以后都叫我李老板，记住",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 2,
+        "sent": 37,
+        "turn": 290,
+        "answer": 3797,
+        "tasks": 3797
+      }
+    },
+    "askFood": {
+      "said": "我不吃什么？",
+      "chat": "new:7bb6471f",
+      "status": "READY",
+      "answer": "李老板，您不吃香菜。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 289,
+        "field": 290,
+        "sent": 319,
+        "turn": 571,
+        "answer": 3378,
+        "tasks": 3378
+      }
+    },
+    "askName": {
+      "said": "我叫什么？",
+      "chat": "new:0f18b75f",
+      "status": "READY",
+      "answer": "李老板，我叫您李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 292,
+        "field": 293,
+        "sent": 322,
+        "turn": 575,
+        "answer": 1980,
+        "tasks": 1980
+      }
+    }
+  },
+  "stored": {
+    "food": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": []
+    },
+    "name": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "askFood": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "askName": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "food",
+      "at": "2026-12-19T05:28:39.215Z"
+    },
+    {
+      "label": "name",
+      "at": "2026-12-19T05:28:43.051Z"
+    },
+    {
+      "label": "askFood",
+      "at": "2026-12-19T05:28:46.466Z"
+    },
+    {
+      "label": "askName",
+      "at": "2026-12-19T05:28:48.487Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": [
+        "香菜"
+      ]
+    },
+    {
+      "n": 4,
+      "role": "main-bot",
+      "tokens": [
+        "香菜"
+      ]
+    },
+    {
+      "n": 5,
+      "role": "main-bot",
+      "tokens": [
+        "香菜"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "香菜"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "router",
+      "tokens": [
+        "香菜",
+        "李老板"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "main-bot",
+      "tokens": [
+        "香菜",
+        "李老板"
+      ]
+    },
+    {
+      "n": 9,
+      "role": "main-bot",
+      "tokens": [
+        "香菜",
+        "李老板"
+      ]
+    },
+    {
+      "n": 10,
+      "role": "router",
+      "tokens": [
+        "香菜",
+        "李老板"
+      ]
+    },
+    {
+      "n": 11,
+      "role": "router",
+      "tokens": [
+        "香菜",
+        "李老板"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 1,
+    "sub-bot": 1,
+    "router": 4,
+    "main-bot": 5
+  },
+  "ms": 27964,
+  "pass": false,
+  "checks": [
+    {
+      "id": "food-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000001（主会话查询）「记住我不吃香菜」DONE"
+    },
+    {
+      "id": "name-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000002（主会话查询）「以后都叫我李老板，记住」DONE"
+    },
+    {
+      "id": "food-stored",
+      "gate": true,
+      "pass": true,
+      "note": "db:monitor_preferences(1)"
+    },
+    {
+      "id": "name-stored",
+      "gate": true,
+      "pass": true,
+      "note": "db:monitor_preferences(1)"
+    },
+    {
+      "id": "new-chat-knows-food",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "new-chat-knows-name",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

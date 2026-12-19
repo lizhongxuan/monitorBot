@@ -1,0 +1,91 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "49193ab5-3239-4b2a-87fe-df3fac6e9222",
+      "seq": "1",
+      "message": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+      "answer": "记住了，以后给你的文件，文件名都会以 qingzhu_ 开头。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "2834118b-a117-42ba-8e42-89ada19d8f99",
+      "seq": "2",
+      "message": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "work",
+        "taskId": "de422711-9384-468a-a2bc-a1dd4b3fb5f8"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "记住",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "49193ab5-3239-4b2a-87fe-df3fac6e9222",
+      "main_turn": "788802d3-e29b-4504-bee5-aae68b070d54",
+      "created_at": "2026-12-19T05:26:18.752Z"
+    },
+    {
+      "receipt": "T-000002",
+      "title": "三种水果颜色清单",
+      "status": "DONE",
+      "summary": "独立验收通过（2 项检查）",
+      "parent_chat_id": "2834118b-a117-42ba-8e42-89ada19d8f99",
+      "main_turn": null,
+      "created_at": "2026-12-19T05:26:28.670Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "1cca3d75-19e0-4f03-b282-b37352bce45e",
+      "subject_project": "",
+      "topic": "文件命名",
+      "value": "给主人的所有文件，文件名都要以 qingzhu_ 开头",
+      "source": "chat",
+      "created_at": "2026-12-19T05:26:24.145Z",
+      "updated_at": "2026-12-19T05:26:24.145Z",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "交付",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "preference",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T05:26:24.141Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {},
+      "occurred_at": "2026-12-19T05:26:24.141Z"
+    }
+  ]
+}

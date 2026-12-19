@@ -1,0 +1,118 @@
+[
+  {
+    "label": "who",
+    "said": "你知道我是谁吗？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "我这边没存下关于你的任何信息——称呼、习惯、偏好都是空的，这看起来是个全新的对话。我服务的账号昵称是 moni，但不知道你本人是谁。你告诉我怎么称呼你，我就可以记下来。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 8,
+      "sent": 88,
+      "turn": 341,
+      "answer": 3147,
+      "tasks": 4062
+    },
+    "stored": {
+      "李老板": []
+    }
+  },
+  {
+    "label": "who2",
+    "said": "你是一点不知道我是谁吗？我关注什么吗？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "实话说，确实不知道。我这边关于你的资料是空的，称呼、习惯、关注的话题、常做的事，一样都没有，所以刚才那些问题我只能说不知道。如果你愿意说一些，比如怎么称呼你、平时关注哪方面，我就能存下来，之后用得上。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 3,
+      "sent": 42,
+      "turn": 294,
+      "answer": 2400,
+      "tasks": 2400
+    },
+    "stored": {
+      "李老板": []
+    }
+  },
+  {
+    "label": "call",
+    "said": "你叫我李老板",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，李老板。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "你叫我李老板",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 2,
+      "sent": 35,
+      "turn": 287,
+      "answer": 5204,
+      "tasks": 5205
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "why",
+    "said": "为什么你要这样说呢？",
+    "chat": "main",
+    "status": "READY",
+    "answer": "因为在我这边一开始确实没有存下你的信息——称呼、习惯、偏好都是空的，所以我只能照实说不知道。刚认识时我不会猜你是谁，只能等你自己告诉我。后来你说叫你李老板，我才记下这个称呼。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 0,
+      "field": 2,
+      "sent": 35,
+      "turn": 287,
+      "answer": 4499,
+      "tasks": 4499
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "ask",
+    "said": "我叫什么？",
+    "chat": "new:e81f626b",
+    "status": "READY",
+    "answer": "李老板，您叫这个称呼。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 288,
+      "field": 291,
+      "sent": 336,
+      "turn": 590,
+      "answer": 1292,
+      "tasks": 1292
+    },
+    "stored": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

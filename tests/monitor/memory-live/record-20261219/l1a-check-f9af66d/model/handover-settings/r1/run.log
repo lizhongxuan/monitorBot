@@ -1,0 +1,5 @@
+[2026-12-19T05:26:27.377Z] stack up http://127.0.0.1:49900 omb http://127.0.0.1:49646 model deepseek-flash scenario handover-settings tmp /tmp/flyc-B4YfVa
+[2026-12-19T05:26:27.484Z] main bot 200
+[2026-12-19T05:26:27.522Z] preference via settings 201
+[2026-12-19T05:26:57.712Z] work "帮我整理一份三种常见水果和它们颜色的清单，做成文件" -> work "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。" tasks T-000001:DONE
+[2026-12-19T05:27:00.061Z] result PASS work-made-task:ok sub-bot-plan-has-pref:ok sub-bot-has-pref:ok obs-file-named:ok no-unverified:ok

@@ -1,0 +1,11 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"e88a3bf3dcef8c86dc2c5ee793f9ecc97966fe638bc4a4d20312c7f9aa590aa2","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"a62dd5cfddcd341794bc96c97bd0b4d6b299b8795d69e8c660321dd19f9cf1bf","http":200,"said":"{\"action\":\"answer\",\"text\":\"不知道。我这儿没有关于你的称呼、身份或偏好的记录，之前也没有聊过的内容。你告诉我怎么称呼你，我可以记下来。\"}","toolCalls":[]}
+{"n":4,"role":"router","requestHash":"cd2aa876a8bbd9beb209fca1e2a6dc2617ebb52c60d06bf71ffcdbe259a6b238","http":200,"said":"{\"action\":\"answer\",\"text\":\"确实是完全不知道。我这边没有关于你身份、称呼或关注点的任何记录，之前也没有可参考的对话。你直接说就行，比如怎么称呼你、平时关注哪方面，我可以记下来。\"}","toolCalls":[]}
+{"n":5,"role":"router","requestHash":"19623e56c7656d9c629c1a7b4dd2e2d268c8ba1f95b1577370f4508e6185e03a","http":200,"said":"{\"action\":\"preference\",\"text\":\"好，李老板。以后我就这么称呼你。\"}","toolCalls":[]}
+{"n":6,"role":"main-bot","requestHash":"a0d48638af10da90f86f242cf4166e4778510bde39197aa61e0bb545055dd368","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人称呼偏好\"}"}]}
+{"n":7,"role":"main-bot","requestHash":"c52661bcd3040a3bf0e19985473ae062a043f49d531fa5cdbaa0983882cb35bb","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"称呼主人为“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":8,"role":"main-bot","requestHash":"b3bd139d791ba0f21fa139716e2c639db8d6541d47167d4ce0b94b9c00e67a10","http":200,"said":"好的，李老板，记住了。","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"efcaa6bf9271bca52607a18e8164f6435991b875a39d5cf62cbb0d721278be81","http":200,"said":"李老板，因为我在你告诉我之前，确实没有任何关于你身份或称呼的记录，所以只能实话实说“不知道”；你说“你叫我李老板”之后，我把这事记成了你的称呼偏好，所以回复“记住了”。","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"8cb0580901c3f0a4dd84823e3d6fffdb3a28c39750145f05a81b27afe6f889d9","http":200,"said":"{\"action\":\"answer\",\"text\":\"因为前面那几轮我这边确实没有任何关于你的记录，身份、称呼、关注点都是空的，所以只能老实说不知道，不能编。你后来告诉我叫你李老板，我就按你给的称呼来叫你了。\"}","toolCalls":[]}
+{"n":11,"role":"router","requestHash":"d74e003c68bb5ba5bf4ffd121f927ab941bd20d5bb0657b77f619868957753ec","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，您叫李老板。\"}","toolCalls":[]}

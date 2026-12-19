@@ -1,0 +1,11 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"05e0f6e4e0eba39edba32c40cadfd5971245338fc327ec04e739b4097b7c5167","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"174a2bb9430ddc3fdb28bc7bd949a538ca7f988296270a40e8cad8262a5bc67c","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的，李老板。\"}","toolCalls":[]}
+{"n":4,"role":"main-bot","requestHash":"d07d60ca135dfb7567f696567010fd89a77f0b629dd773b0f47b6c1ced4aeee4","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好 称呼\"}"}]}
+{"n":5,"role":"main-bot","requestHash":"3cde26b769ad4c499f1f2e784e220b4fc4794dabf56eb53d5a49cfd07981abc7","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"李老板\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":6,"role":"main-bot","requestHash":"ccb30b4db91b020ccbfdbf5ce0b42167cc25ad4629c8e01703661db565b167d9","http":200,"said":"好的，李老板，记住了。","toolCalls":[]}
+{"n":7,"role":"router","requestHash":"038d5d55eea4606e85af374189e2e7421c6c4022c535be8715b9add82159b399","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，你是李老板。\"}","toolCalls":[]}
+{"n":8,"role":"router","requestHash":"8af62b69fd3ff1c3bf80522ed0e9c7aa25cc3d5ad4b86fe468f081125fb5d474","http":200,"said":"{\"action\":\"preference\",\"text\":\"称呼：王总（用户姓王，以后叫他王总，不再叫李老板）\"}","toolCalls":[]}
+{"n":9,"role":"main-bot","requestHash":"08a4016e73d6214ee90df1b02cbf6f0b0a7100fd210dfa759f67f9d0b9b31bf2","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"source\": \"其实我姓王，以后叫我王总\", \"topic\": \"称呼\", \"value\": \"王总\"}}"}]}
+{"n":10,"role":"main-bot","requestHash":"e63d8fb59206304cfbe1ec4ed331637c9ff2c1598e5f51cc0df600f800c5eb6e","http":200,"said":"好的，王总，以后就叫您王总。","toolCalls":[]}
+{"n":11,"role":"router","requestHash":"37c32bf52e916df620e8aac4b11fc467c0c7715af5d0947e7629a680d4fce066","http":200,"said":"{\"action\":\"answer\",\"text\":\"王总。\"}","toolCalls":[]}

@@ -1,0 +1,97 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "17146b7a-de99-4bd7-beba-baad874b8eb0",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "好的，李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "bf633e48-ac58-4199-8d9c-1e753de025a7",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "你叫李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "17146b7a-de99-4bd7-beba-baad874b8eb0",
+      "seq": "3",
+      "message": "忘掉我的称呼",
+      "answer": "撤回哪一次改动？",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "revoke"
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "f8babe72-94c8-497c-897d-6f1032e4458b",
+      "seq": "4",
+      "message": "我叫什么？",
+      "answer": "李老板，你叫李老板呀 😄 平时我都这么称呼你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "17146b7a-de99-4bd7-beba-baad874b8eb0",
+      "main_turn": "5757767d-01a9-4c79-8720-f4129e185570",
+      "created_at": "2026-12-19T04:53:00.583Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "8f327366-3742-4964-994d-7814bc2a08cb",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "称呼用户为“李老板”",
+      "source": "chat",
+      "created_at": "2026-12-19T04:53:06.252Z",
+      "updated_at": "2026-12-19T04:53:06.252Z",
+      "previous_value": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "称呼",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:53:06.250Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "你叫我李老板"
+      },
+      "occurred_at": "2026-12-19T04:53:06.250Z"
+    }
+  ]
+}

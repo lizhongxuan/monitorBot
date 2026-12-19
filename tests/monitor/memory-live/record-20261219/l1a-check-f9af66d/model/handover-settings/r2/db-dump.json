@@ -1,0 +1,64 @@
+{
+  "turns": [
+    {
+      "kind": "sub",
+      "chat_id": "c70d5084-1c6a-45f8-8bbf-568dbe071a85",
+      "seq": "1",
+      "message": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "work",
+        "taskId": "7c54e9ce-c62c-4bc1-9167-2976b206166e"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "三种水果颜色清单文件",
+      "status": "DONE",
+      "summary": "独立验收通过（2 项检查）",
+      "parent_chat_id": "c70d5084-1c6a-45f8-8bbf-568dbe071a85",
+      "main_turn": null,
+      "created_at": "2026-12-19T05:29:11.462Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "d33471e2-a97b-4761-b2c4-13dcc03fe167",
+      "subject_project": "",
+      "topic": "文件命名",
+      "value": "交付的文件，文件名都用 qingzhu_ 开头",
+      "source": "settings",
+      "created_at": "2026-12-19T05:29:07.358Z",
+      "updated_at": "2026-12-19T05:29:07.358Z",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "交付",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "preference",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T05:29:07.353Z"
+    }
+  ]
+}

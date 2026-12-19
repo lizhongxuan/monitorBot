@@ -1,0 +1,10 @@
+omb 80570 /tmp/flyl-0ueD3f/omb-home
+server 81432 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+worker 81433 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+worker 82961 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+server 82962 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes (restarted by memory-live)
+kept results of 1 tasks
+reconciled reconcile
+reconciled reconcile-matured
+kept stopped cluster /tmp/flyl-0ueD3f/pg (database flyl_memory_test)
+stopped all 2026-12-19T04:49:43.091Z
