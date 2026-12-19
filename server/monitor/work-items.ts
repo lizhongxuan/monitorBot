@@ -262,10 +262,12 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         ...(r.evidence?.length ? { detail: { checks: r.evidence } } : {}) });
     }
     // 4. Steps of every attempt: earlier ones as recorded when they ended, the current one live.
+    const executor = t.owner_kind === "sub" ? t.managed_bot_id : null;
     const runs: StepsRow[] = [...of(attempts, t.id),
-      ...(t.step_count ? [{ task_id: t.id, task_revision: t.revision, attempt: t.attempt, managed_bot_id: t.owner_kind === "sub" ? t.managed_bot_id : null,
+      ...(t.step_count ? [{ task_id: t.id, task_revision: t.revision, attempt: t.attempt, managed_bot_id: executor,
         steps: t.steps, step_count: t.step_count, ended_at: t.updated_at }] : [])];
-    const live = ["RUNNING", "PAUSING"].includes(t.status);
+    const live = t.status === "RUNNING" && !t.pending;
+    if (live) sub(executor); // The executor may have started but not reported its first step yet.
     for (const a of runs) {
       const steps = a.steps ?? [];
       const g = sub(a.managed_bot_id);
@@ -275,8 +277,10 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         const s = stepView(raw);
         if (!s) return;
         const index = a.step_count - steps.length + i + 1;
-        const last = current && live && i === steps.length - 1;
-        into(a.managed_bot_id).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, !!stepLineId(raw), last ? "running" : s.result === "失败" ? "failed" : "done"));
+        // Only an unfinished operation can be live. Receipts and progress messages are already recorded facts.
+        const running = current && live && i === steps.length - 1 && (s.tool || s.target) && (!s.result || s.result === "未记录结果");
+        const status = s.result === "失败" ? "failed" : running ? "running" : "done";
+        into(a.managed_bot_id).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, !!stepLineId(raw), status));
       });
     }
     // 5. What the sub-Bot said about an attempt (its word, not the verdict).
@@ -370,7 +374,13 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     // A title generated after a task ended (and stale running steps) must not replace its outcome.
     const result = moni.find(i => i.kind === "result");
     newest = result ? { g: groups[0]!, i: result } : active ?? newest;
-    const latest: WorkLatest | undefined = newest && { actor: newest.g.actor.name, title: newest.i.title, line: newest.i.line, at: newest.i.at, status: newest.i.status };
+    let latest: WorkLatest | undefined = newest && { actor: newest.g.actor.name, title: newest.i.title, line: newest.i.line, at: newest.i.at, status: newest.i.status };
+    // Between calls, show the executor's state after the history without inventing a step or changing counts.
+    if (live && !active) {
+      const owner = groups.find(g => g.actor.botId === executor)!;
+      owner.current = "正在执行";
+      latest = { actor: owner.actor.name, title: owner.current, line: "", at: iso(t.updated_at), status: "running" };
+    }
     out.set(t.id, { taskId: t.id, revision: t.revision, groups: groups.map(g => g.attempts?.length ? g : (({ attempts: _a, ...rest }) => rest)(g)),
       total, ...(latest ? { latest } : {}) });
   }

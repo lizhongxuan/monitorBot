@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sourceSteps } from "../routes/monitor/native-run.ts";
 import { seedLocalFixture } from "./seed.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
@@ -216,6 +217,42 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     const after = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
     expect(after.latest).toMatchObject({ actor: "导出助手", title: "写入文件", status: "running" });
     expect((await tx(t => workFor(t, [id], "moni", false))).get(id)!.latest).toEqual(after.latest);
+  });
+
+  it("keeps receipts, progress and settled calls distinct from the live executor", async () => {
+    const id = await task("检查导出记录");
+    const call = { id: "call", role: "bot", kind: "activity", at: 1000, tool: { name: "asset_search" } };
+    const success = { ...call, tool: { ...call.tool, ok: true } };
+    const receipt = { id: "card", role: "bot", kind: "options", at: 1100, card: { requestType: "permission", answered: "allow" } };
+    const project = async (lines: Parameters<typeof sourceSteps>[0], status = "RUNNING") => {
+      await run("UPDATE monitor_tasks SET status=$2,attempt=1,native_run=$3::jsonb WHERE id=$1",
+        [id, status, JSON.stringify({ since: 1, steps: sourceSteps(lines) })]);
+      const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
+      const light = (await tx(t => workFor(t, [id], "moni", false))).get(id)!;
+      expect(light.latest).toEqual(work.latest);
+      const group = work.groups[0]!;
+      expect(work.total).toBe(group.items.length);
+      return { current: group.current, latest: work.latest, steps: group.items.filter(i => i.kind === "step") };
+    };
+    const starting = await project([]);
+    expect(starting.latest).toMatchObject({ title: "正在执行", status: "running" });
+    expect(starting.steps).toHaveLength(0);
+    const authorized = await project([success, receipt]);
+    expect(authorized.steps.map(i => [i.title, i.status])).toEqual([["调用工具", "done"], ["已授权本次调用", "done"]]);
+    expect(authorized.current).toBe("正在执行");
+    expect(authorized.latest).toMatchObject({ actor: "moni", title: authorized.current, status: "running" });
+    expect((await project([success])).steps[0]?.status).toBe("done");
+    expect((await project([{ ...call, tool: { ...call.tool, ok: false } }])).steps[0]?.status).toBe("failed");
+    expect((await project([{ ...receipt, kind: "text", text: "已读到记录" }])).steps[0]?.status).toBe("done");
+    const next = await project([receipt, { ...call, at: 1200 }]);
+    expect(next.current).toBeUndefined();
+    expect(next.steps.map(i => i.status)).toEqual(["done", "running"]);
+    expect(next.latest).toMatchObject({ title: "调用工具", status: "running" });
+    for (const state of ["NEEDS_CONFIRM", "PAUSING", "PAUSED", "UNKNOWN", "DONE"]) {
+      const idle = await project([call], state);
+      expect(idle.current).toBeUndefined();
+      expect(idle.steps.some(i => i.status === "running")).toBe(false);
+    }
   });
 
   it("finds a step's stored line for its tool call, in the current or an earlier attempt", async () => {

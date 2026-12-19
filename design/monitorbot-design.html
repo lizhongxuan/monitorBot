@@ -3614,6 +3614,7 @@ const WORK_SEED={
     W('moni','10:49','failed','验收：2 项里 1 项没过（第 1 次）','看到：客户名为空时这一列是 undefined。要求：留空',{text:'看到：测试看护跑出 2/3，「客户名为空时留空」没过，这一列写成了 undefined。\n要求：没有客户名的就留空（你的原话「没有客户名的就留空，别编」）。\n→ 让代码助手返工，这是第 1 次，最多 2 次。',
       checks:[{name:'导出测试全部通过',ok:false,note:'看到 2/3'},{name:'orders.csv 第二列是「客户名称」',ok:true}]}),
     W('moni','10:50','done','让「代码助手」返工（第 1 次）','空值写空字符串，不写 undefined',{text:'测试看护跑出来：客户名为空时这一列是 undefined。改成空字符串，再交回。返工最多 2 次，用完还不过，就来问你。'}),
+    W('B3','10:51','done','操作授权','你同意了',{answered:'已允许这次调用'}),
     W('B3','10:52','running','改空值的写法','src/export/orders.ts：空值写成空字符串',{tool:'write_file'})
   ],
   // G6、U7：做不下去的任务。返工 1 次后还是读不到日历，moni 停下问你；顶部那句和主会话那张卡是同一句。
@@ -3663,7 +3664,7 @@ function taskWork(j){
     const steps=taskSteps(j).filter(([,v])=>!/^你答/.test(v));
     steps.forEach(([time,text],i)=>{
       const last=i===steps.length-1;
-      const status=!last?'done':j.state==='运行中'?'running':j.state==='失败'?'failed':'done';
+      const status=last&&j.state==='失败'?'failed':'done';
       items.push(W(sub?bot:'moni',time,status,text,''));
     });
     const end=steps.at(-1)?.[0]||start,verdict=roleHost.accept[j.id];
@@ -3695,10 +3696,17 @@ function taskWork(j){
   if(cards.length||j.state==='等你决定'){
     items.push(W('moni',latest,'ask',j.ask?'问你：'+j.ask:j.state==='验收后被改过'?'验收后被改过，问你用哪份':'有个问题需要确认',j.ask?'子 Bot 拿不准，你的偏好里也没说过':j.state==='验收后被改过'?'result.json 在验收后被改过，现在这份没核对过，在下面选':'在下面直接答',{card:cards.join('')||(j.id==='JOB-3'?roleSubAskCard():'')}));
   }
+  const executing=jobStatus(j)==='运行中'&&!items.some(x=>x.status==='running'||x.status==='ask');
   const order=[...new Set(['moni',...items.map(x=>x.who)])];
+  if(executing&&sub&&!order.includes(bot))order.push(bot);
   // 同一分钟里按记录先后，不按字面排。
   const groups=order.map(who=>({who,name:who==='moni'?name:botLabel(who),ver:who==='moni'?0:botVer(who),items:items.map((x,i)=>({...x,i})).filter(x=>x.who===who).sort((a,b)=>a.time.localeCompare(b.time)||a.i-b.i)}));
-  return groups.filter(g=>g.items.length);
+  // 授权与工具结果是历史记录。两步之间只显示执行状态，不增加记录数。
+  if(executing){
+    const owner=groups.find(g=>g.who===(sub?bot:'moni'));
+    if(owner)owner.current='正在执行';
+  }
+  return groups.filter(g=>g.items.length||g.current);
 }
 const firstLine=s=>String(s||'').split('\n').find(l=>l.trim())||'';
 // 最新一项：任务列表和子会话共用这个更新时间（和服务端 TaskView.work.latest 同一个意思）。同一分钟取后记的。
@@ -3717,8 +3725,11 @@ function taskNow(j){
     return taskLatest(j);
   }
   let now;
-  for(const g of taskWork(j))for(const x of g.items)if(['running','ask'].includes(x.status)&&(!now||x.time>=now.time))now={...x,name:g.name};
-  return now||taskLatest(j);
+  const groups=taskWork(j);
+  for(const g of groups)for(const x of g.items)if(['running','ask'].includes(x.status)&&(!now||x.time>=now.time))now={...x,name:g.name};
+  if(now)return now;
+  const owner=groups.find(g=>g.current);
+  return owner?{name:owner.name,status:'running',title:owner.current,line:''}:taskLatest(j);
 }
 function hasWorkDetail(x){
   return x.status!=='ask'&&!!(x.text||x.tool||x.checks?.length||x.files?.length||x.answered||x.raw?.length||x.act);
@@ -3775,14 +3786,15 @@ function workGroupHtml(j,g){
   // 只有子 Bot 的步骤会很多：超过 6 项先收起前面的。moni 的每一项都是要你看得到的决定，不收。
   const sub=g.who!=='moni',more=ui.workMore?.[j.id+'-'+g.who],hidden=more||!sub?0:Math.max(0,g.items.length-WORK_STEPS_SHOWN);
   const shown=g.items.slice(hidden);
-  const candidate=sub&&g.items.every(x=>x.candidate);
+  const current=g.current?`<li><div class="work-head" role="status"><span class="work-state" data-status="running" aria-hidden="true"></span><strong>${esc(g.current)}</strong></div></li>`:'';
+  const candidate=sub&&!g.current&&g.items.every(x=>x.candidate);
   const label=candidate?'未接手 · '+g.items[0].name:(sub?'子 Bot · ':'')+g.name;
   const actor=`<span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span><span>${esc(label)}</span>`;
   return `<section class="work-group" aria-label="${esc(label)} 做的">
-    <h3 class="work-actor${candidate?' candidate':''}">${sub&&!candidate?`<button type="button" class="link work-session" data-do="jobInfo:${j.id}" title="查看这件任务的子会话">${actor}</button>`:actor}${g.ver?`（第 ${g.ver} 版）`:''}<small>${g.items.length} 项</small>
+    <h3 class="work-actor${candidate?' candidate':''}">${sub&&!candidate?`<button type="button" class="link work-session" data-do="jobInfo:${j.id}" title="查看这件任务的子会话">${actor}</button>`:actor}${g.ver?`（第 ${g.ver} 版）`:''}${g.items.length?`<small>${g.items.length} 项</small>`:''}
       ${sub&&!candidate?link('改进档案','roleBot:'+g.name,'work-record'):''}</h3>
     ${hidden?`<button type="button" class="link work-more" data-do="roleWorkMore:${j.id}-${g.who}">前面还有 ${hidden} 项 · 展开</button>`:''}
-    <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}</ol></section>`;
+    <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}${current}</ol></section>`;
 }
 // U2、U5、U7：任务头一句话说现在到哪。和列表第二行、moni 答「做到哪了」用同一个来源（taskStep）。
 // 做不下去的任务写那张卡的标题（主会话卡、这里、moni 的话是同一句）。

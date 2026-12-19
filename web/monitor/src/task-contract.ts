@@ -218,6 +218,8 @@ export type WorkIoView = { available: true; sources?:ReturnType<typeof import(".
 export interface WorkGroup {
   actor: { kind: "main" | "sub"; name: string; botId: string | null };
   items: WorkItem[];
+  /** Live executor status between steps. Never counted or persisted as a work item. */
+  current?: string;
   /** Sub-Bot groups: steps per attempt, the same numbers the sub-session shows ("执行过程 · N 步"). */
   attempts?: { attempt: number; steps: number; hidden: number }[];
 }

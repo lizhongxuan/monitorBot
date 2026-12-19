@@ -572,6 +572,38 @@ try {
   await denied.locator("summary").click();
   assert((await denied.locator(".source-body").innerText()).includes(longPath));
   await child.close();
+
+  // The tool has already succeeded. The upstream receipt and the later local decision are both history.
+  const activity = [
+    { at: Date.now() - 3000, label: "调用工具", tool: "asset_search", result: "成功" },
+    { at: Date.now() - 2900, label: "已授权本次调用" },
+  ];
+  const updateExecution = () => run(`UPDATE monitor_tasks SET status='RUNNING',native_run=$5::jsonb,updated_at=clock_timestamp()
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [order.id, JSON.stringify({ since: 2, steps: activity })]);
+  await updateExecution();
+  await run(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,
+    target_digest,expires_at,state,decided_at,consumed_at,decision)
+    VALUES ($1,$2,$3,$4,$5,1,'tool.permission','search','orders',clock_timestamp()+interval '1 hour',
+      'CONSUMED',clock_timestamp(),clock_timestamp(),'{"behavior":"allow"}')`, [randomUUID(), order.id]);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(url + "/#tasks/t/" + order.id);
+  await page.reload();
+  const executor = reader.locator(".work-group").filter({ hasText: "已授权本次调用" });
+  const lastRow = executor.locator(".work-list > li:last-child");
+  await lastRow.getByText("正在执行", { exact: true }).waitFor();
+  assert.deepEqual(await executor.locator('.work-item[data-status="done"] strong').allTextContents().then(a => a.slice(-3)),
+    ["调用工具", "已授权本次调用", "操作授权"]);
+  assert.equal(await reader.locator('.work-state[data-status="running"]').count(), 1);
+  assert.equal(await lastRow.locator('.work-state[data-status="running"]').count(), 1);
+  assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 正在执行");
+  if (shots) await executor.screenshot({ path: shots + "/after-permission.png" });
+  // On the next poll, the real live step takes over without leaving a second marker behind.
+  activity.push({ at: Date.now(), label: "写入文件", tool: "write_file", result: "未记录结果" });
+  await updateExecution();
+  await lastRow.getByText("写入文件", { exact: true }).waitFor({ timeout: 15000 });
+  assert.equal(await reader.locator('.work-state[data-status="running"]').count(), 1);
+  assert.equal(await lastRow.getAttribute("data-status"), "running");
+  assert.equal(await executor.getByText("正在执行", { exact: true }).count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS: task page never shows the chat page under it (and 异常/监控/系统健康/我的设置 neither), moni's six plan tries with plain reasons, two sub-Bots with attempts counted as the sub-session, card in the asking item, keyboard, 360/760/1024 light and dark, reduced motion");
 } finally {
