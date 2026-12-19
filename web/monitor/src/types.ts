@@ -209,6 +209,7 @@ export interface RulePreviewResult {
 
 export interface MonitorEvent {
   checkOnly?: boolean;
+  fault?: {reason:string|null; trustedAt:string|null; failedAt:string|null; recoveredAt:string|null; missing:boolean|null};
   repository?: string|null;
   ruleId?: string;
   github?: { repo:string; sha:string|null; previous:string|null; baseline:boolean };

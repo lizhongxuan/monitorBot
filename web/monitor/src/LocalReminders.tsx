@@ -206,7 +206,7 @@ export function LocalReminders({ state, items, messageTools, openFile, status = 
         {item.goal && <small>这次交办的结果</small>}
         {item.problem && <small className="mb-problem">异常</small>}
         {title(item)}
-        {item.kind === "NOTICE" && item.target && (item.body || item.quiet)
+        {(item.patrol || (item.kind === "NOTICE" && item.target)) && (item.body || item.quiet)
           ? <SourceDetails label="看详情">{item.body && <p>{item.body}</p>}
             {item.quiet && <p>安静时段内仅在这里显示，未响铃或外发。</p>}</SourceDetails>
           : item.body && item.body !== item.title && <p>{item.body}</p>}

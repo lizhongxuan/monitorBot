@@ -5244,6 +5244,7 @@ function expireSilence(time){
 }
 // 正常的首次检查只在监控记录中保留，旧链接可查看当时的提交。
 // 变化时在正文展示上次和本次提交，并提供 GitHub 对比。编号和投递过程折叠。
+// 读取中断和恢复分别即时提醒，标题点开对应检查。巡检报告在本机提醒的「看详情」里。
 // 引用后携带这次检查的证据，已处理的工具请求只在审核历史展示细节。
 function eventDetail(e,inChat=false){
   const c=e.version,s=specs[c.type],id=e.id;
@@ -5254,7 +5255,10 @@ function eventDetail(e,inChat=false){
   return {body:`<div class="incident-view">
     <div class="between"><div class="row meta">${badge(risk)}<small>已查看</small></div>${cite}</div>
     <h2>${esc(e.title)}</h2><small>${esc(e.time)} · ${esc(s.name)}${e.deliveries.length?' · 站内通知 '+esc(e.deliveries.at(-1).state):''}</small>
-    ${times.length?`<h4>连接失败时间</h4><div class="attempt-line">${times.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:`<p>${esc(e.summary)}</p>${evidenceFor(e)}`}
+    ${e.fault?`<section aria-label="监控中断记录"><p>${esc(e.fault.reason)}</p>
+      <p>${e.fault.recovered?'监控已恢复。':'还没有确认恢复。'}${e.fault.missing?'中断期间的变化仍无法确认。':''}</p>
+      ${facts([['上次读到',e.fault.trusted||'未知'],['读取失败',e.fault.failed||'未知'],['确认恢复',e.fault.recovered||'未恢复']])}</section>`:
+      times.length?`<h4>连接失败时间</h4><div class="attempt-line">${times.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:`<p>${esc(e.summary)}</p>${evidenceFor(e)}`}
     <div class="row incident-next">
       ${e.kind==='github' ? '<span>上次提交 → 本次提交 · 对比变化 ↗</span>' : ''}
       ${link('查看监控',`open:${e.mid}`)}

@@ -1,4 +1,4 @@
-import { eventTitleSql, quotedCheck } from "../../monitor/incident.ts";
+import { eventTitleSql, patrolTitleSql, quotedCheck } from "../../monitor/incident.ts";
 import { trimRequest } from "../../monitor/task-handoff.ts";
 import {stopRequest} from "./stop-request.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
@@ -194,8 +194,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         routing->>'filePreview' AS file_preview, routing->'inputIds' AS input_ids FROM monitor_chat_turns
        WHERE ${scoped} AND chat_id=$4
       UNION ALL
-      SELECT n.id,NULL,NULL,concat_ws(' · ',coalesce(nullif(n.summary->>'summary',''),e.title),
-        CASE WHEN position(n.summary->>'reason' in coalesce(n.summary->>'summary',e.title))=0 THEN nullif(n.summary->>'reason','') END),
+      SELECT n.id,NULL,NULL,COALESCE(${patrolTitleSql("e","notification")},concat_ws(' · ',coalesce(nullif(n.summary->>'summary',''),e.title),
+        CASE WHEN position(n.summary->>'reason' in coalesce(n.summary->>'summary',e.title))=0 THEN nullif(n.summary->>'reason','') END)),
         jsonb_build_array(jsonb_build_object('kind','event','id',e.id,'title',${eventTitleSql('e')})),
         n.created_at,n.updated_at,NULL,NULL,NULL,
         CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END,NULL,NULL,NULL

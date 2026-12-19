@@ -8,7 +8,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
-import { headRepository, headScope } from "./github-head.ts";
+import { HEAD_RESTRICTED, headRepository, headScope } from "./github-head.ts";
 import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
 
@@ -271,7 +271,7 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
       signal: AbortSignal.timeout(10_000) });
   } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
   if (headRepository(m) && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
-  if (headRepository(m) && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: "GitHub 限制了本次公开读取，请稍后重试或核对仓库访问权限。", sample: [] };
+  if (headRepository(m) && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: HEAD_RESTRICTED, sample: [] };
   if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
   if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
   let body: unknown;

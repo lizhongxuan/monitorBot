@@ -6,6 +6,8 @@ import type { Manifest } from "./plugins.ts";
 
 export const HEAD_OBJECT = "github_default_head";
 export const HEAD_INTERVAL = 300;
+// Older public polls recorded this exact diagnostic for both 403 and 429.
+export const HEAD_RESTRICTED = "GitHub 限制了本次公开读取，请稍后重试或核对仓库访问权限。";
 export const validSha = (value:string|null) => value && /^[0-9a-f]{40}$/i.test(value) ? value : null;
 
 export function validRepository(value: unknown): value is string {

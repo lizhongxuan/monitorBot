@@ -8,6 +8,7 @@ import type { AppConfig } from "../config.ts";
 import type { OpenMausBotAdapter } from "./adapters/openmausbot/index.ts";
 import { changeStrategy, linkRequestTask } from "./monitor-strategy.ts";
 import { MODEL_JOB_KINDS } from "./model-budget.ts";
+import { eventFacts, quotedCheck } from "./incident.ts";
 import { PATROL_REMAP, PATROL_RUN, detectFieldChange, enqueuePatrol, ensureFixTask, runPatrol } from "./patrol.ts";
 import { createRemapGrant, isFieldRemapOnly, renameRuleFields, revokeRemapGrant, runFieldRemap } from "./field-remap.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
@@ -201,6 +202,12 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     const fault = (await q<Record<string, unknown>>(`SELECT id, kind, status, impact, last_trusted_at AS "lastTrustedAt" FROM monitor_patrol_faults WHERE collector_id=$1`, [s.collectorId]))[0]!;
     expect(fault).toMatchObject({ kind: "SILENT", status: "OPEN", lastTrustedAt: expect.any(Date) });
     expect(first.opened).toContain(fault.id);
+    const event=(await q<{id:string}>("SELECT id FROM monitor_events WHERE event_key=$1",[`patrol:${fault.id}`]))[0]!;
+    const details=()=>f.database.transaction(f.scope,tx=>eventFacts(tx,event.id));
+    const open=await details();
+    expect(open?.event).toMatchObject({checkOnly:false,fault:{
+      trustedAt:fault.lastTrustedAt,failedAt:null,recoveredAt:null,missing:null,reason:"超过预定时间还没有读到新数据。",
+    }});
     expect(fault.impact).toMatchObject({ rules: [{ ruleId: s.ruleIds[0] }], tasks: [{ taskId: task.id }] });
     const report = (await q<{ reason: string; at: Date }>(`SELECT n.summary->>'reason' AS reason, n.created_at AS at FROM notifications n JOIN tickets t ON t.id=n.ticket_id
        JOIN monitor_events e ON e.id=t.event_id WHERE e.event_key=$1`, [`patrol:${fault.id}`]))[0]!;
@@ -221,12 +228,16 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     const before = await notices("采集 silent");
     const second = await runPatrol(f.database, f.scope);
     expect(second.merged).toContain(fault.id);
+    expect((await details())?.faultCount).toBeGreaterThan(open!.faultCount!);
     expect(await notices("采集 silent")).toBe(before);
     expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [fault.id])).toHaveLength(1);
     // Reading again opens the coverage gap (no history to backfill) and the next patrol recovers.
     await poll(s.collectorId);
     const third = await runPatrol(f.database, f.scope);
     expect(third.recovered).toContain(fault.id);
+    const quoted=await f.database.transaction(f.scope,tx=>quotedCheck(tx,event.id));
+    expect(quoted?.record).toMatchObject({结论:"监控已恢复",监控中断:{确认恢复:expect.any(Date),仍有未补齐的时段:true}});
+    expect(quoted?.record.依据数量).toBeUndefined();
     const recovered = (await q<{ status: string; recovery: { backfilled: unknown[]; missing: unknown[] } }>(
       "SELECT status, recovery FROM monitor_patrol_faults WHERE id=$1", [fault.id]))[0]!;
     expect(recovered.status).toBe("RECOVERED");

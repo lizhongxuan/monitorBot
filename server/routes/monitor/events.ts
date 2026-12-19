@@ -1,3 +1,4 @@
+import { HEAD_OBJECT } from "../../monitor/github-head.ts";
 import { eventFacts, eventTitleSql, incidentSql, viewed } from "../../monitor/incident.ts";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
@@ -227,7 +228,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
     const items = await deps.database.transaction(storeScope(actor), async (tx) => {
       const result = await tx.query<Record<string, unknown>>(
         `SELECT event_row.id, ${eventTitleSql("event_row")} AS title, event_row.object_type AS "objectType",
-                CASE WHEN rule_version.definition->>'origin'='github-head' THEN event_row.object_ref END AS repository,
+                CASE WHEN event_row.object_type='${HEAD_OBJECT}' AND rule_version.definition->>'origin'='github-head' THEN event_row.object_ref END AS repository,
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
                 event_row.status, event_row.version, event_row.last_seen_at AS "observedAt", ${viewed},
                 rule_version.version AS "ruleVersion", CASE WHEN $3::boolean THEN ticket.status END AS "ticketStatus", ticket.silenced_until AS "silencedUntil",

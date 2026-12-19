@@ -1,3 +1,4 @@
+import { patrolTitleSql } from "./incident.ts";
 import { verifiedFiles } from "./verified-files-sql.ts";
 // PA-15 (line B2): local reminders for alerts, recovery notices and task results.
 // A reminder is generated once per member (unique dedupe key), shown when an open window
@@ -279,16 +280,18 @@ type Row = {
   createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
   deliveryId?: string | null; goalId?: string | null; goalTitle?: string | null; currentRevision?: number | null;
   targetType?: NonNullable<ReminderView["target"]>["type"] | null; targetId?: string | null; mergedCount?: number | null; quiet?: boolean | null;
-  dedupeKey?: string | null;
+  dedupeKey?: string | null; patrolTitle?: string|null;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
   // 2026-12-17: a task's result names the task by its current title (moni may have named it since,「可以」→ its summary).
+  if (row.patrolTitle) row = {...row,title:row.patrolTitle};
   const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成|验收后被改过)$/.exec(row.title) : null;
   if (outcome) row = { ...row, title: `${row.taskTitle!.slice(0, 260)} · ${outcome[1]}` };
   return {
     // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".
     id: row.id, kind: row.kind, state: row.state,
+    ...(row.patrolTitle ? {patrol:true as const} : {}),
     title: row.kind === "RESULT" && row.taskRevision && row.currentRevision && row.currentRevision > row.taskRevision
       ? `${row.title}（这是第 ${row.taskRevision} 版的结果，之后改过，现在是第 ${row.currentRevision} 版）`.slice(0, 300) : row.title, body: row.body, eventId: row.eventId, notificationId: row.notificationId,
     ...(row.deliveryId ? { deliveryId: row.deliveryId } : {}),
@@ -304,7 +307,7 @@ function view(row: Row): ReminderView {
     ...(watchProblem(row) ? { problem: true as const } : {}),
   };
 }
-const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId", r.notification_id AS "notificationId",
+const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, ${patrolTitleSql("e","reminder")} AS "patrolTitle", r.event_id AS "eventId", r.notification_id AS "notificationId",
   CASE WHEN r.kind='RESULT' THEN (SELECT v.result_id FROM monitor_task_revisions v
     WHERE v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.user_id=r.user_id
       AND v.task_id=r.task_id AND v.revision=r.task_revision AND EXISTS (${verifiedFiles})) END AS "deliveryId",
@@ -316,6 +319,7 @@ const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId"
   r.target_type AS "targetType", r.target_id AS "targetId", r.merged_count AS "mergedCount", r.quiet, r.dedupe_key AS "dedupeKey"`;
 const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
   AND t.user_id=r.user_id AND t.id=r.task_id
+  LEFT JOIN monitor_events e ON e.organization_id=r.organization_id AND e.project_id=r.project_id AND e.id=r.event_id
   LEFT JOIN monitor_task_revisions v ON v.organization_id=t.organization_id AND v.project_id=t.project_id
     AND v.user_id=t.user_id AND v.task_id=t.id AND v.revision=t.revision
   LEFT JOIN monitor_work_goals g ON g.organization_id=r.organization_id AND g.project_id=r.project_id
@@ -330,6 +334,7 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
   )).rows;
   const unknown = (await tx.query<Row>(
     `SELECT n.id, CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END AS kind, 'UNKNOWN' AS state,
+            ${patrolTitleSql("e","notification")} AS "patrolTitle",
             left(coalesce(nullif(n.summary->>'summary',''), e.title), 300) AS title, left(coalesce(n.summary->>'reason',''), 2000) AS body,
             e.id AS "eventId", n.id AS "notificationId", NULL AS "taskId", NULL::int AS "taskRevision", NULL AS receipt, NULL AS "taskTitle",
             n.created_at AS "createdAt", NULL::timestamptz AS "shownAt", NULL::timestamptz AS "readAt", 0 AS "showAttempts", n.last_error AS "lastShowError"

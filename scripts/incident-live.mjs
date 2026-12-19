@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { withStack, until } from "../tests/monitor/flywheel-e2e/stack.mjs";
 import { say, routed } from "../tests/monitor/flywheel-e2e/scenarios.mjs";
+import { runPatrol } from "../server/monitor/patrol.ts";
 import { MonitorDatabase } from "../server/monitor/store/database.ts";
 import { seedWatch, watchFixture } from "./incident-fixture.mjs";
 
@@ -60,9 +61,37 @@ await withStack(dir, async ctx=>{
     await poll("b".repeat(40));
     const change=await evaluate();
     await deliver();
+    // A poll failure is a monitor fault, independent of the commit change.
+    assert.equal((await poll(null,false,429)).status,"UNKNOWN");
+    const patrol=await runPatrol(database,scope);
+    assert.equal(patrol.opened.length,1);
+    await deliver();
+    const fault=(await api("events")).items.find(item=>item.objectType==="collector");
+    assert.equal(fault.title,"读取中断 · "+repo+" 默认分支");
+    assert.equal(fault.repository,null);
+    const open=(await api("events/"+fault.id)).event;
+    assert.match(open.fault.reason,/GitHub 限制/);
+    assert(open.fault.failedAt && open.fault.trustedAt && !open.fault.recoveredAt && !open.github);
+    assert.equal((await poll("b".repeat(40))).status,"DONE");
+    assert.deepEqual((await runPatrol(database,scope)).recovered,patrol.opened);
+    await deliver();
+    const reminders=(await api("reminders")).items.filter(item=>item.eventId===fault.id);
+    assert.deepEqual(reminders.map(item=>item.title),["监控已恢复 · "+repo+" 默认分支",fault.title]);
+    assert(reminders.every(item=>item.patrol && item.body));
+    const recovered=(await api("events/"+fault.id)).event;
+    assert(recovered.fault.recoveredAt && recovered.fault.missing);
+    assert.equal(recovered.fault.reason,open.fault.reason);
+    const tasks=async()=> (await ctx.sql("select count(*)::int as n from monitor_tasks"))[0].n;
+    assert.equal(await tasks(),patrol.fixTasks.length);
     await page.reload();
-    for (const [id,question] of [[baseline,"这异常是什么意思？"],[change,"这次发生了什么，需要我做什么？"]]) {
+    for (const [id,question] of [[baseline,"这异常是什么意思？"],[change,"这次发生了什么，需要我做什么？"],[fault.id,"为什么读取失败？现在恢复了吗？"]]) {
       if (id===baseline) await page.goto(url+"/#desk/events/"+id);
+      else if (id===fault.id) {
+        const notices=page.locator('.mb-chat-notice a[href="#desk/events/'+id+'"]');
+        await notices.last().waitFor();
+        assert.deepEqual(await notices.allTextContents(),[fault.title,"监控已恢复 · "+repo+" 默认分支"]);
+        await notices.last().click();
+      }
       else {
         const alert=page.locator('.mb-chat-notice a[href="#desk/events/'+id+'"]');
         await alert.waitFor();
@@ -71,7 +100,14 @@ await withStack(dir, async ctx=>{
         await alert.click();
       }
       const incident=page.locator(".incident");
-      await incident.getByRole("link").first().waitFor();
+      const proof=id===fault.id ? incident.getByLabel("监控中断记录") : incident.getByRole("link").first();
+      await proof.waitFor();
+      if (id===fault.id) {
+        assert.match(await proof.innerText(),/GitHub 限制.*监控已恢复.*无法确认/);
+        assert.doesNotMatch(await incident.innerText(),/暂无可见证据|判不了|SOURCE_NOT_READY/);
+        await incident.getByText("查看处理过程").click();
+        assert.doesNotMatch(await incident.innerText(),/原始证据/);
+      }
       if (id===change) {
         assert.equal(await incident.getByRole("link",{name:/对比变化/}).getAttribute("href"),
           "https://github.com/"+repo+"/compare/"+"a".repeat(40)+"..."+"b".repeat(40));
@@ -90,11 +126,11 @@ await withStack(dir, async ctx=>{
       await page.locator(".mb-reply").filter({hasText:record.answer.slice(0,4)}).last().waitFor();
       await page.reload();
       await page.locator(".mb-mine .event-quote-link").last().click();
-      await page.locator(".incident").getByRole("link").first().waitFor();
+      await proof.waitFor();
       await page.getByRole("button",{name:"关闭详情"}).click();
     }
-    assert.equal((await ctx.sql("select count(*)::int as n from monitor_tasks"))[0].n,0);
+    assert.equal(await tasks(),patrol.fixTasks.length);
     assert.deepEqual(ctx.pageErrors,[]);
-    console.log("PASS: two quoted checks in real MonitorBot, OpenMausBot and model");
+    console.log("PASS: baseline, commit change and recovered read failure in real MonitorBot, OpenMausBot and model");
   } finally {await database.close();}
 },{routingOnly:true});

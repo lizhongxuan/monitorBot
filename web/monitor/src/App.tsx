@@ -1397,7 +1397,7 @@ export function App() {
   }
   const eventRows: Entry[] = eventList.map(e=>({
     id:e.id,title:e.title,compactTitle:e.repository ?? queueTitle(e.title),
-    detail:(e.repository && e.verdict==="RISK" ? "默认分支有变化 · " : "")+(e.viewed?"已查看":"未查看"), unread:!e.viewed,
+    detail:(e.objectType==="collector" && e.status==="RESOLVED" ? "已解决 · " : e.repository && e.verdict==="RISK" ? "默认分支有变化 · " : "")+(e.viewed?"已查看":"未查看"), unread:!e.viewed,
     time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"判不了":e.repository?"提交变化":"风险",
     target:()=>openEventDetails(e.id),
   }));
@@ -1838,6 +1838,9 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose, rela
     <header className="incident-header">
       {detail && <div className="desk-meta">
         {detail.event.checkOnly ? <StatusPill status="PASS">正常检查</StatusPill> :
+          detail.event.fault ? <StatusPill status={detail.event.fault.recoveredAt ? "PASS" : detail.event.status}>
+            {detail.event.fault.recoveredAt ? "已恢复" : activeEvent(detail.event) ? "监控中断" : undefined}
+          </StatusPill> :
           detail.event.github && activeEvent(detail.event) && detail.event.verdict==="RISK" ?
           <span className="check-change">提交变化</span> :
           <StatusPill status={activeEvent(detail.event) ? detail.event.verdict : detail.event.status}>
@@ -1858,7 +1861,7 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose, rela
       <EvidenceSummary detail={detail}/>
       <div className="check-actions">{relatedMonitor(detail.event)}</div>
       <details className="check-history">
-        <summary>查看检查记录</summary>
+        <summary>{detail.event.fault ? "查看处理过程" : "查看检查记录"}</summary>
         <EvidenceDetails detail={detail}/>
       </details>
     </>}
@@ -1875,7 +1878,7 @@ function CommitEvidence({event,reason}:{event:MonitorEvent;reason:string|undefin
       aria-label={"在 GitHub 查看"+label+" "+sha.slice(0,10)} title={sha}>{sha.slice(0,10)} ↗</a></dd>
   </div>;
   const changed=head.previous && head.sha && head.previous!==head.sha;
-  return <section className="check-commits" aria-label="提交记录">
+  return <section className="check-facts" aria-label="提交记录">
     <p>{head.baseline ? "这是第一次检查，已记下当时的提交，供下次比较。无需处理。"
       : changed && event.verdict==="RISK" ? "默认分支的最新提交变了。可以对比两次提交，看看改了什么。"
       : reason || "这次检查没有留下说明。"}</p>
@@ -1885,6 +1888,21 @@ function CommitEvidence({event,reason}:{event:MonitorEvent;reason:string|undefin
       {changed && <div><dt>GitHub</dt><dd><a target="_blank" rel="noopener noreferrer"
         href={base+"/compare/"+head.previous+"..."+head.sha}>对比变化 ↗</a></dd></div>}
     </dl> : <p>这次检查没有可核对的提交编号。</p>}
+  </section>;
+}
+
+function FaultEvidence({fault}:{fault:NonNullable<MonitorEvent["fault"]>}) {
+  const time=(label:string,at:string|null)=><div><dt>{label}</dt>
+    <dd>{at ? <time dateTime={at}>{formatDate(at,true)}</time> : "未知"}</dd></div>;
+  return <section className="check-facts" aria-label="监控中断记录">
+    <p>{fault.reason}{" "}{fault.recoveredAt
+      ? fault.missing ? "监控已恢复，但中断期间的变化仍无法确认。" : "监控已恢复。"
+      : "还没有确认恢复，可以查看监控的最新状态。"}</p>
+    <dl>
+      {time("上次读到",fault.trustedAt)}
+      {fault.failedAt && time("读取失败",fault.failedAt)}
+      {fault.recoveredAt && time("确认恢复",fault.recoveredAt)}
+    </dl>
   </section>;
 }
 
@@ -1905,7 +1923,7 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
       {notice && <span>站内通知 · {deliveryLabel(notice.status)}</span>}
       {silenced && <span>静默至 {formatDate(silenced)}</span>}
     </div>
-    {event.github ? <CommitEvidence event={event} reason={reason}/> : <>
+    {event.fault ? <FaultEvidence fault={event.fault}/> : event.github ? <CommitEvidence event={event} reason={reason}/> : <>
     {reason && <p>{reason}</p>}
     {first && (rows.length>1 || first.text!==reason) && <section className="incident-proof" aria-label="判断依据">
       <h3>{repeated ? timingLabel+"时间" : latest ? "本次依据" : "近期证据"}
@@ -1927,16 +1945,17 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
 
 function EvidenceDetails({detail}: {detail: EventDetail}) {
   const {event, evidence} = detail;
-  const [view,setView] = useState("evidence");
+  const onlyHistory=!!event.fault && !evidence.length;
+  const [view,setView] = useState(onlyHistory ? "info" : "evidence");
   const [limit,setLimit] = useState(5);
   const count = view==="evidence" ? evidence.length : 0;
   return <section className="incident-log">
-    <div className="log-nav" role="group" aria-label="异常记录">
+    {!onlyHistory && <div className="log-nav" role="group" aria-label="异常记录">
       {([["evidence","原始证据"],["info","处理过程"]] as const).map(([key,name])=>
         <button key={key} aria-pressed={view===key} onClick={()=>{setView(key);setLimit(5);}}>
           {name}{key==="evidence" && <small>{evidence.length}</small>}
         </button>)}
-    </div>
+    </div>}
     {view==="evidence" && evidence.slice(0,limit).map(item=>{
       const row=describeEvidence(item,event.objectType==="connection_attempt");
       return <details className="log-entry raw" key={item.id}>

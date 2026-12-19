@@ -76,13 +76,13 @@
 .incident-header {flex-wrap:wrap}
 .desk-list .desk-item i[data-kind="提交变化"],.check-change {background:var(--wash);color:var(--accent)}
 .check-change {font-size:12px;padding:4px 9px;border-radius:7px}
-.check-commits {margin:20px 0 12px;font-size:15px;line-height:1.75}
-.check-commits dl {display:flex;flex-wrap:wrap;gap:12px 36px;padding:15px 18px;background:var(--sidebar);border:1px solid var(--edge);border-radius:12px}
-.check-commits dt {font-size:13px;color:var(--subtle)}
-.check-commits dd {margin:0}
-.check-commits a {color:var(--accent);display:inline-flex;align-items:center;min-height:34px;text-decoration:underline;text-underline-offset:4px;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);font-size:14px;font-weight:550}
-.check-commits a[href*="/commit/"] {font-family:ui-monospace,monospace}
-.check-commits a:hover {text-decoration-color:currentColor}
+.check-facts {margin:20px 0 12px;font-size:15px;line-height:1.75}
+.check-facts dl {display:flex;flex-wrap:wrap;gap:12px 36px;padding:15px 18px;background:var(--sidebar);border:1px solid var(--edge);border-radius:12px}
+.check-facts dt {font-size:13px;color:var(--subtle)}
+.check-facts dd {margin:0;font-variant-numeric:tabular-nums}
+.check-facts a {color:var(--accent);display:inline-flex;align-items:center;min-height:34px;text-decoration:underline;text-underline-offset:4px;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);font-size:14px;font-weight:550}
+.check-facts a[href*="/commit/"] {font-family:ui-monospace,monospace}
+.check-facts a:hover {text-decoration-color:currentColor}
 .check-actions:not(:empty) {margin:8px 0}
 .check-history {margin-top:20px;border-top:1px solid var(--edge)}
 .check-history > summary,.mb-receipt summary {cursor:pointer}
@@ -92,7 +92,7 @@
 .check-trail li {display:flex;gap:4px 14px;flex-wrap:wrap;padding:10px 0;line-height:1.65}
 .check-trail time {color:var(--subtle);font-variant-numeric:tabular-nums}
 @container incident (max-width:430px) {
-  .check-commits dl {display:grid;gap:6px;padding:12px 14px}
-  .check-commits dl > div {display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .check-facts dl {display:grid;gap:6px;padding:12px 14px}
+  .check-facts dl > div {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px}
   .incident-header .desk-meta {gap:4px}
 }

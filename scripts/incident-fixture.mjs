@@ -30,7 +30,7 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
   const watch=async()=> (await api("rules")).items.find(r=>r.watch?.repo===repo)?.watch;
   const collectorId=collector ?? (await watch()).collectorId;
   const worker = {...scope,userId:"system:monitor-worker"};
-  async function poll(sha, first=false) {
+  async function poll(sha, first=false, status=200) {
     const job = await database.transaction(worker,async tx=>{
       if (!first) {
         // Advance this fixture's next due time, without sleeping through each 5-minute interval.
@@ -42,7 +42,7 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
       return job;
     });
     const result = await pollCollector(database,worker,job,{secret:config.sessionSecret,
-      pluginFetch:async()=>({status:200,headers:{get:()=>null},text:async()=>JSON.stringify([{sha,author:"omitted"}])})});
+      pluginFetch:async()=>({status,headers:{get:()=>null},text:async()=>JSON.stringify([{sha,author:"omitted"}])})});
     assert(await database.transaction(worker,tx=>completeJob(tx,{jobId:job.id,leaseToken:job.lease_token,result})));
     if (!collector) {
       const plan=await watch();

@@ -1,4 +1,4 @@
-import { HEAD_OBJECT, validRepository, validSha } from "./github-head.ts";
+import { HEAD_OBJECT, HEAD_RESTRICTED, validRepository, validSha } from "./github-head.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
 // A successful check is still addressable by ID. Keep real recoveries, including
@@ -10,9 +10,32 @@ export function incidentSql(event: "event_row" | "e", verdict: "verdict" | "v") 
     OR EXISTS (SELECT 1 FROM tickets WHERE ${same}))`;
 }
 
-export function eventTitleSql(event:"event_row"|"e") {
+type EventAlias="event_row"|"e";
+// Extract only a well-formed patrol key. Keep the primary key index usable on older events too.
+function faultIdSql(event:EventAlias) {
+  return `substring(${event}.event_key FROM '^patrol:([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$')::uuid`;
+}
+
+// The notice's own kind is immutable. A later recovery cannot rewrite the original alert.
+export function patrolTitleSql(event:EventAlias,source?:"notification"|"reminder") {
+  const recovered=source==="notification" ? "n.summary->>'notificationKind'='RECOVERY'" :
+    source==="reminder" ? "r.kind='RECOVERY'" : "false";
+  return `CASE WHEN ${event}.object_type='collector' AND ${event}.event_key LIKE 'patrol:%' THEN (
+      SELECT CASE WHEN ${recovered} THEN '监控已恢复' WHEN f.kind='SILENT' THEN '读取中断'
+        WHEN f.kind='AUTHORIZATION' THEN '读取授权失效' WHEN f.kind='CURSOR' THEN '读取进度异常'
+        WHEN f.kind='FIELD_CHANGE' THEN '数据字段变化' ELSE '监控中断' END
+        || ' · ' || CASE WHEN rv.definition->>'origin'='github-head'
+          AND ${event}.object_ref LIKE 'GitHub · % 默认分支 · %'
+          THEN split_part(${event}.object_ref,' · ',2) ELSE ${event}.object_ref END
+      FROM monitor_patrol_faults f JOIN rule_versions rv ON rv.organization_id=f.organization_id
+        AND rv.project_id=f.project_id AND rv.id=${event}.rule_version_id
+      WHERE f.organization_id=${event}.organization_id AND f.project_id=${event}.project_id
+        AND f.id=${faultIdSql(event)}) END`;
+}
+
+export function eventTitleSql(event:EventAlias) {
   return `CASE WHEN ${event}.object_type='${HEAD_OBJECT}' THEN ${event}.object_ref||' · 默认分支提交'
-    ELSE ${event}.title END`;
+    ELSE COALESCE(${patrolTitleSql(event)},${event}.title) END`;
 }
 
 export const viewed = `EXISTS (SELECT 1 FROM monitor_event_views r WHERE r.organization_id=event_row.organization_id
@@ -27,10 +50,18 @@ const eventFactsSql = `
     event_row.last_seen_at AS "observedAt", COALESCE(verdict.outcome,'UNKNOWN') AS verdict,
     verdict.reason, verdict.evidence_ids AS "evidenceIds", rule_version.version AS "ruleVersion",
     rule_version.rule_id AS "ruleId", NOT ${incidentSql("event_row","verdict")} AS "checkOnly",
+    fault.kind AS "faultKind", fault.last_trusted_at AS "trustedAt", fault.recovered_at AS "recoveredAt",
+    fault.occurrences AS "faultCount", fault.detail->>'lastAttemptAt' AS "attemptAt",
+    fault.detail->>'lastAttemptOutcome' AS "attemptOutcome", left(fault.detail->>'reason',300) AS "faultReason",
+    CASE WHEN jsonb_typeof(fault.recovery->'missing')='array'
+      THEN jsonb_array_length(fault.recovery->'missing')>0 END AS "missing",
+    fault.collector_id AS "collectorId",
     ticket.silenced_until AS "silencedUntil", snapshot.sha, snapshot.previous, snapshot.initial
   FROM monitor_events event_row
   JOIN rule_versions rule_version ON rule_version.organization_id=$1 AND rule_version.project_id=$2
     AND rule_version.id=event_row.rule_version_id
+  LEFT JOIN monitor_patrol_faults fault ON event_row.object_type='collector'
+    AND fault.organization_id=$1 AND fault.project_id=$2 AND fault.id=${faultIdSql("event_row")}
   LEFT JOIN LATERAL (
     SELECT id,outcome,reason,evidence_ids FROM verdicts WHERE organization_id=$1 AND project_id=$2
       AND event_id=event_row.id ORDER BY created_at DESC,id DESC LIMIT 1
@@ -61,17 +92,36 @@ interface FactRow {
   id:string; viewed:boolean; title:string; objectType:string; objectRef:string|null; status:string; version:number;
   severity:string; observedAt:Date; verdict:string; reason:string|null; evidenceIds:string[]|null;
   ruleVersion:number; ruleId:string; checkOnly:boolean; silencedUntil:Date|null;
+  faultKind:string|null; trustedAt:Date|null; recoveredAt:Date|null; faultCount:number|null;
+  attemptAt:string|null; attemptOutcome:string|null; faultReason:string|null; missing:boolean|null; collectorId:string|null;
   sha:string|null; previous:string|null; initial:boolean|null;
 }
 
 export async function eventFacts(tx:StoreTransaction, id:string) {
   const row=(await tx.query<FactRow>(eventFactsSql,[tx.scope.organizationId,tx.scope.projectId,id,tx.scope.userId])).rows[0];
   if (!row) return;
-  const {objectRef,sha,previous,initial,reason,evidenceIds,...event}=row;
+  const {objectRef,sha,previous,initial,reason,evidenceIds,faultKind,trustedAt,recoveredAt,faultCount,
+    attemptAt,attemptOutcome,faultReason,missing,collectorId,...event}=row;
+  const failedAt=attemptOutcome==="FAILED" && attemptAt && Number.isFinite(Date.parse(attemptAt)) ? new Date(attemptAt) : null;
+  let explanation=faultReason;
+  if (faultKind==="SILENT") {
+    explanation=failedAt ? "这次未能读取监控数据。" : trustedAt ? "超过预定时间还没有读到新数据。" : "还没有成功读到数据。";
+    if (objectRef && failedAt && collectorId) {
+      // Match the failed poll at the millisecond precision recorded by patrol.
+      // Only expose a known public diagnostic, never arbitrary upstream errors.
+      const restricted=await tx.query(`SELECT 1 FROM audit_log
+        WHERE organization_id=$1 AND project_id=$2 AND action='collector.poll' AND object_id=$3
+          AND outcome='FAILED' AND occurred_at>=$4 AND occurred_at<$4::timestamptz+interval '1 millisecond'
+          AND details->>'error'=$5 LIMIT 1`,
+        [tx.scope.organizationId,tx.scope.projectId,collectorId,failedAt,"SOURCE_NOT_READY: "+HEAD_RESTRICTED]);
+      if (restricted.rowCount) explanation="GitHub 限制了这次公开读取，没能取得最新提交。";
+    }
+  }
+  const fault=faultKind ? {reason:explanation,trustedAt,failedAt,recoveredAt,missing} : undefined;
   const github=event.objectType===HEAD_OBJECT && validRepository(objectRef) ? {
     repo:objectRef, sha:validSha(sha), previous:validSha(previous), baseline:event.checkOnly && initial===true,
   } : undefined;
-  return {event:{...event,...(github ? {github} : {})},reason,evidenceIds:evidenceIds ?? []};
+  return {event:{...event,...(github ? {github} : {}),...(fault ? {fault} : {})},faultCount,reason,evidenceIds:evidenceIds ?? []};
 }
 
 export async function quotedCheck(tx:StoreTransaction,id:string) {
@@ -79,20 +129,23 @@ export async function quotedCheck(tx:StoreTransaction,id:string) {
   if (!facts) return;
   const {event,reason,evidenceIds}=facts;
   const {organizationId,projectId}=tx.scope;
-  const observations=event.github ? undefined : await tx.query<{observed:Date; summary:string|null; result:string|null}>(
+  const observations=event.github || event.fault ? undefined : await tx.query<{observed:Date; summary:string|null; result:string|null}>(
     `SELECT observed_at AS observed, left(content->>'summary',300) AS summary, content#>>'{attempt,result}' AS result
      FROM evidence WHERE organization_id=$1 AND project_id=$2 AND event_id=$3 AND id=ANY($4::uuid[])
      ORDER BY observed_at DESC,id DESC LIMIT 5`,[organizationId,projectId,id,evidenceIds]);
+  const fault=event.fault;
   const record={
     标题:event.title, 检查时间:event.observedAt, 正常检查:event.checkOnly, 状态:event.checkOnly ? "正常" : event.status,
-    结论:event.github && event.verdict==="RISK" ? "提交变化提醒" :
+    监控中断:fault && {原因:fault.reason,上次成功读取:fault.trustedAt,读取失败:fault.failedAt,
+      确认恢复:fault.recoveredAt,仍有未补齐的时段:fault.missing},
+    结论:fault ? (fault.recoveredAt ? "监控已恢复" : "监控尚未确认恢复") : event.github && event.verdict==="RISK" ? "提交变化提醒" :
       event.verdict==="PASS" ? "检查通过" : event.verdict==="UNKNOWN" ? "尚不能判断" : "发现异常",
     原因:reason?.slice(0,500), 静默至:event.silencedUntil,
     提交:event.github && {仓库:event.github.repo,首次检查:event.github.baseline,
-      当时提交:event.github.sha?.slice(0,10),上次提交:event.github.previous?.slice(0,10)}, 依据数量:evidenceIds.length,
+      当时提交:event.github.sha?.slice(0,10),上次提交:event.github.previous?.slice(0,10)}, 依据数量:fault ? undefined : evidenceIds.length,
     最近依据:observations?.rows,
   };
-  return {record,version:event.version,
-    content:[event.title,reason,event.github?.sha?.slice(0,10),event.observedAt.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})].filter(Boolean).join("\n"),
+  return {record,version:event.version,faultCount:facts.faultCount,
+    content:[event.title,fault?.reason ?? reason,event.github?.sha?.slice(0,10),event.observedAt.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})].filter(Boolean).join("\n"),
     references:[{kind:"event" as const,id:event.id,title:event.title}]};
 }
