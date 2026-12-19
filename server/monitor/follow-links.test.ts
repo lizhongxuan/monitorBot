@@ -307,7 +307,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     let id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
     expect((await q<{ facts: unknown }>("SELECT routing->'facts' AS facts FROM monitor_chat_turns WHERE id=$1", [id]))[0]!.facts)
-      .toEqual({ carried: { live: [] }, baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: true } } });
+      .toEqual({ carried: { live: [] }, thread: "th-lv1", baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: true } } });
     await run(watch!.id, false);
     const planner = (await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "m" }))).planner;
     expect(planner.answer).toBe(true);
@@ -331,6 +331,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await run(watch!.id, false);
     id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("没通过");
+  });
+
+  it("review P2-12: what the main thread carries is kept with its thread; another thread is told again", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    await run(watch!.id, false);
+    const turn = () => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "帮我写一下十点的开场白。", semantic: true, primary: true,
+      targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
+    const send = async () => { const id = await turn(); return tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m")); };
+    await q("UPDATE monitor_chats SET thread_id='th-a' WHERE id=$1", [chat]);
+    expect(await send()).toContain("没通过");
+    expect((await q<{ thread: string }>("SELECT routing->'facts'->>'thread' AS thread FROM monitor_chat_turns WHERE chat_id=$1 AND routing->'facts' ? 'carried' ORDER BY seq DESC LIMIT 1", [chat]))[0]!.thread).toBe("th-a");
+    expect(await send()).toBe("m");
+    // The chat now talks on another thread, which was never told.
+    await q("UPDATE monitor_chats SET thread_id='th-b' WHERE id=$1", [chat]);
+    expect(await send()).toContain("没通过");
+    expect(await send()).toBe("m");
+    // The send that opens a thread (none yet) is kept as told in the thread it opened.
+    await q("UPDATE monitor_chats SET thread_id=NULL WHERE id=$1", [chat]);
+    expect(await send()).toContain("没通过");
+    await q("UPDATE monitor_chats SET thread_id='th-c' WHERE id=$1", [chat]);
+    expect(await send()).toBe("m");
   });
 
   it("7.2 #8 / decision 5: a reply written while the check changed gets one fixed line, on the planner's answer and on the main thread's chat reply", async () => {
@@ -388,7 +411,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const id = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "你好", semantic: true, primary: true,
       targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
     const f = await tx(t => replyFacts(t, { chatId: chat, turnId: id, message: "你好" }));
-    expect(f).toEqual({ planner: { facts: {}, answer: true }, main: { lines: [], carried: { live: [] } }, baseline: { live: {} } });
+    expect(f).toEqual({ planner: { facts: {}, answer: true }, main: { lines: [], carried: { live: [] }, thread: null }, baseline: { live: {} } });
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "你好" }, "你好"))).toBe("你好");
     expect(PROVIDERS.map(p => [p.name, !!p.strict])).toEqual([["live", false]]);
   });
