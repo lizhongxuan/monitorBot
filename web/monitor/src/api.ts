@@ -22,6 +22,9 @@ import type {
 let csrfToken: string | undefined;
 let authRevision = 0;
 
+/** A transport failure is distinct from a server response, a timeout or a caller cancellation. */
+export class MonitorConnectionError extends Error {}
+
 export class MonitorApiError extends Error {
   status: number;
 
@@ -54,7 +57,7 @@ function requestFailure(error: unknown, signal?: AbortSignal, timeoutSignal?: Ab
     cancelled.name = "AbortError";
     return cancelled;
   }
-  return new Error("连不上这台电脑上的 MonitorBot。请确认应用已启动，再试一次。", { cause: error });
+  return new MonitorConnectionError("连不上这台电脑上的 MonitorBot。请确认应用已启动，再试一次。", { cause: error });
 }
 
 function errorDetail(body: unknown, status: number): string {
