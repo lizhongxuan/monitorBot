@@ -17,7 +17,7 @@ export const FOLLOW_TIME_ZONE = "Asia/Shanghai";
 // shortcut: deadlines are read and shown at +08:00, like assistant-actions.ts localTime; use the member's zone once there is one.
 const OFFSET_MS = 8 * 3_600_000;
 /** What a sub-Bot or the main Bot must not do while the check a result depends on is not passing. */
-export const FOLLOW_LIMIT = "未经主人确认，不要沿用这条结果，也不要说已经重新验证过";
+export const FOLLOW_LIMIT = "未经用户确认，不要沿用这条结果，也不要说已经重新验证过";
 /** At most this many links are told at once (one hand-over makes one link). */
 const MAX_FACTS = 3;
 
@@ -250,9 +250,11 @@ export function factOf(s: FollowState, now = new Date()) {
     限制: FOLLOW_LIMIT,
   };
 }
+// A summary that already ends a sentence gets no second 。.
+const sentence = (t: string) => /[。！？!?]$/.test(t) ? t : t + "。";
 export function factLine(s: FollowState, now = new Date()): string {
   return `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过` +
-    `${s.lastDetail ? "：" + s.lastDetail : ""}。当时的结果是：${s.resultSummary || "（没有摘要）"}。${FOLLOW_LIMIT}。`;
+    `${s.lastDetail ? "：" + s.lastDetail : ""}。当时的结果是：${sentence(s.resultSummary || "（没有摘要）")}${FOLLOW_LIMIT}。`;
 }
 export const recoveredLine = (s: FollowState, now = new Date()) => `「${s.checkTitle}」${lastRun(s, now)}已复验通过，之前附的这条依据不再成立。`;
 
@@ -327,7 +329,9 @@ export async function withImpact(tx: StoreTransaction, items: ReminderView[], no
     return items.map(item => {
       const s = item.problem && states.find(x => x.checkTaskId === item.task?.id);
       if (!s || newest.get(s.checkTaskId) !== item.id || new Date(item.createdAt) < s.createdAt) return item;
-      return { ...item, impact: `${s.resultAt ? pastLabel(s.resultAt, now) : ""}「${s.resultTitle}」的结果依赖这项检查，当时的结果是：${s.resultSummary}` };
+      // Review P2-11: the time is when the result was delivered, so the line says 交付.
+      const what = s.resultAt ? `交付于${pastLabel(s.resultAt, now)}的「${s.resultTitle}」` : `「${s.resultTitle}」的`;
+      return { ...item, impact: `${what}结果依赖这项检查，当时的结果是：${s.resultSummary}` };
     });
   });
 }

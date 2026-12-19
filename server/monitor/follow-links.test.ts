@@ -207,7 +207,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const failed = await run(watch!.id, false);
     const mine = (await reminders()).find(r => r.id === failed)!;
     expect(mine).toMatchObject({ kind: "RESULT", problem: true, title: `${watch!.title} · 异常`, body: "node refund-approval.test.mjs：退出码 1" });
-    expect(mine.impact).toMatch(new RegExp(`「${pick!.title}」的结果依赖这项检查，当时的结果是：${RESULT}$`));
+    // Review P2-11: the time at the start is when the result was delivered, and it says so.
+    expect(mine.impact).toMatch(new RegExp(`^交付于(今天|昨天) \\d\\d:\\d\\d的「${pick!.title}」结果依赖这项检查，当时的结果是：${RESULT}$`));
     // Facts only (review P0-4): nothing about which way the owner chose since.
     expect(mine.impact).not.toMatch(/演示路线|你选|改选|你现在|改回/);
     // Reading it (one()) gives the same line; the stored title and body never carry it.
@@ -315,6 +316,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const told = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
     expect(told).toContain("没通过");
     expect(told).toContain(FOLLOW_LIMIT);
+    // Review P2-11: the words for the model name no server and no 主人.
+    expect(told + JSON.stringify(planner.facts)).not.toMatch(/服务端|主人/);
     // The same failure is not repeated on the next turn.
     id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
