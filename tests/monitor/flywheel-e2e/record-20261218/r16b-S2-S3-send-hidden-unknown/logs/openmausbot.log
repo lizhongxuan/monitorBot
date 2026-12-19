@@ -1,0 +1,20 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:55110
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:55109
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=993e6333-2e84-4df3-b65d-bac99f949214 text="这是一次试跑。在 /private/tmp/flya-XWwFBy/workspace/.moni-samples/d67c318b-ee9" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 152 ms, session new 244 ms, config 0 calls 0 ms, prompt to first update 375 ms, total 3571 ms, ended end_turn
+[omb-turn] bot=993e6333-2e84-4df3-b65d-bac99f949214 text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-XWwFBy/workspace/0d9bb6f6-f" images=0 depth=0 card=false
+auto-recall: moni·最新行筛选助手·v1 (993e6333-2e84-4df3-b65d-bac99f949214) got 0 note and 3 conversation passage(s) in aafbeaf0-febb-441f-91e3-2175ccc38d47
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 153 ms, session new 178 ms, config 0 calls 0 ms, prompt to first update 426 ms, total 3614 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 3 conversation passage(s) in fcd25c7f-cceb-4a54-9ac1-4a61de843e5f
+[omb-turn] bot=993e6333-2e84-4df3-b65d-bac99f949214 text="新任务 T-000002（第 1 版）。工作目录：/private/tmp/flya-XWwFBy/workspace/bb0a0610-c" images=0 depth=0 card=false
+auto-recall: moni·最新行筛选助手·v1 (993e6333-2e84-4df3-b65d-bac99f949214) got 0 note and 4 conversation passage(s) in fbc87169-4634-4a1e-b491-fb3f65bd105d
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 167 ms, session new 189 ms, config 0 calls 0 ms, prompt to first update 407 ms, total 3907 ms, ended end_turn
+
+[exit 0]

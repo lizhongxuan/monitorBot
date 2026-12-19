@@ -1,0 +1,19 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:53631
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:53630
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.files[0]（check.mjs）: 检查脚本在找「缺少客户 ${c} 的选取结果」，它在需求" images=0 depth=0 card=false
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：trial.checks[1]: 需要 field（点分路径）和 equals；trial.checks[2]: 需要 " images=0 depth=0 card=false
+[omb-turn] bot=c39c0e4d-8f7b-4200-ab45-021d0823bcb6 text="这是一次试跑。在 /private/tmp/flya-GFjhbm/workspace/.moni-samples/6d067276-41d" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 436 ms, session new 646 ms, config 1 call 18 ms, prompt to first update 1670 ms, total 17.3 s, ended end_turn
+[omb-turn] bot=c39c0e4d-8f7b-4200-ab45-021d0823bcb6 text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-GFjhbm/workspace/2a76f2a3-2" images=0 depth=0 card=false
+auto-recall: moni·数据核对助手·v1 (c39c0e4d-8f7b-4200-ab45-021d0823bcb6) got 0 note and 3 conversation passage(s) in 0950b107-49ac-49e7-b1a9-0ad37235499f
+warm summary 3bc5fa86-c331-4e8d-be8d-76a1b67af820: skipped: the conversation does not need a summary yet
+warm summary 396c61b3-dcbb-4499-9ab6-935c0b5b28cc: waiting: the bot is busy
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 246 ms, session new 317 ms, config 0 calls 0 ms, prompt to first update 1635 ms, total 251.8 s, ended cancelled
+
+[exit 0]

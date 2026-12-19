@@ -121,12 +121,8 @@ export async function revokeTokens(tx: StoreTransaction, which: TokenOwner, reas
   return r.rowCount ?? 0;
 }
 
-/** Revoke every key of one task (cancel, pause): its next call is refused. */
-export async function revokeTaskKeys(tx: StoreTransaction, taskId: string, reason: string) {
-  const r = await tx.query(`UPDATE monitor_tool_tokens SET revoked_at=clock_timestamp(),revoke_reason=$5
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND kind='task' AND revoked_at IS NULL`, [...owner(tx), taskId, reason.slice(0, 80)]);
-  return r.rowCount ?? 0;
-}
+// Flywheel R2e item 3: commandTask (pause) and cancelTask revoke with it, so it lives beside them.
+export { revokeTaskKeys } from "../tasks.ts";
 
 /** Revoke every token of these Bots (a disabled sub-Bot's versions), keys included. */
 export async function revokeBotTokens(tx: StoreTransaction, botIds: string[], reason: string) {
@@ -221,6 +217,8 @@ export interface GatewayEnv {
   /** The fixed folder of managed sub-Bots (bot_create, bot_configure). */
   root?: string | null;
   origin?: string | null;
+  /** 飞轮 P1-06: AppConfig.learning (MONITOR_LEARNING). Off: moni's lessons are not written; a cancel retires nothing. */
+  learning: boolean;
   /** Tests: a registry and handlers of their own. */
   registry?: readonly RegistryEntry[];
   handlers?: Record<string, Handler>;
@@ -663,7 +661,8 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
   });
   if (!prep) return false;
   if ("done" in prep) return true;
-  const out = await runOutside(db, env ?? { secret: "" }, scope, { callId: prep.call.id, def: prep.def, args: prep.call.args, row: prep.row, started: Date.now() },
+  // No gateway env (its routes are not registered): no AppConfig to read, so nothing is learned from this call.
+  const out = await runOutside(db, env ?? { secret: "", learning: false }, scope, { callId: prep.call.id, def: prep.def, args: prep.call.args, row: prep.row, started: Date.now() },
     env?.handlers ?? HANDLERS);
   await db.transaction(scope, tx => tx.query(`UPDATE monitor_tasks SET status=$5,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
     [...owner(tx), taskId, out.outcome === "OK" ? "DONE" : "FAILED", clip(out.outcome === "OK" ? "已按你的确认执行：" + prep.what : out.outcome === "UNKNOWN" ? "执行结果待核对：" + prep.what : `没有做成（${prep.what}）：${out.result.text}`, 500)]));

@@ -1,0 +1,4 @@
+monitor worker startup check [{"jobs":{"tasks":{"orphaned":0,"held":0,"unknown":0},"monitoring":{"orphaned":0,"held":0,"unknown":0}},"cursors":{"count":0,"oldestSuccessAt":null,"failing":0},"reminders":{"generated":0,"shown":0,"read":0,"failedShows":0,"unknown":0,"interrupted":0},"ledger":{"triggers":"ok","pending":0},"legacy":{"totals":{"sessions":0,"goalRuns":0,"monitors":{"requests":0,"rules":0,"collectors":0}},"lastRun":{"at":"2026-12-18T10:15:36.034Z","result":{"sessions":{"marked":0,"legacy":0},"goalRuns":{"marked":0,"legacy":0},"monitors":{"requests":{"marked":0,"legacy":0},"rules":{"marked":0,"legacy":0},"collectors":{"marked":0,"legacy":0}}}}}}]
+monitor worker monitor-worker:22463:cff3066e-9d66-40aa-a95d-14e8d8191770 started for 1 configured project scopes
+
+[exit 0]

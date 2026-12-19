@@ -27,9 +27,15 @@ export async function listPreferences(tx: StoreTransaction): Promise<{ items: Pr
   return { items: rows.rows.map(view) };
 }
 
-/** The preferences that apply to one project (its own and the global ones), for the main Bot to read before answering. */
+/**
+ * The preferences that apply to one business project, for the main Bot to read before answering: the project's own,
+ * and the general ones on topics the project has none of (design 4.3: 项目偏好优先于通用偏好, so 「报表：CSV」 does
+ * not sit next to 甲's 「报表：Excel」). project '' (none confirmed) gives the general ones only, never another project's.
+ */
 export async function preferencesFor(tx: StoreTransaction, project = ""): Promise<PreferenceView[]> {
-  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND subject_project IN ('',$4)
+  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND subject_project IN ('',$4)
+      AND NOT (p.subject_project='' AND $4<>'' AND EXISTS (SELECT 1 FROM monitor_preferences o WHERE o.organization_id=p.organization_id
+        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic))
     ORDER BY subject_project DESC,topic LIMIT 200`, [...owner(tx), project]);
   return rows.rows.map(view);
 }

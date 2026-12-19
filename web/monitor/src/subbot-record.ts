@@ -2,7 +2,13 @@
 // plain words the page shows (kept here, apart from the component, for unit tests).
 import { request } from "./api";
 
-export interface SubBotLesson { id: string; lesson: string; hits: number; carried: boolean; source: string | null; lastHitAt: string }
+/**
+ * carry (飞轮 P0-02, server lessons.ts LessonView): template = a reviewed check, filled from each new task's own
+ * requirement and carried when it fits; over_count = such a check past the first 5; free_text = a note (moni's, or from
+ * before the templates), only kept on this page, never carried.
+ */
+export interface SubBotLesson { id: string; lesson: string; hits: number; carried: boolean; carry: "template" | "over_count" | "free_text";
+  source: string | null; lastHitAt: string }
 export interface SubBotScorecard { tasks: number; firstPass: number; reworks: number; lastFailedAt: string | null }
 export interface SubBotRecordView { capability: string; scorecard: SubBotScorecard; lessons: SubBotLesson[]; total: number; invalidated: number; retired: number }
 
@@ -26,12 +32,14 @@ export function scorecardNote(s: SubBotScorecard, main: string): string {
     (s.tasks < 20 ? `任务还不到 20 个，这些数只给 ${main} 交活时参考，不用来自动挑子 Bot。` : `这些数只给 ${main} 交活时参考，不用来自动挑子 Bot。`);
 }
 
+const CARRY_NOTE: Record<SubBotLesson["carry"], string> = { template: "", over_count: "暂不带上（同类检查最多带 5 条）", free_text: "只记下，不带给新任务" };
+
 export function lessonMeta(l: SubBotLesson): string {
-  return [`犯过 ${l.hits} 次`, l.source ? `最近一次：${l.source}返工` : "", l.carried ? "" : "暂不带上（只带前 5 条）"].filter(Boolean).join(" · ");
+  return [`犯过 ${l.hits} 次`, l.source ? `最近一次：${l.source}返工` : "", CARRY_NOTE[l.carry] ?? CARRY_NOTE.free_text].filter(Boolean).join(" · ");
 }
 
 export function lessonsHeader(r: SubBotRecordView): string {
-  return `交给它做事时带前 5 条 · 共 ${r.total} 条`;
+  return `审过的检查按新任务的要求带上，最多 5 条 · 共 ${r.total} 条`;
 }
 
 export function lessonsFoot(r: SubBotRecordView): string {

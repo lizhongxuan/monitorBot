@@ -5,6 +5,7 @@ import type { AuthorizedScope } from "./scope.ts";
 import { SUB_TOOLS } from "../tools/registry.ts";
 import { plainProblems } from "../../../web/monitor/src/ledger-contract.ts";
 import { needsName } from "../tasks.ts";
+import { checkQuote, renderSources, type TaskSource } from "../provenance.ts";
 
 // The MonitorBot tools a sub-Bot version may name in moniTools (its gateway entry serves only these, plus its own task's progress and ledger).
 export const MONI_SUB_TOOLS: readonly string[] = SUB_TOOLS;
@@ -360,11 +361,11 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
 file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
-至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只写需求或输入文件里原样出现的文字，不要猜（没读到输入就用检查脚本核对结果本身）。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
+至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只查交付的产物里本来就该有的文字（需求要写进产物的值、标题、列名），这段文字要在需求或输入文件里原样出现，不要猜（没读到输入就用检查脚本核对结果本身）。不要让子 Bot 把需求、原表或主人的原话抄进别的文件（如 input.csv、核对说明.md），也不要检查这种抄写：它证明不了结果对不对，抄的格式稍有不同还会扣下正确的结果。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
 - goal：要做什么，一两句，写成子 Bot 能直接照做的话。合并仍有效的要求和本次修改，保留必要的输入、精确值和边界。不要转发对话记录、无关话题或其他任务。
-- userWords：用户的原话，逐字照抄最关键的几句，一个字不改（数组）。
+- userWords：用户的原话，逐字照抄最关键的几句，一个字不改（数组）。只抄用户自己说的，不抄你（moni）说过的话；服务端会逐句核对出处，对不上的只算你的理解。
 - context：对话里和这件事有关的背景（用户说过的要求、你答应过的做法）。
 - deliverable：产物是什么、文件名、放在任务工作区哪里。
 - done：怎么算做完，和 acceptance.checks 一一对应。
@@ -389,8 +390,16 @@ export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里�
 /** Roles review P2-7: what moni says the question touches, when it names one of the ALWAYS_CONFIRM matters. */
 export const TOUCHES_OWNER = "涉及每次都要你自己定的事，交给你答";
 
-/** D3: one place moni may answer from. id is what the reply names; text is the whole text the quote must be in. */
-export interface AnswerSource { kind: "spec" | "preference" | "decision"; id: string; label: string; text: string }
+/**
+ * D3: one place moni may answer from. id is what the reply names; text is what moni reads (and, for a preference or a
+ * decision, the whole text the quote must be in). P0-01: a spec source carries the owner's registered pieces
+ * (provenance.ts); the quote is checked against their whole copy, never against text, which may be cut. asked: the
+ * sub-Bot's question, so the answer can be held against its options.
+ */
+export interface AnswerSource { kind: "spec" | "preference" | "decision"; id: string; label: string; text: string;
+  pieces?: readonly TaskSource[]; asked?: { title: string; options: readonly string[] } }
+/** P0-01: the label of an answer that rests on a proposal of moni the owner agreed to (「可以」), not on the owner's words. */
+export const PROPOSAL_LABEL = "你同意过的 moni 提议";
 export interface ProxiedAnswer { answer: string; source: AnswerSource; quote: string }
 
 export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[]; sources?: readonly AnswerSource[] }) {
@@ -455,8 +464,19 @@ export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { 
     const s = isObject(raw.source) ? raw.source : {};
     const quote = clean(s.quote);
     const found = sources.find(x => x.kind === clean(s.kind) && x.id === clean(s.id));
-    if (!found || squash(quote).length < 2 || quote.length > 200 || !squash(found.text).includes(squash(quote))) return { ok: { owner: NO_SOURCE } };
-    return { ok: { answer, source: found, quote } };
+    if (!found || squash(quote).length < 2 || quote.length > 200) return { ok: { owner: NO_SOURCE } };
+    if (found.kind !== "spec") return squash(found.text).includes(squash(quote)) ? { ok: { answer, source: found, quote } } : { ok: { owner: NO_SOURCE } };
+    // P0-01 (design 4.3): the owner's words only, and the whole clause around the quote must say the same thing. A spec
+    // source built by hand (no pieces) is one statement of the owner's; answerSources only ever builds it from the
+    // registered pieces, never from the mixed requirement text.
+    const pieces: readonly TaskSource[] = found.pieces ?? [{ revision: 1, seq: 1, kind: "task_request", id: found.id, version: "1", speaker: "user", role: "requirement",
+      body: found.text, requirementKey: "k", subjectProject: "", supersedes: [], confirms: null, key: found.id, confirmed: false, superseded: false }];
+    const checked = checkQuote(quote, pieces, found.asked && { ...found.asked, answer });
+    if ("refused" in checked) return { ok: { owner: checked.refused === "不在主人自己说过的话里" ? NO_SOURCE : `${NO_SOURCE}：${checked.refused}` } };
+    if (!found.pieces) return { ok: { answer, source: found, quote: checked.ok.quote } };
+    const piece = checked.ok.source;
+    return { ok: { answer, quote: checked.ok.quote, source: { kind: "spec", id: piece.key.slice(0, 100),
+      label: piece.role === "proposal" ? PROPOSAL_LABEL : found.label, text: piece.body.length > 4000 ? piece.body.slice(0, 3999) + "…" : piece.body } } };
   }
   if (owner && !answer) return { ok: { owner: owner.slice(0, 300) } };
   return { problems: ["只能给 answer 或 owner 其中一个"] };
@@ -466,15 +486,38 @@ export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { 
  * R9: the parts of a task brief, in the order the sub-Bot reads them. P2: the user's own words come right after the
  * goal; the goal stays the first line, because the task list and the sub-session show it as the task's one line.
  */
-export const BRIEF_PARTS = [["goal", "要做什么"], ["userWords", "用户原话"], ["context", "对话里的背景"], ["deliverable", "产物和位置"],
-  ["done", "怎么算做完"], ["limits", "限制"]] as const;
+export const BRIEF_PARTS = [["goal", "要做什么"], ["userWords", "用户原话"], ["unverified", "moni 的理解（不是用户原话）"], ["context", "对话里的背景"],
+  ["deliverable", "产物和位置"], ["done", "怎么算做完"], ["limits", "限制"]] as const;
+const ATTRIBUTED = "用户原话";
+/** P0-01: the label 用户原话 is the server's; a model that writes it into its own text gets moni's label instead. */
+const unattributed = (s: string) => s.replace(new RegExp(`${ATTRIBUTED}\\s*[:：]`, "g"), "moni 的理解（不是用户原话）：");
+/**
+ * P0-01 (design 4.3): which of the plan's userWords the owner really said. Each must be one clause of the owner's own
+ * registered words (provenance.ts checkQuote: their whole copy, negation and conditions included), and the clause the
+ * server holds is what the brief shows. Without the registered words (quotes undefined) nothing can be checked, so
+ * every one of them is moni's understanding, never 用户原话.
+ */
+export function attributeWords(words: unknown, quotes?: readonly TaskSource[]): { userWords: string[]; unverified: string[] } {
+  const list = Array.isArray(words) ? words.map(w => typeof w === "string" ? w : isObject(w) && typeof w.quote === "string" ? w.quote : "")
+    .map(w => w.replace(/[\0-\x08\x0b-\x1f]/g, "").trim()).filter(Boolean) : [];
+  const userWords: string[] = [], unverified: string[] = [];
+  for (const w of list) {
+    const checked = quotes ? checkQuote(w, quotes) : undefined;
+    // R2b: a proposal the owner agreed to with 「可以」 backs a proxy answer, but it is moni's wording, not 用户原话.
+    if (checked && "ok" in checked && checked.ok.source.speaker === "user") { if (!userWords.includes(checked.ok.quote)) userWords.push(checked.ok.quote); }
+    else unverified.push(w);
+  }
+  return { userWords, unverified };
+}
 /** R9: a structured brief as the text the sub-Bot gets and the owner reads in the sub-session. */
-export function briefText(raw: Record<string, unknown>): string {
+export function briefText(raw: Record<string, unknown>, quotes?: readonly TaskSource[]): string {
+  const words = attributeWords(raw.userWords, quotes);
+  const fields: Record<string, unknown> = { ...raw, userWords: words.userWords, unverified: words.unverified };
   return BRIEF_PARTS.flatMap(([key, label]) => {
-    const v = raw[key];
+    const v = fields[key];
     const value = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()).map(x => `「${x.trim()}」`).join(" ")
       : typeof v === "string" ? v.trim() : "";
-    return value ? [`${label}：${value}`] : [];
+    return value ? [`${label}：${key === "userWords" ? value : unattributed(value)}`] : [];
   }).join("\n");
 }
 
@@ -530,7 +573,10 @@ export function triageProblems(plan: Pick<Plan, "capability">, capability: strin
 }
 
 export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
-  monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[] }) {
+  monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[];
+  /** P0-01: the owner's registered words (provenance.ts taskSources) and the business project they named ('' = none). */
+  quotes?: readonly TaskSource[]; subjectProject?: string }) {
+  const said = input.quotes ? renderSources(input.quotes, 4000).text : "";
   return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
     ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
@@ -541,7 +587,10 @@ export function planPrompt(input: { spec: string; revision: number; workspace: s
     // enough to choose (intensity stays optional, so the plain model id is always on the list).
     "可用模型（instanceId: model, …）：", ...modelLines(input.models),
     `任务工作区（验收路径相对它）：${input.workspace}`,
-    ...(input.sources?.length ? ["需求里提到的本机文件（验收命令和路径按真实文件名写，不要猜）：", ...input.sources] : []), "",
+    ...(input.sources?.length ? ["需求里提到的本机文件（验收命令和路径按真实文件名写，不要猜）：", ...input.sources] : []),
+    ...(input.subjectProject !== undefined ? [input.subjectProject ? `业务项目：${input.subjectProject}（主人自己说的）`
+      : "业务项目：主人没说是哪个项目（不要套用任何项目的偏好）"] : []),
+    ...(said ? ["", "主人自己说过的话（服务端存的原文；userWords 只从这里逐字抄，需求里你说过的话不算）：", said] : []), "",
     `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
 }
 
@@ -594,7 +643,8 @@ function jsonProblem(text: string): string {
   }
 }
 
-export function parsePlan(text: string): { plan: Plan } | { problems: Problems } | { ask: string } {
+/** quotes: the task revision's registered pieces (provenance.ts taskSources); only words found in them are 用户原话. */
+export function parsePlan(text: string, quotes?: readonly TaskSource[]): { plan: Plan } | { problems: Problems } | { ask: string } {
   const raw = extractJson(text);
   const out: Problems = [];
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
@@ -612,6 +662,7 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
   else {
     checks = validateChecks(acc.checks, "acceptance.checks", out, false);
     files = validateCheckFiles(acc.files, checks, out);
+    if (!out.length && quotes) out.push(...copiedRequest(checks, quotes));
     if (!out.length) out.push(...scriptProblems(checks, files));
     if (acc.reworkBudget !== undefined) {
       if (!Number.isInteger(acc.reworkBudget) || (acc.reworkBudget as number) < 0 || (acc.reworkBudget as number) > 5) out.push("acceptance.reworkBudget 需在 0 到 5 之间");
@@ -619,7 +670,7 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
     }
   }
   // R9: the brief is an object (goal, context, userWords, deliverable, done, limits); a plain string is still read.
-  const brief = isObject(raw.brief) ? briefText(raw.brief) : typeof raw.brief === "string" ? raw.brief.trim() : "";
+  const brief = isObject(raw.brief) ? briefText(raw.brief, quotes) : typeof raw.brief === "string" ? unattributed(raw.brief.trim()) : "";
   if (isObject(raw.brief) && !(typeof raw.brief.goal === "string" && raw.brief.goal.trim() && typeof raw.brief.done === "string" && raw.brief.done.trim()))
     out.push("brief 要有 goal（要做什么）和 done（怎么算做完）；看不出要做什么就只回 {\"ask\":\"…\"}");
   if (raw.brief !== undefined && !isObject(raw.brief) && typeof raw.brief !== "string") out.push("brief 必须是对象");
@@ -627,6 +678,30 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
   if (out.length) return { problems: out };
   return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(brief ? { brief } : {}), ...(title ? { title } : {}), checks,
     reworkBudget: budget, ...(files.length ? { files } : {}) } };
+}
+
+// A side file for a copy of the request (input.csv, 核对说明.md), as the main Bot named them on the real base.
+// shortcut: fixed name list; widen it when the real base shows another name.
+const COPY_FILE = /^(?:input|inputs|source|raw|original|request|需求|原表|原始|原文|原话|输入|核对说明|对照)/i;
+/**
+ * Flywheel R2e (real base r10, r11, r12c; selection.ts covers row-selection tasks): the main Bot had the sub-Bot
+ * copy the owner's table and words into a side file and checked the copy. That proves nothing about the result, and
+ * two such checks on one input.csv (a pasted "|" line and the header as CSV columns) could not both pass, so a right
+ * result was withheld. A check goes back to the main Bot when its file is one the owner never named and it looks for
+ * 6 or more characters of the owner's words: on a copy-like file name, or a pasted table line (with | or a tab).
+ */
+export function copiedRequest(checks: readonly Check[], quotes: readonly TaskSource[]): Problems {
+  const said = quotes.filter(q => q.speaker === "user").map(q => q.body).join("\n");
+  if (!said) return [];
+  return checks.flatMap((c, i) => {
+    if (c.kind !== "file_contains" && c.kind !== "csv_header") return [];
+    const name = c.path.split("/").at(-1)!;
+    if (said.includes(name) || said.includes(name.replace(/\.[^.]+$/, ""))) return [];
+    const copy = c.kind === "file_contains"
+      ? c.text.trim().length >= 6 && said.includes(c.text.trim()) && (COPY_FILE.test(name) || /[|\t]/.test(c.text))
+      : COPY_FILE.test(name) && c.columns.length > 1 && [c.columns.join("|"), c.columns.join("\t")].some(h => said.includes(h));
+    return copy ? [`acceptance.checks[${i}]: 这条只看子 Bot 有没有把主人的原话或原表抄进 ${c.path}，证明不了结果对不对，请删掉，也别在 brief 里要求抄（要查内容就查交付的产物）`] : [];
+  });
 }
 
 /**
@@ -736,6 +811,8 @@ export function improvePrompt(input: { spec: string; revision: number; attempt: 
     "不要做：放宽或绕过验收、改动已经通过的部分、扩大范围。",
     "自检：<逐项对照哪几条检查>。",
     "不道歉，也不评价。验收标准不能放宽，也不要让子 Bot 改验收。",
+    // 飞轮 P0-02: a rework letter serves this rework only; a configuration serves every later task of the kind.
+    "rework 的 message 只用于这一次返工，不会带给以后的任务。config 的 instructions 会用在以后所有同类任务上：只写做法，不写这次任务的字段名、取值、文件路径、剩余返工次数或授权。",
     // left counts the reworks after this one, so 0 means this letter is the last chance (budget 2: left 1, then 0).
     ...(input.left === 0 ? ["这是最后一次返工：message 末尾加一句“这是最后一次，再不过就换做法”。"] : []),
     // R10: the sub-Bot's own "做不下去" comes with the evidence; the main Bot weighs it, the bar stays.
@@ -747,11 +824,21 @@ export function improvePrompt(input: { spec: string; revision: number; attempt: 
     `任务需求（第 ${input.revision} 版，第 ${input.attempt} 次尝试）：`, input.spec].join("\n");
 }
 
+/**
+ * 飞轮 P0-02: what only one task may say, refused in a configuration every later task of the capability gets: its last
+ * chance or remaining rounds, a grant, a home-folder path. shortcut: words and paths only; a task's own field names and
+ * values cannot be told apart from a general method here, so improvePrompt asks for them to stay out.
+ */
+const TASK_ONLY = /这是最后一次|最后一次(?:机会|返工)|剩余返工|再不过就|已(?:经)?授权|主人已(?:经)?同意|(?:\/(?:Users|home)\/[^\s/"'，。]+|~\/)/u;
+
 export function parseImprovement(text: string): { improvement: Improvement } | { problems: Problems } {
   const raw = extractJson(text);
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象"] };
   if (raw.kind === "rework" && str(raw.message, 1, 4000)) return { improvement: { kind: "rework", message: (raw.message as string).trim() } };
-  if (raw.kind === "config" && str(raw.instructions, 1, 4000) && str(raw.reason, 1, 500))
+  if (raw.kind === "config" && str(raw.instructions, 1, 4000) && str(raw.reason, 1, 500)) {
+    if (TASK_ONLY.test(raw.instructions as string))
+      return { problems: ["config 的 instructions 会用在以后所有同类任务上：去掉这次任务的剩余次数、授权和本机路径，只写做法"] };
     return { improvement: { kind: "config", instructions: (raw.instructions as string).trim(), reason: (raw.reason as string).trim() } };
+  }
   return { problems: ["kind 必须是 rework（含 message）或 config（含 instructions 和 reason）"] };
 }

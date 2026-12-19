@@ -1,6 +1,8 @@
 import {stopRequest} from "./stop-request.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
-import { fileMessage, type FileCheck } from "../../monitor/task-files.ts";
+import { CHANGED_PICKED, CHANGED_RESULT, fileMessage, type FileCheck } from "../../monitor/task-files.ts";
+import { RESULT_CHOICES } from "../../monitor/local-reminders.ts";
+import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acceptance.ts";
 import { quotedFile, viewDelivery } from "./quoted-file.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
@@ -38,12 +40,15 @@ import { respondTask } from "../../monitor/task-runner.ts";
 import { sendIdOf, acceptTask, personalChatSql, ensureMainSession, assistantName, BARE_REPLY, createGoal, distinctTitles, HANDOVER_TURNS, handoverSpec, mainBotId, NEW_SESSION_TITLE, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "./demo/delegation.ts";
+import { openTwin, REDO, redoTarget, twinAnswer } from "./repeats.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { staleChatReply, withReplyFacts } from "../../monitor/reply-facts.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+import { handoverPieces, knownProjects, projectOf, recordSources, taskSources, withHanded } from "../../monitor/provenance.ts";
+import { childRequestId, fixChildren } from "../../monitor/dispatch-keys.ts";
 
 const uuid = { type: "string", format: "uuid" };
 const params = { type: "object", required: ["id"], properties: { id: uuid } };
@@ -158,7 +163,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     if (found.rowCount) chat.acceptedRequestId = pendingRequestId;
   }
   const result = await tx.query<{
-    delivery: {title:string;checks:FileCheck[];summary:string|null;revision:number} | null;
+    delivery: {title:string;checks:FileCheck[];summary:string|null;told:boolean;taskId:string;revision:number;attempt:number;
+      workspace:string;passed:CheckResult[]|null} | null;
     filePreview: string | null;
     requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT";
     replyTo: ChatMessage["replyTo"] | null;
@@ -182,23 +188,36 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         AND n.channel='in-app' AND n.status<>'SILENCED'
       UNION ALL
       SELECT v.result_id,NULL,NULL,
-        CASE WHEN v.result_status='DONE' THEN
+        -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after the pass is not told as done (verified-files-sql.ts).
+        -- R3b N3: once picked, it says which one (the result card is answered).
+        CASE WHEN v.result_status='DONE' AND told.changed AND told.choice IS NOT NULL THEN '「'||v.result_title||'」${CHANGED_PICKED}'||
+          CASE told.choice WHEN 'current' THEN '${RESULT_CHOICES.current}' ELSE '${RESULT_CHOICES.passed}' END||'。'
+        WHEN v.result_status='DONE' AND told.changed THEN '「'||v.result_title||'」${CHANGED_RESULT}'
+        WHEN v.result_status='DONE' THEN
           concat_ws(E'\\n', '「'||v.result_title||'」已完成。',
             CASE WHEN report.status='blocked' THEN '验收通过，但执行者报告了问题：'||report.why
                  WHEN report.status='done' THEN nullif(report.summary,'') END,
             nullif(v.result_summary,''))
         ELSE '「'||v.result_title||'」未完成。'||coalesce(nullif(v.result_summary,''),report.why,'') END,
         '[]'::jsonb,v.result_at,v.result_at,NULL,NULL,NULL,'RESULT',
-        CASE WHEN files.checks IS NOT NULL THEN jsonb_build_object('title',v.result_title,'checks',files.checks,'revision',v.revision,
-          'summary',CASE WHEN report.status='done' THEN report.summary END) END,NULL
+        CASE WHEN files.checks IS NOT NULL THEN jsonb_build_object('title',v.result_title,'checks',files.checks,
+          'summary',CASE WHEN report.status='done' THEN report.summary END,
+          'told',told.changed IS NOT NULL,'taskId',v.task_id,'revision',v.revision,'attempt',v.result_attempt,'workspace',files.workspace_path,
+          'passed',(SELECT ar.checks FROM monitor_task_acceptance_results ar WHERE ar.organization_id=v.organization_id
+            AND ar.project_id=v.project_id AND ar.user_id=v.user_id AND ar.task_id=v.task_id AND ar.task_revision=v.revision
+            AND ar.attempt=v.result_attempt AND ar.verdict='PASSED')) END,NULL
       FROM monitor_task_revisions v
       JOIN monitor_tasks task ON task.organization_id=v.organization_id AND task.project_id=v.project_id
         AND task.user_id=v.user_id AND task.id=v.task_id
       LEFT JOIN monitor_task_reports report ON report.organization_id=v.organization_id AND report.project_id=v.project_id
         AND report.user_id=v.user_id AND report.task_id=v.task_id AND report.task_revision=v.revision AND report.attempt=v.result_attempt
       LEFT JOIN LATERAL (${verifiedFiles}) files ON true
+      -- told.changed: NULL before the result is told (no delivery snapshot yet), else whether a judged file had changed.
+      LEFT JOIN LATERAL (SELECT bool_or(s.changed) AS changed, max(s.choice) FILTER (WHERE s.changed) AS choice
+        FROM monitor_delivery_snapshots s WHERE s.organization_id=v.organization_id
+        AND s.project_id=v.project_id AND s.user_id=v.user_id AND s.task_id=v.task_id AND s.revision=v.revision) told ON true
       WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id IS NOT NULL
-        AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND files.checks IS NOT NULL))
+        AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND (files.checks IS NOT NULL OR told.changed)))
     )
     SELECT request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",delivery,file_preview AS "filePreview",reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt",
       (SELECT jsonb_build_object('id',e.id,'title',e.title) FROM monitor_events e
@@ -218,8 +237,12 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   for (const row of turns) {
     if (row.noticeKind === "RESULT") {
       const d = row.delivery;
-      const message = d && fileMessage(d.title, d.checks, d.summary);
-      if (message && d.revision>1) message.content="第 "+d.revision+" 版 · "+message.content;
+      // R3 merge (r20e S6): until the result is told (local-reminders.ts deliveryOf writes the snapshot) the judged
+      // files are compared here, so a file changed after its pass is never shown as 已完成 with a download.
+      // shortcut: a result that is never told (a sub-session follow-up, a monitor) is hashed on every read; cache it if that costs.
+      const moved = d && !d.told && d.passed ? (await deliveryCheck(d.workspace, d.taskId, d.revision, { attempt: d.attempt, checks: d.passed }))?.changed.length : 0;
+      const message = moved ? { content: `「${d!.title}」${CHANGED_RESULT}` } : d && fileMessage(d.title, d.checks, d.summary);
+      if (message && !moved && d!.revision>1) message.content="第 "+d!.revision+" 版 · "+message.content;
       messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,...(message || {content:row.answer!})});
       continue;
     }
@@ -358,6 +381,36 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     if (!profile) reject(403,"无权使用该助手。");
     if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"这段对话使用的助手已变更。请在「Bot 设置」核对后重试。");
   }
+  // Flywheel S8 (real base r12b, r15b): 「这个再做一份」 went to the main Bot, which sometimes made a task and sometimes
+  // stopped at a card the server could not check. It is the owner's explicit ask, so it is done here: one new task with
+  // the last result's latest requirement and the same owner's words; said again while that copy is open, nothing new.
+  // R2c (r17b): personal mode too, before its routing (the planner would hand it to the main Bot or a new guess).
+  const redo = isMain && !reply && !citation && !toolRequest && !body.localOnly && origin && enabled(config,actor)
+    && REDO.test(message.trim()) ? await redoTarget(tx, id) : undefined;
+  if (redo) {
+    const turnId = randomUUID();
+    let answer = redo.open ? twinAnswer(redo.open) : "";
+    let receipt: string | undefined;
+    if (!redo.open) {
+      const title = `${redo.done.title}（再做一份）`;
+      const [key] = await fixChildren(tx, body.requestId, [{ kind: "task", payload: [title, redo.done.spec, null] }]);
+      const accepted = await acceptTask(tx, { requestId: key!, message: redo.done.spec, title, sessionId: id }, await mainBot(tx, config, actor));
+      if (!accepted.replayed) {
+        const pieces = (await taskSources(tx, redo.done.id, redo.done.revision)).filter(s => s.seq > 0).map(s => ({ kind: s.kind, id: s.id,
+          version: s.version, speaker: s.speaker, role: s.role, body: s.body, supersedes: s.supersedes, ...(s.confirms ? { confirms: s.confirms } : {}) }));
+        await recordSources(tx, accepted.task.id, 1, [...pieces, { kind: "chat_turn", id: turnId, speaker: "user", role: "context", body: message }]);
+      }
+      receipt = accepted.task.receipt;
+      answer = `好，「${redo.done.title}」再做一份，做好告诉你。原来那份不动。`;
+    }
+    await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`, [...owner(tx), id, turnId, body.requestId, digest, message, answer]);
+    await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
+    if (receipt) await appendAudit(tx, actor, { action: "chat.task.redo", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
+      details: { from: redo.done.id, task: receipt } });
+    return id;
+  }
   if (personal && !scripted && !body.localOnly && !toolRequest && !citation && profile && origin && chat) {
     if (SECRET.test(message)) reject(400,SECRET_REFUSED);
     const botId=prefix(origin)+profile.id;
@@ -426,8 +479,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       await tx.query(`INSERT INTO monitor_chat_turns
           (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-        [...owner(tx), id, randomUUID(), body.requestId, digest, message, twin.status === "PAUSED"
-          ? `「${twin.title}」之前交给我了，现在暂停着。说「继续」就接着做，已有的不用重做。` : `「${twin.title}」已经在做了，做好告诉你。`]);
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message, twinAnswer(twin)]);
       await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
       return id;
     }
@@ -445,24 +497,30 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     // turns go with each task the way a card hand-over carries them; the main Bot's plan writes the brief from them.
     const history = chat ? await handoverHistory(tx, id) : [];
     const name = history.length ? await assistantName(tx) : undefined;
+    // P0-13: each item's key comes from the whole parent key (never `${parent}:t${n}` cut to 200), fixed at the first split.
+    const childKeys = await fixChildren(tx, body.requestId, handed.items.map(i => ({ kind: i.kind, payload: [i.title, i.spec, i.everyMinutes ?? null] })));
+    // P0-01: the turn is written below; its id is known now, so each task records which words were the owner's.
+    const turnId = randomUUID();
     for (const [i, item] of handed.items.entries()) {
       // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
       const registered = item.kind === "demand"
-        ? await chatDemand(tx, actor, demandText(item.title), `${body.requestId}:m${i + 1}`.slice(0, 200), false, false) : null;
+        ? await chatDemand(tx, actor, demandText(item.title), childKeys[i]!, false, false) : null;
       if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
       // Review P1-3/P2-6: a goal only for two or more tasks, named after its items, not a cut of the message.
       if (taskItems.length > 1) goal ??= await createGoal(tx, { requestId: body.requestId, title: goalTitle(taskItems.map(t => taskTitle(t.title))), chatId: id });
-      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200),
+      const accepted = await acceptTask(tx, { requestId: childKeys[i]!,
         message: history.length ? handoverSpec(item.spec, history, name) : item.spec, title: titles[i]!,
         sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
-        executor, goal)).task);
+        executor, goal);
+      if (!accepted.replayed) await recordSources(tx, accepted.task.id, 1, handoverPieces(turnId, item.spec, history));
+      tasks.push(accepted.task);
       entries.push(tasks.at(-1)!);
     }
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-      [...owner(tx), id, randomUUID(), body.requestId, digest, message, delegationAnswer(entries)]);
+      [...owner(tx), id, turnId, body.requestId, digest, message, delegationAnswer(entries)]);
     await appendAudit(tx, actor, { action: "chat.task.delegated", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
       details: { tasks: tasks.map(t => t.receipt), monitors: tasks.filter(t => t.monitor).length, requests: entries.length - tasks.length } });
     return id;
@@ -473,7 +531,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const taskHelp = config.localTaskOrigin && !config.toolGateway && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
   // PA-08 (R4 integration): the owner's saved preferences, read before "你记得什么" is answered and passed to the main Bot.
-  const preferences = toolRequest ? [] : await preferencesFor(tx);
+  // P0-01 (design 4.3): the business project is the one this message names (none: the general preferences only, never
+  // another project's); the hand-over's tasks and their proxy answers use the same rule (provenance.ts).
+  const preferences = toolRequest ? [] : await preferencesFor(tx, projectOf([message], await knownProjects(tx)).project);
   // Tool final audit P1-5: only a question about what is remembered is answered here; "记住我的偏好：…" is an
   // instruction and goes to the main Bot (user_profile_write).
   const memoryQuestion = MEMORY_QUESTION.test(message) && !MEMORY_INSTRUCTION.test(message);
@@ -518,12 +578,14 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
           "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。"]);
       return id;
     }
-    const {task}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
+    const {task,replayed}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
+    const turnId=randomUUID();
+    if (!replayed) await recordSources(tx, task.id, 1, handoverPieces(turnId, message, []));
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-      [...owner(tx), id, randomUUID(), body.requestId, digest, message,
+      [...owner(tx), id, turnId, body.requestId, digest, message,
         `已受理任务 ${task.receipt}「${task.title}」，当前对话继续进行。进度可在任务列表查看。`]);
     await appendAudit(tx, actor, { action: "chat.task.accepted", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
       details: { taskId: task.id, receipt: task.receipt } });
@@ -697,33 +759,14 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
  * Returns false (the card is shown as before) when the chat is not the main
  * session, the turn moved on, or the message cannot be a task.
  */
-/** What the owner's words were, without spaces and punctuation, so 「帮我做个五子棋。」 and 「帮我做个五子棋」 match. */
-const sameWords = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
-const POINTS_BACK = /它|他们|它们|这个|那个|这张|那张|这份|那份|这些|那些|上面|刚才|前面|之前|同样|一样的/;
-/**
- * Test case D14: an open task (not finished, failed or cancelled) whose first requirement is these same words.
- * shortcut: exact words only; a reworded repeat goes to the main Bot, whose prompt checks task_progress first.
- */
-async function openTwin(tx: StoreTransaction, said: string): Promise<{ title: string; status: string } | undefined> {
-  // Real base: 「把它导出成 csv 文件」 said again about another table matched the first one. Words that point back at
-  // the conversation (它、这个、刚才…) mean something new each time, so they are never a repeat.
-  if (POINTS_BACK.test(said)) return;
-  const want = sameWords(said);
-  if (!want) return;
-  const rows = (await tx.query<{ title: string; status: string; spec: string }>(`SELECT t.title,t.status,r.spec FROM monitor_tasks t
-      JOIN monitor_task_revisions r ON r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id
-        AND r.task_id=t.id AND r.revision=1
-    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.kind='task'
-      AND t.status IN ('QUEUED','RUNNING','CHECKING','NEEDS_CONFIRM','PAUSING','PAUSED','UNKNOWN')
-    ORDER BY t.created_at DESC LIMIT 50`, owner(tx))).rows;
-  return rows.find(r => sameWords(/^用户在主会话里最后说：「([\s\S]*?)」\n/.exec(r.spec)?.[1] ?? r.spec) === want);
-}
-
 /** R9 / X10 / X11: the main-session turns before `turnId` (every turn when absent), oldest first, for a hand-over. */
 async function handoverHistory(tx: StoreTransaction, chatId: string, turnId?: string): Promise<HandoverTurn[]> {
-  return (await tx.query<HandoverTurn>(`SELECT message AS said,answer FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
+  // P0-01: id, version and whether the answer is settled go with each turn, so the task records which turn said what.
+  // R3 P1-3: a turn that already became a task is marked, so the brief names it instead of quoting it.
+  return withHanded(tx, (await tx.query<HandoverTurn>(`SELECT message AS said,answer,id,version,(status='READY' AND superseded_by IS NULL) AS settled
+      FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
       AND message IS NOT NULL AND ($5::uuid IS NULL OR seq < (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND id=$5))
-    ORDER BY seq DESC LIMIT ${HANDOVER_TURNS}`, [...owner(tx), chatId, turnId ?? null])).rows.reverse();
+    ORDER BY seq DESC LIMIT ${HANDOVER_TURNS}`, [...owner(tx), chatId, turnId ?? null])).rows.reverse());
 }
 
 async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: NativeRun, thread: string | null): Promise<boolean> {
@@ -746,9 +789,14 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
   try {
     await database.transaction(storeScope(actor), async tx => {
       await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`,[...owner(tx),out.id]);
-      const task = await delegateMainTurn(tx,out.id,out.turnId,spec) ?? (await acceptTask(tx, {
-        requestId: "turn:" + out.turnId, message: spec,
-        title: BARE_REPLY.test(turn.message.trim()) ? PENDING_TITLE : taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor))).task;
+      // A main-session query already running for this turn becomes the task (release); otherwise a new one.
+      const delegated = await delegateMainTurn(tx,out.id,out.turnId,spec);
+      // P0-13: the card's task key is derived from the turn, so no client key (they cannot hold "#") takes its place.
+      const accepted = delegated ? undefined : await acceptTask(tx, { requestId: childRequestId(out.turnId, "card", 1), message: spec,
+        title: BARE_REPLY.test(turn.message.trim()) ? PENDING_TITLE : taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor));
+      const task = delegated ?? accepted!.task;
+      // P0-01: who said each piece of the requirement this revision now holds.
+      if (!accepted?.replayed) await recordSources(tx, task.id, task.revision, handoverPieces(out.turnId, turn.message, history.turns));
       const closed = await tx.query(`UPDATE monitor_chat_turns SET status='READY',answer=$6,native_run=$7::jsonb,version=version+1,
           routing=coalesce(routing,'{"inspections":0}'::jsonb)||jsonb_build_object('state','done','action','work','taskId',$8::text),
           updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND version=$5 AND superseded_by IS NULL`,
@@ -989,7 +1037,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         }
       });
     }
-  }, config.workspaceRoot) : undefined;
+  }, config.learning !== false, config.workspaceRoot) : undefined;
   const deps = { database, config, streams, ...(concurrent ? {routes:concurrent} : {}) };
   app.addHook("preClose", async () => streams.close());
   let timer: NodeJS.Timeout | undefined, active: Promise<void> | undefined;

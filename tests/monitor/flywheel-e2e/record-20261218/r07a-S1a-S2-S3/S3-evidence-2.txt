@@ -1,0 +1,15 @@
+                  send_id                   |              thread_id               | attempt | status 
+--------------------------------------------+--------------------------------------+---------+--------
+ b7ff612e-edaa-447a-bbda-5576de22628e_r1_a1 | 6b37eb28-3450-4458-9af5-f6e06f24c868 |       1 | FAILED
+ b7ff612e-edaa-447a-bbda-5576de22628e_r1_a2 | 6b37eb28-3450-4458-9af5-f6e06f24c868 |       2 | FAILED
+ b7ff612e-edaa-447a-bbda-5576de22628e_r1_a3 | 6b37eb28-3450-4458-9af5-f6e06f24c868 |       3 | FAILED
+(3 行记录)
+
+ purpose | round | seq | status  |      src      |      sel      
+---------+-------+-----+---------+---------------+---------------
+ assign  |     0 |   1 | INVALID |               | 
+ assign  |     0 |   2 | DONE    |               | row_selection
+ improve |     1 |   1 | DONE    | row_selection | 
+ improve |     2 |   1 | DONE    | row_selection | 
+(4 行记录)
+

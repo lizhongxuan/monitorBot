@@ -1,0 +1,40 @@
+[2026-12-18T08:17:20.217Z] stack up http://127.0.0.1:55956 omb http://127.0.0.1:55708 model deepseek-flash
+[2026-12-18T08:17:20.502Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T08:17:20.501Z"}
+[2026-12-18T08:17:20.530Z] main bot 200 {"state":"ok"}
+[2026-12-18T08:17:20.559Z] scenario S1a start
+[2026-12-18T08:17:20.889Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 1315ca58-e21b-4b6b-b5f3-32c89b8badff READY
+[2026-12-18T08:17:20.892Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T08:17:41.906Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T08:17:49.416Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T08:18:06.119Z] scenario S1a done
+[2026-12-18T08:18:06.120Z] scenario S1c start
+[2026-12-18T08:18:06.418Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn baa16be4-cfee-4e5d-a140-e006360afbb5 READY
+[2026-12-18T08:18:06.420Z] task T-000002 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T08:18:11.104Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T08:18:20.119Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T08:18:36.062Z] scenario S1c done
+[2026-12-18T08:18:36.062Z] scenario S1b start
+[2026-12-18T08:18:36.349Z] said "你好，等下我发你一张客户表，按规则挑行。" turn 0ba83c14-a948-46ed-bf8d-a5a45ffaeea3 WORKING
+[2026-12-18T08:18:38.632Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 38b6d469-812c-40e6-abfd-d935890048dc READY
+[2026-12-18T08:18:38.633Z] task T-000003 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T08:18:46.138Z] task T-000003 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T08:18:53.643Z] task T-000003 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T08:19:06.062Z] scenario S1b done
+[2026-12-18T08:19:06.063Z] scenario S2 start
+[2026-12-18T08:19:06.349Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 58a80c76-33e8-4ff8-acaf-5354ea003cb3 READY
+[2026-12-18T08:19:06.350Z] task T-000004 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T08:19:13.856Z] task T-000004 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T08:19:21.363Z] task T-000004 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-18T08:19:22.864Z] task T-000004 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T08:19:33.374Z] task T-000004 DONE/PASSED/r1a2 独立验收通过（3 项检查）；用量超过子 Bot 的上限（123634 / 60000 tokens）
+[2026-12-18T08:19:35.758Z] scenario S2 done
+[2026-12-18T08:19:35.759Z] scenario S3 start
+[2026-12-18T08:19:36.047Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 7bed09a5-da8b-45e3-8d2b-aea5b9f5da27 READY
+[2026-12-18T08:19:36.048Z] task T-000005 QUEUED/NONE/r1a0 主 Bot 正在安排怎么做
+[2026-12-18T08:19:40.553Z] task T-000005 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T08:19:49.560Z] task T-000005 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T08:19:51.135Z] scenario S3 done
+[2026-12-18T08:19:51.136Z] scenario S6 start
+[2026-12-18T08:19:51.433Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 628c38af-0920-462e-afe6-f1c1b09a5503 READY
+[2026-12-18T08:20:04.393Z] task T-000006 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T08:20:21.085Z] scenario S6 done

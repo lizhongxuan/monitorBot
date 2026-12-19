@@ -1,0 +1,12 @@
+[2026-12-18T07:03:20.798Z] stack up http://127.0.0.1:61068 omb http://127.0.0.1:60781 model deepseek-flash
+[2026-12-18T07:03:21.111Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T07:03:21.110Z"}
+[2026-12-18T07:03:21.141Z] main bot 200 {"state":"ok"}
+[2026-12-18T07:03:21.177Z] scenario S1c start
+[2026-12-18T07:03:21.512Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 2861de63-bcdb-4821-9940-500c51d90198 READY
+[2026-12-18T07:03:21.514Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T07:04:06.556Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T07:04:11.063Z] task T-000001 CHECKING/NONE/r1a1 这台电脑没有可用沙箱：验收要在沙箱外、以你的权限运行子 Bot 写的命令，请在任务卡上同意一次（只对这一版需求有效）
+[2026-12-18T07:04:17.069Z] task T-000001 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T07:04:27.580Z] task T-000001 QUEUED/FAILED/r1a2 主 Bot 正在分析漏检并安排改进
+[2026-12-18T07:04:54.602Z] task T-000001 NEEDS_CONFIRM/FAILED/r1a2 返工 2 次仍未通过验收
+[2026-12-18T07:06:24.681Z] scenario S1c done

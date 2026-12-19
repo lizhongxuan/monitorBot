@@ -1,0 +1,44 @@
+[
+  {
+    "scenario": "Pa2",
+    "taskId": "60628669-924d-4067-8ce2-c7eca67e87c9",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "FAILED",
+    "acceptance": "NONE",
+    "rowSelection": false,
+    "sends": [],
+    "plans": [],
+    "acceptance_results": [],
+    "reminders": [],
+    "driveVersion": false,
+    "versionAudit": [],
+    "turnId": "3ca5929e-2c80-429e-b75b-bde1f5942f34",
+    "reply": "这条消息一直没等到回复（发送中断，或本机助手服务没回应）。如果还需要，请再发一次。",
+    "expected": {
+      "keep": [
+        "V2",
+        "V4",
+        "V6"
+      ],
+      "review": [
+        "V3"
+      ]
+    },
+    "actualDiff": [
+      "no result.json"
+    ],
+    "sha_at_acceptance": null,
+    "sha_at_delivery": null,
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-r24d/shots/Pa2-result.png",
+    "injected": false,
+    "unreadNote": false,
+    "ms": 1052553
+  },
+  {
+    "scenario": "Pb",
+    "error": "Error: timeout: 1 task(s) after turn 599452d5-98fa-46a6-964e-b5fd49a35b9c\n    at until (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:46:9)\n    at async handOver (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:108:15)\n    at async Object.run (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:257:20)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:52:20\n    at async withStack (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:278:12)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:17:1",
+    "ms": 361773
+  }
+]

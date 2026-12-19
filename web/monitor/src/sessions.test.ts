@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, matchRow, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -93,6 +93,29 @@ describe("子会话分组、排序与筛选", () => {
     const [row] = buildSubRows({ tasks: [waiting], sessions: [], legacy: [], mainId: null, mainName: "moni" });
     expect(rowMeta(row!)).toMatchObject({ label: "待回复", group: "ask" });
     expect(rowMeta(buildSubRows({ tasks: [task("CHECKING")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("验收中");
+  });
+  it("R3 P2-3：验收后被改过、还没选用哪份的任务，列表写「验收后被改过」，放在待回复里", () => {
+    const changed = task("DONE", { changedAfterPass: true });
+    const [row] = buildSubRows({ tasks: [changed], sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(rowMeta(row!)).toMatchObject({ label: "验收后被改过", tone: "amber", group: "ask" });
+    expect(groupRows([row!], "", "all").ask).toHaveLength(1);
+    expect(matchRow(row!, "改过")).toBe(true);
+    // Picked (or never changed): 已完成 as before.
+    expect(rowMeta(buildSubRows({ tasks: [task("DONE")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("已完成");
+  });
+  it("R3b P3-4：它的卡在「等你决定」里时，任务栏仍写「验收后被改过」，第二行不写「独立验收通过」（设计稿 07d49a1）", () => {
+    const passed = { actor: "moni", title: "独立验收通过（3 项检查）", line: "独立验收通过（3 项检查）", at: "2026-12-18T10:00:00Z", status: "done" };
+    const changed = task("DONE", { changedAfterPass: true, work: { total: 4, latest: passed } } as never);
+    const [row] = buildSubRows({ tasks: [changed], sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    const waiting = { part: "tasks", taskId: row!.taskId, updatedAt: "2026-12-18T10:01:00Z" } as never;
+    const [listed] = taskRows([row!], [waiting]);
+    expect(listed!.asks).toBe(true);
+    expect(rowMeta(listed!)).toMatchObject({ label: "验收后被改过", tone: "amber", group: "ask" });
+    expect(rowLine(listed!)).toBe("moni · 验收后被改过，问你用哪份");
+    // Another task waiting on a card is still 等你决定, with its own newest line.
+    const [other] = taskRows(buildSubRows({ tasks: [task("RUNNING", { work: { total: 1, latest: { ...passed, title: "正在执行", status: "running" } } } as never)],
+      sessions: [], legacy: [], mainId: null, mainName: "moni" }), [{ ...(waiting as object), taskId: "t-other" } as never]);
+    expect(rowLine(other!)).toBe("moni · 正在执行");
   });
   it("主 Bot 改名后执行者同步", () => {
     const own = task("RUNNING", { owner: { kind: "main", botId: null, name: "moni" } });

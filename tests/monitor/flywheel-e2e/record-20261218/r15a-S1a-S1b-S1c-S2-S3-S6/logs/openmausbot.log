@@ -1,0 +1,46 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:55709
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:55708
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="这是一次试跑。请用文件写入工具在工作目录 /private/tmp/flya-ZdCPK3/workspace/.moni-samples/" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 147 ms, session new 214 ms, config 0 calls 0 ms, prompt to first update 1997 ms, total 4972 ms, ended end_turn
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-ZdCPK3/workspace/6e8d1cdc-7" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 3 conversation passage(s) in 64eca42b-dd2b-4e3b-82b4-2535e178489d
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 185 ms, session new 233 ms, config 0 calls 0 ms, prompt to first update 443 ms, total 5159 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 3 conversation passage(s) in 62d8eb66-a4f4-4cf1-a831-e3248f6f5aa6
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="新任务 T-000002（第 1 版）。工作目录：/private/tmp/flya-ZdCPK3/workspace/44d369fc-b" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 4 conversation passage(s) in b524e0e5-ebe0-4fbf-981a-1fb5777997b3
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 183 ms, session new 412 ms, config 0 calls 0 ms, prompt to first update 834 ms, total 5451 ms, ended end_turn
+chat apps: probed moni4b6ce7a3: apps=false
+[omb-turn] bot=1461205b-2ec8-47f9-ad8e-7845dc700c60 text="你好，等下我发你一张客户表，按规则挑行。" images=0 depth=0 card=false
+browser engine: unavailable (agent-browser is not installed on this machine yet); bots get no browser tools until it is installed
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 04995b27-cb75-4588-97cb-d8f4ecdb3f1a
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="新任务 T-000003（第 1 版）。工作目录：/private/tmp/flya-ZdCPK3/workspace/1869020b-2" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 4 conversation passage(s) in a1b5c822-2fa0-4c69-b6d1-f7281e60a444
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 175 ms, session new 198 ms, config 0 calls 0 ms, prompt to first update 942 ms, total 5648 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 0d299fcd-757c-4129-b867-1c9da29ec9cc
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="新任务 T-000004（第 1 版）。工作目录：/private/tmp/flya-ZdCPK3/workspace/0d973307-e" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 4 conversation passage(s) in ef6975d3-17d5-4497-a4c9-0972078beeff
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 168 ms, session new 196 ms, config 0 calls 0 ms, prompt to first update 497 ms, total 5446 ms, ended end_turn
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 4 conversation passage(s) in ef6975d3-17d5-4497-a4c9-0972078beeff
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 669 ms, total 9080 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 0c8ea4ef-b304-467b-a664-e67dc8d06a4e
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="新任务 T-000005（第 1 版）。工作目录：/private/tmp/flya-ZdCPK3/workspace/3506072e-3" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 4 conversation passage(s) in 682dbb44-2331-4493-b998-bbad42ecaced
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 167 ms, session new 204 ms, config 0 calls 0 ms, prompt to first update 389 ms, total 6717 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in aab9b4c8-5ce2-43e9-a673-ce9378265a02
+[omb-turn] bot=50270f28-4e10-465d-93c5-9905af27ba2b text="新任务 T-000006（第 1 版）。工作目录：/private/tmp/flya-ZdCPK3/workspace/f80df8f5-1" images=0 depth=0 card=false
+auto-recall: moni·表格去重助手·v1 (50270f28-4e10-465d-93c5-9905af27ba2b) got 0 note and 4 conversation passage(s) in 287f8c11-cd3c-415c-b2cc-11b49a0af851
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 220 ms, session new 257 ms, config 0 calls 0 ms, prompt to first update 532 ms, total 5395 ms, ended end_turn
+
+[exit 0]

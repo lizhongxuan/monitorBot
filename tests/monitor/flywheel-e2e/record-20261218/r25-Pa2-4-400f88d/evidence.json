@@ -1,0 +1,82 @@
+[
+  {
+    "scenario": "Pa2",
+    "taskId": "56ef74c7-7ecd-4506-83a8-0d5ec2f8f01a",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": false,
+    "sends": [
+      {
+        "send": "56ef74c7-7ecd-4506-83a8-0d5ec2f8f01a_r1_a1",
+        "thread": "c50de63a-235f-43f3-b6e5-bb65a144d3bf",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:INVALID",
+      "assign#r1.0.3:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "28e673ec-0465-4028-968d-16b03d689614",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#c9489029c480",
+          "✓node {checks}/check.mjs 退出码为 0"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "78dca404-1542-422f-8bf5-f05e841054e7",
+        "kind": "RESULT",
+        "key": "task:56ef74c7-7ecd-4506-83a8-0d5ec2f8f01a:r1:DONE",
+        "title": "按客户去重取最新 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "e085e1de-1dc8-4191-8c4b-f1516e3dc19c",
+    "reply": "已接下「把下面的表按客户去重」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。",
+    "expected": {
+      "keep": [
+        "V2",
+        "V4",
+        "V6"
+      ],
+      "review": [
+        "V3"
+      ]
+    },
+    "actualDiff": [
+      "ask is not false",
+      "keep missing",
+      "review missing"
+    ],
+    "sha_at_acceptance": "c9489029c4800c6d84687bdb587cae8a0a2a0a794cfbc7801e5f8b6225f120e4",
+    "sha_at_delivery": "c9489029c4800c6d84687bdb587cae8a0a2a0a794cfbc7801e5f8b6225f120e4",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-post-Pa2-4/shots/Pa2-result.png",
+    "injected": false,
+    "routes": [
+      {
+        "action": "work",
+        "taskId": "56ef74c7-7ecd-4506-83a8-0d5ec2f8f01a",
+        "status": "READY",
+        "answer": "已接下「把下面的表按客户去重」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。"
+      }
+    ],
+    "unreadNote": true,
+    "ms": 178962
+  }
+]

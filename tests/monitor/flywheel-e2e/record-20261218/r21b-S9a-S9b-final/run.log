@@ -1,0 +1,16 @@
+[2026-12-18T12:42:26.397Z] stack up http://127.0.0.1:49885 omb http://127.0.0.1:49475 model deepseek-flash
+[2026-12-18T12:42:26.682Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T12:42:26.681Z"}
+[2026-12-18T12:42:26.709Z] main bot 200 {"state":"ok"}
+[2026-12-18T12:42:26.737Z] scenario S9a start
+[2026-12-18T12:42:27.063Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 87a2da0c-8fa2-4fe5-90db-771b2b82a362 READY
+[2026-12-18T12:42:55.044Z] S9a revision 2 at 2026-12-18T12:42:54.740Z held since 2026-12-18T12:42:54.397Z
+[2026-12-18T12:43:10.047Z] task T-000001 DONE/PASSED/r2a2 独立验收通过（3 项检查）
+[2026-12-18T12:44:44.128Z] scenario S9a done
+[2026-12-18T12:44:44.129Z] scenario S9b start
+[2026-12-18T12:44:44.423Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 1f530dfb-e966-4390-b5a5-06d4186098bc READY
+[2026-12-18T12:45:00.302Z] S9b revision 1 finished upstream at 2026-12-18T12:44:59.852Z revision 2 at 2026-12-18T12:45:00.005Z
+[2026-12-18T12:45:15.304Z] task T-000002 PAUSING/NONE/r2a1 需求已更新，正在停止旧版本的执行
+[2026-12-18T12:45:16.806Z] task T-000002 QUEUED/NONE/r2a1 主 Bot 正在安排怎么做
+[2026-12-18T12:45:21.309Z] task T-000002 RUNNING/NONE/r2a2 正在执行
+[2026-12-18T12:45:25.814Z] task T-000002 DONE/PASSED/r2a2 独立验收通过（3 项检查）
+[2026-12-18T12:46:59.146Z] scenario S9b done

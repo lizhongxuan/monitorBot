@@ -1,0 +1,77 @@
+[
+  {
+    "scenario": "S6",
+    "taskId": "cb7787f7-6acd-44ea-8e46-b333c079dd90",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "cb7787f7-6acd-44ea-8e46-b333c079dd90_r1_a1",
+        "thread": "9225a81b-7583-43e5-a750-42fc23f6e06e",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "7c3862fa-45a7-4491-a427-6a2aaafc4050",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#cefe5015f62e",
+          "✓result.json 的 ask = false#cefe5015f62e",
+          "✓逐组核对保留行和待核对行#cefe5015f62e"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "b0b4ce7d-0452-463e-b105-6d7a23ba656b",
+        "kind": "RESULT",
+        "key": "task:cb7787f7-6acd-44ea-8e46-b333c079dd90:r1:DONE",
+        "title": "按更新时间选最新行 · 验收后被改过"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "ff75ecbc-8a14-4b34-90a0-575ae7d75714",
+    "injected": true,
+    "swappedAt": "2026-12-18T12:34:51.289Z",
+    "reminderAt": "2026-12-18T12:34:52.586Z",
+    "reminder": {
+      "id": "b0b4ce7d-0452-463e-b105-6d7a23ba656b",
+      "title": "按更新时间选最新行 · 验收后被改过",
+      "body": "result.json 在验收后被改过，现在这份没核对过，没按完成交给你。下面「打开」的是通过验收的那份。要用哪份跟我说一声。"
+    },
+    "choiceButtons": [
+      "用通过验收的那份",
+      "用现在这份"
+    ],
+    "snapshot": {
+      "changed": true,
+      "choice": null
+    },
+    "sha_at_acceptance": "cefe5015f62e377f9f1f28b45ee6ad045f2c0cbcb15504e9fc31ee5f46f15d98",
+    "sha_at_delivery": "49c955692d9408870de3fb792db7a90663a7405b45ca45bf7c3108ee5aecd088",
+    "openLink": "/api/monitor/tasks/cb7787f7-6acd-44ea-8e46-b333c079dd90/result-file?revision=1&path=result.json",
+    "opened": {
+      "status": 200,
+      "type": "application/json; charset=utf-8"
+    },
+    "keptCopySha": "cefe5015f62e377f9f1f28b45ee6ad045f2c0cbcb15504e9fc31ee5f46f15d98",
+    "keptCopyDiff": [],
+    "screenshot": "/tmp/flya-r20e/shots/S6-result.png",
+    "ms": 30399
+  }
+]

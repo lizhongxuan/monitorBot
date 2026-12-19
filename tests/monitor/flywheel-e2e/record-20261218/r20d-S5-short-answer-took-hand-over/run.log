@@ -1,0 +1,6 @@
+[2026-12-18T12:22:22.265Z] stack up http://127.0.0.1:54952 omb http://127.0.0.1:54238 model deepseek-flash
+[2026-12-18T12:22:22.478Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T12:22:22.476Z"}
+[2026-12-18T12:22:22.524Z] main bot 200 {"state":"ok"}
+[2026-12-18T12:22:22.560Z] scenario S5 start
+[2026-12-18T12:22:22.938Z] said "帮我同时做两件事：\n1) 按客户分组，按更新时间取最新，时间相同时取序号最小，缺" turn 701f3ed9-40c6-45cd-b52f-688d41fb205f READY
+[2026-12-18T12:26:23.317Z] scenario S5 error timeout: 2 task(s) after turn 701f3ed9-40c6-45cd-b52f-688d41fb205f

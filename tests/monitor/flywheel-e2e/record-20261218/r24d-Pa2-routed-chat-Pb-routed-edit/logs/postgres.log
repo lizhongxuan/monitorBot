@@ -1,0 +1,23 @@
+2026-12-18 22:34:02.313 CST [74999] LOG:  starting PostgreSQL 18.7 on aarch64-apple-darwin24.6.0, compiled by Apple clang version 17.0.0 (clang-1700.0.13.5), 64-bit
+2026-12-18 22:34:02.313 CST [74999] LOG:  listening on IPv4 address "127.0.0.1", port 60805
+2026-12-18 22:34:02.314 CST [74999] LOG:  listening on Unix socket "/tmp/flya-Q0aNzH/.s.PGSQL.60805"
+2026-12-18 22:34:02.325 CST [75013] LOG:  database system was shut down at 2026-12-18 22:34:02 CST
+2026-12-18 22:34:02.339 CST [74999] LOG:  database system is ready to accept connections
+2026-12-18 22:39:02.326 CST [75011] LOG:  checkpoint starting: time
+2026-12-18 22:41:47.496 CST [75011] LOG:  checkpoint complete: wrote 1615 buffers (9.9%), wrote 6 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=165.166 s, sync=0.001 s, total=165.171 s; sync files=0, longest=0.000 s, average=0.000 s; distance=12313 kB, estimate=12313 kB; lsn=0/2490330, redo lsn=0/23A19E8
+2026-12-18 22:44:02.512 CST [75011] LOG:  checkpoint starting: time
+2026-12-18 22:44:03.930 CST [75011] LOG:  checkpoint complete: wrote 14 buffers (0.1%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=1.416 s, sync=0.001 s, total=1.419 s; sync files=0, longest=0.000 s, average=0.000 s; distance=1670 kB, estimate=11248 kB; lsn=0/254A8F8, redo lsn=0/25432A0
+2026-12-18 22:44:36.306 CST [97942] ERROR:  relation "monitor_jobs" does not exist at character 80
+2026-12-18 22:44:36.306 CST [97942] STATEMENT:  select kind,status,run_after,attempts,left(coalesce(last_error,''),300) e from monitor_jobs order by created_at desc limit 5
+2026-12-18 22:44:36.308 CST [97942] LOG:  could not receive data from client: Connection reset by peer
+2026-12-18 22:49:02.933 CST [75011] LOG:  checkpoint starting: time
+2026-12-18 22:49:06.168 CST [75011] LOG:  checkpoint complete: wrote 32 buffers (0.2%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=3.234 s, sync=0.001 s, total=3.236 s; sync files=0, longest=0.000 s, average=0.000 s; distance=1698 kB, estimate=10293 kB; lsn=0/26F3A40, redo lsn=0/26EBC70
+2026-12-18 22:54:02.170 CST [75011] LOG:  checkpoint starting: time
+2026-12-18 22:54:20.250 CST [75011] LOG:  checkpoint complete: wrote 168 buffers (1.0%), wrote 6 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=18.072 s, sync=0.001 s, total=18.080 s; sync files=0, longest=0.000 s, average=0.000 s; distance=1922 kB, estimate=9456 kB; lsn=0/28F33D8, redo lsn=0/28CC728
+2026-12-18 22:57:56.375 CST [74999] LOG:  received fast shutdown request
+2026-12-18 22:57:56.375 CST [74999] LOG:  aborting any active transactions
+2026-12-18 22:57:56.376 CST [74999] LOG:  background worker "logical replication launcher" (PID 75016) exited with exit code 1
+2026-12-18 22:57:56.376 CST [75011] LOG:  shutting down
+2026-12-18 22:57:56.377 CST [75011] LOG:  checkpoint starting: shutdown immediate
+2026-12-18 22:57:56.390 CST [75011] LOG:  checkpoint complete: wrote 124 buffers (0.8%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.012 s, sync=0.001 s, total=0.014 s; sync files=0, longest=0.000 s, average=0.000 s; distance=1615 kB, estimate=8672 kB; lsn=0/2A60408, redo lsn=0/2A60408
+2026-12-18 22:57:56.396 CST [74999] LOG:  database system is shut down

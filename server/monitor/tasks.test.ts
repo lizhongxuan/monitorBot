@@ -22,13 +22,19 @@ import { conversationTasks } from "../routes/monitor/assistant-actions.ts";
 import { deliveryFile, readDelivery } from "./task-files.ts";
 import { deliveredFiles, stageInputs, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
-import { activeTargets, beginRouting, finishRouting, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+
+// The routed turn with learning on (AppConfig.learning as loadConfig sets it by default); root: release's workspace root.
+type Route = Parameters<typeof routeTurn>;
+const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4], root?: string) =>
+  routeTurn(tx, actor, origin, id, choice, true, root);
 import { acceptTask, commandTask, getTask, ensureMainSession, createMainBotSession, mainBotId, MAX_SPEC, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
+import { childRequestId } from "./dispatch-keys.ts";
 import { REVISE_TOO_LONG, TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -70,8 +76,9 @@ function fakeOpenMausBot() {
   const held: ServerResponse[] = [];
   // reject: answer a send with 502 without keeping it; rejectAfterStore: keep it, then 502 (a reply lost after a timeout).
   // gate: a send lands only once the test opens it (no timing window, review P2-7).
+  // failThreads: refuse this many new threads (after the send boundary, before anything is sent).
   const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false, slowMs: 0,
-    gate: undefined as Promise<void> | undefined };
+    gate: undefined as Promise<void> | undefined, failThreads: 0 };
   let n = 0;
   const bot = { id: "dev", name: "开发助手", approvalMode: "ask", browser: true, browserProfile: "guest",
     modelSelection: { instanceId: "local", model: "demo" } };
@@ -94,6 +101,7 @@ function fakeOpenMausBot() {
       return json({ error: "sendId must be a client-generated id" }, 400);
     }
     if (req.method === "POST" && path === "bots/dev/tasks") {
+      if (opt.failThreads > 0) { opt.failThreads--; return json({ error: "cannot start a thread now" }, 500); }
       const existing = byTaskSend.get(input.sendId);
       const id = existing ?? "th" + (++n);
       if (!existing) { threads.set(id, { id, state: "idle", lines: [], sendIds: new Set() }); byTaskSend.set(input.sendId, id); }
@@ -623,6 +631,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await task(t.id)).status).toBe("DONE");
   });
 
+  it("R2b follow-up: a send that fails after the boundary is retried as one more submission; each answer lands on its own row", async () => {
+    const t = await accept("R2b 边界后失败重试");
+    fake.opt.failThreads = 1;
+    await tick(); // the boundary is crossed, the thread cannot be made: nothing sent, a retry is queued
+    expect(fake.opt.failThreads).toBe(0);
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(0);
+    for (let i = 0; i < 6 && (await task(t.id)).status !== "RUNNING"; i++) await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    const sent = fake.sends.filter(s => s.sendId.startsWith(t.id));
+    expect(sent.map(s => s.sendId)).toEqual([sendIdOf({ taskId: t.id, revision: 1, attempt: 1 })]);
+    const rows = (await database.transaction(user, tx => tx.query(`SELECT attempt,submission_seq AS seq,parent_seq AS parent,thread_mode AS mode,reason,
+        receipt_state AS receipt,message_ref IS NOT NULL AS ref FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [t.id]))).rows;
+    expect(rows).toEqual([
+      { attempt: 1, seq: 1, parent: null, mode: "fresh", reason: "dispatch", receipt: "not_sent", ref: false },
+      { attempt: 1, seq: 2, parent: 1, mode: "fresh", reason: "retry", receipt: "accepted", ref: true }]);
+    // Polling the running send adds no submission and moves no receipt.
+    await tick();
+    expect((await database.transaction(user, tx => tx.query("SELECT receipt_state FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY submission_seq",
+      [t.id]))).rows.map(r => r.receipt_state)).toEqual(["not_sent", "accepted"]);
+    fake.finish((await row(t.id)).thread_id);
+    await tick();
+    expect((await task(t.id)).status).toBe("DONE");
+  });
+
   it("B2: a send that landed although the reply failed is found, not resent", async () => {
     const t = await accept("B2 回包丢失");
     fake.opt.rejectAfterStore = true;
@@ -683,6 +715,27 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(next[0]!.text).toContain("需求已更新为第 2 版");
     const cmds = (await api("GET", "/tasks/" + t.id + "/commands")).json().items;
     expect(cmds[0]).toMatchObject({ kind: "revise", status: "APPLIED" });
+  });
+
+  // R3 P2-1 (r19e S9a/S9b, r2a2): in the same thread the sub-Bot got only the change and three first drafts of three
+  // picked 甲 by the new rule and 乙 by the old one. The message opens with the whole rule of this revision.
+  it("R3 P2-1: a revise in the same thread opens with the whole current rule of a row-checked task", async () => {
+    const t = await accept("按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
+      "行标|客户|序号|下单时间|更新时间\nA|甲|1|2026-01-01T00:00Z|2026-01-02T00:00Z\nB|乙|2|2026-01-01T00:00Z|2026-01-03T00:00Z");
+    await tick();
+    const old = await row(t.id);
+    expect((await command(t, "revise", { message: "改成按下单时间取最新" })).statusCode).toBe(200);
+    fake.stop(old.thread_id);
+    await tick();
+    await tick();
+    const [next] = fake.sends.filter(s => s.sendId === sendIdOf({ taskId: t.id, revision: 2, attempt: 2 }));
+    expect(next!.threadId).toBe(old.thread_id);
+    const rule = "按「客户」分组，比较「下单时间」，取最新的一行";
+    expect(next!.text).toContain(rule);
+    // Before the change itself, and said to replace the old rule for every group.
+    expect(next!.text.indexOf(rule)).toBeLessThan(next!.text.indexOf("改成按下单时间取最新"));
+    expect(next!.text).toContain("每一组都按它重新选");
+    // A task with no row rule gets the change only, as before (its neighbour above).
   });
 
   it("B4: a revise keeps the original requirement, so a new thread still gets all of it", async () => {
@@ -782,6 +835,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(second.threadId).toBe(r2.thread_id);
     expect(second.text).toContain("继续完成这项任务");
     expect(second.text).not.toContain("断点");
+    // 飞轮 P1-01: one row per real submission; a task without a managed brief carries no lessons, and the resume in the
+    // same thread is written as "same" (only the change goes).
+    expect((await database.transaction(user, tx => tx.query(`SELECT attempt,submission_seq AS seq,thread_mode AS mode,reason,carry,receipt_state AS receipt,
+        manifest IS NULL AS bare FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [s2.id]))).rows)
+      .toEqual([{ attempt: 1, seq: 1, mode: "fresh", reason: "dispatch", carry: "none", receipt: "accepted", bare: true },
+        { attempt: 2, seq: 1, mode: "same", reason: "resume", carry: "none", receipt: "accepted", bare: true }]);
     // The late completion seen by the holder retired by the pause is archived, never applied.
     expect(await database.transaction(user, tx => writeBack(tx, { taskId: s2.id, revision: 1, holderSeq: Number(r2.holder_seq) },
       { status: "DONE", summary: "暂停后迟到完成" }))).toBe(false);
@@ -860,7 +919,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我同时做两件事：1) 导出订单 2) 每 5 分钟监控本机测试" });
     expect(sent.statusCode, sent.body).toBe(200);
     expect(sent.json<ChatDetail>().messages.at(-1)!.content).not.toContain("自动检查");
-    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", [requestId + ":%"]));
+    // P0-13: the items' keys come from the whole parent key; the mapping keeps their order.
+    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>(`SELECT t.kind FROM monitor_tasks t JOIN monitor_dispatch_children c
+      ON c.child_request_id=t.request_id AND c.user_id=t.user_id WHERE c.parent_request_id=$1 ORDER BY c.ordinal`, [requestId]));
     expect(kinds.rows.map(r => r.kind)).toEqual(["task", "task"]);
     const many = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main,
       message: "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ") });
@@ -874,9 +935,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const it = randomUUID();
     expect((await api("POST", "/chats/messages", { requestId: it, chatId: main, message: "交办：把它导出成 csv" })).statusCode).toBe(200);
     const spec = (await database.transaction(user, tx => tx.query<{ spec: string }>(`SELECT r.spec FROM monitor_task_revisions r
-      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [it + ":t1"]))).rows[0]!.spec;
+      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [childRequestId(it, "task", 1)]))).rows[0]!.spec;
     expect(spec).toContain("用户在主会话里最后说：「把它导出成 csv」");
     expect(spec).toContain("订单表在 ~/work/orders.xlsx");
+    // R3 P1-3 (design P0-02): the earlier two-item hand-over is named in one line; its words do not go along.
+    expect(spec).toMatch(/\n（T-\d{6}「[^」\n]+」、T-\d{6}「[^」\n]+」已交办）\n/);
+    expect(spec).not.toContain("帮我同时做两件事");
     // D14: the same words again while that task is open make no second task; moni says it is already being done.
     const count = async () => (await database.transaction(user, tx => tx.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tasks"))).rows[0]!.n;
     expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 csv" })).statusCode).toBe(200);
@@ -884,9 +948,39 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const again = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 CSV。" });
     expect(again.json<ChatDetail>().messages.at(-1)!.content).toMatch(/^「.+」已经在做了，做好告诉你。$/);
     expect(await count()).toBe(before);
+    // Flywheel S8 (real base r12b, r15b): once that task is done, the same words again made a second task (design D14:
+    // the result is delivered once). Now moni says it is done and how to ask for another; 「这个再做一份」 makes exactly
+    // one new task with the same requirement (its latest version) and the same owner's words.
+    const twin = (await database.transaction(user, tx => tx.query<{ id: string; title: string; spec: string }>(`SELECT t.id,t.title,r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE r.spec LIKE '%把订单表导出成 csv%' ORDER BY t.created_at LIMIT 1`))).rows[0]!;
+    // Finished now, so it is the newest finished task of this session (the update trigger stamps updated_at).
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED' WHERE id=$1`, [twin.id]));
+    const repeat = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 csv" });
+    expect(repeat.json<ChatDetail>().messages.at(-1)!.content).toBe(`「${twin.title}」已经做好了，结果在上面。要重新做一份，就说「再做一份」。`);
+    expect(await count()).toBe(before);
+    const more = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "这个再做一份" });
+    expect(more.statusCode, more.body).toBe(200);
+    expect(await count()).toBe(before + 1);
+    const redo = (await database.transaction(user, tx => tx.query<{ id: string; title: string; spec: string; request_id: string }>(`SELECT t.id,t.title,r.spec,t.request_id
+      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=1 ORDER BY t.created_at DESC LIMIT 1`))).rows[0]!;
+    // 「这个」 is the newest finished task of this session (all were finished together; the newest made is the 订单表 one).
+    expect(redo.spec).toBe(twin.spec);
+    expect(redo.title).toBe(`${twin.title}（再做一份）`);
+    expect(redo.request_id).toMatch(/^dispatch-v1#task#/);
+    expect(more.json<ChatDetail>().messages.at(-1)!.content).toBe(`好，「${twin.title}」再做一份，做好告诉你。原来那份不动。`);
+    // The owner's words of the original go with the copy, and 「这个再做一份」 is recorded as context.
+    const said = (await database.transaction(user, tx => tx.query<{ speaker: string; role: string; body: string }>(`SELECT speaker,role,body FROM monitor_task_sources
+      WHERE task_id=$1 ORDER BY seq`, [redo.id]))).rows;
+    expect(said.some(s => s.speaker === "user" && s.role === "requirement" && s.body === "把订单表导出成 csv")).toBe(true);
+    expect(said.at(-1)).toMatchObject({ speaker: "user", role: "context", body: "这个再做一份" });
+    // Said again while the copy is open: it is already being done, nothing new.
+    const twice = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "这个再做一份" });
+    expect(twice.json<ChatDetail>().messages.at(-1)!.content).toBe(`「${redo.title}」已经在做了，做好告诉你。`);
+    expect(await count()).toBe(before + 1);
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET status='CANCELLED' WHERE status NOT IN ('DONE','FAILED','CANCELLED')`));
     // Words that point back (它) mean something new each time: never a repeat.
     await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把它导出成 csv" });
-    expect(await count()).toBe(before + 1);
+    expect(await count()).toBe(before + 2);
     // A line with a password in the history is left out of later briefs, so the next hand-over is not refused.
     await database.transaction(user, tx => tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
@@ -894,7 +988,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       "x".repeat(64), "密码：abc123 记一下", "这句里有密码"]));
     const after = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：写一个 hello.txt" });
     expect(after.statusCode, after.body).toBe(200);
-    expect(await count()).toBe(before + 2);
+    expect(await count()).toBe(before + 3);
   });
 
   it("R6 P2-3: a task under acceptance can be paused; the result is dropped", async () => {
@@ -1642,6 +1736,99 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
+  // Merge of release ba912c3 (X20): a consolidated update is still a change the owner said, so its revision records them.
+  it("X20 merge: a consolidated update records the owner's words as the new revision's requirement", async () => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT x20");
+      const chat=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:chat,message:"做一张考勤表"},null);
+      await tx.query("UPDATE monitor_task_revisions SET spec=$2 WHERE task_id=$1 AND revision=1",[task.id,"甲".repeat(MAX_SPEC-10)]);
+      const said="再加一列部门";
+      const {routingId:turn}=await beginRouting(tx,actor,{chat,bot:"dev",message:said,semantic:true,primary:true,
+        targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+      await finishRouting(tx,actor,origin,turn,{action:"update",target:1,delta:said,consolidated:"考勤表：含工号、部门两列。"});
+      expect((await tx.query("SELECT answer FROM monitor_chat_turns WHERE id=$1",[turn])).rows[0]!.answer).toBe("好，加上了。");
+      expect((await tx.query("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=2",[task.id])).rows[0]!.spec).toBe("考勤表：含工号、部门两列。");
+      expect((await tx.query("SELECT source_id,speaker,role,body FROM monitor_task_sources WHERE task_id=$1 AND revision=2",[task.id])).rows)
+        .toContainEqual({source_id:turn,speaker:"user",role:"requirement",body:said});
+      await tx.query("ROLLBACK TO SAVEPOINT x20");
+    });
+  });
+
+  // Probe Pa2 (r24d): the planner answered 「把下面的表按客户去重…输出行标到 result.json」 in chat; the main Bot then did it
+  // itself and stopped at a card the server could not check (15 minutes, no result). It is the one task it asks for.
+  it("probe Pa2: a pasted table to be written to a .json file is a task even when the planner says chat", async () => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT pa2");
+      const chat=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const table="\n客户|行标|序号|更新时间\n甲|V1|12|2026-12-03T02:00Z\n甲|V2|9|2026-12-03T10:00+08:00";
+      const said=async (message:string)=>{
+        const {routingId:turn}=await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        await finishRouting(tx,actor,origin,turn,{action:"chat"});
+        // A chat reply would hold the conversation; the next message is routed on its own.
+        return (await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE id=$1 RETURNING routing->>'action' AS action",[turn])).rows[0]!.action;
+      };
+      expect(await said("帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。"+table)).toBe("work");
+      expect((await activeTargets(tx,chat,true)).map(t=>t.spec)).toEqual([expect.stringContaining("甲|V2|9|")]);
+      // A table to talk about, a .json question without a table, and a table to show here stay in chat.
+      expect(await said("这张表里有几个客户？"+table)).toBe("chat");
+      expect(await said("result.json 一般写成什么格式？")).toBe("chat");
+      expect(await said("把下面的表按客户去重，直接发给我看"+table)).toBe("chat");
+      expect(await activeTargets(tx,chat,true)).toHaveLength(1);
+      await tx.query("ROLLBACK TO SAVEPOINT pa2");
+    });
+  });
+
+  // Probe Pb (r24d, r24f): 「同一张表，改按下单时间取最新…再做一份，输出行标到 result.json」 after a done task whose file is
+  // result.json was planned as an edit of that file, so no new task came and the done one was revised. 再做一份 is another
+  // result (the manual: 会新建一件，原来那份不动).
+  it("probe Pb: an edit item for words that say 再做一份 makes a new task and leaves the done one as it is", () => withRoot(async root => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT pb");
+      const chat=await createMainBotSession(tx,randomUUID());
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:chat,message:"按客户分组取最新，输出行标到 result.json"},null);
+      const keys=[ORG,PROJECT,USER,task.id], child=randomUUID(), folder=join(root,task.id);
+      await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        VALUES ($1,$2,$3,$5,'选行','sub',$4,'test',$6)`,[...keys,child,chat]);
+      await mkdir(folder,{recursive:true});
+      await writeFile(join(folder,"result.json"),'{"keep":["U1"]}');
+      await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+        VALUES ($1,$2,$3,$4,1,$5,1,$6)`,[...keys,JSON.stringify([{kind:"file_exists",path:"result.json"}]),folder]);
+      await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+        VALUES ($1,$2,$3,$4,$5,1,1,'PASSED','[]')`,[...keys,randomUUID()]);
+      await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,workspace_path=$2,owner_kind='sub',chat_id=$3
+        WHERE id=$1`,[task.id,folder,child]);
+      const [file]=await deliveredFiles(tx,chat);
+      const edit=async (message:string,quote?:DeliveredFile)=>{
+        const reply=quote && {author:"moni",text:"文件："+quote.name,file:{deliveryId:quote.deliveryId,index:quote.index}};
+        const {routingId:id}=await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,...(reply ? {reply} : {}),
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        await tx.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{files:await deliveredFiles(tx,chat,quote)}]);
+        await finishRouting(tx,actor,origin,id,{action:"work",items:[{kind:"edit",source:1,quote:message}]});
+        return (await tx.query("SELECT routing->>'action' AS action FROM monitor_chat_turns WHERE id=$1",[id])).rows[0]!.action;
+      };
+      const newTasks=async ()=>(await tx.query<{id:string;spec:string;file_inputs:TaskInput[]}>(`SELECT t.id,r.spec,r.file_inputs FROM monitor_tasks t
+        JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE t.parent_chat_id=$1 AND t.id<>$2 ORDER BY t.created_at`,[chat,task.id])).rows;
+      expect(await edit("同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。")).toBe("work");
+      expect(await getTask(tx,task.id)).toMatchObject({revision:1,status:"DONE"});
+      expect((await newTasks()).map(t=>[t.spec.includes("改按下单时间取最新"),t.file_inputs])).toEqual([[true,[]]]);
+      // 再做一份 on a quoted file card: a new task with that file as its input copy (the delivered file stays).
+      expect(await edit("这个再做一份英文版",file)).toBe("work");
+      expect((await newTasks()).at(-1)!.file_inputs).toMatchObject([{deliveryId:file!.deliveryId,edit:false}]);
+      expect(await getTask(tx,task.id)).toMatchObject({revision:1,status:"DONE"});
+      // Words that change that result (no 再做一份) still edit it.
+      expect(await edit("多一列 city")).toBe("update");
+      expect((await getTask(tx,task.id))?.revision).toBe(2);
+      await tx.query("ROLLBACK TO SAVEPOINT pb");
+    });
+  }));
+
   it("records unexpected tool use once, even after a failed poll or a handover, and skips plain text", async () => {
     const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
     await database.transaction(user,async tx=>{
@@ -1902,6 +2089,10 @@ describe("B5: task titles made from the request", () => {
     expect(taskTitle("看下 https://example.com 首页")).toBe("看下 example.com 首页");
     expect(taskTitle("x".repeat(80))).toBe("x".repeat(23) + "…");
     expect(taskTitle(" \n\n ")).toBe("新任务");
+    // R2e item 4 (u1): the hand-over's starter word is not the task's name.
+    expect(taskTitle("交办：按客户分组，按更新时间取最新，时间相同时取序号最小")).toBe("按客户分组");
+    expect(taskTitle("新任务: 写一个 note.txt")).toBe("写一个 note.txt");
+    expect(taskTitle("交办的那件怎么样了")).toBe("交办的那件怎么样了");
     expect(taskTitle("C:\\Users\\me\\proj 跑测试")).toBe("proj 跑测试");
   });
 });

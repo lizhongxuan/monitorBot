@@ -4,6 +4,11 @@ export const REQUEST_START = "用户在主会话里最后说：「";
 export const HISTORY_LABEL = "之前的对话（从早到晚，用来弄清这句话要做什么）：";
 const boundary = "」\n\n" + HISTORY_LABEL;
 export const samplePrefix = "完成下面的需求，产物写在 {workspace}。\n\n需求：\n";
+/** R3b N1: above a pointed-back table's rows in a requirement (tasks.ts handoverSpec; selection-input.ts reads them). */
+export const TABLE_BACK = "用户在那一轮贴的表（这句指回的就是它）：";
+/** Lines of a pasted table: two or more | separators, a tab, or two or more ASCII commas (a Chinese sentence has ，). */
+export const tableLines = (text: string) => text.split(/\r?\n/).map(l => l.trim())
+  .filter(l => (l.match(/\|/g)?.length ?? 0) >= 2 || l.includes("\t") || (l.match(/,/g)?.length ?? 0) >= 2);
 
 export function taskInstruction(spec: string): string {
   if (!spec.startsWith(REQUEST_START)) return spec;

@@ -371,8 +371,18 @@ export function asksFileContent(message:string):boolean {
   const file=/文件|[\w.-]+\.(?:txt|md|csv|json|log|ya?ml|ts|js|py|html|xml|ini|conf)\b|(?:^|\s)[~/][\w./-]+/i.test(message);
   return file && /第[一二三四五六七八九十\d]+行|内容|写了什么|写的什么|里面|开头|结尾|读一下|读出|是什么/.test(message);
 }
-export function unreadFileNote(text:string,lines:Entry[],userMessage?:string):string {
-  const asked=userMessage ?? lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+// Flywheel R2e item 1: a main-session chat turn sends the unsynced history first, then this marker and the owner's
+// message (concurrent-messages.ts startReply). The history is JSON, so the marker's real line breaks are only ours.
+export const CURRENT_MESSAGE="\n\n本次用户消息：\n";
+/**
+ * userMessage: the owner's own words when the caller has them. serverThread: a thread no owner reads as a reply
+ * (planning, routing, sub-Bot exchanges; the call's task is null).
+ */
+export function unreadFileNote(text:string,lines:Entry[],userMessage?:string,serverThread=false):string {
+  if(serverThread)return text;
+  const first=userMessage ?? lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+  const at=first.indexOf(CURRENT_MESSAGE);
+  const asked=at>=0?first.slice(at+CURRENT_MESSAGE.length):first;
   const ranTool=lines.some(l=>l.kind==="activity" && l.role==="bot");
   return !ranTool && asksFileContent(asked) && !text.startsWith(UNREAD_FILE) ? UNREAD_FILE+text : text;
 }
@@ -515,20 +525,32 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
   }
 }
 
-// Find the user's own message by sendId without inferring anything else.
-export async function findSend(origin:string,thread:string,sendId:string):Promise<Line|undefined> {
+/**
+ * Find the user's own message by sendId without inferring anything else.
+ * Flywheel P0-08 (reproduced): a send on page 11 was read as "never arrived" and sent again. Only a thread read to
+ * its first message proves a send is missing; a search that stops early (page limit, an unreadable cursor) is
+ * "unknown", and an unknown send is never resent.
+ */
+export const FIND_SEND_PAGES=10;
+export async function findSend(origin:string,thread:string,sendId:string):Promise<Line|"missing"|"unknown"> {
   let cursor="";
-  for(let page=0;page<10;page++){
+  for(let page=0;page<FIND_SEND_PAGES;page++){
     const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,"threads/"+thread+"/messages?limit=100"+(cursor?"&before="+cursor:""));
     const hit=messages.find(l=>l.role==="user"&&l.sendId===sendId&&validId(l.id)&&stamp(l.at));
-    if(hit||!hasMore)return hit;
+    if(hit)return hit;
+    if(!hasMore)return "missing";
     const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
-    if(!validId(first?.id)||cursor===first.id)return;
+    if(!validId(first?.id)||cursor===first.id)return "unknown";
     cursor=first.id;
   }
+  return "unknown";
 }
 
-export interface NativeObservation { run:NativeRun; thread:string; job:Job; ordered:Entry[] }
+/**
+ * searched (R3 P3-5): how the read of the thread ended. found: this turn's send is in it; start: read to the thread's
+ * first message without it; unknown: it stopped first (the page limit, an unreadable cursor), so its absence proves nothing.
+ */
+export interface NativeObservation { run:NativeRun; thread:string; job:Job; ordered:Entry[]; searched?:"found"|"start"|"unknown" }
 
 export async function nativeInspect(origin:string,out:Call):Promise<NativeObservation> {
   const {profile:p,turnId}=out;
@@ -542,16 +564,17 @@ export async function nativeInspect(origin:string,out:Call):Promise<NativeObserv
   const job=await native<Job>(origin,path+"/job?since="+run.since);
   if(job.threadId!==thread||job.nodes.some(n=>!n.parentId&&n.botId&&n.botId!==p.id))refuse(409,"无法确认任务归属。");
   const rows=new Map<string,Entry>();
-  let cursor="";
-  for(let page=0;page<10;page++){
+  let cursor="", searched:"found"|"start"|"unknown"="unknown";
+  for(let page=0;page<FIND_SEND_PAGES;page++){
     const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,path+"/messages?limit=100"+(cursor?"&before="+cursor:""));
     for(const l of messages)if(validId(l.id)&&stamp(l.at))rows.set(l.id,l);
-    if(!hasMore||messages.some(l=>l.sendId===(run.fallback??turnId)))break;
+    if(messages.some(l=>l.sendId===(run.fallback??turnId))){searched="found";break}
+    if(!hasMore){searched="start";break}
     const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
     if(!validId(first?.id)||cursor===first.id)break;
     cursor=first.id;
   }
-  return {run,thread,job,ordered:[...rows.values()].sort((a,b)=>a.at-b.at)};
+  return {run,thread,job,ordered:[...rows.values()].sort((a,b)=>a.at-b.at),searched};
 }
 
 /** How the executor starts the user line of its automatic retry. */
@@ -656,7 +679,7 @@ function lostProgressToolAt(lines: Entry[], server?: string) {
   if (call?.tool?.ok === false && call.tool.output?.includes("no longer connected")) return call.at;
 }
 
-export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordered}:NativeObservation) {
+export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordered,searched}:NativeObservation) {
   const {profile:p,turnId}=out;
   const path="threads/"+thread;
   // A default-level resend this run does not know yet (the process stopped before it was saved) is adopted.
@@ -681,6 +704,9 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   // part of this turn: a user line it wrote itself, chained to this request.
   const retries=new Set(input?ordered.filter(l=>l.role==="user"&&l.kind==="text"&&!l.sendId&&l.at>=input.at&&
     typeof l.text==="string"&&l.text.startsWith(EXECUTOR_RETRY)&&chainedTo(ordered,l,input.id)).map(l=>l.id):[]);
+  // R3 P3-5 (as findSend, P0-08): the send was not in the pages read and the read stopped early; nothing is resent.
+  if(!input&&searched==="unknown")
+    return {status:"SUBMIT_UNKNOWN",thread,answer:"这条消息之前的记录太长，没翻到它，没法核对，也没有重发。请查看任务记录。",run};
   if(!input||input.at<run.since||(run.request&&input.id!==run.request)||
     ordered.some(l=>l.role==="user"&&l.id!==input.id&&!retries.has(l.id)&&l.at>=run.since))
     return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
@@ -810,7 +836,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     if(resent)return resent;
   }
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
-  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines,out.userMessage):"";
+  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines,out.userMessage,out.task===null):"";
   // P1-2: a turn that never started says why, in plain words, where the owner reads it.
   if(started.length && final?.turnSucceeded!==true && !answer){
     const failure=started.at(-1)!;

@@ -86,6 +86,44 @@ export function selectionCheck(spec: string): SelectionCheck | { error: string }
 }
 
 const format = "结果须为单个 JSON 对象，keep 和 review 是互不重复的行标字符串数组，ask 为 false。";
+/**
+ * Flywheel S1 (real base r04): the owner's simple policy says only "输出行标到 result.json"; the main Bot planned its own
+ * shape for it (an array), so no draft could pass. The planner is told this exact shape up front (runner rowCheckNote).
+ */
+export const selectionContract = (path: string) =>
+  `服务端会独立核对 ${path}：写成一个 JSON 对象 {"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}，只有这三个字段；行标照原表写成字符串，keep 和 review 不重复。`;
+
+/**
+ * Flywheel S1 (real base, r04): the main Bot's own check.mjs expected result.json to be an array while the server's
+ * row check needs {keep, review, ask}; no file could pass both, so every rework failed one of them. When the server
+ * judges a file's rows, the plan's own checks may still ask that it exists or that ask is false, but not judge its
+ * shape or contents or read it in a script. These are the plan's problems, sent back to the main Bot as a correction.
+ * Flywheel S8 (real base r14b): "result.json 含 K1、K5" guessed at the contents; both were tie losers a right answer
+ * leaves out, so a correct result was withheld. The server judges every row, so no plan check guesses at them.
+ */
+type PlanCheck = { kind: string; path?: string; field?: string; equals?: unknown; text?: unknown; columns?: unknown };
+export const ASK_CHECK = (path: string) => JSON.stringify({ kind: "json_field", path, field: "ask", equals: false });
+export function selectionClashes(plan: { checks: PlanCheck[]; files?: { name: string; content: string }[] }, path: string, spec = ""): string[] {
+  const shape = `${path} 由服务端按 {"keep":[...],"review":[...],"ask":false} 独立核对`;
+  // A check that agrees with that shape (ask is false) is harmless and kept.
+  const agrees = (c: PlanCheck) => ["file_exists", "row_selection"].includes(c.kind)
+    || (c.kind === "json_field" && c.field === "ask" && c.equals === false);
+  // Flywheel S9 (real base r10, r11, r12c): checks that the sub-Bot copied the request into a side file (a pasted
+  // line, the pasted header as CSV columns, the owner's change words) prove nothing about the rows, and two of them on
+  // one input.csv could not both pass, so a right result was withheld. Only a copy of 6 or more characters counts.
+  const copied = (c: PlanCheck) => c.path !== path && (
+    (c.kind === "file_contains" && typeof c.text === "string" && c.text.trim().length >= 6 && spec.includes(c.text.trim()))
+    || (c.kind === "csv_header" && Array.isArray(c.columns) && c.columns.length > 1 && [c.columns.join("|"), c.columns.join("\t")].some(h => spec.includes(h))));
+  const out: string[] = [];
+  for (const [i, c] of plan.checks.entries()) {
+    if (c.path === path && !agrees(c)) out.push(`acceptance.checks[${i}]: ${shape}，每一行都由服务端判，不要再用 ${c.kind} 检查或猜它的内容（可以删掉这条；要一项内容检查就写 ${ASK_CHECK(path)}）`);
+    else if (copied(c)) out.push(`acceptance.checks[${i}]: 这条只看子 Bot 有没有把需求原文抄进 ${c.path}，证明不了选行对不对（${shape}），请删掉，也别在 brief 里要求抄`);
+  }
+  const name = path.split("/").at(-1)!;
+  for (const f of plan.files ?? [])
+    if (f.content.includes(name)) out.push(`acceptance.files（${f.name}）读了 ${path}：${shape}，检查脚本里不要再读它（这条检查可以删掉），brief 里也照这个格式交代`);
+  return out;
+}
 export function selectionProblem(check: SelectionCheck, text: string): string | undefined {
   // Three flat properties, no duplicate keys, hidden extra fields or nested objects.
   let obj;

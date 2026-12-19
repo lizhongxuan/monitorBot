@@ -1,0 +1,194 @@
+[
+  {
+    "scenario": "S1a",
+    "taskId": "19d99647-9080-4854-a218-c745834e2e98",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "19d99647-9080-4854-a218-c745834e2e98_r1_a1",
+        "thread": "cbe39786-c398-4271-9023-58520ed03558",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "19d99647-9080-4854-a218-c745834e2e98_r1_a2",
+        "thread": "cbe39786-c398-4271-9023-58520ed03558",
+        "rev": 1,
+        "attempt": 2,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:DONE",
+      "improve#r1.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "68bc0194-4c6f-4ca0-9136-d602514276a0",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓CSV 表头含 客户、行标、更新时间UTC（normalized.csv）#0d8e6a0d0be2",
+          "✗逐组核对保留行和待核对行#ba6d2cee6e34：从数据表首条记录算起，第1行错选，第2行误送核对。请按组复核。"
+        ]
+      },
+      {
+        "id": "b4f7dc78-b2d0-449a-8a73-37e5a1c41b0d",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "PASSED",
+        "checks": [
+          "✓CSV 表头含 客户、行标、更新时间UTC（normalized.csv）#0d8e6a0d0be2",
+          "✓逐组核对保留行和待核对行#4de04c2f3193"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "32cbaa18-5340-41b6-b481-316aa393fa38",
+        "kind": "RESULT",
+        "key": "task:19d99647-9080-4854-a218-c745834e2e98:r1:DONE",
+        "title": "筛选最新记录并标记缺失 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "1052532d-e01c-44e2-9f59-8c15184217b8",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "X2",
+        "X4",
+        "X6"
+      ],
+      "review": [
+        "X3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "0d8e6a0d0be2407a2afc1abf64bbc615b9653ac2d74f02910525f3148daa9259",
+    "sha_at_delivery": "4de04c2f3193f4e1747f8961fc321b7b6b65afda7e1348e7edef1d2052eaa4c1",
+    "mainMessage": "筛选最新记录并标记缺失 · 已完成\n\n独立验收通过（2 项检查）\n产物：/private/tmp/flya-3PWVss/workspace/19d99647-9080-4854-a218-c745834e2e98/normalized.csv、/private/tmp/flya-3PWVss/workspace/19d99647-9080-4854-a218-c745834e2e98/resul",
+    "screenshot": "/tmp/flya-r07a/shots/S1a-result.png",
+    "injected": false,
+    "ms": 75259
+  },
+  {
+    "scenario": "S2",
+    "taskId": "76b06064-78b5-45ef-977d-b85286378a57",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "76b06064-78b5-45ef-977d-b85286378a57_r1_a1",
+        "thread": "4aa8c8d7-cdcc-4091-a9ed-426bf6920f2f",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "76b06064-78b5-45ef-977d-b85286378a57_r1_a2",
+        "thread": "4aa8c8d7-cdcc-4091-a9ed-426bf6920f2f",
+        "rev": 1,
+        "attempt": 2,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "improve#r1.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "773aca85-b258-471c-82d6-b0dd39c3f03a",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#490fab141a65",
+          "✓input.txt 含“客户|行标|序号|下单时间|更新时间”#fcde44816320",
+          "✓input.txt 含“甲|Z1|12|2026-12-02T11:00Z|2026-12-03T02:00Z”#fcde44816320",
+          "✓input.txt 含“甲|Z2|9||2026-12-03T10:00+08:00”#fcde44816320",
+          "✓input.txt 含“乙|Z3|8|2026-12-01T10:00Z|”#fcde44816320",
+          "✓input.txt 含“丙|Z6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00”#fcde44816320",
+          "✗逐组核对保留行和待核对行#490fab141a65：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "97d03c0a-a6c8-491d-be7b-052426a54864",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#2c767b6ac292",
+          "✓input.txt 含“客户|行标|序号|下单时间|更新时间”#fcde44816320",
+          "✓input.txt 含“甲|Z1|12|2026-12-02T11:00Z|2026-12-03T02:00Z”#fcde44816320",
+          "✓input.txt 含“甲|Z2|9||2026-12-03T10:00+08:00”#fcde44816320",
+          "✓input.txt 含“乙|Z3|8|2026-12-01T10:00Z|”#fcde44816320",
+          "✓input.txt 含“丙|Z6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00”#fcde44816320",
+          "✓逐组核对保留行和待核对行#2c767b6ac292"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "913b0244-dd4c-4ffd-bd79-e067d8d2886c",
+        "kind": "RESULT",
+        "key": "task:76b06064-78b5-45ef-977d-b85286378a57:r1:DONE",
+        "title": "按客户取最新记录并核对缺失 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "83821202-2f98-4b5a-81ff-75700537bb9c",
+    "injected": true,
+    "injections": [
+      {
+        "at": "2026-12-18T06:52:01.394Z",
+        "revision": 1,
+        "attempt": 1,
+        "replaced": "6759e26a07a3bc2424740492d717282044f254da0b52e26e8484244f8a39252c",
+        "injected": "490fab141a6564ac668d7ad138d5f96c0b523e7ca7040328874bfec039b94450",
+        "verdict": "FAILED",
+        "judgedInjected": true
+      }
+    ],
+    "expected": {
+      "keep": [
+        "Z2",
+        "Z4",
+        "Z6"
+      ],
+      "review": [
+        "Z3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "2c767b6ac292c1cb072277709b91333ed1a627dd888f97629484f7b4cb5bc369",
+    "sha_at_delivery": "2c767b6ac292c1cb072277709b91333ed1a627dd888f97629484f7b4cb5bc369",
+    "extraMainTurns": 0,
+    "workItems": [],
+    "mainMessage": "按客户取最新记录并核对缺失 · 已完成\n\n独立验收通过（7 项检查）\n产物：/private/tmp/flya-3PWVss/workspace/76b06064-78b5-45ef-977d-b85286378a57/result.json、/private/tmp/flya-3PWVss/workspace/76b06064-78b5-45ef-977d-b85286378a57/input.",
+    "screenshot": "/tmp/flya-r07a/shots/S2-result.png",
+    "ms": 44959
+  },
+  {
+    "scenario": "S3",
+    "error": "error: column \"state\" does not exist\n    at /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/node_modules/pg-pool/index.js:45:11\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async ctx.sql (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:120:45)\n    at async Object.run (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/scenarios.mjs:205:19)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:50:20\n    at async withStack (file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/stack.mjs:230:12)\n    at async file:///Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish/tests/monitor/flywheel-e2e/run.mjs:15:1",
+    "ms": 61837
+  }
+]

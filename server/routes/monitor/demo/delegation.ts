@@ -1,5 +1,6 @@
 // Scripted offline demo only. Personal conversations use the main Bot.
 import { requestIntent } from "./request-intent.ts";
+import { HAND_OVER_STARTER } from "../../../monitor/tasks.ts";
 
 /**
  * task: a sub-Bot does it. monitor: a sub-Bot sets up a local check (test,
@@ -23,8 +24,6 @@ const HAND_OVER = /(?:做|办|处理|安排|跟进|搞定|完成|交给你|交�
 // An answer-type request about a list (summarise, explain, translate, compare ...) is never split.
 const ANSWER_VERBS = /总结|概括|归纳|解释|翻译|对比|比较|列出|列举|介绍|说明|分析|评价|点评|讲讲|讲解|说说|告诉我|写一?段|润色|改写/;
 const QUESTION = /[?？]|吗[。！!]*$|呢[。！!]*$|怎么|如何|为什么|为何|哪个|哪些|区别|是什么|什么是|能不能|可不可以|是否|举例|例如|比如|示例|步骤是/;
-// A single hand-over: the "交代一件事" starter, or an explicit "交办：".
-const SINGLE = /^(?:帮我安排一件事|安排一件事|交办一件事|交代一件事|交办|新任务)\s*[:：]\s*/;
 const MONITOR = /^(?:请|帮我|麻烦)?\s*(?:持续|一直|定时|定期|长期)?\s*(?:监控|盯着|盯住|盯一下|看着|关注|观察|巡检)|持续(?:监控|关注|检查|观察)|一直盯|每隔?\s*\d+\s*(?:分钟|小时)/;
 // A single message is a local monitor only when it says what on this machine to watch.
 // R6 (real base): "每 2 分钟监控本机测试结果……" on its own went to the main Bot's chat instead of becoming a monitor.
@@ -114,7 +113,8 @@ function item(raw: string, context: string): DelegatedItem | undefined {
 export function splitDelegation(message: string): Delegation | undefined {
   const text = message.trim();
   if (!text || text.length > 4000) return;
-  const single = text.match(SINGLE);
+  // A single hand-over: the "交代一件事" starter, or an explicit "交办：".
+  const single = text.match(HAND_OVER_STARTER);
   if (single) {
     const one = item(text.slice(single[0].length), "");
     return one ? { items: [one] } : undefined;

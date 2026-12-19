@@ -7,14 +7,17 @@ import { randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit } from "../store/repositories.ts";
+import { deliveryOf } from "../local-reminders.ts";
 
 /** At most this many goals per sweep; the rest stay due for the next one. */
 export const SETTLE_BATCH = 100;
 
-interface GoalRow { id: string; title: string; round: number; reported_round: number; state: "OPEN" | "REPORTED" | "STOPPED" }
+interface GoalRow { id: string; title: string; round: number; reported_round: number; state: "OPEN" | "REPORTED" | "STOPPED";
+  reported_items: (readonly [string, number, string])[] | null }
 // blocked: what the sub-Bot said when it reported blocked on the current attempt (review P1-2).
+// changed (flywheel S6): a done item whose judged files changed after the pass; it is not counted as 完成.
 interface ItemRow { id: string; receipt: string; title: string; status: string; acceptance: string; kind: string; revision: number; summary: string;
-  local_reply?: boolean; already_reported?: boolean; blocked?: string | null }
+  local_reply?: boolean; already_reported?: boolean; blocked?: string | null; workspace_path?: string | null; changed?: string }
 
 /** An item has its result: it ended, or (a monitor) its first check passed and it keeps watching. */
 // Retest C P1-6: a cancelled item has its result too (it was settled never, so the group's reminder never went out).
@@ -35,14 +38,16 @@ const cut = (s: string, max: number) => {
 export function goalReminder(goal: Pick<GoalRow, "title">, items: readonly ItemRow[]): { title: string; body: string } {
   // Final review P1-1: a pass the sub-Bot itself called not done is counted on its own, never as 完成.
   const said = items.filter(t => passed(t) && !!t.blocked).length;
-  const ok = items.filter(passed).length - said;
+  const changed = items.filter(t => passed(t) && !t.blocked && !!t.changed).length;
+  const ok = items.filter(passed).length - said - changed;
   const gone = items.filter(cancelled).length;
-  const failed = items.length - ok - said - gone;
+  const failed = items.length - ok - said - changed - gone;
   const title = clean(`「${goal.title}」${items.length} 件都有结果：${ok} 件完成` + (said ? `，${said} 件子 Bot 说没做成` : "") +
-    (failed ? `，${failed} 件没完成` : "") + (gone ? `，${gone} 件已取消` : ""), 300);
+    (changed ? `，${changed} 件验收后被改过` : "") + (failed ? `，${failed} 件没完成` : "") + (gone ? `，${gone} 件已取消` : ""), 300);
   // Review P1-2: the evidence decides (R2), but a pass the sub-Bot itself called not done is said, not hidden.
   const lines = items.map((t, i) => `${i + 1}. ${t.receipt}「${clean(t.title, 60)}」 · ` + (cancelled(t) ? "已取消" :
     t.blocked ? (passed(t) ? `验收通过，但子 Bot 说没做成：${cut(t.blocked, 120)}` : `没完成：子 Bot 说${cut(t.blocked, 120)}`)
+      : passed(t) && t.changed ? `验收后被改过：${cut(t.changed, 160)}`
       : (passed(t) ? (t.kind === "monitor" ? "已完成，持续监控中" : "已完成") : "没完成") + (clean(t.summary, 120) ? `：${cut(t.summary, 120)}` : "")));
   const body: string[] = [];
   for (const line of lines) {
@@ -60,10 +65,10 @@ export function goalReminder(goal: Pick<GoalRow, "title">, items: readonly ItemR
  */
 export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<"reported" | "reopened" | "resumed" | "open" | "unchanged" | "missing"> {
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, goalId];
-  const goal = (await tx.query<GoalRow>(`SELECT id,title,round,reported_round,state FROM monitor_work_goals
+  const goal = (await tx.query<GoalRow>(`SELECT id,title,round,reported_round,state,reported_items FROM monitor_work_goals
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 FOR NO KEY UPDATE`, keys)).rows[0];
   if (!goal) return "missing";
-  const items = (await tx.query<ItemRow>(`SELECT t.id,t.receipt,t.title,t.status,t.acceptance,t.kind,t.revision,t.summary,
+  const items = (await tx.query<ItemRow>(`SELECT t.id,t.receipt,t.title,t.status,t.acceptance,t.kind,t.revision,t.summary,t.workspace_path,
       v.reply_chat_id IS NOT NULL AS local_reply,
       EXISTS (SELECT 1 FROM monitor_reminders m WHERE m.organization_id=t.organization_id AND m.project_id=t.project_id
         AND m.user_id=t.user_id AND m.goal_id=t.goal_id AND m.kind='RESULT' AND m.created_at>=v.created_at) AS already_reported,
@@ -83,7 +88,18 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
     }
     return "open";
   }
-  if (goal.state === "REPORTED" && goal.reported_round >= goal.round) return "unchanged";
+  // Flywheel P0-05: a round is identified by what each item is now (task, revision, status), not by whether a sweep
+  // happened to see one of them unfinished. A change finished between two sweeps is still a new round; the same set
+  // seen again is not. A goal reported before this column existed takes the current set as its baseline, quietly.
+  const now = items.map(t => [t.id, t.revision, t.status] as const).sort((a, b) => a[0].localeCompare(b[0]));
+  const same = JSON.stringify(goal.reported_items) === JSON.stringify(now);
+  const record = () => tx.query(`UPDATE monitor_work_goals SET reported_items=$5::jsonb WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND id=$4`, [...keys, JSON.stringify(now)]);
+  // The same set again (a repeated sweep, or a pause and resume that ended where it was): nothing new to tell.
+  if (same) { if (goal.state !== "REPORTED") await set("state='REPORTED',reported_round=round"); return "unchanged"; }
+  if (goal.state === "REPORTED" && goal.reported_items === null) { await record(); return "unchanged"; }
+  if (goal.state === "REPORTED") goal.round = (await tx.query<{ round: number }>(`UPDATE monitor_work_goals SET round=round+1
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING round`, keys)).rows[0]!.round;
   // A follow-up to one item must not re-announce its siblings in the original chat.
   const shared = items.some(item => item.local_reply)
     ? items.filter(item => !item.local_reply && !item.already_reported) : items;
@@ -94,6 +110,11 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
       WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND t.goal_id=$4 AND t.id=ANY($5::uuid[]) AND r.kind='RESULT'
         AND r.dedupe_key='task:'||t.id||':r'||t.revision||':'||t.status`, [...keys, shared.map(item => item.id)])).rows[0]!.n;
     if (told < shared.length) {
+      // Flywheel S6: each done item's judged files are compared with its folder before the round is told.
+      for (const t of shared) if (t.status === "DONE" && t.kind !== "monitor") {
+        const d = await deliveryOf(tx, { id: t.id, revision: t.revision, workspace_path: t.workspace_path ?? null });
+        if (d?.changed) t.changed = d.line;
+      }
       const { title, body } = goalReminder(goal, shared);
       await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,goal_id,title,body)
         VALUES ($5,$1,$2,$3,'RESULT',$6,$4,$7,$8) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
@@ -101,6 +122,7 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
     }
   }
   await set("state='REPORTED',reported_round=round");
+  await record();
   return "reported";
 }
 

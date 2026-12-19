@@ -1,0 +1,76 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:50603
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:50602
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.checks: 至少要有一项检查产物内容或运行结果（csv_header、file_contain" images=0 depth=0 card=false
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="这是一次试跑。在 /private/tmp/flya-3PWVss/workspace/.moni-samples/41fd74b1-fd3" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 143 ms, session new 190 ms, config 0 calls 0 ms, prompt to first update 1364 ms, total 7159 ms, ended end_turn
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-3PWVss/workspace/19d99647-9" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in cbe39786-c398-4271-9023-58520ed03558
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 146 ms, session new 181 ms, config 0 calls 0 ms, prompt to first update 922 ms, total 7394 ms, ended end_turn
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in cbe39786-c398-4271-9023-58520ed03558
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 1015 ms, total 7516 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 8e0432d9-f722-4d37-985a-8cf31d29fff2
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="新任务 T-000002（第 1 版）。工作目录：/private/tmp/flya-3PWVss/workspace/76b06064-7" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 4aa8c8d7-cdcc-4091-a9ed-426bf6920f2f
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 240 ms, session new 265 ms, config 0 calls 0 ms, prompt to first update 755 ms, total 8220 ms, ended end_turn
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 4aa8c8d7-cdcc-4091-a9ed-426bf6920f2f
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 680 ms, total 5941 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in d90b1709-7023-45b3-ae71-58ecff8c0297
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.checks: 至少要有一项检查产物内容或运行结果（csv_header、file_contain" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in d90b1709-7023-45b3-ae71-58ecff8c0297
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="新任务 T-000003（第 1 版）。工作目录：/private/tmp/flya-3PWVss/workspace/b7ff612e-e" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 6b37eb28-3450-4458-9af5-f6e06f24c868
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 155 ms, session new 184 ms, config 0 calls 0 ms, prompt to first update 397 ms, total 8682 ms, ended end_turn
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 6b37eb28-3450-4458-9af5-f6e06f24c868
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 664 ms, total 6608 ms, ended end_turn
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="服务端独立验收没有通过，需要返工（第 3 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 6b37eb28-3450-4458-9af5-f6e06f24c868
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 1007 ms, total 22.6 s, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in ec26b456-2618-433f-a38c-5a8a94e8de58
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="新任务 T-000004（第 1 版）。工作目录：/private/tmp/flya-3PWVss/workspace/3be58100-c" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 3a149e98-019c-4ebc-87b2-7a73b4307813
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 154 ms, session new 193 ms, config 0 calls 0 ms, prompt to first update 1063 ms, total 8203 ms, ended end_turn
+[omb-turn] bot=5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf text="服务端独立验收没有通过，需要返工（第 2 次尝试）。按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v1 (5a0798c3-a080-46bf-ace3-cd5ff1b1ffaf) got 0 note and 4 conversation passage(s) in 3a149e98-019c-4ebc-87b2-7a73b4307813
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session live, config 0 calls 0 ms, prompt to first update 537 ms, total 5753 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni。子 Bot「表格取最新助手」（第 1 版配置）完成的任务没有通过服务端的独立验收。\n先判断原因：只是这次漏了，就写" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 381f0bb9-6716-4b78-8909-d847d14a710a
+warm summary 2bbf8cb2-b6b9-4722-addc-d8f3148668a3: waiting: the bot is busy
+[omb-turn] bot=ca3425bf-bf6b-43da-a8cc-37b7345ed47b text="这是一次试跑。在 /private/tmp/flya-3PWVss/workspace/.moni-samples/b015166e-9c2" images=0 depth=0 card=false
+warm summary 8112135f-ca00-4b30-bf08-c18839e9aee6: skipped: the conversation does not need a summary yet
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 149 ms, session new 181 ms, config 0 calls 0 ms, prompt to first update 868 ms, total 8482 ms, ended end_turn
+[omb-turn] bot=ca3425bf-bf6b-43da-a8cc-37b7345ed47b text="这是一次试跑。完成下面的需求，产物写在 /private/tmp/flya-3PWVss/workspace/.moni-samples/5" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v2 (ca3425bf-bf6b-43da-a8cc-37b7345ed47b) got 0 note and 3 conversation passage(s) in 521aa40f-7600-443c-acd1-eea6027a4a7e
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 154 ms, session new 185 ms, config 0 calls 0 ms, prompt to first update 621 ms, total 9752 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni。子 Bot「表格取最新助手」（第 1 版配置）完成的任务没有通过服务端的独立验收。\n先判断原因：只是这次漏了，就写" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in cbdd85b9-5495-453a-9b74-8f86fd0ced18
+warm summary cbe39786-c398-4271-9023-58520ed03558: skipped: the conversation does not need a summary yet
+[omb-turn] bot=ca2c6b61-bb22-48cc-a9fe-9e2bd434a5e5 text="这是一次试跑。在 /private/tmp/flya-3PWVss/workspace/.moni-samples/a6a7d280-c1d" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 163 ms, session new 194 ms, config 0 calls 0 ms, prompt to first update 524 ms, total 8616 ms, ended end_turn
+[omb-turn] bot=ca2c6b61-bb22-48cc-a9fe-9e2bd434a5e5 text="这是一次试跑。完成下面的需求，产物写在 /private/tmp/flya-3PWVss/workspace/.moni-samples/c" images=0 depth=0 card=false
+auto-recall: moni·表格取最新助手·v3 (ca2c6b61-bb22-48cc-a9fe-9e2bd434a5e5) got 0 note and 3 conversation passage(s) in 780df6d0-16df-444a-9ea4-9e511301b812
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 171 ms, session new 204 ms, config 0 calls 0 ms, prompt to first update 582 ms, total 10.6 s, ended end_turn
+warm summary 8e0432d9-f722-4d37-985a-8cf31d29fff2: skipped: the conversation does not need a summary yet
+warm summary 4aa8c8d7-cdcc-4091-a9ed-426bf6920f2f: skipped: the conversation does not need a summary yet
+warm summary d90b1709-7023-45b3-ae71-58ecff8c0297: skipped: the conversation does not need a summary yet
+warm summary 2bbf8cb2-b6b9-4722-addc-d8f3148668a3: skipped: the conversation does not need a summary yet
+warm summary 6b37eb28-3450-4458-9af5-f6e06f24c868: skipped: the conversation does not need a summary yet
+warm summary ec26b456-2618-433f-a38c-5a8a94e8de58: skipped: the conversation does not need a summary yet
+warm summary 3a149e98-019c-4ebc-87b2-7a73b4307813: skipped: the conversation does not need a summary yet
+warm summary 381f0bb9-6716-4b78-8909-d847d14a710a: skipped: the conversation does not need a summary yet
+warm summary c929f148-0a7d-415c-8510-7d182d327975: skipped: the conversation does not need a summary yet
+warm summary 521aa40f-7600-443c-acd1-eea6027a4a7e: skipped: the conversation does not need a summary yet
+warm summary cbdd85b9-5495-453a-9b74-8f86fd0ced18: skipped: the conversation does not need a summary yet
+
+[exit 0]

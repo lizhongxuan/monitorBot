@@ -1,0 +1,90 @@
+[
+  {
+    "scenario": "S1c",
+    "taskId": "37014a4e-d6e7-41f3-8310-fa3f74e76ff4",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "NEEDS_CONFIRM",
+    "acceptance": "FAILED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "37014a4e-d6e7-41f3-8310-fa3f74e76ff4_r1_a1",
+        "thread": "0db397b2-e520-46ba-9cb4-afb44b0c9015",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "37014a4e-d6e7-41f3-8310-fa3f74e76ff4_r1_a2",
+        "thread": "0db397b2-e520-46ba-9cb4-afb44b0c9015",
+        "rev": 1,
+        "attempt": 2,
+        "status": "FAILED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:INVALID",
+      "assign#r1.0.3:DONE",
+      "improve#r1.1.1:DONE",
+      "improve#r1.2.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "057d1ec7-ac47-4035-8051-112f19a34c65",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#e0aa5b2c63cb",
+          "✓文件存在 核对表.csv#41402010dc58",
+          "✓CSV 表头含 客户、行标、更新时间UTC、状态（核对表.csv）#41402010dc58",
+          "✓node {checks}/check.mjs 退出码为 0",
+          "✗逐组核对保留行和待核对行#e0aa5b2c63cb：从数据表首条记录算起，第1行错选，第2行误送核对。请按组复核。"
+        ]
+      },
+      {
+        "id": "8dbf9cdf-59df-4561-bffa-b1c0e36860fe",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#cae3cab84f01",
+          "✓文件存在 核对表.csv#5aee0b9820fe",
+          "✓CSV 表头含 客户、行标、更新时间UTC、状态（核对表.csv）#5aee0b9820fe",
+          "✗node {checks}/check.mjs 退出码为 0：未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）；退出码 1，应为 0\nmismatc",
+          "✗逐组核对保留行和待核对行#cae3cab84f01：从数据表首条记录算起，第1行误送核对。请按组复核。"
+        ]
+      }
+    ],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted",
+      "managed_bot.version.proposed",
+      "managed_bot.version.rejected"
+    ],
+    "turnId": "2861de63-bcdb-4821-9940-500c51d90198",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "T2",
+        "T4",
+        "T5"
+      ],
+      "review": [
+        "T3"
+      ]
+    },
+    "actualDiff": [
+      "review extra T1"
+    ],
+    "sha_at_acceptance": null,
+    "sha_at_delivery": "cae3cab84f015f30c3298a563454c65750d74d60b100496dfe6511e84f188f49",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-r08b/shots/S1c-result.png",
+    "injected": false,
+    "ms": 183503
+  }
+]

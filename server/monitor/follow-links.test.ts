@@ -125,7 +125,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       await t.query(`UPDATE monitor_chat_turns SET created_at=coalesce($2::timestamptz,
           CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5 THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai')
             AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes' ELSE clock_timestamp()-interval '1 minute' END) WHERE id=$1`, [routingId, saidAt ?? null]);
-      await finishRouting(t, actor, origin, routingId, choice);
+      await finishRouting(t, actor, origin, routingId, choice, true);
       const { answer } = (await t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [routingId])).rows[0]!;
       return { id: routingId, answer };
     });
@@ -168,12 +168,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const links = await q<{ result_task_id: string; check_task_id: string; until_quote: string; time_zone: string }>(
       "SELECT result_task_id,check_task_id,until_quote,time_zone FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id]);
     expect(links).toEqual([{ result_task_id: pick!.id, check_task_id: watch!.id, until_quote: "明早十点", time_zone: "Asia/Shanghai" }]);
-    expect(turn.answer).toBe(`已接下「${pick!.title}」，做好后告诉你。\n已接下「${watch!.title}」，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。`);
+    // Release (flywheel R3 P2-4) numbers each receipt line of a two-item hand-over; the deadline line keeps its number.
+    expect(turn.answer).toBe(`1. 已接下「${pick!.title}」，做好后告诉你。\n2. 已接下「${watch!.title}」，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。`);
     // The task page says it too: both tasks of the link.
     expect((await tx(t => getTask(t, watch!.id)))!.follow).toMatchObject({ role: "check", untilLabel: expect.stringMatching(/10:00$/) });
     expect((await tx(t => getTask(t, pick!.id)))!.follow).toMatchObject({ role: "result" });
     // 7.2 #4: the same turn applied again finds its link and says the same (review P1-4).
-    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5 }] }));
+    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5 }] }, true));
     expect(again).toBeUndefined();
     expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toHaveLength(1);
   });
@@ -303,7 +304,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     });
     const job = await tx(async t => (await claimJobs(t, { workerId: "lv1", limit: 20, leaseMs: 60_000, kinds: [TASK_WATCH] }))
       .find(j => (j.payload as { taskId: string }).taskId === watch!.id)!, { ...user, userId: "system:monitor-worker" });
-    await processManagedJob({ database, origin, root: "/nonexistent" }, { ...user, userId: "system:monitor-worker" }, job);
+    await processManagedJob({ database, origin, root: "/nonexistent", learning: true }, { ...user, userId: "system:monitor-worker" }, job);
     const ended = (await tx(t => getTask(t, watch!.id)))!;
     expect(ended).toMatchObject({ status: "DONE", summary: WATCH_ENDED, monitor: { watching: false, ended: true }, follow: { ended: "deadline" } });
     // R3 N2: the words fit any event the owner named (开会, 上线), the same as the task page's follow line.
@@ -397,7 +398,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       return routingId;
     });
     await run(watch!.id, true);
-    await tx(t => finishRouting(t, actor, origin, asked, { action: "answer", text: "“大家上午好。”" }));
+    await tx(t => finishRouting(t, actor, origin, asked, { action: "answer", text: "“大家上午好。”" }, true));
     const answered = (await q<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [asked]))[0]!.answer;
     expect(answered).toMatch(new RegExp(`^“大家上午好。”\\n\\n刚有新结果：「${watch!.title}」\\d\\d:\\d\\d 已通过，以最新结果为准。$`));
     // Main thread: the chat turn's baseline is what withReplyFacts recorded at send time; none recorded means no line.
@@ -478,7 +479,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const [pick, watch] = await tasksOf((await handOver()).id);
     await deliver(pick!.id, watch!.id);
     const failed = await run(watch!.id, false);
-    const opening = await say("帮我写一下十点的开场白，存成文件。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成文件。" }] });
+    // Its own words: release (flywheel v4) answers the same words as an open task of another test with 「已经在做了」.
+    const opening = await say("帮我写一下十点的开场白，存成 opening.md。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成 opening.md。" }] });
     const [write] = await tasksOf(opening.id);
     await q("UPDATE monitor_chats SET thread_id='th-p13' WHERE id=$1", [chat]);
     const audits = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed'"))[0]!.n;

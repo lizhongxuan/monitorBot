@@ -1,0 +1,7 @@
+omb 7988 /tmp/flya-QEbzcg/omb-home
+server 9058 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+worker 9059 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+reconciled reconcile
+reconciled reconcile-matured
+kept stopped cluster /tmp/flya-QEbzcg/pg (database flya_e2e_test)
+stopped all 2026-12-18T10:12:09.887Z

@@ -1,0 +1,119 @@
+[
+  {
+    "scenario": "S2",
+    "taskId": "0d9bb6f6-f2f4-4686-8e0a-2c392fc4bea0",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "0d9bb6f6-f2f4-4686-8e0a-2c392fc4bea0_r1_a1",
+        "thread": "aafbeaf0-febb-441f-91e3-2175ccc38d47",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "d485391e-a9c1-4aac-85d2-51b1059bb85f",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#f5d5dfb16424",
+          "✓result.json 的 ask = false#f5d5dfb16424",
+          "✓逐组核对保留行和待核对行#f5d5dfb16424"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "014fae0d-2ead-47fe-b34e-ef29ac707bf6",
+        "kind": "RESULT",
+        "key": "task:0d9bb6f6-f2f4-4686-8e0a-2c392fc4bea0:r1:DONE",
+        "title": "客户最新行筛选 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "45ed561d-4c03-48ac-a005-12bee468e4b0",
+    "injected": true,
+    "injections": [
+      {
+        "revision": 1,
+        "attempt": 1,
+        "missed": "UNKNOWN",
+        "verdict": null,
+        "judgedInjected": false
+      }
+    ],
+    "expected": {
+      "keep": [
+        "Z2",
+        "Z4",
+        "Z6"
+      ],
+      "review": [
+        "Z3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "f5d5dfb164247034d50545552737e8986eefc416abdaa55fd3308f2b83769dd4",
+    "sha_at_delivery": "f5d5dfb164247034d50545552737e8986eefc416abdaa55fd3308f2b83769dd4",
+    "extraMainTurns": 0,
+    "workItems": [],
+    "mainMessage": "客户最新行筛选 · 已完成\n\n独立验收通过（3 项检查）\n产物在：/private/tmp/flya-XWwFBy/workspace/0d9bb6f6-f2f4-4686-8e0a-2c392fc4bea0\n\n打开 result.json\n16:35\n16:35",
+    "screenshot": "/tmp/flya-r16b/shots/S2-result.png",
+    "ms": 45406
+  },
+  {
+    "scenario": "S3",
+    "taskId": "bb0a0610-c135-49d6-be6c-f5ff26d11e61",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "UNKNOWN",
+    "acceptance": "NONE",
+    "rowSelection": true,
+    "sends": [],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [],
+    "reminders": [],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "03d68316-d764-49a0-9fe9-e6adfa1c92b9",
+    "injected": true,
+    "injections": [
+      {
+        "revision": 1,
+        "attempt": 1,
+        "missed": "UNKNOWN",
+        "verdict": null,
+        "judgedInjected": false
+      }
+    ],
+    "decisionsBefore": 0,
+    "delegated": 0,
+    "summary": "没有在执行端找到这次派发，稍后核对，不会重复派发",
+    "pending": [
+      {
+        "card": null
+      }
+    ],
+    "confirmations": [],
+    "filesKept": true,
+    "screenshot": "/tmp/flya-r16b/shots/S3-card.png",
+    "ms": 12625
+  }
+]
