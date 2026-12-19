@@ -1,0 +1,104 @@
+{
+  "purged": 1,
+  "row": [],
+  "valueIn": {
+    "audit_log": [
+      {
+        "action": "revoke.applied",
+        "details": {
+          "key": "preference:36b505ce-c9e1-4984-bdf7-18ce9b41abe9:1797658619079",
+          "after": {
+            "deleted": true
+          },
+          "before": {
+            "use": "交付",
+            "kind": "preference",
+            "topic": "列宽",
+            "value": "表格列宽都调到 20",
+            "chatId": "274bb062-065c-4dd7-8d25-a53fb370cd5f",
+            "source": "chat",
+            "turnId": "1610cdca-a145-4f55-898e-44ca70912507",
+            "project": "",
+            "sensitive": false,
+            "previousValue": null
+          },
+          "cardId": "671e8ed1-3385-42d5-8070-d0004889f6f9",
+          "changeClass": "result_preserving",
+          "revocationId": "7beded0b-40c0-4c6b-b3eb-5a5b6049e9cc"
+        }
+      }
+    ],
+    "monitor_revocations": [
+      {
+        "what": "记住「列宽」：表格列宽都调到 20",
+        "before_value": {
+          "use": "交付",
+          "kind": "preference",
+          "topic": "列宽",
+          "value": "表格列宽都调到 20",
+          "chatId": "274bb062-065c-4dd7-8d25-a53fb370cd5f",
+          "source": "chat",
+          "turnId": "1610cdca-a145-4f55-898e-44ca70912507",
+          "project": "",
+          "sensitive": false,
+          "previousValue": null
+        },
+        "status": "RESTORED"
+      }
+    ]
+  },
+  "quoteIn": {
+    "audit_log": 0,
+    "monitor_revocations": 0
+  },
+  "http": [
+    {
+      "path": "/api/monitor/my-settings/revoke",
+      "body": {
+        "key": "preference:36b505ce-c9e1-4984-bdf7-18ce9b41abe9:1797658619079"
+      },
+      "status": 200,
+      "data": {
+        "chatId": "274bb062-065c-4dd7-8d25-a53fb370cd5f",
+        "cardId": "671e8ed1-3385-42d5-8070-d0004889f6f9"
+      }
+    },
+    {
+      "path": "/api/monitor/revoke-cards/671e8ed1-3385-42d5-8070-d0004889f6f9/revoke",
+      "body": {
+        "key": "preference:36b505ce-c9e1-4984-bdf7-18ce9b41abe9:1797658619079"
+      },
+      "status": 200,
+      "data": {
+        "revocationId": "7beded0b-40c0-4c6b-b3eb-5a5b6049e9cc",
+        "what": "记住「列宽」：表格列宽都调到 20",
+        "changeClass": "result_preserving",
+        "notice": "已撤回：记住「列宽」：表格列宽都调到 20。撤错了可以点「恢复」。"
+      }
+    },
+    {
+      "path": "/api/monitor/revocations/7beded0b-40c0-4c6b-b3eb-5a5b6049e9cc/restore",
+      "body": {},
+      "status": 200,
+      "data": {
+        "notice": "已恢复：记住「列宽」：表格列宽都调到 20。"
+      }
+    },
+    {
+      "path": "/api/monitor/memory/items/36b505ce-c9e1-4984-bdf7-18ce9b41abe9/forget",
+      "body": {},
+      "status": 200,
+      "data": {
+        "forgotten": {
+          "id": "36b505ce-c9e1-4984-bdf7-18ce9b41abe9",
+          "kind": "preference",
+          "topic": "列宽",
+          "value": "表格列宽都调到 20",
+          "project": "",
+          "label": "列宽",
+          "key": "preference:36b505ce-c9e1-4984-bdf7-18ce9b41abe9:forgot:1797658619093"
+        }
+      }
+    }
+  ]
+}

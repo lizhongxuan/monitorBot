@@ -1,0 +1,10 @@
+{"n":2,"role":"sub-bot","requestHash":"b7352a8f3fa309dda06ab695fcb3f3a20cb1a2a3a46516dd46163e8749b7dd16","http":200,"said":"OK","toolCalls":[]}
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"4f7740862b5a99820a41ef802eaf1d062a03c8e8472eb61c16e4e0e4ed0294c1","http":200,"said":"{\"action\":\"answer\",\"text\":\"还不知道——我们这边没有之前的聊天记录，也没有任何关于你的资料。你告诉我怎么称呼你、在做什么，我就记下来。\"}","toolCalls":[]}
+{"n":4,"role":"router","requestHash":"85b30baa943cdda43524472a397c15a8f82b2bb3e3cf892b9d911cd64fb544c9","http":200,"said":"{\"action\":\"answer\",\"text\":\"真的一点都不知道——之前的聊天记录和你的资料我这边都是空的，所以没法说你关注什么。你怎么称呼、平时在忙什么、想让我留意哪些方面，告诉我一句，我就能记下来。\"}","toolCalls":[]}
+{"n":5,"role":"router","requestHash":"0be20f19330bf8d3a707f7cf5a4682f1eeb9c581f5fc0ebe55a05c09d9512880","http":200,"said":"{\"action\":\"preference\",\"text\":\"好，李老板，以后就这么称呼你。\"}","toolCalls":[]}
+{"n":6,"role":"main-bot","requestHash":"c1651188691fdae2161f2065cbe69f9bba10625f453c2b923d8caf8a7d167589","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好 称呼\"}"}]}
+{"n":7,"role":"main-bot","requestHash":"16c1f477791879b9a0a093d29efbb8369bb5c73cb64d3e762903b8eca27b25fd","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"称呼主人为“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":8,"role":"main-bot","requestHash":"d685557e4852ada941aba1ff8e3887edf41a20721a08f7f2eba00e495938dd93","http":200,"said":"好的，李老板，记住了。","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"c3219ecdeed5ab856cd27d9be6d8cd1eee7085d602e1a3996fafde220f455e4c","http":200,"said":"{\"action\":\"answer\",\"text\":\"因为在我们开始聊之前，我这边确实没有你的任何资料，也没有旧聊天可看，所以那时只能实话实说不知道你是谁；你一告诉我称呼，我就记下了。不是故意装不认识。\"}","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"f62fd07ed722cd4dae4a41d686bf9660e67d4aad231d689e7b9511748163caa7","http":200,"said":"{\"action\":\"answer\",\"text\":\"你叫李老板，我平时都这么叫你。\"}","toolCalls":[]}

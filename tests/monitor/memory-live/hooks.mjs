@@ -29,7 +29,9 @@ const own = [];
 
 export async function install(out) {
   const mkdtemp = fsPromises.mkdtemp;
-  fsPromises.mkdtemp = (prefix, ...rest) => mkdtemp.call(fsPromises, prefix === "/tmp/flya-" ? "/tmp/flyl-" : prefix, ...rest);
+  // MEMORY_LIVE_TMP lets two lines run side by side with their own folders (default /tmp/flyl-).
+  const mine = process.env.MEMORY_LIVE_TMP || "/tmp/flyl-";
+  fsPromises.mkdtemp = (prefix, ...rest) => mkdtemp.call(fsPromises, prefix === "/tmp/flya-" ? mine : prefix, ...rest);
   const spawn = childProcess.spawn;
   childProcess.spawn = function (cmd, args, options) {
     const child = spawn.call(this, cmd, args, options);

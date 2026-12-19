@@ -74,7 +74,7 @@ node --env-file=<主工作区>/.env tests/monitor/memory-live/run.mjs /tmp/flyl-
 
 栈只 import `tests/monitor/flywheel-e2e/stack.mjs`（飞轮线的文件），不改它。它还没有的三样，在 `hooks.mjs` 里从外面补：
 
-1. 临时目录用 `/tmp/flyl-*`：替换 `fs/promises.mkdtemp` 的前缀。
+1. 临时目录用 `/tmp/flyl-*`（环境变量 `MEMORY_LIVE_TMP` 可换前缀，两条线同时跑时各用各的）：替换 `fs/promises.mkdtemp` 的前缀。
 2. 记下每次模型调用的输入和回复：包一层 `globalThis.fetch`（中继用它转给 DeepSeek），只记请求体和回复体。
 3. 重启 server 和 worker：替换 `child_process.spawn` 记下 stack.mjs 起 server 时的命令和环境，停掉它，用 `ctx.restartWorker()` 重启 worker，再用同样的命令和环境起 server。
 

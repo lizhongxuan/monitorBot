@@ -1,0 +1,5 @@
+[2026-12-19T05:24:46.087Z] stack up http://127.0.0.1:63631 omb http://127.0.0.1:63111 model deepseek-flash scenario new-chat tmp /tmp/flyc-Pw6gOM
+[2026-12-19T05:24:46.407Z] main bot 200
+[2026-12-19T05:24:53.052Z] call "你叫我李老板" -> preference "记住了，李老板。" tasks T-000001:DONE
+[2026-12-19T05:24:54.383Z] ask "我叫什么？" -> answer "李老板，您叫李老板。" 
+[2026-12-19T05:24:56.344Z] result FAIL call-no-task:x new-chat-knows:ok no-unverified:ok

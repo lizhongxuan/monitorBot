@@ -1,0 +1,93 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "6b871d15-dcc7-4211-b97d-e3be14bacb3c",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "好的李老板，记住了。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "6b871d15-dcc7-4211-b97d-e3be14bacb3c",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "你叫李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "77a9d4cd-ac67-4e63-8b45-ef166c83a6fb",
+      "seq": "3",
+      "message": "我叫什么？",
+      "answer": "你是李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "6b871d15-dcc7-4211-b97d-e3be14bacb3c",
+      "main_turn": "409df0c6-7345-42bb-be2e-e3258705706f",
+      "created_at": "2026-12-19T05:25:15.434Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "91160211-7be0-4388-927e-a0644479538c",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "称呼用户为“李老板”",
+      "source": "chat",
+      "created_at": "2026-12-19T05:25:19.983Z",
+      "updated_at": "2026-12-19T05:25:19.983Z",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "说话",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "name",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T05:25:19.165Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {},
+      "occurred_at": "2026-12-19T05:25:19.165Z"
+    }
+  ]
+}

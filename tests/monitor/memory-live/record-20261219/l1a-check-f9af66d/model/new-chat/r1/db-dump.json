@@ -1,0 +1,81 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "5e0fecbb-f76b-46f6-99e2-1fba0d830898",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "记住了，李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "001fec95-21d9-4968-8f31-44f0135d356a",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "李老板，您叫李老板。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "5e0fecbb-f76b-46f6-99e2-1fba0d830898",
+      "main_turn": "36b6a4e5-7ae2-4c1c-9ba2-eb45e9f508f0",
+      "created_at": "2026-12-19T05:24:46.493Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "14b05cf6-646a-4c62-8969-57acc6f63a58",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "李老板",
+      "source": "chat",
+      "created_at": "2026-12-19T05:24:51.701Z",
+      "updated_at": "2026-12-19T05:24:51.701Z",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "说话",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "name",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T05:24:51.696Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {},
+      "occurred_at": "2026-12-19T05:24:51.696Z"
+    }
+  ]
+}

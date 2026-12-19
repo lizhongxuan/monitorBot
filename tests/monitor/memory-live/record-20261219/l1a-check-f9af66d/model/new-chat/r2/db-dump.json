@@ -1,0 +1,81 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "18ec4163-8d80-49ac-8407-400d65981e59",
+      "seq": "1",
+      "message": "你叫我李老板",
+      "answer": "好的，李老板，记住了。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "c047dc22-0865-4732-8f03-189f5017069c",
+      "seq": "2",
+      "message": "我叫什么？",
+      "answer": "李老板，我平时是这么称呼您的。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "你叫我李老板",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "18ec4163-8d80-49ac-8407-400d65981e59",
+      "main_turn": "04978caa-ad56-479b-a94d-dcf4be357e82",
+      "created_at": "2026-12-19T05:27:28.826Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "64fd337d-4746-4032-a49e-c7dd8491e56c",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "称呼我“李老板”",
+      "source": "chat",
+      "created_at": "2026-12-19T05:27:33.228Z",
+      "updated_at": "2026-12-19T05:27:33.228Z",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "quote": null,
+      "chat_id": null,
+      "turn_id": null,
+      "previous_quote": null,
+      "use": "说话",
+      "sensitive": false,
+      "forgotten_at": null,
+      "used_at": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "kind": "name",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T05:27:33.222Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {},
+      "occurred_at": "2026-12-19T05:27:33.222Z"
+    }
+  ]
+}

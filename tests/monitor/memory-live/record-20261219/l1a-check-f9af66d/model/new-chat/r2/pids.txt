@@ -1,0 +1,8 @@
+omb 61670 /tmp/flyc-sl2klT/omb-home
+server 62131 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+worker 62132 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-review-fixes
+kept results of 1 tasks
+reconciled reconcile
+reconciled reconcile-matured
+kept stopped cluster /tmp/flyc-sl2klT/pg (database flyl_memory_test)
+stopped all 2026-12-19T05:27:38.006Z
