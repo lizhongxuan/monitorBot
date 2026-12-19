@@ -12,10 +12,31 @@ export interface MigrationResult {
 
 const DEFAULT_DIRECTORY = resolve(dirname(fileURLToPath(import.meta.url)), "../../../migrations");
 
-export async function applyMigrations(pool: Pool, directory = DEFAULT_DIRECTORY): Promise<MigrationResult> {
-  const files = (await readdir(directory))
+async function migrationFiles(directory: string) {
+  return (await readdir(directory))
     .filter((name) => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name))
     .sort();
+}
+
+/** A direct API or worker start can skip the desktop upgrade. The app role only reads the ledger. */
+export async function verifyMigrations(pool: Pool): Promise<void> {
+  const files = await migrationFiles(DEFAULT_DIRECTORY);
+  const applied = new Set<string>();
+  try {
+    const { rows } = await pool.query<{ version: string }>("SELECT version FROM schema_migrations");
+    for (const row of rows) applied.add(row.version);
+  } catch (error) {
+    if ((error as { code?: string }).code !== "42P01") throw error; // no ledger yet
+  }
+  // Check every filename. An earlier migration can arrive after a later one.
+  const missing = files.filter(file => !applied.has(file));
+  if (missing.length) {
+    throw new Error(`数据库缺少 ${missing.length} 项更新（首项 ${missing[0]}）。请先运行 npm run db:migrate，再启动服务。`);
+  }
+}
+
+export async function applyMigrations(pool: Pool, directory = DEFAULT_DIRECTORY): Promise<MigrationResult> {
+  const files = await migrationFiles(directory);
   const applied: string[] = [];
   const alreadyApplied: string[] = [];
   const client = await pool.connect();

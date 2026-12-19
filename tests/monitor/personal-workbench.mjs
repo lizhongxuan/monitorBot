@@ -154,6 +154,24 @@ try{
   await page.goto(url+"/?launch="+issueLaunchToken(app)+"#chat/main");
   const composer=page.locator(".mb-compose textarea");
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
+  // Leave a loaded chat open during an outage. One retry refreshes both lists and reminders,
+  // and a subsequent partial failure must name only the affected sources.
+  await composer.fill("未发送的草稿");
+  await page.context().setOffline(true);
+  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  const retry=page.getByRole("button",{name:"立即重试",exact:true});
+  await page.getByText(/连不上这台电脑上的 MonitorBot。请确认应用已启动，页面会自动重连/).waitFor({timeout:12000});
+  assert.equal(await retry.count(),1);
+  assert.equal(await page.locator(".sub-warning,.mb-reminder-failed").count(),0);
+  assert.ok(await page.getByText("已查到示例内容",{exact:true}).first().isVisible());
+  await page.context().setOffline(false);
+  const broken=/\/api\/monitor\/(tasks|reminders)(\?|$)/;
+  await page.route(broken,route=>route.fulfill({status:500,json:{error:"unavailable"}}));
+  await retry.click();
+  await page.getByText("任务、提醒暂时无法更新，稍后会自动重试。",{exact:true}).waitFor();
+  await page.unroute(broken);
+  await retry.waitFor({state:"detached",timeout:20000});
+  assert.equal(await composer.inputValue(),"未发送的草稿");
   await composer.fill("现在有哪些未关闭的告警？");
   await composer.press("Enter");
   await page.getByText(/异常记录 · 共 0 条/).first().waitFor();

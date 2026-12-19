@@ -371,6 +371,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     action: !!chat?.pending, revocations: revokeCards});
   // D1: 等你决定 from its one source; read again whenever the cards here change, and at once when one is answered.
   const [pendingTick, setPendingTick] = useState(0);
+  const staleLists = [data.warning?.tasks && "任务", data.warning?.sessions && "子会话", isMain && notes.failed && "提醒"].filter(Boolean).join("、");
+  function retryReads() {
+    data.reload();
+    if (isMain) notes.reload();
+    setPendingTick(n => n + 1);
+  }
   const pendingSeen = useRef<number | undefined>(undefined);
   useEffect(() => {
     const changed = () => setPendingTick(n => n + 1);
@@ -1485,7 +1491,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {isMain && !mainResolved && !busy && <button className="text-link" onClick={() => void toMain()}>重新读取主会话</button>}
         </p>}
         {!problem && sendError?.key === inputKey && <p role="alert" className="mb-error">{sendError.message}</p>}
-        {assistant.service === "offline" && !readOnly && <p className="mb-offline" role="status">
+        {staleLists && <p className="mb-offline" role="status">
+          <span>{data.warning?.offline ? "连不上这台电脑上的 MonitorBot。请确认应用已启动，页面会自动重连。"
+            : `${staleLists}暂时无法更新，稍后会自动重试。`}</span>
+          <button type="button" className="text-link" onClick={retryReads}>立即重试</button>
+        </p>}
+        {!data.warning?.offline && assistant.service === "offline" && !readOnly && <p className="mb-offline" role="status">
           <span>暂时连不上本机助手。已受理的任务会在恢复后继续。</span>
           <button className="text-link" onClick={() => go("health")}>查看连接</button></p>}
         {assistant.service === "online" && !assistant.mainBot && assistant.canCreate && isMain && <p className="mb-offline" role="status">

@@ -3,7 +3,7 @@ import { SourceDetails } from "./SourceDetails";
 // "监控通知 · 标题 · 摘要" lines. The text is shown as plain text and nothing here sends it on.
 // 2026-12-17: each reminder sits in the chat at the time it was made (placeReminders), so it scrolls with the
 // conversation and never comes back under the newest message. useLocalReminders keeps one state for all of them.
-import { Component, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ReminderKind, ReminderView } from "./reminder-contract";
 import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import { TRIAGE_REASON } from "./RoleCards";
@@ -45,20 +45,11 @@ export type LocalReminderState = ReturnType<typeof useLocalReminders>;
 export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | null>, messages: readonly {id:string}[] | undefined) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [readProblem, setReadProblem] = useState("");
   const sent = useRef(new Set<string>());
   // Roles review P1-8: what rang already; the first read only learns what is there (nothing old rings).
   const bell = useRef<{ rung: Set<string>; ready: boolean }>({ rung: new Set(), ready: false });
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const next = (await reminderApi.list(signal)).items;
-      const b = bell.current;
-      if (!b.ready) { b.ready = true; for (const i of next) b.rung.add(i.id); }
-      else ring(toRing(next, b.rung), b.rung);
-      setItems(next); setFailed(false);
-    }
-    catch { if (!signal?.aborted) setFailed(true); }
-  }, []);
   useEffect(() => {
     if (!on) return;
     const seen = () => { if (document.visibilityState === "visible") ringSeen(); };
@@ -69,14 +60,29 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
   useEffect(() => {
     if (!on) return;
     const controller = new AbortController();
-    void load(controller.signal);
+    const { signal } = controller;
+    let loading = false;
+    async function load() {
+      if (loading || signal.aborted) return;
+      loading = true;
+      try {
+        const next = (await reminderApi.list(signal)).items;
+        if (signal.aborted) return;
+        const b = bell.current;
+        if (!b.ready) { b.ready = true; for (const i of next) b.rung.add(i.id); }
+        else ring(toRing(next, b.rung), b.rung);
+        setItems(next); setFailed(false);
+      } catch { if (!signal.aborted) setFailed(true); }
+      finally { loading = false; }
+    }
+    void load();
     // Read in the background too: that is when a ring is needed (P1-8). Marking "shown" still waits for a visible page.
-    const timer = window.setInterval(() => void load(controller.signal), POLL_MS);
-    const wake = () => { if (document.visibilityState === "visible") void load(controller.signal); };
+    const timer = window.setInterval(() => void load(), POLL_MS);
+    const wake = () => { if (document.visibilityState === "visible") void load(); };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
     return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", wake); window.removeEventListener("focus", wake); };
-  }, [load, on]);
+  }, [retry, on]);
 
   // File results already have a persistent message. Keep the notification bell,
   // but never draw a second, transient link to the worker conversation.
@@ -126,7 +132,7 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
     view.current.querySelectorAll("[data-delivery]").forEach(el => observer.observe(el));
     return () => observer.disconnect();
   }, [on, items, view, messages]);
-  return { shown, more, deliveries, failed, readProblem, read, displayFailed };
+  return { shown, more, deliveries, failed, reload: () => setRetry(n => n + 1), readProblem, read, displayFailed };
 }
 
 // A single compact row for both in-app notifications and local reminders.
@@ -168,7 +174,7 @@ function ResultChoice({ taskId, choice, chosen }: { taskId: string; choice?: Rem
   </div>;
 }
 
-/** Some of the reminders, where they fall in the chat. status: the list's own lines (read failures, 还有 N 条), shown once. */
+/** Some of the reminders, where they fall in the chat. List refresh errors share the workspace retry. */
 export function LocalReminders({ state, items, messageTools, status = false, openTask, openEvent, openGoal, openTarget, openTriage }: ReminderLinks & {
   state: LocalReminderState; items: readonly ReminderView[]; status?: boolean;
 }) {
@@ -186,11 +192,10 @@ export function LocalReminders({ state, items, messageTools, status = false, ope
       onClick={e => { e.preventDefault(); void read(item); open(); }}>{item.title}</a> : item.title}</strong>;
   }
   const tools = (item: ReminderView) => messageTools?.([item.title, item.body].filter(Boolean).join("\n"), item.createdAt);
-  const lines = status && (state.failed || state.readProblem || state.more > 0);
+  const lines = status && (state.readProblem || state.more > 0);
   if (!items.length && !lines) return null;
   return <section className="mb-reminders activity-log" aria-label="本机提醒">
     {items.length > 0 && <h4>动态</h4>}
-    {status && state.failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
     {status && state.readProblem && <p className="mb-reminder-failed" role="alert">{state.readProblem}</p>}
     <DisplayGuard onFail={state.displayFailed} version={items.map((item) => item.id + item.state).join(",")}>
       {items.map(item => <ActivityLine key={item.id} kind={item.kind} at={item.createdAt} state={item.state} tools={tools(item)}

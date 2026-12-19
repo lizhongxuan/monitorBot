@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MonitorApiError, monitorApi } from "./api";
+import { MonitorApiError, MonitorConnectionError, monitorApi } from "./api";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -163,7 +163,7 @@ describe("monitorApi request layer", () => {
     fetchMock.mockRejectedValueOnce(new Error("secret transport detail"));
 
     const error = await monitorApi.events().catch((value: unknown) => value);
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(MonitorConnectionError);
     expect((error as Error).message).toContain("连不上这台电脑上的 MonitorBot");
     expect((error as Error).message).not.toContain("secret transport detail");
   });

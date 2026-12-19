@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 
 import { loadConfig, type AppConfig } from "./config.ts";
-import { createPool, verifyAppRole, verifyPostgres18 } from "./db.ts";
+import { createPool, verifyRuntimeDatabase } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
 import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
@@ -4448,8 +4448,7 @@ async function run(): Promise<void> {
     : undefined;
   const pool = createPool(config);
   const database = new MonitorDatabase(pool);
-  await verifyPostgres18(pool);
-  await verifyAppRole(pool, config);
+  await verifyRuntimeDatabase(pool, config);
   if (config.personal) await initializeLocal(database,config.personal);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
   const scopes = resolveWorkerScopes(config);
