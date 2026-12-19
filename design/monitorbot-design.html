@@ -3827,7 +3827,7 @@ const LIVE_OPEN={
 const LIVE_OPEN_AT={askOpen:'09:15',open1:'09:16',ack:'09:17',ackOk:'09:17',ask2:'09:17',open2:'09:17',ask3:'09:18',open3:'09:18',ask4:'09:20',open4:'09:20'};
 function liveJob(){
   return {id:LIVE_JOB,agent:true,bot:'B1',state:'已完成',title:LIVE_TITLE,goal:LIVE_ASK,config:{condition:LIVE_ASK},results:[],seen:true,origin:MAIN_CHAT,
-    updatedAt:Date.now()-30*60000,log:[['12/17 16:20','收到你的请求'],['12/18 10:00','演示时间已过，不再检查']]};
+    updatedAt:Date.now()-30*60000,log:[['12/17 16:20','收到你的请求'],['12/18 10:00','到了你说的时间，不再检查']]};
 }
 function liveSeed(){
   db.live??={thu:'ok',fri:'fail',end:'before'};
@@ -3911,13 +3911,13 @@ const _liveTellData=roleTellData;roleTellData=id=>String(id).startsWith('live')?
 const _liveTell=roleTell;roleTell=id=>id==='liveAlert'?liveAlertHtml():id==='liveRecover'?liveRecoverHtml():_liveTell(id);
 const _liveAction=roleAction;roleAction=(key,id,arg)=>key==='roleLiveSet'?liveSet(id,arg):_liveAction(key,id,arg);
 // 任务详情：这次交办的两项（挑流程、新建的检查）。有截止时顶上写跟进到几点；到 10:00 检查停掉，
-// 摘要写「演示时间已过，不再检查」；你在任务页停了检查也算结束。只停这次随关联新建的那条，别的任务不受影响。
+// 摘要写「到了你说的时间，不再检查」；你在任务页停了检查也算结束。只停这次随关联新建的那条，别的任务不受影响。
 roleHost.accept[LIVE_JOB]='挑流程：退款、查单各跑一遍都通过才建议。检查：每 5 分钟跑一次，写明了截止就到点停';
 const _liveNowTop=taskNowTop;
 taskNowTop=(r,j)=>{
   if(j?.id!==LIVE_JOB||db.live?.thu!=='ok')return _liveNowTop(r,j);
   const end=db.live.end;
-  return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':'演示时间已过，不再检查'}`;
+  return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':'到了你说的时间，不再检查'}`;
 };
 Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
   const L=db.live||{},late=L.fri==='late',mid=L.fri==='mid',linked=L.thu==='ok',ask=linked?LIVE_ASK:LIVE_ASK_NODL;
@@ -3939,7 +3939,7 @@ Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
       {text:'开场白写到一半，09:16 检查复验通过。\n回复入库前比对了这批事实，变了，就在末尾补了一句：\n'+LIVE_FRESH+'\n没有重写，也没有多调一次模型。'}));
     else items.push(W('moni','12/18 09:20','done','按你的话改了 3 版','短一点、加一句感谢、口气轻松些。3 版都没提退款',{text:[LIVE_OPEN.open2.bot,LIVE_OPEN.open3.bot,LIVE_OPEN.open4.bot].join('\n')}));
   }
-  if(linked&&L.end==='time')items.push(W('moni','12/18 10:00','done','演示时间已过，不再检查','这条检查停了',{result:true,text:'周五 10:00 到了，「'+LIVE_WATCH+'」停了，摘要写「演示时间已过，不再检查」，之后不再提醒。\n只停了这次交办里新建的这条，别的任务和监控不受影响。\n10:00 以后再打开 9:12 那条提醒，不再带影响说明。'}));
+  if(linked&&L.end==='time')items.push(W('moni','12/18 10:00','done','到了你说的时间，不再检查','这条检查停了',{result:true,text:'周五 10:00 到了，「'+LIVE_WATCH+'」停了，摘要写「到了你说的时间，不再检查」，之后不再提醒。\n只停了这次交办里新建的这条，别的任务和监控不受影响。\n10:00 以后再打开 9:12 那条提醒，不再带影响说明。'}));
   if(linked&&L.end==='stop')items.push(W('moni','12/18 09:40','done','你停了检查，这条跟进已结束','不再检查、不再提醒',{result:true,text:'你在任务页 09:40 停了「'+LIVE_WATCH+'」。\n挑流程的结果不再连到它上面，之后的提醒和回复都不再带影响说明和最新事实。'}));
   return items;
 }});

@@ -350,7 +350,8 @@ export function followView(tx: StoreTransaction, taskId: string, now = new Date(
   });
 }
 
-export const WATCH_ENDED = "演示时间已过，不再检查";
+// R3 N2: the deadline may be any event the owner named (演示, 开会, 上线), so the words name none.
+export const WATCH_ENDED = "到了你说的时间，不再检查";
 
 /**
  * Review P0-2: a check whose every link is past its deadline stops. It keeps status DONE (no 继续监控, never a routing

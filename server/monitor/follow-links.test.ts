@@ -298,6 +298,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await processManagedJob({ database, origin, root: "/nonexistent" }, { ...user, userId: "system:monitor-worker" }, job);
     const ended = (await tx(t => getTask(t, watch!.id)))!;
     expect(ended).toMatchObject({ status: "DONE", summary: WATCH_ENDED, monitor: { watching: false, ended: true }, follow: { ended: "deadline" } });
+    // R3 N2: the words fit any event the owner named (开会, 上线), the same as the task page's follow line.
+    expect(ended.summary).toBe("到了你说的时间，不再检查");
     expect(ended.monitor!.paused).toBeUndefined();
     expect(await q("SELECT status FROM jobs WHERE id=$1", [job.id])).toEqual([{ status: "DONE" }]);
     // Nothing brings it back: resume is refused, pause is refused, it is no routing candidate.
