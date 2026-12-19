@@ -1,0 +1,88 @@
+PASS [1 POST /preferences: kept] 结果格式: 201 
+PASS [1 POST /preferences: kept] 回复风格: 201 
+PASS [1 POST /preferences: kept] 周报: 201 
+PASS [1 POST /preferences: kept] 报表: 201 
+PASS [1 POST /preferences: kept] 我的邮箱: 201 
+PASS [1 POST /preferences: kept] B saves its own 结果格式 (same topic as A) 
+PASS [2 POST /preferences: the do-not-remember list] 登录 (secret) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 证件 (secret) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 卡 (secret) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 验证 (secret) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 小陈电话 (contact) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 小陈邮箱 (contact) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 小陈住址 (contact) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 健康 (private) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 家里 (private (probe: 孩子…小学)) → 400 
+PASS [2 POST /preferences: the do-not-remember list] 房贷 (private (probe: 房贷)) → 400 
+FAIL [2 POST /preferences: the do-not-remember list] 订单查询 (known limit, should be kept: 16 digits) → 400 {"status":201,"message":null}
+PASS [2 POST /preferences: the do-not-remember list] 手机 (known limit, should be kept: own phone without 我的) → 400 
+FAIL [2 POST /preferences: the do-not-remember list] 药品库存表格式 (known limit, should be kept: 药) → 400 {"status":201,"message":null}
+PASS [2 POST /preferences: the do-not-remember list] 我的手机 (own phone with 我的) → 201 
+PASS [2 POST /preferences: the do-not-remember list] nothing refused is in the table 
+PASS [3 remember() as L2 will call it (said in chat, with the owner's words)] name kept with quote/chat/turn 
+PASS [3 remember() as L2 will call it (said in chat, with the owner's words)] GET items: name row carries quote, chatId, turnId, key 
+PASS [3 remember() as L2 will call it (said in chat, with the owner's words)] GET items counts 
+PASS [3 remember() as L2 will call it (said in chat, with the owner's words)] GET items A does not list B's row 
+PASS [4 PATCH /preferences] PATCH value of a chat item: 200, quote/chat/turn cleared, source settings, old value and quote kept 
+PASS [4 PATCH /preferences] PATCH to a secret: 400, value unchanged 
+PASS [4 PATCH /preferences] PATCH use: 200 
+PASS [4 PATCH /preferences] PATCH onto a topic already kept: 409 
+PASS [4 PATCH /preferences] PATCH bad use: 400 
+PASS [5 forget: owner card, brief, proxy copy] before: brief has 结果格式 
+PASS [5 forget: owner card, brief, proxy copy] before: owner card has 李老板 and CSV 
+PASS [5 forget: owner card, brief, proxy copy] before: proxy sources have 结果格式 
+PASS [5 forget: owner card, brief, proxy copy] forget 结果格式: 200, label is the topic 
+PASS [5 forget: owner card, brief, proxy copy] forget again: 404 
+PASS [5 forget: owner card, brief, proxy copy] forget the name: 200, label 称呼 
+PASS [5 forget: owner card, brief, proxy copy] after: brief has no CSV 文件 
+PASS [5 forget: owner card, brief, proxy copy] after: owner card has neither value, lists both as forgotten 
+PASS [5 forget: owner card, brief, proxy copy] after: proxy sources have no CSV 文件 
+PASS [5 forget: owner card, brief, proxy copy] after: proxy copy cleared, question and answer kept 
+PASS [5 forget: owner card, brief, proxy copy] GET items: forgotten row with restoreBy ≈ +7 days and a forgot key 
+PASS [5 forget: owner card, brief, proxy copy] GET items counts.forgotten 
+PASS [5 forget: owner card, brief, proxy copy] forgottenTurns lists the turn the name was said in 
+PASS [6 restore: 200, 404, two 409s] restore 结果格式: 200 and every field back 
+PASS [6 restore: 200, 404, two 409s] restore: brief has it again 
+PASS [6 restore: 200, 404, two 409s] restore: proxy copy stays cleared (known limit) 
+PASS [6 restore: 200, 404, two 409s] restore an active one: 404 
+PASS [6 restore: 200, 404, two 409s] restore an unknown id: 404 
+PASS [6 restore: 200, 404, two 409s] a new name after the forget: kind name 
+PASS [6 restore: 200, 404, two 409s] restore the old name over the new one: 409 
+PASS [6 restore: 200, 404, two 409s] restore past 7 days: 409 
+PASS [6 restore: 200, 404, two 409s] one active name 
+PASS [7 /preferences/:id/delete is a forget] delete: {deleted:true}, row forgotten not removed 
+PASS [7 /preferences/:id/delete is a forget] delete: restorable 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke a new item: card opened 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke: 200 and the row is gone 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revocation row has no quote 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke.applied audit has no quote 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revocation row keeps the value (observation) 
+PASS [8 my-settings/revoke: a new item, a forget, an update] restore of a revoked new item: back with kind/use/sensitive/project/source/chat/turn 
+PASS [8 my-settings/revoke: a new item, a forget, an update] restore of a revoked new item: quote not back (by design: no words in the revocation) 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke a forget: item active again 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke a forget: the card names the topic, not the value 
+PASS [8 my-settings/revoke: a new item, a forget, an update] 恢复 of a taken-back forget: forgotten again 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke an update: old value and old quote back 
+PASS [8 my-settings/revoke: a new item, a forget, an update] revoke an update: no quote in the revocation 
+PASS [8 my-settings/revoke: a new item, a forget, an update] B with A's key: no card for A's item 
+PASS [8 my-settings/revoke: a new item, a forget, an update] B on A's card: 404 
+PASS [9 two members] B sees only its own rows 
+PASS [9 two members] B forget A's: 404 
+PASS [9 two members] B restore A's forgotten: 404 
+PASS [9 two members] B PATCH A's: 404 
+PASS [9 two members] B delete A's: 404 
+PASS [9 two members] B GET /preferences: only its own 
+PASS [9 two members] A's rows unchanged by B 
+PASS [9 two members] B's owner card has nothing of A 
+PASS [9 two members] B's brief has only its own 
+PASS [9 two members] B forgets its own 
+PASS [10 7-day cleanup] at +6 days only the row forgotten 8 days ago goes 
+PASS [10 7-day cleanup] at +8 days every other forgotten row of A goes; A's active and candidate rows stay; B untouched 
+PASS [10 7-day cleanup] turns stamped: where the name and 表格来源列 were said, and a turn with its words; not an unrelated turn, not B's 
+PASS [10 7-day cleanup] forgottenTurns still masks them after the rows are gone 
+PASS [10 7-day cleanup] purged row: restore 404 
+PASS [10 7-day cleanup] GET items after cleanup: no forgotten rows, counts.forgotten 0 
+PASS [11 the owner's words outside the memory rows] no quote in audit_log 
+PASS [11 the owner's words outside the memory rows] no quote in monitor_revocations 
+PASS [11 the owner's words outside the memory rows] values left in audit_log / revocations after the rows were forgotten and purged (observation) 
+85/87 pass

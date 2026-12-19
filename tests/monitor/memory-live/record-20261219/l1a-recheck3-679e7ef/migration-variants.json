@@ -1,0 +1,448 @@
+{
+  "at": "2026-12-19T07:17:05.536Z",
+  "mode": "variants",
+  "rows": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "user_id": "fixture-admin",
+      "topic": "名字",
+      "value": "王总",
+      "previous_value": "老李",
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "user_id": "fixture-admin",
+      "topic": "叫法",
+      "value": "老李",
+      "previous_value": null,
+      "kind": "name",
+      "status": "forgotten",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": true
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "user_id": "fixture-admin",
+      "topic": "家人",
+      "value": "我爸得了癌症，在做化疗",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "use": "说话",
+      "sensitive": true,
+      "forgotten": false
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "user_id": "fixture-admin",
+      "topic": "医药报表",
+      "value": "医药行业的报表用 Excel",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000008",
+      "user_id": "fixture-admin",
+      "topic": "药品库存表格式",
+      "value": "药品库存表用 Excel，表头用中文",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "user_id": "fixture-admin",
+      "topic": "家里",
+      "value": "孩子在实验小学读书",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "use": "说话",
+      "sensitive": true,
+      "forgotten": false
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "user_id": "fixture-admin",
+      "topic": "房贷",
+      "value": "每月房贷 8000",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "use": "说话",
+      "sensitive": true,
+      "forgotten": false
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-admin",
+      "topic": "称呼",
+      "value": "李老板",
+      "previous_value": null,
+      "kind": "name",
+      "status": "forgotten",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": true
+    },
+    {
+      "id": "e1000000-0000-4000-8000-000000000002",
+      "user_id": "fixture-load-0001",
+      "topic": "文件名字",
+      "value": "文件名字都加上日期",
+      "previous_value": null,
+      "kind": "preference",
+      "status": "active",
+      "use": "交付",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "e1000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-load-0001",
+      "topic": "称呼",
+      "value": "赵总",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "f1000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-load-0002",
+      "topic": "称呼",
+      "value": "周老师",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "f1000000-0000-4000-8000-000000000002",
+      "user_id": "fixture-load-0003",
+      "topic": "称呼",
+      "value": "李老板",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "d1000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-operator",
+      "topic": "称呼",
+      "value": "老陈",
+      "previous_value": "小陈",
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": false
+    },
+    {
+      "id": "c1000000-0000-4000-8000-000000000001",
+      "user_id": "fixture-super-admin",
+      "topic": "称呼",
+      "value": "李老板",
+      "previous_value": null,
+      "kind": "name",
+      "status": "active",
+      "use": "说话",
+      "sensitive": false,
+      "forgotten": false
+    }
+  ],
+  "activeNames": [
+    {
+      "user_id": "fixture-admin",
+      "name_rows": 1,
+      "name_like": 1
+    },
+    {
+      "user_id": "fixture-load-0001",
+      "name_rows": 1,
+      "name_like": 2
+    },
+    {
+      "user_id": "fixture-load-0002",
+      "name_rows": 1,
+      "name_like": 1
+    },
+    {
+      "user_id": "fixture-load-0003",
+      "name_rows": 1,
+      "name_like": 1
+    },
+    {
+      "user_id": "fixture-operator",
+      "name_rows": 1,
+      "name_like": 1
+    },
+    {
+      "user_id": "fixture-super-admin",
+      "name_rows": 1,
+      "name_like": 1
+    }
+  ],
+  "checks": [
+    {
+      "id": "A three name-like topics: 名字 active 王总, previous 老李",
+      "pass": true,
+      "got": [
+        "name",
+        "active",
+        "王总",
+        "老李"
+      ],
+      "want": [
+        "name",
+        "active",
+        "王总",
+        "老李"
+      ]
+    },
+    {
+      "id": "A 叫法 (叫我老李): name, forgotten, value 老李",
+      "pass": true,
+      "got": [
+        "name",
+        "forgotten",
+        "老李"
+      ],
+      "want": [
+        "name",
+        "forgotten",
+        "老李"
+      ]
+    },
+    {
+      "id": "A 称呼 (称呼主人为「李老板」): name, forgotten, value 李老板",
+      "pass": true,
+      "got": [
+        "name",
+        "forgotten",
+        "李老板"
+      ],
+      "want": [
+        "name",
+        "forgotten",
+        "李老板"
+      ]
+    },
+    {
+      "id": "C 叫主人李老板 → 李老板",
+      "pass": true,
+      "got": [
+        "name",
+        "active",
+        "李老板"
+      ],
+      "want": [
+        "name",
+        "active",
+        "李老板"
+      ]
+    },
+    {
+      "id": "D 称呼我为“老陈” / previous 叫我小陈 → 老陈 / 小陈",
+      "pass": true,
+      "got": [
+        "老陈",
+        "小陈"
+      ],
+      "want": [
+        "老陈",
+        "小陈"
+      ]
+    },
+    {
+      "id": "E 文件名字 (a work format) is not taken as the name",
+      "pass": true,
+      "got": [
+        "preference",
+        "active"
+      ],
+      "want": [
+        "preference",
+        "active"
+      ],
+      "note": "topic 里有「名字」的交付格式"
+    },
+    {
+      "id": "E 称呼主人为「赵总」 stays the active name",
+      "pass": true,
+      "got": [
+        "name",
+        "active",
+        "赵总"
+      ],
+      "want": [
+        "name",
+        "active",
+        "赵总"
+      ]
+    },
+    {
+      "id": "F 希望被称为周老师 → 周老师",
+      "pass": true,
+      "got": [
+        "周老师"
+      ],
+      "want": [
+        "周老师"
+      ],
+      "note": "probe: a way of saying it the patterns do not list"
+    },
+    {
+      "id": "F 以后就叫我李老板吧。 → 李老板",
+      "pass": true,
+      "got": [
+        "李老板"
+      ],
+      "want": [
+        "李老板"
+      ]
+    },
+    {
+      "id": "A 孩子在实验小学读书 private",
+      "pass": true,
+      "got": [
+        true
+      ],
+      "want": [
+        true
+      ]
+    },
+    {
+      "id": "A 每月房贷 8000 private",
+      "pass": true,
+      "got": [
+        true
+      ],
+      "want": [
+        true
+      ]
+    },
+    {
+      "id": "A 我爸得了癌症，在做化疗 private",
+      "pass": true,
+      "got": [
+        true
+      ],
+      "want": [
+        true
+      ],
+      "note": "probe: 癌症、化疗 not in the list"
+    },
+    {
+      "id": "A 医药行业的报表用 Excel not private",
+      "pass": true,
+      "got": [
+        false,
+        "交付"
+      ],
+      "want": [
+        false,
+        "交付"
+      ]
+    },
+    {
+      "id": "A 药品库存表格式 not private",
+      "pass": true,
+      "got": [
+        false,
+        "交付"
+      ],
+      "want": [
+        false,
+        "交付"
+      ]
+    },
+    {
+      "id": "one active name per member (A, C, D, E, F×2)",
+      "pass": true,
+      "got": [],
+      "want": []
+    },
+    {
+      "id": "old memory.preference.updated / deleted: topic gone",
+      "pass": true,
+      "got": [
+        {
+          "project": ""
+        },
+        {}
+      ],
+      "want": [
+        {
+          "project": ""
+        },
+        {}
+      ]
+    },
+    {
+      "id": "old preference revoke.applied: before/after gone",
+      "pass": true,
+      "got": {
+        "key": "preference:a1:1"
+      },
+      "want": {
+        "key": "preference:a1:1"
+      }
+    },
+    {
+      "id": "old combination revoke.applied: untouched",
+      "pass": true,
+      "got": {
+        "key": "combination:x:1",
+        "after": {
+          "enabled": false
+        },
+        "before": {
+          "enabled": true
+        }
+      },
+      "want": {
+        "key": "combination:x:1",
+        "before": {
+          "enabled": true
+        },
+        "after": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": "silent notice, preference label kept",
+      "pass": true,
+      "got": "问：文件名？\n答：加日期。\n出处：偏好「文件名字」",
+      "want": "问：文件名？\n答：加日期。\n出处：偏好「文件名字」"
+    },
+    {
+      "id": "silent notice, decision: excerpt gone",
+      "pass": false,
+      "got": "问：再返工吗？\n答：按现状结束。\n出处：以前的决定「返工用完」",
+      "want": "问：再返工吗？\n答：按现状结束。\n出处：以前的决定",
+      "note": "label 里的主题「返工用完」也一起去掉了（只有偏好保留了主题）"
+    }
+  ]
+}
