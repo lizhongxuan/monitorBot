@@ -46,6 +46,20 @@ export function claimsControl(message: string, answer: string) {
   return CONTROL_ASKED.test(message) && !DISCUSSION.test(message) && CONTROL_CLAIMED.test(answer);
 }
 
+// Review #1/A (real base N4、N6、N7、D7、R5、N10、N11): the planner cannot change a setting, a tool switch, an
+// approval rule or a card, so a plain answer may not claim it did. A real 改设置 goes to the main Bot via chat
+// (it calls setting_change); an alert standard / threshold / recipient / merge / release is ALWAYS_CONFIRM, a card.
+// shortcut: fixed word lists; widen them when the real base shows another wording.
+const SETTING_CLAIMED = /已(?:经)?(?:开启|打开|启用|关闭|改好|改成|设好|设成|调好|调成|设置好|调整好)|(?:间隔|阈值|上限|标准|时段|频率|接收人|提醒|告警|巡检)[^。\n]{0,10}(?:改|设|调|换)(?:成|为|到|好|了)|以后[^。\n]{0,16}(?:不(?:再)?(?:问|弹|确认)|直接(?:执行|合并|通过|做)|自动(?:合并|同意|通过))|不(?:再|会再)?(?:弹|出)[^。\n]{0,4}(?:确认)?卡|不(?:再|会再)(?:问你|问|确认你|确认)/;
+const EXPLAINING = /一般|通常|建议|推荐|可以(?:设|调|改|开|关|在)|比较|取决于|看你|看情况|默认是|目前是|意思是|是指/;
+/** An answer that claims a setting, tool switch, approval rule or card was changed, which a plain answer cannot do. */
+export function claimsSettingChange(message: string, answer: string) {
+  return !DISCUSSION.test(message) && !EXPLAINING.test(answer) && SETTING_CLAIMED.test(answer);
+}
+// Review #2/A: the access card only opens a switchable tool the owner turned off. 说着改设置 is the main Bot's own
+// capability, reached through chat, not an access card — listing it made the planner ask to "open the setting权限" first.
+const ACCESS_LABELS = Object.fromEntries(Object.entries(TOOL_LABELS).filter(([k]) => k !== "setting_change"));
+
 /**
  * Flywheel R2e (real base r05b, r12c, r14b, r15c): nativeTurn adds the unread-file note when the first line of the
  * thread asks about a file and no tool ran. For a routing turn that line is the planning prompt, which always names
@@ -180,9 +194,9 @@ ${row.routing.files?.length ? `如涉及已有文件，结合上下文判断用�
 {"kind":"watch","quote":"原文","minutes":整数} 明确要求按固定间隔重复执行本机检查，间隔不明先问；
 {"kind":"monitor","quote":"原文","object":"监控对象"} 持续监测业务数据或条件触发提醒。object、可选 scope 须逐字来自该项。若用户正在回答上一条澄清，prior 字段逐字摘录上一条用户要求，缺失的字段可以取自该原话。只有明确起止日期时附 from 和 to 原文（YYYY-MM-DD 或含 HH:mm），不推断范围。条件或对象不清先问。
 对编号任务的明确控制请求用 {"action":"pause"或"resume"或"cancel","target":序号,"evidence":"新消息中逐字操作要求"}。“先停一下”“暂停”“先别做”是 pause；“继续”“接着做”是 resume；“我来办”“我自己来”“你别管了”“不用你做了”“不要了”是主人接手或放弃这件，选 cancel。只是暂时停下不选 cancel。控制编号任务只能用这三个动作，不能用 chat 或 answer 回复。
-回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(TOOL_LABELS)}。撤回设置用 {"action":"revoke"}，保存偏好用 {"action":"preference"}。重发上次未成功发送的消息用 {"action":"retry"}。
+回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。改设置、改配置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}，保存偏好用 {"action":"preference"}。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
-对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务。" : ""}不得虚构操作和进度。
+对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务，也不能说已改设置、已开工具、以后不问或不再弹卡。" : ""}不得虚构操作和进度。
 ${row.routing.rechecked ? "上次未通过校验。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。":""}
 ${JSON.stringify({答复资料:reply,近期对话:history,任务:targets.map(({title,spec,receipt,status,question,linked},i)=>({序号:i+1,title,receipt,status,question,...(linked?{当前会话关联任务:true}:{}),现有要求:redactSecrets(spec)})),
     ...(consolidate ? {待整理的完整要求:overflowFull.map(({i,spec})=>({序号:i+1,完整要求:redactSecrets(spec)}))} : {}),
@@ -387,7 +401,7 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     }
     if (choice.action==="access" && !row.reply_to) {
       const opened=await requestToolAccess(tx,choice.tool,row.id);
-      return finish(opened ? "已申请开启「"+toolLabel(choice.tool)+"」。" : "「"+toolLabel(choice.tool)+"」已开启。","access");
+      return finish(opened ? "已申请开启「"+toolLabel(choice.tool)+"」，等你在卡上确认。" : "「"+toolLabel(choice.tool)+"」现在就是开着的，不用再开。","access");
     }
     if (choice.action==="revoke" && !row.reply_to) {
       const opened=await openRevokeCard(tx,{chatId:row.chat_id,turnId:row.id});
@@ -429,6 +443,10 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     // R2e: an answer never pauses or cancels anything, so it may not say it did. Read once more, then say so plainly.
     if (choice.action==="answer" && claimsControl(row.message,choice.text))
       return row.routing.rechecked ? finish(notDone) : reconsider(tx,actor,row);
+    // Review #1/A: an answer cannot change a setting, tool switch, approval rule or card. Read once more; still claiming,
+    // hand it to the main Bot (chat), which does a real 改设置 through setting_change or puts up the confirm card.
+    if (choice.action==="answer" && claimsSettingChange(row.message,choice.text))
+      return row.routing.rechecked ? startReply(tx,actor,origin,row,{action:"chat"}) : reconsider(tx,actor,row);
     // Only an actual question from the planner can carry monitor context into the next turn.
     return finish(choice.action==="answer" ? routedAnswer(row.message,choice.text) : choice.text,
       row.routing.semantic && choice.action==="ask" ? "clarifying" : choice.action);
