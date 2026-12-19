@@ -105,8 +105,12 @@ export function readChoice(raw: string): Choice | undefined {
     if (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1)) return;
     return {action,view,...selection,...(start ? {start} : {}),...(limit ? {limit} : {})};
   }
-  if (size===1 && (action==="new" || action==="amend" || action==="chat" || action==="inspect" || action==="preference" ||
-      action==="revoke" || action==="list" || action==="retry")) return {action};
+  // Review #5/B (real base, DeepSeek adds a reason/explanation field): a parameterless action carries no binding, so
+  // extra irrelevant fields are ignored, not failed. preference stays strict (feat/memory-v1 owns its loosening);
+  // work/update/pause/cancel/clarify/access keep exact-size 逐字绑定 (信任关口 below), unchanged.
+  if (action==="new" || action==="amend" || action==="chat" || action==="inspect" ||
+      action==="revoke" || action==="list" || action==="retry") return {action};
+  if (size===1 && action==="preference") return {action};
   if (size===2 && action==="work" && Array.isArray(items) && items.length>0 && items.length<=12) {
     const plan=items.map(workItem);
     if (plan.every((entry):entry is WorkItem=>!!entry)) return {action,items:plan};
@@ -139,7 +143,7 @@ export function readChoice(raw: string): Choice | undefined {
       return {action,target,delta:delta.trim(),consolidated:consolidated.trim()};
     }
   }
-  if (size!==2) return;
+  // Review #5/B: ask / answer carry only text; extra irrelevant fields are ignored, not failed.
   if ((action==="ask" || action==="answer") && typeof text==="string" && text.trim() && text.length<=4000 && !text.includes("\0"))
     return {action,text:(action==="answer" ? warning : "")+redactSecrets(text.trim())};
 }

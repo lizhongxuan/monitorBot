@@ -480,8 +480,9 @@ describe("Kiro ACP integration",()=>{
     });
     const result=await nativeTurn(origin,{thread:send.thread,turnId:send.turnId,profile,run:{since:1,request:"q",steps:[]}});
     expect(result.status).toBe("WAITING_APPROVAL");
-    expect(result.answer).toContain("资料助手 要用一个工具，等你决定");
-    expect(result.answer).not.toMatch(/MausBot|MonitorBot/);
+    // Review #10/H: the card summary names no executor (the versioned sub-Bot id leaked before).
+    expect(result.answer).toContain("要用一个工具，等你决定");
+    expect(result.answer).not.toMatch(/MausBot|MonitorBot|资料助手|·v/);
     expect(fetcher.mock.calls.every(([,init])=>!init?.method)).toBe(true);
   });
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, matchRow, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, ARRANGING, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, matchRow, mergeTasks, NOT_ARRANGED, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -75,12 +75,12 @@ describe("子会话分组、排序与筛选", () => {
       .toMatchObject({ output: "random.csv", details: ["产物和位置：工作区内的 random.csv，UTF-8", "怎么算做完：共 10 行"] });
     expect(handoffView(task("DONE", { revision: 2, originalRequest: "第一版", brief: "第二版" })).goal).toBe("第一版");
   });
-  it("R9：子 Bot 绑定前不写「moni 交代给 moni」，执行者是正在安排子 Bot；说明一行在外、全文可展开", () => {
+  it("R9：子 Bot 绑定前不写「moni 交代给 moni」，执行者是白话「正在安排」；说明一行在外、全文可展开", () => {
     const rows = (t: TaskView) => buildSubRows({ tasks: [t], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!;
     const queued = rows(task("QUEUED", { owner: { kind: "main", botId: null, name: "moni" } }));
-    expect(queued.exec).toBe("正在安排子 Bot");
-    expect(briefHead(queued, "moni")).toBe("moni 正在安排子 Bot");
-    expect(briefHead(rows(task("FAILED", { owner: { kind: "main", botId: null, name: "moni" } })), "moni")).toBe("moni 没能安排子 Bot");
+    expect(queued.exec).toBe("正在安排");
+    expect(briefHead(queued, "moni")).toBe("moni 正在安排");
+    expect(briefHead(rows(task("FAILED", { owner: { kind: "main", botId: null, name: "moni" } })), "moni")).toBe("moni 没能安排");
     const bound = rows(task("RUNNING", { brief: "要做什么：写记事本\n怎么算做完：notes.html 存在", request: "用户在主会话里最后说：「可以」\n…" }));
     expect(briefHead(bound, "moni")).toBe("moni 交代给 代码助手");
     expect(briefView(bound)).toEqual({ line: "写记事本", full: "要做什么：写记事本\n怎么算做完：notes.html 存在", label: "看完整任务说明" });
@@ -372,6 +372,21 @@ describe("design round 11: the task list, the left list and the task page addres
     expect(rowLine(row("a", { status: "RUNNING", work: { total: 9, latest } }))).toBe("代码助手 · 写入文件");
     expect(rowLine(row("a", { status: "FAILED", work: { total: 8, latest: { ...latest, actor: "moni", title: "没做成，告诉你了", line: "6 次都没排出能执行的安排", status: "failed" } } })))
       .toBe("moni · 6 次都没排出能执行的安排");
-    expect(rowLine(row("a", { status: "RUNNING", exec: "正在安排子 Bot" }))).toBe("正在安排子 Bot · 还没开始");
+    expect(rowLine(row("a", { status: "RUNNING", exec: ARRANGING }))).toBe("正在安排 · 还没开始");
+  });
+  // AGENTS.md「内部编号和技术术语留在详情」：任务列表这一层不出现「子 Bot」「主 Bot」这类技术词（详情里的 Bot 名另算，U2）。
+  it("the task list never shows the internal words 子 Bot / 主 Bot (plain words and the sub-Bot's name only)", () => {
+    const leak = /子\s*Bot|主\s*Bot/;
+    expect(ARRANGING).not.toMatch(leak);
+    expect(NOT_ARRANGED).not.toMatch(leak);
+    const one = (t: TaskView) => buildSubRows({ tasks: [t], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!;
+    const main = { kind: "main", botId: null, name: "moni" } as const;
+    const queued = one(task("QUEUED", { owner: main }));
+    expect(queued.exec).not.toMatch(leak);
+    expect(briefHead(queued, "moni")).not.toMatch(leak);
+    expect(rowLine(queued)).not.toMatch(leak);
+    expect(briefHead(one(task("FAILED", { owner: main })), "moni")).not.toMatch(leak);
+    // The failed-plan row's line is plain words, never "主 Bot 6 次…".
+    expect(rowLine(row("a", { status: "FAILED", work: { total: 1, latest: { actor: "moni", title: "没做成，告诉你了", line: "6 次都没排出能执行的安排，这件事还没开始做。", status: "failed", at: at(9) } } }))).not.toMatch(leak);
   });
 });

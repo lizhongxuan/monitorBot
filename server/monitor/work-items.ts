@@ -317,7 +317,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     // 11. What moni told you at the end.
     if (["DONE", "FAILED", "CANCELLED"].includes(t.status)) {
       // Earlier versions used the retry limit for every failure, even if the model never started.
-      const stoppedPlan = t.status === "FAILED" && /^主 Bot 6 次都没排出能执行的安排/.test(t.summary)
+      const stoppedPlan = t.status === "FAILED" && /^(主 Bot )?6 次都没排出能执行的安排/.test(t.summary)
         ? of(plans, t.id).findLast(p => p.task_revision === t.revision && p.purpose === "assign") : undefined;
       const summary = stoppedPlan?.status === "FAILED" ? interruptedPlan(stoppedPlan.error ?? "") : t.summary;
       // A recovered query's task event records the import time, not when the user received the answer.

@@ -26,7 +26,7 @@ import { ReviewRecord, TaskConfirmCard, TaskControlBar, type CardDraft } from ".
 import { ActivityLine, LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
-import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, type PendingView } from "./pending-contract";
+import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, reviewableCount, type PendingView } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
@@ -735,7 +735,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
         }
         if (rev === sessionRevision.current) {
           revoke(e);
-          setSendError({ key, requestId: sentId, message: unknown ? "还没收到回执。重试会沿用原请求。" : errorText(e) });
+          setSendError({ key, requestId: sentId, message: unknown ? "还没确认发出去。重试会沿用原请求。" : errorText(e) });
         }
         void refreshAssistantStatus();
       } else if (rev === sessionRevision.current) {
@@ -1263,6 +1263,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
     : row?.taskId ? { task: row.taskId } : row?.chatId ? { chat: row.chatId } : undefined;
   const liveCount = isMain ? waitingCount : taskCardCount + Number(!!chat?.pending);
+  // Review #11/I: the 审核与提问 badge number reads the one 待回复 split (total − monitors), not the hand-kept
+  // waitingCount that drifts from it; waitingCount is the fallback until the first /pending read returns. Only the
+  // badge count changes source — the composer's empty-home placeholder still turns on liveCount as before.
+  const reviewBadge = isMain ? (pending ? reviewableCount(pending) : waitingCount) : liveCount;
   const newestRevoke = revokeCards.find(c => c.status === "OPEN")?.id;
   useEffect(() => {
     if (!isMain || !newestRevoke || chat?.messages.at(-1)?.content !== REVOKE_PROMPT) return;
@@ -1350,7 +1354,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // A legacy result notification may have the old retry-limit text. Use the corrected outcome
   // only for the exact same task revision, never for a newer attempt or a merged batch.
   const placed = isMain && chat ? placeReminders(chat.messages, notes.shown.map(item => {
-    if (item.kind !== "RESULT" || !item.task || item.goal || !/^主 Bot 6 次都没排出能执行的安排/.test(item.body)) return item;
+    if (item.kind !== "RESULT" || !item.task || item.goal || !/^(主 Bot )?6 次都没排出能执行的安排/.test(item.body)) return item;
     const task = data.tasks.find(task => task.id === item.task?.id && task.revision === item.task.revision);
     return task?.status === "FAILED" && task.summary ? { ...item, body: task.summary } : item;
   })) : undefined;
@@ -1401,7 +1405,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {!readOnly ? <span className="conversation-tabs" role="group" aria-label={isMain ? "主会话视图" : "子会话视图"}>
             <button aria-pressed={!reviewing} aria-controls="chat-feed" onClick={() => setReviewOpen(false)}>对话</button>
             <button aria-pressed={reviewing} aria-controls="chat-reviews" onClick={() => setReviewOpen(true)}>
-              审核与提问{liveCount > 0 && <span className="count" aria-live="polite">{liveCount}</span>}
+              审核与提问{reviewBadge > 0 && <span className="count" aria-live="polite">{reviewBadge}</span>}
             </button>
           </span>
             : <>
@@ -1498,7 +1502,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {reports.after.map(report)}
           {isMain && <LocalReminders state={notes} items={placed?.after ?? notes.shown} status {...reminderLinks} />}
           {outbound.map(body => <article key={body.requestId} className="mb-mine" role="status"><div>{body.message}
-            <small className="mb-receipt">{sending.current.has(body.requestId) ? "发送中…" : "未收到回执"}</small>
+            <small className="mb-receipt">{sending.current.has(body.requestId) ? "发送中…" : "还没确认发出"}</small>
             {!sending.current.has(body.requestId) && <><button onClick={() => postMessage(body, true)}>重试原消息</button>
               <button onClick={() => { clearOutgoing(inputKey, body.requestId); setSendError(undefined); redrawOutgoing(n => n + 1); }}>不再重试</button></>}
           </div></article>)}

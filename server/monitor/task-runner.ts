@@ -589,7 +589,9 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     const lookupAnswer = task.lookup && status === "DONE" ? state.answer : undefined;
     const summary = lookupAnswer ? "查询结果已返回主对话"
       : relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`
-      : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
+      // Review #3/G (real base D5): a managed task reaches DONE here only with no acceptance criteria, so nothing was
+      // independently checked (an empty folder "counted as done" too). Say it is the sub-Bot's own word, not 已完成.
+      : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? (task.managed_bot_id ? "子 Bot 说做完了，这件没设验收标准，没独立核对" : "已完成") : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live && !relay
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
@@ -685,6 +687,15 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
     await enqueueRefresh(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt }, 30_000);
     await appendAudit(tx, { action: "task.confirmation.answered", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, behavior: body.behavior, revision: task.revision } });
+    // Review #2/E (real base D16): a denied file stays denied for this task, so a later card over the same path
+    // (even through another read tool) is refused without asking again. See nativeRefusal.
+    if (body.behavior === "deny" && pending.kind === "permission") {
+      const { permissionAction } = await import("./authorization.ts");
+      const paths = permissionAction(pending.tool, pending.input).paths?.map(p => p.path) ?? [];
+      if (paths.length) await tx.query(`UPDATE monitor_tasks SET native_run=jsonb_set(native_run,'{deniedPaths}',
+        coalesce(native_run->'deniedPaths','[]'::jsonb) || $5::jsonb) WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+        [user.organizationId, user.projectId, user.userId, taskId, JSON.stringify(paths)]);
+    }
     return { task, decision, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!taken.profile || !origin) reject(409, "无法确认原助手。");
@@ -696,7 +707,7 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
   await database.transaction(user, async tx => {
     const key = { taskId, revision: task.revision, holderSeq, attempt: task.attempt };
     if (status === "DONE" && await hasCriteria(tx, taskId, task.revision)) status = "CHECKING";
-    if (!await writeBack(tx, key, { status, summary: status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
+    if (!await writeBack(tx, key, { status, summary: status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? (task.managed_bot_id ? "子 Bot 说做完了，这件没设验收标准，没独立核对" : "已完成") : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
     if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
     if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId, revision: task.revision, thread: task.thread_id!, sendId, action: run.pending });

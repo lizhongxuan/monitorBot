@@ -653,7 +653,7 @@ try {
   assert.equal(await field().inputValue(), "下一句草稿");
   const retry = page.getByRole("button", { name: "重试原消息" });
   await retry.click();
-  await page.locator(".mb-mine .mb-receipt").filter({ hasText: /发送中|未收到回执/ }).waitFor({ state: "hidden" });
+  await page.locator(".mb-mine .mb-receipt").filter({ hasText: /发送中|还没确认发出/ }).waitFor({ state: "hidden" });
   const retries = sent.filter(s => s.message === "现在有哪些未关闭的告警？");
   assert.equal(retries.length, 2);
   assert.equal(retries[0].requestId, retries[1].requestId);

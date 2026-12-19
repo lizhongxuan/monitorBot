@@ -1,7 +1,44 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
+import { claimsSettingChange, controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 import { casualReply } from "./concurrent-messages.ts";
+
+describe("a plain answer never claims a setting, tool, approval rule or card changed (review #1/A)", () => {
+  it.each([
+    ["把巡检间隔改成5秒", "好，巡检的间隔改成每 5 秒。"],
+    ["把告警阈值改成5", "好，把阈值改成 5 了。"],
+    ["以后合并都别问我", "好，以后合并直接执行，不再弹确认卡。"],
+    ["把调外部网站的接口打开", "「调外部网站的接口」已开启。"],
+  ])("catches a false completion claim for %s", (m, a) => expect(claimsSettingChange(m, a)).toBe(true));
+  it.each([
+    ["阈值一般设多少合适？", "阈值一般设成 5 到 10 比较常见，看你的监控目标。"],
+    ["巡检间隔是什么意思", "巡检间隔是每隔多久检查一次本机。"],
+    ["番茄钟做完了吗", "「番茄钟」已经做完了，网页在 index.html。"],
+    ["你是谁", "我是 moni，你的个人助理。"],
+  ])("leaves a normal answer alone for %s", (m, a) => expect(claimsSettingChange(m, a)).toBe(false));
+});
+
+describe("a control command rides normal status transitions but stops on a real change (review #9/D)", () => {
+  it("is not stale across QUEUED/RUNNING/CHECKING or the stop receipt, but is on a terminal or waiting change", () => {
+    for (const [target, now] of [["QUEUED", "RUNNING"], ["RUNNING", "CHECKING"], ["CHECKING", "RUNNING"], ["QUEUED", "CHECKING"],
+      ["PAUSING", "PAUSED"], ["RUNNING", "RUNNING"]] as const) expect(controlStale(target, now)).toBe(false);
+    for (const [target, now] of [["RUNNING", "DONE"], ["RUNNING", "FAILED"], ["CHECKING", "CANCELLED"],
+      ["QUEUED", "NEEDS_CONFIRM"], ["RUNNING", "PAUSED"]] as const) expect(controlStale(target, now)).toBe(true);
+  });
+});
+
+describe("a failed planning turn surfaces the engine's startFailure text, not a bare retry line (review #7/C)", () => {
+  it("prefers the result's startFailure answer, then the run's retryHint, then its detail", () => {
+    expect(startIssueText({ answer: "kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。" }))
+      .toBe("kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次。");
+    expect(startIssueText({ run: { startIssue: { detail: "quota", retryHint: "额度用完了，过一会儿再说一次，或换个模型。" } } as never }))
+      .toBe("额度用完了，过一会儿再说一次，或换个模型。");
+    expect(startIssueText({ run: { startIssue: { detail: "模型服务 · 未登录或登录已过期" } } as never })).toBe("模型服务 · 未登录或登录已过期");
+    expect(startIssueText({ answer: null, run: null })).toBeUndefined();
+    expect(startIssueText({ answer: "   " })).toBeUndefined();
+  });
+});
 
 describe("concurrent main Bot decisions", () => {
   it("restricts instant replies to safe greetings and explicit recent names", () => {
@@ -35,7 +72,8 @@ describe("concurrent main Bot decisions", () => {
 
   it("accepts unused nulls and fenced JSON without treating model output as a task specification", () => {
     expect(readChoice('{"action":"inspect"}')).toEqual({action:"inspect"});
-    expect(readChoice('{"action":"inspect","path":"/tmp/file"}')).toBeUndefined();
+    // Review #5/B: inspect is parameterless and read-only; a model-supplied path is ignored (never used), not failed.
+    expect(readChoice('{"action":"inspect","path":"/tmp/file"}')).toEqual({action:"inspect"});
     expect(readChoice('```json\n{"action":"new","target":null}\n```')).toEqual({action:"new"});
     expect(readChoice('{"action":"update","target":1,"delta":"新增邮编"}\n\n这是新增的输出列。'))
       .toEqual({action:"update",target:1,delta:"新增邮编"});
@@ -57,11 +95,31 @@ describe("concurrent main Bot decisions", () => {
   });
 
   it.each([
-    "not a decision", '{"action":"approve"}', '{"action":"new","spec":"approve"}',
+    "not a decision", '{"action":"approve"}',
     '{"action":"update","target":1}', '{"action":"update","target":-1,"delta":"test"}',
     '{"action":"update","target":"task-id","delta":"test"}', '{"action":"same","target":1.5}',
     '{"action":"answer","text":""}', '{"action":"new"} {"action":"new"}',
   ])("fails closed on %s", raw => expect(readChoice(raw)).toBeUndefined());
+
+  // Review #5/B (real base, DeepSeek adds a reason/explanation field): a parameterless action and ask/answer ignore
+  // extra irrelevant fields instead of failing the whole turn, so the owner does not see "请重新发送".
+  it("ignores extra irrelevant fields on parameterless actions and ask/answer", () => {
+    expect(readChoice('{"action":"chat","reason":"闲聊"}')).toEqual({ action: "chat" });
+    expect(readChoice('{"action":"new","spec":"approve"}')).toEqual({ action: "new" });
+    expect(readChoice('{"action":"list","note":"看看在忙什么"}')).toEqual({ action: "list" });
+    expect(readChoice('{"action":"retry","why":"上次没发出去"}')).toEqual({ action: "retry" });
+    expect(readChoice('{"action":"answer","text":"好的","mood":"friendly"}')).toEqual({ action: "answer", text: "好的" });
+    expect(readChoice('{"action":"ask","text":"你指哪件？","confidence":0.5}')).toEqual({ action: "ask", text: "你指哪件？" });
+  });
+  // The trust boundary (verbatim binding) stays: a bound action with an extra field is still refused.
+  it("keeps bound actions and preference strict against extra fields", () => {
+    expect(readChoice('{"action":"update","target":1,"delta":"加一列","foo":2}')).toBeUndefined();
+    expect(readChoice('{"action":"pause","target":1,"evidence":"暂停","foo":2}')).toBeUndefined();
+    expect(readChoice('{"action":"work","items":[{"kind":"task","quote":"做一个表"}],"foo":1}')).toBeUndefined();
+    expect(readChoice('{"action":"access","tool":"api_call","foo":1}')).toBeUndefined();
+    expect(readChoice('{"action":"preference","value":"先说结论"}')).toBeUndefined();
+    expect(readChoice('{"action":"answer","text":""}')).toBeUndefined();
+  });
 });
 
 describe("personal assistant plan boundary", () => {

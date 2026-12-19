@@ -104,15 +104,16 @@ export function rowBot(row: Pick<SubRow, "ownerKind" | "exec">, mainName: string
 export const TRIAGE_TITLE = "核查助手 · 细查记录";
 export const TRIAGE_ROW = "triage";
 
-/** R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot. */
-export const ARRANGING = "正在安排子 Bot";
+// R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot.
+// AGENTS.md「内部编号和技术术语留在详情」：任务列表这一层说白话，不露「子 Bot」这个内部词；详情里才有 Bot 名（U2）。
+export const ARRANGING = "正在安排";
 /** R9: a task that ended before any sub-Bot took it. */
-export const NOT_ARRANGED = "没安排上子 Bot";
+export const NOT_ARRANGED = "没能安排";
 
 /** R9: the line above a sub-session's brief: who handed it to whom, never "moni 交代给 moni". */
 export function briefHead(row: Pick<SubRow, "exec" | "ownerKind">, mainName: string): string {
   if (row.ownerKind === "sub") return `${mainName} 交代给 ${row.exec}`;
-  return row.exec === ARRANGING ? `${mainName} 正在安排子 Bot` : row.exec === NOT_ARRANGED ? `${mainName} 没能安排子 Bot` : `${mainName} 处理`;
+  return row.exec === ARRANGING ? `${mainName} 正在安排` : row.exec === NOT_ARRANGED ? `${mainName} 没能安排` : `${mainName} 处理`;
 }
 
 /** R9: the brief as the sub-session shows it: one line in view, the whole text behind 展开. */

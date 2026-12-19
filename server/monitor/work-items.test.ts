@@ -71,7 +71,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
   it("keeps a stopped plan's actual cause even when a title arrives later", async () => {
     const id = await task("记录一次启动失败");
     await plan(id, 1, "FAILED", {error:"这一轮没能开始：模型服务没有登录，或者登录已过期。"});
-    await run("UPDATE monitor_tasks SET status='FAILED',summary=$2 WHERE id=$1",[id,"主 Bot " + PLAN_FAILED]);
+    await run("UPDATE monitor_tasks SET status='FAILED',summary=$2 WHERE id=$1",[id,PLAN_FAILED]);
     await run(`INSERT INTO monitor_task_plans (organization_id,project_id,user_id,id,task_id,task_revision,purpose,round,seq,send_id,status,output)
       VALUES ($1,$2,$3,$4,$5,1,'title',0,1,$6,'DONE','{"value":"启动问题"}')`,
       [ORG, PROJECT, USER, randomUUID(), id, "plan_" + randomUUID()]);
@@ -105,7 +105,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     const problems = [["title 必填：给主人看的短标题，概括这件事"], ["回复里没有可解析的 JSON 对象"], ["brief 最多 4000 字"],
       ["acceptance.checks[0]: text 需要 1 到 200 字"], ["subBot.capabilities 的第一个必须等于 capability"], ["title 必填"]];
     for (const [i, p] of problems.entries()) await plan(id, i + 1, "INVALID", { error: JSON.stringify(p) });
-    await run(`UPDATE monitor_tasks SET status='FAILED',summary=$2 WHERE id=$1`, [id, "主 Bot " + PLAN_FAILED]);
+    await run(`UPDATE monitor_tasks SET status='FAILED',summary=$2 WHERE id=$1`, [id, PLAN_FAILED]);
     const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
     expect(work.groups).toHaveLength(1);
     const [moni] = work.groups;

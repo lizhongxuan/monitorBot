@@ -6,7 +6,7 @@ import { alwaysConfirmTopic } from "./proxy-answer.ts";
 import { coalesced, confirmLine, listenChannelWake } from "./channels.ts";
 import { emptyRail, groupRows, hashGroup, NO_TASKS, rowMeta, SUB_GROUPS, type SubRow } from "../../web/monitor/src/sessions.ts";
 import { ring, ringPending, ringSeen, ringTitle, toRing } from "../../web/monitor/src/ring.ts";
-import { reviewCount } from "../../web/monitor/src/pending-contract.ts";
+import { pendingSplit, reviewableCount, reviewCount } from "../../web/monitor/src/pending-contract.ts";
 import type { ReminderView } from "../../web/monitor/src/reminder-contract.ts";
 
 const sources: AnswerSource[] = [{ kind: "spec", id: "spec", label: "你交代任务时的原话", text: "导出订单表，列用中文名，发到我邮箱之前先给我看" }];
@@ -162,5 +162,17 @@ describe("P1-5: review view counts only answerable questions", () => {
     expect(reviewCount(counts)).toBe(6);
     expect(reviewCount({...counts, revocations:[{status:"DECLINED"}], action:false})).toBe(4);
     expect(reviewCount({tasks:0, settings:0, triage:0, action:false, revocations:[]})).toBe(0);
+  });
+});
+
+describe("§4 #11/I: the 审核与提问 count reads the one 待回复 split", () => {
+  it("counts main + tasks + anomalies (total − monitors), the things answered in the main conversation", () => {
+    const split = pendingSplit({ main: 2, tasks: 1, anomalies: 3, monitors: 4 });
+    expect(split.total).toBe(10);
+    // monitor drafts are reviewed on the monitor page, not here, so they drop out of this count.
+    expect(reviewableCount(split)).toBe(6);
+    expect(reviewableCount(split)).toBe(split.total - split.monitors);
+    expect(reviewableCount(pendingSplit({ main: 0, tasks: 0, anomalies: 0, monitors: 0 }))).toBe(0);
+    expect(reviewableCount(pendingSplit({ main: 0, tasks: 0, anomalies: 0, monitors: 5 }))).toBe(0);
   });
 });

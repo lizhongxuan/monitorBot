@@ -1016,11 +1016,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if (!within(checked.spec.folder, workspace!)) return { problems: ["subBot.folder 必须包含任务工作区 " + workspace] };
       return { ok: { plan: parsed.plan, spec: checked.spec, selection: selected } };
     } });
-  if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p)
+  if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "正在安排怎么做", p)
     : (planned.offlineMs ?? 0) > STALL_LIMIT_MS ? failTask(deps, user, job, p, STALLED, "QUEUED") : wait(deps, user, job, 10_000, OFFLINE_WAIT, p);
   if (planned.state === "failed") {
     if (!planned.reason.startsWith(PLANNER_REFUSED)) {
-      const summary = planned.exhausted ? "主 Bot " + PLAN_FAILED : interruptedPlan(planned.reason);
+      const summary = planned.exhausted ? PLAN_FAILED : interruptedPlan(planned.reason);
       return failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
     }
     const summary = planned.reason + "。这不是说法的问题：在「Bot 设置」里给主 Bot 换个模型，或检查本机助手服务，然后回主对话重试。";
@@ -1095,9 +1095,9 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // P1-1: a creator that stopped (paused, failed, revised away, deleted) hands creation to a waiting task.
     const mine = claim.creator_task_id === p.taskId || await database.transaction(user, tx => takeOverCreation(tx, claim.id, p.taskId));
     if (!mine) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "等待子 Bot 试跑超时", "QUEUED")
-      : wait(deps, user, job, 3_000, "子 Bot 正在创建和试跑", p);
+      : wait(deps, user, job, 3_000, "正在准备执行", p);
     const driven = await driveVersion(deps, user, claim.id, 1, p.taskId);
-    if (driven === "pending") return wait(deps, user, job, 2_000, "子 Bot 已创建，正在试跑", p);
+    if (driven === "pending") return wait(deps, user, job, 2_000, "正在试跑", p);
     if (driven !== "passed") {
       // P1-1: every failure frees the capability, so the next task can design it again.
       // R6z (real base): a trial check the main Bot guessed ("notes 含 判断") failed S2 for good. The main Bot now
@@ -1107,8 +1107,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         await creationFailed(tx, claim.id, driven.failed);
         if (again) await newPlan(tx, p.taskId, p.revision, "assign", round + 1, 1, null);
       });
-      return again ? wait(deps, user, job, 1_000, "子 Bot 试跑未通过，主 Bot 正在重新设计", p)
-        : failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
+      return again ? wait(deps, user, job, 1_000, "试跑未通过，正在重新安排", p)
+        : failTask(deps, user, job, p, "试跑未通过，未派活。" + driven.failed, "QUEUED");
     }
   }
   return bind(deps, user, job, p, claim.id, undefined, "交给子 Bot");
@@ -1463,7 +1463,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     }
     if (rework < allowed) {
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='QUEUED',acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$7
-        WHERE ${where} RETURNING holder_seq`, [...key, `验收未通过（${why}），主 Bot 正在安排返工`]);
+        WHERE ${where} RETURNING holder_seq`, [...key, `验收未通过（${why}），正在安排返工`]);
       if (moved.rows[0]) await enqueueManaged(tx, TASK_IMPROVE, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
         attempt: task.attempt, round: rework + 1, ...(blocked ? { note: blocked.why.slice(0, 1000) } : {}) });
       return;
@@ -1882,7 +1882,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         models: [{ ...v.spec.model }] });
       return "problems" in checked ? checked : { ok: r.improvement };
     } });
-  if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
+  if (planned.state === "pending") return wait(deps, user, job, 2_000, "正在分析漏检并安排改进", p);
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
   const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
   // D6 / 飞轮 P0-02: the rework letter stays with this rework (reworkNote below). The capability's record gets the failed
