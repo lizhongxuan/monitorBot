@@ -96,6 +96,15 @@ describe("L2 new planner actions (no database)", () => {
       '{"action":"forget","topic":"称呼"}', '{"action":"recall","text":"我记得你叫李老板"}'])
       expect(readChoice(raw), raw).toBeUndefined();
   });
+  it("7.1 on the real chain (l2-probes r1, r2): a forget said next to other work is read in the three shapes the planner used", () => {
+    const work = { action: "work", items: [{ kind: "task", quote: "再帮我做一份水果清单" }], forget: [{ topic: "称呼", quote: "忘掉我的称呼" }] };
+    expect(readChoice('{"action":"work","items":[{"kind":"forget","topic":"称呼","quote":"忘掉我的称呼"},{"kind":"task","quote":"再帮我做一份水果清单"}]}')).toEqual(work);
+    expect(readChoice('{"action":"work","items":[{"kind":"task","quote":"再帮我做一份水果清单"}],"forget":{"topic":"称呼","quote":"忘掉我的称呼"}}')).toEqual(work);
+    expect(readChoice('{"action":"forget","topic":"称呼","quote":"忘掉我的称呼","items":[{"kind":"task","quote":"再帮我做一份水果清单"}]}')).toEqual(work);
+    // Only forget items: a forget.
+    expect(readChoice('{"action":"work","items":[{"kind":"forget","quote":"忘掉我的称呼"}]}')).toEqual({ action: "forget", quote: "忘掉我的称呼" });
+    expect(readChoice('{"action":"work","items":[{"kind":"forget","topic":"称呼"}]}')).toBeUndefined();
+  });
   it("§9: verdictOf says why an output was not taken", () => {
     const v = (raw: string) => verdictOf(raw, readChoice(raw));
     expect(v('{"action":"recall"}')).toBe("ok");
@@ -252,6 +261,31 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     expect(await tasks()).toBe(before + 1);
     expect((await turn(both)).answer).toContain("忘掉了。");
     expect((await memory()).filter(m => m.status === "active")).toEqual([]);
+  });
+
+  it("7.1 (l2-probes): work with a forget part makes the list and forgets; a forget-only answer twice still makes the list", async () => {
+    await reset();
+    const name = () => tx(t => remember(t, { items: [{ kind: "name", topic: "称呼", value: "老王", quote: "叫我老王" }], message: "叫我老王", by: "chat" }));
+    await name();
+    const before = (await tasks())!;
+    const both = await say("忘掉我的称呼，再帮我做一份坚果清单");
+    await decide(both, { action: "work", items: [{ kind: "task", quote: "再帮我做一份坚果清单" }], forget: [{ topic: "称呼", quote: "忘掉我的称呼" }] });
+    expect(await tasks()).toBe(before + 1);
+    expect((await turn(both)).answer).toMatch(/^已接下「.+」，做好后告诉你。\n忘掉了。/);
+    expect((await memory()).filter(m => m.status === "active")).toEqual([]);
+    // The task's requirement is the rest of the message: the sub-Bot never reads 「忘掉我的称呼」 (L0b review question 2).
+    const spec = await tx(async t => (await t.query<{ spec: string }>(`SELECT r.spec FROM monitor_tasks k JOIN monitor_task_revisions r ON r.task_id=k.id
+      AND r.revision=k.revision ORDER BY k.created_at DESC LIMIT 1`)).rows[0]!.spec);
+    expect(spec).toContain("最后说：「再帮我做一份坚果清单」");
+    expect(spec).not.toContain("忘掉我的称呼，再帮我做一份坚果清单");
+    // r1: the planner said forget alone, twice. The forget is done and the one request left becomes the task.
+    await name();
+    const only = await say("忘掉我的称呼，再帮我做一份蔬菜清单");
+    await decide(only, { action: "forget", topic: "称呼", quote: "忘掉我的称呼" });
+    expect(await turn(only)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
+    await decide(only, { action: "forget", topic: "称呼", quote: "忘掉我的称呼" });
+    expect(await tasks()).toBe(before + 2);
+    expect((await turn(only)).answer).toMatch(/^已接下「.+」，做好后告诉你。\n忘掉了。/);
   });
 
   it("§5.1 recall: the planner's recall is the same template", async () => {

@@ -39,6 +39,32 @@ function workItem(raw:unknown): WorkItem | undefined {
   return {kind,quote,object,...(prior ? {prior} : {}),...(scope ? {scope} : {})};
 }
 
+export interface ForgetPart { topic?:string; quote:string }
+/** {quote, topic?} and nothing else (a work item's kind:"forget" aside). */
+function forgetPart(raw:unknown, kind?:"forget"): ForgetPart | undefined {
+  if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
+  const {topic,quote}=raw as Record<string,unknown>;
+  const size=Object.values(raw).filter(v=>v!=null).length-(kind ? 1 : 0);
+  if (!string(quote,300) || (topic!=null && !string(topic,100)) || size!==1+Number(topic!=null)) return;
+  return {quote:quote.trim(),...(typeof topic==="string" ? {topic:topic.trim()} : {})};
+}
+/**
+ * Memory L2 (l2-probes r1, r2): a message that asks to forget and to do something was answered as work with a forget item,
+ * as work with a forget object, and as forget with items. All three are work plus its forget part; forget alone is forget.
+ */
+function workOrForget(rawItems:unknown[], extra:unknown[]): Choice | undefined {
+  const items:WorkItem[]=[], forget:ForgetPart[]=[];
+  for (const raw of rawItems) {
+    const isForget=!!raw && typeof raw==="object" && (raw as Record<string,unknown>).kind==="forget";
+    const part=isForget ? forgetPart(raw,"forget") : workItem(raw);
+    if (!part) return;
+    if (isForget) forget.push(part as ForgetPart); else items.push(part as WorkItem);
+  }
+  for (const raw of extra) { const part=forgetPart(raw); if (!part) return; forget.push(part); }
+  if (!items.length) return forget.length===1 ? {action:"forget",...forget[0]!} : undefined;
+  return {action:"work",items,...(forget.length ? {forget} : {})};
+}
+
 // Memory L2: one remember item. The server checks the quote against the owner's message and the do-not-remember list (L1).
 function memoryItem(raw:unknown): MemoryItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
@@ -77,7 +103,8 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
 
 export type Choice =
   | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
-  | { action:"work"; items:WorkItem[] }
+  // Memory L2 (7.1, l2-probes): the forget part of a message that also hands work over; the server does it next to the work.
+  | { action:"work"; items:WorkItem[]; forget?:ForgetPart[] }
   | { action:"chat" | "inspect" | "preference" | "revoke" | "list" | "retry" | "recall" }
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
   | { action:"remember"; items:MemoryItem[] }
@@ -123,19 +150,19 @@ export function readChoice(raw: string): Choice | undefined {
     if (kept.every((entry):entry is MemoryItem=>!!entry)) return {action,items:kept};
     return;
   }
-  const {topic,quote}=value as Record<string,unknown>;
-  if (action==="forget" && string(quote,300) && size===2+Number(topic!=null) && (topic==null || string(topic,100)))
-    return {action,quote:quote.trim(),...(typeof topic==="string" ? {topic:topic.trim()} : {})};
+  if (action==="forget") {
+    const {action:_a,items:withItems,...part}=value as Record<string,unknown>;
+    if (withItems==null) { const only=forgetPart(part); return only && {action,...only}; }
+    return Array.isArray(withItems) && withItems.length>0 && withItems.length<=12 ? workOrForget(withItems,[part]) : undefined;
+  }
   // Memory L0 ① (R0a seg8, 9 of 28 dropped): the planner often sends a preference with its own words in text (sometimes
   // reply). They are not the owner's words and are never shown; the main Bot saves from the message itself. Drop them,
   // and (L0 review 7.8, design: extra fields are ignored) its own topic and value too.
   if (action==="preference" && Object.entries(value).every(([k,v])=>k==="action" || v==null ||
       (["text","reply","topic","value"].includes(k) && typeof v==="string" && v.length<=4000 && !v.includes("\0")))) return {action};
-  if (size===2 && action==="work" && Array.isArray(items) && items.length>0 && items.length<=12) {
-    const plan=items.map(workItem);
-    if (plan.every((entry):entry is WorkItem=>!!entry)) return {action,items:plan};
-    return;
-  }
+  const {forget:forgetField}=value as Record<string,unknown>;
+  if (action==="work" && Array.isArray(items) && items.length>0 && items.length<=12 && size===2+Number(forgetField!=null))
+    return workOrForget(items,forgetField==null ? [] : [forgetField]);
   if (size===2 && action==="access" && typeof tool==="string" && canSwitch(tool)) return {action,tool};
   if (action==="lookup" || action==="refine") {
     if (size===1) return {action};
@@ -170,10 +197,10 @@ export function readChoice(raw: string): Choice | undefined {
 
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
-  file:["view","source","start","limit"], work:["items"], chat:[], inspect:[], revoke:[], list:[], retry:[], recall:[], new:[], amend:[],
+  file:["view","source","start","limit"], work:["items","forget"], chat:[], inspect:[], revoke:[], list:[], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
   cancel:["target","evidence"], clarify:["target","option"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
-  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text"], remember:["items"], forget:["topic","quote"],
+  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text"], remember:["items"], forget:["topic","quote","items"],
 };
 /**
  * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;
