@@ -258,7 +258,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
   .dock .btn svg,.dock .desktop{display:none}.step{font-size:11px}.metric{padding-inline:8px}
 }
 @media(max-height:520px){.bar{height:auto;padding-block:4px}.nav{height:35px}main{padding-bottom:4px}.dock{min-height:44px;padding-block:5px}}
-.chat-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(288px,24vw,350px);min-height:0;flex:1}
+.chat-layout{display:grid;grid-template-columns:minmax(0,1fr) var(--right,288px);min-height:0;flex:1}
 .chat-main{--gutter:clamp(18px,3vw,48px)}
 .transcript{padding:22px var(--gutter) 14px}
 .transcript>div,.write{width:min(100%,810px);margin:auto}
@@ -394,7 +394,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .small-new,.rail-mobile{display:none}
 @media(hover:none){.chat-bubble .row{opacity:1}}
 @media(min-width:1160px){
-  .chat-layout{--left:clamp(216px,17.2vw,272px);--right:clamp(292px,23.5vw,360px);grid-template-columns:var(--left) minmax(0,1fr) var(--right)}
+  .chat-layout{--left:clamp(216px,17.2vw,272px);--right:clamp(288px,24vw,350px);grid-template-columns:var(--left) minmax(0,1fr) var(--right)}
   .bot-nav{display:flex}
   .bot-nav .bot-menu{height:100%;display:flex;flex-direction:column}
   .chat-layout.folded{grid-template-columns:minmax(0,1fr) var(--right)}
@@ -1074,7 +1074,7 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
 .rail-tabs button[aria-selected=true]{color:var(--brand)}
 .rail-tabs button[aria-selected=true]:after{content:"";position:absolute;bottom:-1px;inset-inline:0;height:3px;background:currentColor;border-radius:3px}
 .rail .rail-tabs .count{background:var(--mint);color:var(--green);border-radius:10px}
-.rail .rail-tabs button:last-child .count{background:var(--sand);color:var(--amber)}
+.rail .rail-tabs button:nth-child(2) .count{background:var(--sand);color:var(--amber)}
 .rail .rail-tabs button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
 .rail-tasks .rail-search{padding:0 6px 8px}
 .rail-tasks .rail-search input{min-height:32px;font-size:13px;padding:5px 9px}
@@ -1394,7 +1394,6 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .review-record .card-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--muted)}
 .review-record .card-title{font-size:15px;color:var(--ink)}
 /* 对话文件。右侧与任务共用位置，窄屏用同一个查看器。 */
-.chat-heading .entry[data-do=files][aria-expanded=true]{background:var(--lavender);color:var(--violet)}
 button.chat-file{max-width:100%;padding:8px 10px;gap:10px;text-align:left;background:var(--surface)}
 button.chat-file:hover,.file-row:hover{background:var(--soft)}
 button.chat-file span{display:grid}
@@ -1402,20 +1401,49 @@ button.chat-file svg{width:16px;color:var(--muted)}
 .file-kind{flex:none;display:grid;place-items:center;min-width:38px;height:40px;border-radius:8px;font-size:10px;color:var(--violet);background:var(--lavender);padding:4px}
 .file-kind[data-sheet]{background:var(--mint);color:var(--green)}
 .chat-file .file-kind{height:34px}
-#filePanel{margin:0;position:relative;inset:auto;width:100%;max-width:none;min-height:0;max-height:none;background:var(--surface);border:none;border-left:1px solid var(--line);border-radius:0;box-shadow:none;overflow:hidden}
-#filePanel[open]{height:100%;display:flex;flex-direction:column;--gap:clamp(16px,1.65vw,28px)}
-@media(min-width:960px){
-  .chat-layout:has(#filePanel[open]){grid-template-columns:minmax(0,1fr) var(--file-width,min(43vw,640px))}
-  .chat-layout:has(#filePanel[open])>.rail{display:none}
-  .chat-layout:has(#filePanel[open]) .rail-toggle{display:none}
+.rail-tabs{gap:14px}
+.chat-layout>.rail{position:relative}
+.rail-splitter{position:absolute;inset:0 auto 0 0;width:6px;z-index:2;cursor:col-resize;touch-action:none}
+.rail-splitter:is(:focus-visible,:hover,:active){border-left:2px solid var(--brand);background:var(--lavender)}
+@media(min-width:761px){.chat-layout.custom-rail{--right:clamp(288px,var(--custom-rail),calc(100vw - var(--left,0px) - 390px))}}
+.chat-layout.folded.custom-rail{--left:0px}
+
+.rail .rail-tasks:has(#filePanel){display:flex;flex-direction:column;height:100%;min-height:0}
+.rail .rail-tasks>.rail-title{flex:none}
+#filePanel{--gap:0px;min-width:0;min-height:0;flex:1;display:flex;flex-direction:column}
+.file-head{flex:none;min-height:34px;gap:6px}
+#filePanel .file-body{padding:6px 0}
+#filePanel .file-filter{display:flex;align-items:center;gap:5px;margin:0 0 6px;flex-wrap:wrap}
+#filePanel .file-filter select{width:auto;min-width:0;max-width:38%;font-size:12px;padding:5px 3px}
+#filePanel .file-filter .link{font-size:12px;margin-left:auto}
+#filePanel .file-row>button:first-child{padding:12px 2px;gap:8px;min-width:0}
+#filePanel .file-row strong{font-weight:550;font-size:13px}
+#fileViewer{--gap:clamp(16px,2.3vw,36px);position:fixed;inset:0 auto 0 0;margin:0;width:max(80vw,100vw - 350px);max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0 16px 16px 0;background:var(--surface);overflow:hidden}
+#fileViewer.full{width:100vw;border-radius:0}
+#fileViewer::backdrop{background:rgba(17,25,46,.30);backdrop-filter:none}
+#fileViewer .file-body{padding:0 var(--gap) 18px}
+#fileViewer .file-infos{padding-top:18px;min-height:66px;gap:12px}
+#fileViewer h3{font-size:16px;overflow-wrap:anywhere}
+#fileViewer .file-tools{flex-wrap:wrap;gap:16px}
+#fileViewer .file-search{max-width:360px}
+#fileViewer .file-grid{max-width:100%;max-height:calc(100dvh - 344px);min-height:170px}
+#fileViewer .file-footer{justify-content:flex-end;gap:10px;border-top:1px solid var(--line)}
+#fileViewer .file-infos .square{flex:none}
+#fileViewer .file-edit{max-width:620px}
+@keyframes open-file-viewer{from{transform:translateX(-100%)}to{transform:translateX(0)}}
+@media(prefers-reduced-motion:no-preference){#fileViewer[open]{animation:open-file-viewer .2s ease-out}}
+@media(max-width:760px){
+  #fileViewer{width:100vw;border-radius:0}
+  #fileViewer [data-do=fileExpand]{display:none}
+  #fileViewer .file-infos{gap:6px}
+  #fileViewer .file-infos select{max-width:88px}
+  #fileViewer .file-footer{flex-wrap:wrap}
+  #fileViewer .file-footer .btn{font-size:13px;padding:7px 9px}
 }
-@media(min-width:1160px){
-  .chat-layout:not(.folded):has(#filePanel[open]){grid-template-columns:var(--left) minmax(0,1fr) var(--file-width,min(40vw,640px))}
-}
-#filePanel [role=separator]{position:absolute;inset:0 auto 0 0;width:6px;cursor:col-resize;touch-action:none;z-index:2}
-#filePanel [role=separator]:is(:hover,:focus-visible,:active){background:var(--lavender)}
-.file-head{flex:none;height:54px;border-bottom:1px solid var(--line);padding:0 var(--gap);gap:6px}
-.file-head h2{font-size:15px;letter-spacing:0}
+dialog:has(.rail-tasks) .rail{padding:0}
+dialog:has(.rail-tasks) .modal-actions{display:none}
+dialog:has(.rail-tasks) .modal-body{height:72dvh;display:block}
+dialog:has(.rail-tasks) .rail{height:100%}
 .file-head .link{font-size:13px}
 .file-head .link svg{width:15px}
 #filePanel .square.ghost{border:none;background:transparent}
@@ -1447,7 +1475,7 @@ button.chat-file svg{width:16px;color:var(--muted)}
 .file-grid thead th{background:var(--surface-2);position:sticky;top:0;font-weight:550;color:var(--text)}
 .file-grid th button{gap:5px}
 .file-grid th span{color:var(--muted);font-size:11px}
-.file-grid td[data-num]{text-align:right}
+.file-grid :is(th,td)[data-num]{text-align:right}
 .file-grid tbody th{color:var(--muted);font-weight:400;font-size:12px;width:32px}
 .file-grid tbody tr:last-child>*{border:none}
 .file-grid tbody tr:hover{background:var(--soft)}
@@ -1458,18 +1486,7 @@ button.chat-file svg{width:16px;color:var(--muted)}
 .file-search svg{position:absolute;left:10px;color:var(--muted);width:16px;pointer-events:none}
 .file-search input{padding-left:33px;border-color:var(--line);background:var(--surface-2);font-size:13px}
 .file-hit{outline:2px solid var(--violet);outline-offset:3px;border-radius:10px}
-@media(max-width:959px){
-  #filePanel[open]{position:fixed;inset:0;height:100dvh;width:100%;border:none}
-  #filePanel [role=separator]{display:none}
-  #filePanel button,#filePanel a{min-height:40px}
-  .file-grid th{padding-block:0}
-}
-@media(max-width:540px){
-  .chat-heading .entry[data-do=files]{padding:3px 6px;font-size:12px}
-  .chat-heading .entry[data-do=files] svg{display:none}
-  .file-footer .btn{padding:7px 9px;font-size:13px}
-  .file-head{height:48px}
-}
+@media(max-width:760px){#filePanel button,#filePanel a{min-height:36px}}
 /* 生命感首版 · 演示路线：只用样式变量，暗色跟着变。示例切换条是设计稿专用，虚线框和产品界面分开。 */
 .live-demo-box{display:grid;gap:7px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:12.5px;line-height:1.5}
 .live-demo-head{font-weight:600}
@@ -1488,6 +1505,7 @@ button.chat-file svg{width:16px;color:var(--muted)}
 <div id="shell"></div>
 <input type="file" id="localFile" accept=".txt,.csv,.md,.json,.log" hidden>
 <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<dialog id="fileViewer" aria-label="文件预览"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <noscript>此交互设计稿需要在浏览器中启用 JavaScript。</noscript>
 <script>
@@ -1529,6 +1547,8 @@ const paths={
   building:'M3 21h18M5 21V4l10-2v19m0-12h5v12M9 7h2m-2 4h2m-2 4h2',
   edit:'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4'
 };
+paths.expandPreview='M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5';
+paths.shrinkPreview='M9 4v5H4 M20 9h-5V4 M15 20v-5h5 M4 15h5v5';
 const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[k]}"/></svg>`;
 const btn=(label,action,cls='',glyph='')=>`<button type="button" class="btn ${cls}" data-do="${esc(action)}">${glyph?icon(glyph):''}${esc(label)}</button>`;
 const link=(label,action,cls='')=>`<button class="link ${cls}" data-do="${esc(action)}">${esc(label)}</button>`;
@@ -2391,9 +2411,10 @@ function fileRows(){
 }
 function fileLibrary(){
   const u=fileUi();
-  return `${fileSearch('fileQuery','搜索文件名或任务',u.q)}
-    <div class="row file-filter">${['最近','收藏','已归档'].map(k=>`<button class="chip" aria-pressed="${u.filter===k}" data-do="fileFilter:${k}">${k}</button>`).join('')}
-      <span class="grow"></span>${select('fileSource','文件来源',['全部来源','我添加的',mainName()+' 生成'],u.source)}</div>
+  return `${u.search?fileSearch('fileQuery','搜索文件名或任务',u.q):''}
+    <div class="row file-filter">${select('fileFilter','文件视图',['最近','收藏','已归档'],u.filter)}
+      ${select('fileSource','文件来源',['全部来源','我添加的',mainName()+' 生成'],u.source)}
+      ${link('打开本机文件','filePick')}<input hidden id="filePicker" type="file" accept=".csv,.tsv,.txt,.md,.json,.log"></div>
     <p role="alert" id="fileError" class="error"></p><div id="fileRows" aria-live="polite">${fileRows()}</div>`;
 }
 // 单独打开不进入输入框，也不写 sessionStorage。只有显式加入才留副本。
@@ -2437,9 +2458,15 @@ function demoSheet(f){
 }
 function sheetGrid(){
   const {sheet:{headers,rows},needle,sort}=fileUi(),order=tableRowOrder(rows,needle,sort);
+  const sample=rows.slice(0,100);
+  const numeric=headers.map((h,c)=>{
+    if(/^(id|序号|编号|编码)$/i.test(h.trim()))return false;
+    const values=sample.map(r=>r[c]?.trim()).filter(Boolean);
+    return values.length>0&&values.every(isTableAmount);
+  });
   const desc=c=>sort?.column===c?sort.descending?'descending':'ascending':'none';
-  return `<div class="file-grid" tabindex="0" role="region" aria-label="表格预览"><table><thead><tr><th scope="col">#</th>${headers.map((h,c)=>`<th scope="col" aria-sort="${desc(c)}"><button data-do="fileSort:${c}">${esc(h||'第 '+(c+1)+' 列')} <span aria-hidden="true">${desc(c)==='none'?'↕':sort.descending?'↓':'↑'}</span></button></th>`).join('')}</tr></thead>
-    <tbody>${order.slice(0,100).map(i=>`<tr><th scope="row">${i+1}</th>${rows[i].map(v=>`<td ${isTableAmount(v)?'data-num':''}>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+  return `<div class="file-grid" tabindex="0" role="region" aria-label="表格预览"><table><thead><tr><th scope="col">#</th>${headers.map((h,c)=>`<th scope="col" ${numeric[c]?'data-num':''} aria-sort="${desc(c)}"><button data-do="fileSort:${c}">${esc(h||'第 '+(c+1)+' 列')} <span aria-hidden="true">${desc(c)==='none'?'↕':sort.descending?'↓':'↑'}</span></button></th>`).join('')}</tr></thead>
+    <tbody>${order.slice(0,100).map(i=>`<tr><th scope="row">${i+1}</th>${rows[i].map((v,c)=>`<td ${numeric[c]?'data-num':''}>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
     <small role="status">${needle?'匹配 '+order.length+' 行，共 ':''}${rows.length} 行数据 · ${headers.length} 列${order.length>100?' · 仅显示前 100 行':''} · 首行为表头</small>`;
 }
 function fileDetail(f){
@@ -2451,7 +2478,9 @@ function fileDetail(f){
     <div class="row">${link(f.archived?'移回最近':'归档','fileArchive')}<span class="grow"></span>${btn('取消','fileCancel','compact')}${btn('保存','fileRename','compact primary')}</div></div>`;
   return `<div class="stack">
     <div class="line file-infos">${fileKind(f)}<div class="grow"><h3>${esc(fileLabel(f))}</h3>
-      <small>${u.draft==='local'?'仅本次查看':f.draft?'待发送':esc(fileSource(f))+' · '+esc(f.time)} · ${fileSize(f)}${f.archived?' · 已归档':''}</small></div>${version}</div>
+      <small>${u.draft==='local'?'仅本次查看':f.draft?'待发送':esc(fileSource(f))+' · '+esc(f.time)} · ${fileSize(f)}${f.archived?' · 已归档':''}</small></div>${version}
+      ${square(u.full?'退出全屏':'全屏查看',u.full?'shrinkPreview':'expandPreview','fileExpand')}
+      ${square('关闭预览','close','fileClose')}</div>
     ${f.alias?`<small>原名 · ${esc(f.name)}</small>`:''}
     ${!f.draft?`<div class="row file-tools">${f.local?'<small>本机添加</small>':f.checked?esc(f.task):link('查看原消息','fileLocate')}${link('整理','fileEdit:'+f.i)}<span class="grow"></span>${fileStar(f)}</div>`:''}
     ${f.checked?`<div class="file-note">${f.choice==='current'?'你选了现在这份，内容未经核对。':f.choice==='passed'?'你选了通过验收的那份。':'文件在验收后被改过。这里显示通过验收的那份。 '+link('去决定用哪份','fileDecide')}</div>`:''}
@@ -2463,71 +2492,99 @@ function fileDetail(f){
     ${u.sheet&&!u.raw?`<div id="fileGrid" class="stack tight">${sheetGrid()}</div>`:f.text!=null?`<pre tabindex="0">${esc(f.text)}</pre>`:''}
   </div>`;
 }
-const fileNarrow=matchMedia('(max-width:959px)');
-function fileWidth(value){
-  const panel=$('#filePanel'),layout=panel.parentElement;
-  const max=Math.max(360,layout.clientWidth-$('.bot-nav').offsetWidth-390);
-  const width=Math.min(max,Math.max(360,value));
-  layout.style.setProperty('--file-width',width+'px');
-  const splitter=panel.querySelector('[role=separator]');
-  splitter.setAttribute('aria-valuemax',max);
-  splitter.setAttribute('aria-valuenow',width);
+function resizeRail(el,width){
+  const layout=el.closest('.chat-layout');
+  const limit=layout.clientWidth-layout.querySelector('.bot-nav').offsetWidth-390;
+  ui.railWidth=width?Math.max(288,Math.min(limit,Math.round(width))):0;
+  layout.classList.toggle('custom-rail',!!ui.railWidth);
+  layout.style.setProperty('--custom-rail',ui.railWidth+'px');
+  el.setAttribute('aria-valuenow',el.parentElement.offsetWidth);
 }
+document.addEventListener('pointerdown',e=>{
+  const el=e.target.closest('.rail-splitter');if(!el)return;
+  el.setPointerCapture(e.pointerId);
+  el.onpointermove=ev=>{if(el.hasPointerCapture(ev.pointerId))resizeRail(el,el.parentElement.getBoundingClientRect().right-ev.clientX)};
+  el.onlostpointercapture=()=>saveUi();
+});
+document.addEventListener('dblclick',e=>{
+  if(e.target.matches('.rail-splitter')){resizeRail(e.target,0);saveUi()}
+});
+document.addEventListener('keydown',e=>{
+  if(!e.target.matches('.rail-splitter')||!['Home','ArrowLeft','ArrowRight'].includes(e.key))return;
+  e.preventDefault();
+  resizeRail(e.target,e.key==='Home'?0:e.target.parentElement.offsetWidth+(e.key==='ArrowLeft'?24:-24));saveUi();
+});
+matchMedia('(max-width:760px)').addEventListener('change',()=>{
+  if(view!=='chat')return;
+  if(dialog.querySelector('.rail'))closeModal();
+  const rail=$('.chat-layout>.rail');
+  if(rail)rail.innerHTML=railPanel();
+});
 function paneFile(){
   const u=fileUi();
   if(u.draft==='local')return u.temp;
   return u.draft?db.files.find(f=>f.id===u.draft&&f.chat===conversation().id):fileEntries().find(f=>f.i===u.i);
 }
-function paintFiles(focus='#fileHeading'){
-  const panel=$('#filePanel'),u=fileUi(),entry=paneFile(),f=u.draft&&entry?{...entry,draft:true}:entry;
-  const download=f&&f.text!=null&&!f.draft?`<a class="btn compact" download="${esc(f.name)}" href="data:application/octet-stream,${encodeURIComponent(f.text)}">${icon('download')}下载原件</a>`:'';
-  const last=!!f&&!f.draft&&f.text!=null;
-  panel.innerHTML=`<div role="separator" tabindex="0" aria-label="调整文件栏宽度" aria-orientation="vertical" aria-valuemin="360"></div>
-    <div class="line file-head">${f?`<button class="link" data-do="fileBack">${icon('left')}文件列表</button>`:icon('folder')}
-      <h2 id="fileHeading" tabindex="-1" class="grow">${f?`<span class="sr-only">${esc(fileLabel(f))}</span>`:'对话文件'}</h2>
-      ${f?'':link('打开本机文件','filePick')+'<input hidden id="filePicker" type="file" accept=".csv,.tsv,.txt,.md,.json,.log">'}
-      ${square('关闭文件栏','close','fileClose')}</div>
-    <div class="file-body">${f?fileDetail(f):fileLibrary()}</div>
-    ${u.draft==='local'?`<div class="file-footer between"><small>加入后仅在本标签页保留副本</small>${btn('加入对话文件','fileKeep','primary','plus')}</div>`:
-      last?`<div class="file-footer between">${download}${f.checked&&!f.choice?'':btn(f.local?'附加到输入框':'引用这一版','fileQuote','primary','reply')}</div>`:''}`;
-  panel.setAttribute('aria-label',f?'查看 '+fileLabel(f):'对话文件');
-  $('.chat-heading [data-do=files]').setAttribute('aria-expanded','true');
-  if(!panel.open){
-    if(fileNarrow.matches)panel.showModal();else panel.show();
-    panel.oncancel=e=>{e.preventDefault();closeFiles()};
+// 文件列表始终留在详情栏。弹窗使用独立的焦点和滚动位置。
+const fileViewer=$('#fileViewer');
+function filePanel(){
+  return `<div id="filePanel" aria-label="对话文件" role="tabpanel"><div class="file-body">${fileLibrary()}</div></div>`;
+}
+function paintFiles(focus='[data-do=fileClose]'){
+  const u=fileUi(),entry=paneFile(),f=u.draft&&entry?{...entry,draft:true}:entry;
+  if(!f){
+    if(mobile()&&!dialog.querySelector('.rail'))modal('详情',`<div class="rail">${railPanel(true)}</div>`);
+    const rail=dialog.querySelector('.rail')||$('.chat-layout>.rail');
+    if(!rail)return;
+    rail.innerHTML=railPanel(!!rail.closest('dialog'));
+    if($('#fileRows'))$('#filePanel .file-body').scrollTop=u.scroll;
+    (rail.querySelector(focus)||rail.querySelector('[aria-selected=true]'))?.focus({preventScroll:true});
+    return;
   }
-  if(!fileNarrow.matches)fileWidth(ui.filesWidth||Math.min(innerWidth*.41,640));
-  if(!f)$('.file-body').scrollTop=u.scroll;
-  if(focus)($(focus)||$('#fileHeading')).focus({preventScroll:true});
+  const download=f.text!=null&&!f.draft?`<a class="btn compact" download="${esc(f.name)}" href="data:application/octet-stream,${encodeURIComponent(f.text)}">${icon('download')}下载原件</a>`:'';
+  fileViewer.classList.toggle('full',!!u.full);
+  fileViewer.innerHTML=`<div class="file-body">${fileDetail(f)}</div>
+    ${u.draft==='local'?`<div class="file-footer between"><small>加入后仅在本标签页保留副本</small>${btn('加入对话文件','fileKeep','primary','plus')}</div>`:
+    download?`<div class="file-footer between">${download}${f.checked&&!f.choice?'':btn(f.local?'附加到输入框':'引用这一版','fileQuote','primary','reply')}</div>`:''}`;
+  if(!fileViewer.open)fileViewer.showModal();
+  (fileViewer.querySelector(focus)||fileViewer.querySelector('[data-do=fileClose]'))?.focus({preventScroll:true});
 }
 function showFiles(i,edit=false,draft=''){
-  if(dialog.open)closeModal();
   if(view!=='chat')navigate('chat');
-  const u=fileUi(),feed=$('.transcript');
-  if(!$('#filePanel').open||!document.activeElement.closest('#filePanel')){
-    u.opener=document.activeElement;
-    u.scrollY=feed.scrollTop;
+  const u=fileUi();
+  if(i==null&&!draft){
+    if(ui.railTab!=='files')u.prior=ui.railTab||'tasks';
+    ui.railTab='files';
+    if(db.foldRail&&!mobile()){db.foldRail=false;$('.chat-layout').classList.remove('fold-rail');$('.rail-toggle').innerHTML=square('收起详情栏','panel','railToggle')}
+    u.open=true;
+    return paintFiles('#fileQuery');
   }
-  if($('#fileRows')){u.scroll=$('.file-body').scrollTop;u.from=i}
+  if(!fileViewer.open){
+    u.opener=document.activeElement;u.full=false;
+    if($('#fileRows'))u.scroll=$('#filePanel .file-body').scrollTop;
+  }
   if(draft!=='local')delete u.temp;
-  u.sheet=null;
-  Object.assign(u,{open:true,i,edit,draft,note:'',undo:null,raw:false,needle:'',sort:null});
-  paintFiles(edit?'#fileAlias':i==null&&!draft?'#fileQuery':'#fileHeading');
-  if(u.opener?.closest('.transcript'))u.opener.scrollIntoView({block:'nearest'});
-  u.after=feed.scrollTop;
+  Object.assign(u,{i,edit,draft,note:'',undo:null,raw:false,needle:'',sort:null,sheet:null});
+  paintFiles(edit?'#fileAlias':'[data-do=fileClose]');
 }
-function closeFiles(){
-  const u=fileUi(),feed=$('.transcript');
-  u.open=false;delete u.temp;u.sheet=null;
-  if($('#fileRows'))u.scroll=$('.file-body').scrollTop;
-  const keep=Math.abs(feed.scrollTop-u.after)<2;
-  $('#filePanel').close();
-  $('#filePanel').replaceChildren();
-  $('.chat-heading [data-do=files]').setAttribute('aria-expanded','false');
-  if(keep)feed.scrollTop=u.scrollY;
-  (u.opener?.isConnected?u.opener:$('.chat-heading [data-do=files]')).focus({preventScroll:true});
-  u.opener=null;
+function closeFiles(toChat=false){
+  const u=fileUi();
+  if(!fileViewer.open){
+    if(mobile())return closeModal();
+    ui.railTab=u.prior||'tasks';return redrawRail('[aria-selected=true]');
+  }
+  const origin=u.opener,action=origin?.dataset?.do;
+  fileViewer.close();fileViewer.replaceChildren();
+  Object.assign(u,{draft:'',i:undefined,edit:false,sheet:null,opener:null});delete u.temp;
+  if(u.modified&&$('#fileRows')){
+    $('#fileRows').innerHTML=fileRows();$('#filePanel .file-body').scrollTop=u.scroll;
+  }
+  u.modified=false;
+  if(toChat&&dialog.open)closeModal();
+  if(!toChat)(origin?.isConnected?origin:action&&document.querySelector(`[data-do="${CSS.escape(action)}"]`)||$('#fileFilter'))?.focus({preventScroll:true});
 }
+fileViewer.addEventListener('cancel',e=>{e.preventDefault();closeFiles()});
+fileViewer.addEventListener('click',e=>{if(e.target===fileViewer&&e.clientX>=fileViewer.getBoundingClientRect().right)closeFiles()});
 function previewFile(id){
   const f=fileEntries().find(x=>x.key===id);
   if(f)return showFiles(f.i);
@@ -2541,17 +2598,19 @@ function fileAction(key,id){
     case 'fileOpen':return showFiles(Number(id));
     case 'fileEdit':return showFiles(Number(id),true);
     case 'fileClose':return closeFiles();
-    case 'fileBack':{
-      showFiles();
-      return $(`#fileRows [data-do="fileOpen:${u.from}"]`)?.focus({preventScroll:true});
+    case 'fileExpand':{
+      u.full=!u.full;fileViewer.classList.toggle('full',u.full);
+      const key='[data-do=fileExpand]';
+      fileViewer.querySelector(key).outerHTML=square(u.full?'退出全屏':'全屏查看',u.full?'shrinkPreview':'expandPreview','fileExpand');
+      return fileViewer.querySelector(key).focus({preventScroll:true});
     }
-    case 'fileDecide':closeFiles();return roleJump('changed');
+    case 'fileDecide':closeFiles(true);return roleJump('changed');
     case 'filePick':return $('#filePicker').click();
     case 'fileKeep':{
       const n=db.files.length;
       db.files.push({...u.temp,saved:Date.now(),id:'F'+(n+1),bot:t.bot,chat:t.id,time:now()});
       if(!save()){db.files.pop();u.note='存储空间不足，未加入对话文件。';return paintFiles()}
-      Object.assign(u,{filter:'最近',source:'全部来源',q:'',scroll:0});
+      u.modified=true;
       showFiles(-n-1);u.note='已加入对话文件，未发送。';return paintFiles();
     }
     case 'fileFilter':u.filter=id;u.scroll=0;return paintFiles(`[data-do="fileFilter:${id}"]`);
@@ -2559,9 +2618,15 @@ function fileAction(key,id){
     case 'fileStar':{
       const meta=labels[selected.key]??={};
       meta.star=!meta.star;save();
-      if($('#fileRows'))$('#fileRows').innerHTML=fileRows();
-      else $('.file-star').outerHTML=fileStar({...selected,star:meta.star});
-      ($(`[data-do="fileStar:${id}"]`)||$('#fileQuery')).focus({preventScroll:true});return;
+      if(fileViewer.open){
+        u.modified=true;
+        fileViewer.querySelector('.file-star').outerHTML=fileStar({...selected,star:meta.star});
+        fileViewer.querySelector('.file-star').focus({preventScroll:true});
+      }else{
+        $('#fileRows').innerHTML=fileRows();
+        ($('[data-do="fileStar:'+id+'"]')||$('#fileFilter')).focus({preventScroll:true});
+      }
+      return;
     }
     case 'fileCancel':u.edit=false;return paintFiles(`[data-do="fileEdit:${f.i}"]`);
     case 'fileRename':case 'fileArchive':case 'fileUndo':{
@@ -2579,7 +2644,7 @@ function fileAction(key,id){
           u.note=alias?'已更新显示名。':'已恢复原名。';
         }
       }
-      u.edit=false;save();return paintFiles();
+      u.modified=true;u.edit=false;save();return paintFiles();
     }
     case 'fileRaw':u.raw=!u.raw;return paintFiles('[data-do=fileRaw]');
     case 'fileSort':{
@@ -2590,7 +2655,7 @@ function fileAction(key,id){
       return $(`[data-do="fileSort:${id}"]`).focus({preventScroll:true});
     }
     case 'fileLocate':{
-      closeFiles();showReviews(false);
+      closeFiles(true);showReviews(false);
       const need=chatMessages(t).length-f.i;
       if(need>shownMessages){shownMessages=need;render()}
       const target=$(`[data-msg="file-${f.i}"] .chat-file`)||$(`[data-msg="${f.i}"]`);
@@ -2603,35 +2668,20 @@ function fileAction(key,id){
       if(t.attachment||t.goalMode||t.eventRef||t.replyTo){
         u.note='输入框已有附件、引用或目标。先保留这份草稿，处理后再引用文件。';return paintFiles();
       }
-      if(f.local){closeFiles();t.attachment=f.key;return refreshChat(true)}
-      if(fileNarrow.matches)closeFiles();
+      closeFiles(true);
+      if(f.local){t.attachment=f.key;return refreshChat(true)}
       return action('messageQuote:'+f.i+':file');
     }
   }
 }
-document.addEventListener('pointerdown',e=>{
-  const el=e.target.closest('#filePanel [role=separator]');
-  if(!el)return;
-  el.setPointerCapture(e.pointerId);
-  el.onpointermove=ev=>{if(el.hasPointerCapture(ev.pointerId))fileWidth($('#filePanel').getBoundingClientRect().right-ev.clientX)};
-  el.onlostpointercapture=()=>{ui.filesWidth=$('#filePanel').offsetWidth;saveUi()};
-});
 document.addEventListener('keydown',e=>{
-  if(e.isComposing||!$('#filePanel[open]')||dialog.open)return;
-  if(e.key==='Escape'&&e.target.closest('#filePanel')){
-    e.preventDefault();e.stopImmediatePropagation();return fileUi().edit?fileAction('fileCancel'):closeFiles();
+  if(e.isComposing||!e.target.closest('#filePanel,#fileViewer'))return;
+  if(e.key==='Escape'){
+    e.preventDefault();e.stopImmediatePropagation();
+    if(e.target.id==='fileQuery')return action('roleRailSearch');
+    return fileUi().edit?fileAction('fileCancel'):closeFiles();
   }
   if(e.target.id==='fileAlias'&&e.key==='Enter'){e.preventDefault();return fileAction('fileRename')}
-  if(e.target.matches('#filePanel [role=separator]')&&['ArrowLeft','ArrowRight'].includes(e.key)){
-    e.preventDefault();fileWidth($('#filePanel').offsetWidth+(e.key==='ArrowLeft'?40:-40));
-    ui.filesWidth=$('#filePanel').offsetWidth;saveUi();
-  }
-});
-window.addEventListener('resize',()=>{
-  const panel=$('#filePanel[open]');
-  if(!panel)return;
-  if(panel.matches(':modal')!==fileNarrow.matches){panel.close();paintFiles()}
-  else if(!fileNarrow.matches)fileWidth(ui.filesWidth||Math.min(innerWidth*.41,640));
 });
 async function attachLocal(input){
   const file=input.files[0],t=conversation();input.value='';
@@ -3214,10 +3264,16 @@ function roleAction(key,id,arg){
     case 'roleTaskAskJump':{const el=document.getElementById('work-ask-'+id);if(!el)return;el.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});el.focus({preventScroll:true});el.classList.remove('role-flash');void el.offsetWidth;el.classList.add('role-flash');setTimeout(()=>el.classList.remove('role-flash'),1300);return}
     case 'roleWorkMore':(ui.workMore??={})[id]=true;saveUi();render(true);return roleFocus(`.work-group [data-do^="roleWorkOpen:${id.split('-').pop()}."]`);
     case 'roleRailTab':
+      if(id==='files')return showFiles();
       if((ui.railTab||'tasks')===id)return;
+      if(ui.railTab==='files'){const u=fileUi();u.open=false;delete u.temp}
       ui.railTab=id;ui.railQ='';
       return redrawRail('[aria-selected="true"]');
     case 'roleRailSearch':{
+      if(ui.railTab==='files'){
+        const u=fileUi();u.search=!u.search;if(!u.search)u.q='';
+        return paintFiles(u.search?'#fileQuery':'[data-do="roleRailSearch"]');
+      }
       ui.railSearch=!ui.railSearch;if(!ui.railSearch)ui.railQ='';
       return redrawRail(ui.railSearch?'.rail-query':'[data-do="roleRailSearch"]');
     }
@@ -3297,7 +3353,8 @@ document.addEventListener('keydown',ev=>{
   if(!ev.target.matches('.rail-tabs button')||!['ArrowLeft','ArrowRight','Home','End'].includes(ev.key))return;
   ev.preventDefault();
   const tabs=ev.target.parentElement.children;
-  tabs[ev.key==='Home'?0:ev.key==='End'?1:Number(ev.target===tabs[0])].click();
+  const i=Array.from(tabs).indexOf(ev.target);
+  tabs[ev.key==='Home'?0:ev.key==='End'?tabs.length-1:(i+(ev.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length].click();
 });
 // 搜索仅更新当前标签里的列表，气泡始终显示总数。
 document.addEventListener('input',ev=>{
@@ -4505,7 +4562,6 @@ function botHeading(){
   const left=conversationTabs();
   return `<div class="line grow">${side}${left}</div>
     <div class="actions">
-      <button type="button" class="entry" data-do="files" aria-expanded="false" aria-controls="filePanel">${icon('folder')}文件</button>
       ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看详情':db.foldRail?'展开详情栏':'收起详情栏','panel','railToggle')}</span></div>`;
 }
 function quickResults(text){
@@ -4567,13 +4623,14 @@ function railList(tasks=taskRows(),events=unreadEvents()){
 let readFailure=new URLSearchParams(location.search).get('readFailure');
 function railPanel(drawer=false){
   const tasks=taskRows(),events=unreadEvents(),alerts=ui.railTab==='alerts',search=alerts?'搜索异常':'搜索任务';
-  const panel=drawer?'drawer-rows':'rail-rows';
+  const files=ui.railTab==='files',searching=files?fileUi().search:ui.railSearch;
+  const panel=files?'filePanel':drawer?'drawer-rows':'rail-rows';
   const tabButton=(id,label,count,hint,active)=>`<button role="tab" data-do="roleRailTab:${id}" aria-controls="${panel}" aria-selected="${active}" tabindex="${active?0:-1}" title="${hint} ${count}" aria-label="${label}，${hint} ${count}">${label}<span class="count">${count}</span></button>`;
-  return `<section class="rail-group rail-tasks" aria-label="任务与异常"><div class="between rail-title">
-    <div class="rail-tabs" role="tablist" aria-label="任务与异常">${tabButton('tasks','任务',readFailure?'—':tasks.filter(r=>r.status==='运行中').length,'运行中',!alerts)}${tabButton('alerts','异常',events.length,'未查看',alerts)}</div>
-    ${square(ui.railSearch?'收起搜索':search,ui.railSearch?'close':'search','roleRailSearch')}</div>
-    ${ui.railSearch?`<div class="rail-search"><input class="rail-query" type="search" aria-label="${search}" placeholder="${alerts?'搜索未查看的异常':'搜索任务、子 Bot 或状态'}（Esc 收起）" value="${esc(ui.railQ||'')}"></div>`:''}
-    <div id="${panel}" role="tabpanel" aria-label="${alerts?'未查看的异常':'任务列表'}" class="bot-menu task-groups task-recent rail-groups">${railList(tasks,events)}</div></section>`;
+  return `${drawer?'':`<div role="separator" class="rail-splitter" aria-label="调整详情栏宽度" tabindex="0" aria-orientation="vertical" aria-valuemin="288" aria-valuenow="${ui.railWidth||288}"></div>`}<section class="rail-group rail-tasks" aria-label="任务、异常与文件"><div class="between rail-title">
+    <div class="rail-tabs" role="tablist" aria-label="任务、异常与文件">${tabButton('tasks','任务',readFailure?'—':tasks.filter(r=>r.status==='运行中').length,'运行中',!alerts&&!files)}${tabButton('alerts','异常',events.length,'未查看',alerts)}<button role="tab" data-do="roleRailTab:files" aria-controls="${panel}" aria-selected="${files}" tabindex="${files?0:-1}">文件</button></div>
+    ${square(searching?'收起搜索':files?'搜索文件':search,searching?'close':'search','roleRailSearch')}</div>
+    ${files?(!mobile()||drawer?filePanel():''):`${ui.railSearch?`<div class="rail-search"><input class="rail-query" type="search" aria-label="${search}" placeholder="${alerts?'搜索未查看的异常':'搜索任务、子 Bot 或状态'}（Esc 收起）" value="${esc(ui.railQ||'')}"></div>`:''}
+    <div id="${panel}" role="tabpanel" aria-label="${alerts?'未查看的异常':'任务列表'}" class="bot-menu task-groups task-recent rail-groups">${railList(tasks,events)}</div>`}</section>`;
 }
 function drawerRows(){
   const needle=drawerQuery.trim().toLowerCase();
@@ -4686,7 +4743,7 @@ function chatPage(){
   const latest=messages.at(-1);
   const summaryShown=t.work?.summary&&latest?.[2]==='summary';
   const end=messages.length-(summaryShown?1:0);
-  return `<div class="chat-layout ${db.foldBots?'folded':''} ${db.foldRail?'fold-rail':''}"><aside class="panel column bot-nav" aria-label="会话">${botMenu()}</aside>
+  return `<div style="--custom-rail:${Number(ui.railWidth)||288}px" class="chat-layout ${ui.railWidth?'custom-rail':''} ${db.foldBots?'folded':''} ${db.foldRail?'fold-rail':''}"><aside class="panel column bot-nav" aria-label="会话">${botMenu()}</aside>
     <section class="panel column chat-main ${blank?'blank-chat':''}" aria-label="${esc(currentBot().name)}">
     <div class="between chat-heading">${botHeading()}</div>
     <div class="scroll transcript ${blank?'is-empty':''}" tabindex="0" aria-label="对话消息"><div class="stack">
@@ -4707,7 +4764,7 @@ function chatPage(){
         <button class="btn primary send-message" title="${db.botDown?'暂存':'发送 · Enter（Shift + Enter 换行）'}" data-do="send">${db.botDown?'暂存':'发送'}</button>
       </div>
     </div>${blank?starters():''}</div></section>
-    <aside class="panel scroll rail" aria-label="任务与异常">${railPanel()}</aside><dialog id="filePanel" aria-label="对话文件"></dialog></div>`;
+    <aside class="panel scroll rail" aria-label="任务、异常与文件">${railPanel()}</aside></div>`;
 }
 function refreshChat(focus=false){
   closeModal();save();render();
@@ -4997,7 +5054,7 @@ function render(keep=false){
       latestButton.hidden=transcript.hidden||transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<100;
     });
     if($('#chat-reviews'))showReviews(reviewing);
-    if(fileUi().open)paintFiles(null);
+
     else reviewing=false;
     $('.bot-nav .sub-row[aria-current]')?.scrollIntoView({block:'nearest'});
   }
@@ -6333,7 +6390,7 @@ function action(value){
     case 'nav':return navigate(id);
     case 'latest':$('.transcript').scrollTop=$('.transcript').scrollHeight;return;
     case 'retryReads':readFailure=null;return refreshChat();
-    case 'railToggle':if(mobile())return modal('任务与异常',`<div class="rail">${railPanel(true)}</div>`);db.foldRail=!db.foldRail;return refreshChat();
+    case 'railToggle':if(mobile())return modal('详情',`<div class="rail">${railPanel(true)}</div>`);db.foldRail=!db.foldRail;return refreshChat();
     case 'jobInfo':return jobFor(id)?showChat(subFor(jobFor(id))):toast('任务不存在');
     case 'jobLog':return showJob(id);
     case 'main':return showChat(mainChat());
@@ -6406,7 +6463,7 @@ function action(value){
     case 'useSkill':return start(id);
     case 'handoff':return handoff();
     case 'handoffSave':return handoffSave();
-    case 'files':return $('#fileRows')?closeFiles():showFiles();
+    case 'files':return showFiles();
     case 'goalMode':conversation().goalMode=!conversation().goalMode;return refreshChat(true);
     case 'showFrame':{
       const t=conversation(),id=`F${db.files.length+1}`;
@@ -6651,6 +6708,7 @@ function searchChats(el){
 document.addEventListener('change',ev=>{
   if(ev.target.id==='filePicker')return openLocalPreview(ev.target);
   if(ev.target.id==='fileVersion'){showFiles(Number(ev.target.value));$('#fileVersion').focus();return}
+  if(ev.target.id==='fileFilter'){fileUi().filter=ev.target.value;$('#fileRows').innerHTML=fileRows();return}
   if(ev.target.id==='fileSource'){fileUi().source=ev.target.value;$('#fileRows').innerHTML=fileRows();return}
   if(ev.target.id==='unreadOnly'){
     tab=ev.target.checked?'todo':'events';
@@ -6709,6 +6767,7 @@ document.addEventListener('keydown',ev=>{
   if(!ev.isComposing&&ev.key==='Escape'&&!dialog.open&&$('.inline-action')){
     ev.preventDefault();action('dismissReview');return;
   }
+  if(fileViewer.open)return;
   if(!ev.isComposing&&!dialog.open&&(ev.metaKey||ev.ctrlKey)&&ev.key.toLowerCase()==='k'){
     ev.preventDefault();return quickFind();
   }
@@ -7060,7 +7119,7 @@ function leftNav(conv){
 }
 function railTasks(){
   const open=TASKS.filter(t=>t[3]!=='已完成').length;
-  return `<section aria-label="任务与异常"><div class="mem-rail-head"><span>任务<span class="count" data-n="tasks">${open}</span></span><span>异常<span class="count">0</span></span></div>
+  return `<section aria-label="任务、异常与文件"><div class="mem-rail-head"><span>任务<span class="count" data-n="tasks">${open}</span></span><span>异常<span class="count">0</span></span></div>
     <ul class="mem-tasks" aria-label="任务列表">${TASKS.map(([t,time,d,s])=>`<li><b>${E(t)}</b><small>${E(time)}</small><small>${E(nm())} · ${E(d)}</small><small>${pill(s,'gray')}</small></li>`).join('')}</ul></section>`;
 }
 function railForget(){

@@ -62,7 +62,7 @@ export type ChatDecision = { actionId: string } & (
 export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;uncertain?:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
-export interface ChatAttachment { name:string; mime:string; data:string; savedId?:string }
+export interface ChatAttachment { name:string; mime:string; data:string; savedId?:string; versionId?:string }
 export interface SendChatBody { replyTo?: MessageQuote; eventId?:string; mode?:"goal"; attachment?:ChatAttachment; nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string }
 // POST /chats/goals -> ChatTask, /chats/goals/:id/refresh {} or /stop {version} -> ChatTask
 export interface StartGoalBody { requestId: string; goal: string; chatId?: string }

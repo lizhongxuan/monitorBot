@@ -4,7 +4,7 @@ import { CHANGED_PICKED, CHANGED_RESULT, fileMessage, type FileCheck } from "../
 import { RESULT_CHOICES } from "../../monitor/local-reminders.ts";
 import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acceptance.ts";
 import { quotedFile, viewDelivery } from "./quoted-file.ts";
-import { storeAttachment } from "../../monitor/conversation-files.ts";
+import { readSelection, storeAttachment, versionContent } from "../../monitor/conversation-files.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
 import { activeTargets, beginRouting, BUSY_PREFERENCE, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
@@ -383,7 +383,13 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (toolRequest && readOnly) reject(409,"这次回复结束后才能使用这个工具。你可以先发文字消息。");
   if (body.mode && body.attachment) reject(400,"做到完成仅支持文字目标。");
   if (body.attachment) {
-    const {name,data} = body.attachment;
+    const {name,data,versionId} = body.attachment;
+    if(versionId){
+      const selected=await versionContent(tx,config.workspaceRoot,versionId,id);
+      if(body.attachment.savedId || !["passed","current"].includes(selected.state) ||
+        selected.name!==name || selected.bytes.toString("base64")!==data)
+        reject(409,"这份文件已变化，请重新打开核对。");
+    }
     if (!name.trim() || /[\x00-\x1f/\\]/.test(name) || Buffer.byteLength(data,"base64")>8*1024*1024 ||
         Buffer.from(data,"base64").toString("base64")!==data) reject(400,"附件无效或超过 8 MB。");
   }
@@ -436,6 +442,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     return id;
   }
   if (personal && !scripted && !body.localOnly && !toolRequest && !citation && profile && origin && chat) {
+    // A quoted delivery may have changed since the preview or while a draft was open.
+    if(reply?.file)await readSelection(tx,config.workspaceRoot,{chat:id,...reply.file});
     if (SECRET.test(message)) reject(400,SECRET_REFUSED);
     const botId=prefix(origin)+profile.id;
     await reserve(tx,config,botId);
@@ -1231,7 +1239,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
             mode:{type:"string",enum:["goal"]},
             attachment:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
               name:{type:"string",minLength:1,maxLength:255},mime:{type:"string",maxLength:120,pattern:"^[a-zA-Z0-9./+_-]*$"},
-              data:{type:"string",minLength:4,maxLength:11184812},savedId:uuid,
+              data:{type:"string",minLength:4,maxLength:11184812},savedId:uuid,versionId:{type:"string",pattern:"^v-[a-z0-9-]{1,138}$"},
             }},
             replyTo: { type: "object", additionalProperties: false, required: ["author", "text"], properties: {
               author: { type: "string", minLength: 1, maxLength: 128 }, text: { type: "string", minLength: 1, maxLength: 4000 },

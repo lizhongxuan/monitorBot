@@ -206,20 +206,29 @@ const magnifier = <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />;
 const cross = <path d="M6 6l12 12M18 6L6 18" />;
 
 /** The magnifier searches the active list. Esc clears the search and returns focus. */
-export function TaskListHead({ q, setQ, heading, alerts = false }: { alerts?: boolean; q: string; setQ: (q: string) => void; heading: ReactNode }) {
-  const label = alerts ? "搜索异常" : "搜索任务";
+export function TaskListHead({ q, setQ, heading, alerts = false, files = false, onSearch }: {
+  alerts?: boolean; files?: boolean; onSearch?: () => void; q: string; setQ: (q: string) => void; heading: ReactNode
+}) {
+  const label = files ? "搜索文件" : alerts ? "搜索异常" : "搜索任务";
   const [searching, setSearching] = useState(!!q);
   const box = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const previous = useRef(label);
+  useEffect(() => {
+    if (previous.current !== label) {
+      previous.current = label;
+      setSearching(!!q);
+    }
+  }, [label, q]);
   useEffect(() => { if (searching) box.current?.focus(); }, [searching]);
   const close = () => { setSearching(false); if (q) setQ(""); requestAnimationFrame(() => toggle.current?.focus()); };
   return <>
     <div className="mb-line rail-title task-head">{heading}
       <button ref={toggle} type="button" className="icon-button task-search-toggle" aria-label={searching ? "收起搜索" : label} aria-expanded={searching}
-        onClick={() => searching ? close() : setSearching(true)}><svg aria-hidden="true" viewBox="0 0 24 24">{searching ? cross : magnifier}</svg></button>
+        onClick={() => { if (searching) close(); else { onSearch?.(); setSearching(true); } }}><svg aria-hidden="true" viewBox="0 0 24 24">{searching ? cross : magnifier}</svg></button>
     </div>
     {searching && <div className="task-search">
-      <input ref={box} type="search" placeholder={alerts ? "搜索未查看的异常（Esc 收起）" : "搜索任务、子 Bot 或状态（Esc 收起）"} aria-label={label} value={q} maxLength={80}
+      <input ref={box} type="search" placeholder={files ? "搜索文件名、显示名或任务" : alerts ? "搜索未查看的异常（Esc 收起）" : "搜索任务、子 Bot 或状态（Esc 收起）"} aria-label={label} value={q} maxLength={80}
         onChange={e => setQ(e.target.value)}
         onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} />
     </div>}
@@ -246,46 +255,59 @@ export function TaskList({ rows, q, currentTask, openRow, loaded }: {
 }
 
 /** Counts come from the unfiltered rows, including while searching. */
-export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unread, eventProblem, openEvent }: {
+export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unread, eventProblem, openEvent, files }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; pending?: PendingView | undefined;
   currentTask?: string | undefined; openRow: (row: SubRow) => void;
   unread: readonly Entry[]; eventProblem: ReactNode; openEvent: (id: string) => void;
+  files: { selected: boolean; disabled: boolean; open: () => void; leave: () => void; content: (q: string) => ReactNode };
 }) {
   const panel = useId();
+  const [fileQuery, setFileQuery] = useState("");
   const tasks = taskRows(data.taskEntries, pending?.items);
   const running = data.loaded && !data.warning ? tasks.filter(r => rowMeta(r).label === statusMeta.RUNNING.label).length : null;
-  const alerts = !!ui.alerts;
+  const alerts = !files.selected && !!ui.alerts;
   const entries = alerts ? unread.filter(r => matchesEntry(r, ui.q)) : [];
   function tab(isAlerts: boolean, title: string, hint: string, count: number | null) {
-    const selected = alerts === isAlerts;
+    const selected = !files.selected && alerts === isAlerts;
     const description = hint + " " + (count ?? "未知");
     return <button type="button" role="tab" aria-selected={selected} aria-controls={panel} tabIndex={selected ? 0 : -1}
       title={description} aria-label={title + "，" + description}
-      onClick={() => { if (!selected) setUi({ alerts: isAlerts, q: "" }); }}>
+      onClick={() => {
+        if (selected) return;
+        if (files.selected) files.leave();
+        if (isAlerts !== !!ui.alerts) setUi({ alerts: isAlerts, q: "" });
+      }}>
       {title}<span className="count">{count ?? "—"}</span>
     </button>;
   }
   function moveTab(e: KeyboardEvent<HTMLDivElement>) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
     e.preventDefault();
-    const buttons = e.currentTarget.querySelectorAll("button");
-    const next = buttons[e.key === "Home" ? 0 : e.key === "End" ? 1 : alerts ? 0 : 1];
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+    const current = buttons.indexOf(e.target as HTMLButtonElement);
+    const next = buttons[e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1 :
+      (current + (e.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
     next?.focus();
     next?.click();
   }
-  const heading = <div className="rail-tabs" role="tablist" aria-label="任务与异常" onKeyDown={moveTab}>
+  const heading = <div className="rail-tabs" role="tablist" aria-label="任务、异常与文件" onKeyDown={moveTab}>
     {tab(false, "任务", "运行中", running)}
     {tab(true, "异常", "未查看", eventProblem ? null : unread.length)}
+    <button type="button" role="tab" aria-selected={files.selected} aria-controls={panel} tabIndex={files.selected ? 0 : -1}
+      disabled={files.disabled} onClick={files.open}>文件</button>
   </div>;
   return <section className="rail-group rail-tasks">
-    <TaskListHead q={ui.q} setQ={q => setUi({ q })} heading={heading} alerts={alerts} />
-    <div id={panel} role="tabpanel" aria-label={alerts ? "未查看的异常" : "任务列表"} className="task-groups rail-groups">
+    <TaskListHead q={files.selected ? fileQuery : ui.q} setQ={q => files.selected ? setFileQuery(q) : setUi({ q })}
+      heading={heading} alerts={alerts} files={files.selected} onSearch={() => { if (files.selected) files.open(); }} />
+    {files.selected ? <div id={panel} role="tabpanel" aria-label="对话文件" className="file-panel">
+      {files.content(fileQuery)}
+    </div> : <div id={panel} role="tabpanel" aria-label={alerts ? "未查看的异常" : "任务列表"} className="task-groups rail-groups">
       {alerts ? eventProblem || (entries.length
         ? entries.map(row => <DeskItem key={row.id} row={row} open={openEvent} rail />)
         : <div className="sub-empty"><p>{ui.q.trim() ? "没有符合条件的异常" : "没有未查看的异常"}</p></div>)
         : <TaskList rows={tasks.filter(r => matchRow(r, ui.q))} q={ui.q}
             currentTask={currentTask} openRow={openRow} loaded={data.loaded && (!data.warning || tasks.length > 0)} />}
-    </div>
+    </div>}
   </section>;
 }
 

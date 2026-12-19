@@ -1,3 +1,5 @@
+import { FilePanel, FileViewer, type Selection } from "./files/FilePanel";
+import type { FileVersion } from "./file-contract";
 import { SourceDetails } from "./SourceDetails";
 import { captureFrame, prepareAttachment } from "./composer-tools";
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -157,7 +159,7 @@ function useWidth(query: string) {
 }
 
 // Only an explicit reply to a current stopped-task report can target that confirmation.
-type DraftReply = MessageQuote & { confirmationId?: string; startIssueId?: string };
+type DraftReply = MessageQuote & { fileRevision?: number; confirmationId?: string; startIssueId?: string };
 function readReply(key: string): DraftReply | null {
   const saved = readDraft(key + ":reply");
   if (!saved) return null;
@@ -198,7 +200,7 @@ function MessageActions({ at, onReply, disabled, children, copied, onEdit }: Act
   </div>;
 }
 
-function DeliveredFile({ id, index, name, ...actions }: ActionProps & { id: string; index: number; name: string }) {
+function DeliveredFile({ id, index, name, version, onOpen, ...actions }: ActionProps & { version:number|undefined; onOpen:()=>void; id: string; index: number; name: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const ext = name.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toUpperCase() ?? "文件";
@@ -219,7 +221,9 @@ function DeliveredFile({ id, index, name, ...actions }: ActionProps & { id: stri
     finally { setBusy(false); }
   }
   return <article className="mb-reply mb-cont file-message" data-delivery={id} aria-label={`文件：${name}`}>
-    <div className="chat-file"><b aria-hidden="true">{ext}</b><span>{name}</span></div>
+    <button type="button" className="chat-file" onClick={onOpen} aria-label={"打开 "+name+(version?" 第 "+version+" 版":"")}>
+      <b aria-hidden="true">{ext}</b><span>{name}</span>{version&&<small>第 {version} 版</small>}
+    </button>
     <MessageActions {...actions}>
       <button type="button" className="file-action" disabled={busy} onClick={download} title={`下载 ${name}`}>
         <Icon name="download" />{busy ? "准备中…" : "下载"}
@@ -1255,9 +1259,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   };
   // From the task page back to the chat page (pushState, so no hash link reopens the main session over it).
   function toChat() { if (page === "tasks") navigate("chat"); }
-  // Design (railPanel): the right column is the task list, the same on the main session and every sub-session.
-  const rail = <TaskRail data={data} ui={ui} setUi={setUi} pending={pending} currentTask={isMain ? undefined : active} openRow={openTaskRow}
-    unread={unread} eventProblem={eventProblem} openEvent={viewEvent} />;
   const meta = row && rowMeta(row);
   // The upstream threads behind this session: the main chat's own, or a task's planning, trial and work threads.
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
@@ -1297,7 +1298,95 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     return <MessageTools content={content} at={at} onReply={onReply} disabled={locked}
       onEdit={mine && !readOnly && !text.trim() && content.length <= 4000 ? () => fill(content) : undefined} onError={setProblem} />;
   }
-  const reminderLinks = { messageTools, openTask: openTaskSession, openEvent: viewEvent, openGoal: showGoal, openTarget, openTriage };
+  const [filesTab, setFilesTab] = useState<string>();
+  const [preview, setPreview] = useState<{ key: string; file: Selection }>();
+  const [filesRevision, refreshFiles] = useState(0);
+  const [expandedFiles,expandFiles]=useState<Record<string,boolean>>({});
+  const railToggle = useRef<HTMLButtonElement>(null);
+  const fileTrigger = useRef<HTMLElement|null>(null);
+  const fileKey = scope + ":" + active;
+  const selection = preview?.key === fileKey ? preview.file : undefined;
+  const fileChat = isMain ? undefined : row?.chatId ?? chat?.id;
+  useEffect(() => {
+    if (page !== "chat" || (preview && preview.key !== fileKey)) setPreview(undefined);
+  }, [page, preview, fileKey]);
+  const [railWidth, setRailWidth] = useState<number>();
+  const railBox = useRef<HTMLElement>(null);
+  function resizeRail(width: number) {
+    const available = (railBox.current?.parentElement?.clientWidth ?? innerWidth) -
+      (railBox.current?.parentElement?.querySelector<HTMLElement>(".mb-side")?.offsetWidth ?? 0) - 390;
+    setRailWidth(Math.max(288, Math.min(available, Math.round(width))));
+  }
+  useEffect(() => { if (!phone && drawer === "详情") close(); }, [phone, drawer]);
+  function openFile(file: Selection) {
+    if (!selection) fileTrigger.current = document.activeElement as HTMLElement | null;
+    setPreview({ key: fileKey, file });
+  }
+  function closeFiles(restore = true) {
+    if (!selection) return;
+    setPreview(undefined);
+    if (!restore && drawer === "详情") close();
+    if (restore) requestAnimationFrame(() => {
+      const trigger = fileTrigger.current;
+      if (trigger?.isConnected && trigger.offsetWidth) trigger.focus({ preventScroll: true });
+      else (dialog.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]') ??
+        railBox.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]') ?? railToggle.current)?.focus({ preventScroll: true });
+    });
+  }
+  function previewDraft(a:ChatAttachment){
+    if(a.savedId)return openFile({id:"a-"+a.savedId});
+    const bytes=Uint8Array.from(atob(a.data),c=>c.charCodeAt(0));
+    openFile(new File([bytes],a.name,{type:a.mime}));
+  }
+  function checkComposer(){
+    if(locked||blocked||preparing)throw Error("当前正在处理消息，稍后再试。");
+    if(reply||eventId||tool?.goal||tool?.attachment||(isMain&&revising))throw Error("输入框已有引用、附件或其他操作，请先完成或移除。草稿已保留。");
+  }
+  function quoteFile(file:{deliveryId:string;index:number},original:string,author:string,version?:number){
+    checkComposer();
+    closeFiles(false);
+    quoteMessage("文件："+original,author,false,{file,...(version?{fileRevision:version}:{})});
+  }
+  async function locateFile(f:FileVersion,choice:boolean){
+    const rev=sessionRevision.current;
+    const selector=choice?'[data-file-task="'+f.taskId+'"]':'[data-message-id="'+f.messageId+'"]';
+    if(!choice&&chat&&f.messageId&&!chat.messages.some(m=>m.id===f.messageId)){
+      const history=await load(chat.id,f.messageId,textKey);
+      if(rev!==sessionRevision.current)return;
+      if(!history.messages.some(m=>m.id===f.messageId))throw Error("原消息已经不可用。");
+      setChat(history);
+      await new Promise(requestAnimationFrame);
+    }
+    if(rev!==sessionRevision.current)return;
+    const target=transcript.current?.querySelector<HTMLElement>(selector);
+    if(!target)throw Error(choice?"原选择卡已更新，请重新打开文件核对。":"原消息已经不可用。");
+    setReviewOpen(false);closeFiles(false);
+    requestAnimationFrame(()=>{
+      target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:"center"});
+      target.classList.add("fp-located");window.setTimeout(()=>target.classList.remove("fp-located"),2300);
+    });
+  }
+  const rail = <TaskRail key={fileKey} data={data} ui={ui} setUi={setUi} pending={pending} currentTask={isMain ? undefined : active}
+    openRow={openTaskRow} unread={unread} eventProblem={eventProblem} openEvent={viewEvent}
+    files={{
+      selected: filesTab === fileKey && (isMain || !!fileChat),
+      disabled: !isMain && !fileChat,
+      open: () => setFilesTab(fileKey),
+      leave: () => setFilesTab(undefined),
+      content: query => <FilePanel name={name} chat={fileChat} query={query}
+        select={openFile} refresh={(chat?.messages.at(-1)?.id ?? "") + ":" + filesRevision} />
+    }} />;
+  const viewer = page === "chat" && selection && (isMain || fileChat) && <FileViewer
+    chat={fileChat} selection={selection} select={openFile} close={() => closeFiles()} locate={locateFile}
+    changed={() => refreshFiles(n => n + 1)} quote={f => quoteFile(f.delivery!, f.name, name, f.version)}
+    attach={attachment => {
+      checkComposer();
+      if (!canUseTools) throw Error("连接本机 Bot 后可附加文件。");
+      closeFiles(false);
+      updateTool({ attachment });
+      requestAnimationFrame(() => field.current?.focus());
+    }} />;
+  const reminderLinks = { openFile:(result:string)=>openFile({result}), messageTools, openTask: openTaskSession, openEvent: viewEvent, openGoal: showGoal, openTarget, openTriage };
   // The task and its report remain visible when the first follow-up arrives.
   // Do not mutate the chat cache or repeat records above each page of history.
   const feedMessages: ChatMessage[] = [];
@@ -1393,7 +1482,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     <MySettings name={name} say={sayFromSettings} toMain={() => navigate("chat")}
       botSettings={botSettings} onBotActive={setBotTabActive} />
   </main>;
-  return <>{tasksPage}{settingsPage}<div hidden={page !== "chat"} className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
+  return <>{tasksPage}{settingsPage}<div hidden={page !== "chat"}
+    style={railWidth && !phone && !foldRail ? { "--custom-rail": railWidth + "px" } as React.CSSProperties : undefined}
+    className={"mb-workspace" + (railWidth && !phone && !foldRail ? " resized-rail" : "") + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
     <aside className="mb-side" aria-label="会话">{wide && side}</aside>
     {/* UI P2-10: the chat is the page's main landmark and has a heading for screen readers. */}
     <main className={"mb-chat" + (empty && !reviewing ? " mb-empty" : "")} aria-label={isMain ? name : row?.title ?? "子会话"}>
@@ -1416,9 +1507,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             </>}
         </span>
         <span className="mb-line">
-          {/* Design (chat head): only ⋯ and the rail toggle; 上游会话 is inside ⋯ (会话设置). */}
           <button aria-label="会话设置" title="会话设置" aria-haspopup="dialog" onClick={() => open("会话设置")}><Icon name="more" /></button>
-          <button className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"} title={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
+          <button ref={railToggle} className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"} title={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
             aria-expanded={phone ? undefined : !foldRail} aria-haspopup={phone ? "dialog" : undefined} onClick={toggleRail}><Icon name="rail" /></button>
         </span>
       </header>
@@ -1451,7 +1541,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
                 {m.references?.[0]?.kind === "event" ? <a href={"#desk/events/"+m.references[0].id}
                   onClick={e=>{e.preventDefault();viewEvent(m.references![0]!.id);}}>{m.content}</a> : m.content}
               </ActivityLine>
-            </section> : (run => <article className={m.role === "USER" ? (anchor === m.id ? "mb-mine task-anchor" : "mb-mine") : run ? "mb-reply mb-cont" : "mb-reply"} key={m.id}>
+            </section> : (run => <article className={m.role === "USER" ? (anchor === m.id ? "mb-mine task-anchor" : "mb-mine") : run ? "mb-reply mb-cont" : "mb-reply"} key={m.id} data-message-id={m.id}>
               {/* Design (chatRuns): replies in a row sit under one avatar and one name. */}
               {m.role === "ASSISTANT" && !run && <span className="mb-bot"><Icon name="bot" /></span>}
               <div>{m.role === "ASSISTANT" && !run && <b className="mb-who">{authorOf(m)}</b>}
@@ -1476,7 +1566,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
                     : part === "连接设置" ? <a href={mineHash("bot")} key={i}>{part}</a>
                     : part === "「重试」" ? <span className="retry-word" key={i}>{part}</span> : part)}</div>
                   <SourceDetails label="错误详情"><code>{m.startIssue.detail}</code></SourceDetails>
-                </div> : m.role === "ASSISTANT" ? assistantReply(m.id, m.content) : m.content}{refs(m.references, true)}
+                </div> : m.role === "ASSISTANT" ? assistantReply(m.id, m.content) : m.attachment ? <>
+                  <button className="chat-file" onClick={()=>openFile({id:m.attachment!.id})}>
+                    <Icon name="paperclip"/><span>{m.attachment.name}</span>{m.attachment.missing&&<small>仅有记录</small>}
+                  </button>{m.content.replace("附件 · "+m.attachment.name+"\n","")}
+                </> : m.content}{refs(m.references, true)}
                 {m.filePreview && <div className="mb-markdown"><pre tabIndex={0}>{m.filePreview}</pre></div>}
                 {m.id === chat?.toolsUnavailable && <small className="mb-receipt" role="status">
                   {!/工具没连上|查不到.{0,8}进度/.test(m.content) && "暂时查不到最新进度，可以先"}
@@ -1487,8 +1581,13 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               {messageTools(m.content, m.createdAt, authorOf(m), m.role === "USER" && m.id !== activeTask?.id, undefined, m.startIssue ? m.id : undefined)}
             </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !decisions.at[i]?.length && !reports.at[i]?.length)}
             {!reviewing && m.reviews?.map(chatReview)}
-            {m.files?.map((file, index) => <DeliveredFile key={index} id={m.id} index={index} name={file}
-              at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m), false, {file:{deliveryId:m.id,index}})} />)}
+            {m.files?.slice(0,expandedFiles[m.id]?undefined:3).map((file,index)=><DeliveredFile key={index} id={m.id} index={index}
+              name={file} version={m.fileRevision} at={m.createdAt} disabled={locked}
+              onOpen={()=>openFile({deliveryId:m.id,index})}
+              onReply={()=>{try{quoteFile({deliveryId:m.id,index},file,authorOf(m),m.fileRevision)}
+                catch(e){setProblem((e as Error).message)}}}/>)}
+            {m.files&&m.files.length>3&&<button className="text-link" onClick={()=>expandFiles(prev=>({...prev,[m.id]:!prev[m.id]}))}>
+              {expandedFiles[m.id]?"收起文件":"再看 "+(m.files.length-3)+" 个文件"}</button>}
             {chat && (activeStreams.has(m.id)||m.id===streaming) && (activeStreams.get(m.id)?.uncertain
               ? <p className="mb-progress" role="status">正在核对发送结果…</p>
               : activeStreams.get(m.id)?.queued
@@ -1581,7 +1680,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             {tool.attachment?.mime.startsWith("image/") ?
               <img src={`data:${tool.attachment.mime};base64,${tool.attachment.data}`} alt="待发送图片预览" /> :
               <Icon name={tool.goal ? "target" : "paperclip"} />}
-            <span>{tool.goal ? "做到完成" : tool.attachment?.name}</span>
+            <span>{tool.goal ? "做到完成" : tool.attachment&&<button type="button" className="fp-draft"
+              onClick={()=>previewDraft(tool.attachment!)}>{tool.attachment.name}</button>}</span>
             <button disabled={locked} aria-label="移除对话工具" onClick={() => updateTool({})}><Icon name="close" /></button>
           </div>}
           <form onSubmit={(e) => { e.preventDefault(); send(); }}>
@@ -1606,7 +1706,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               title={isMain && revising ? "提交修改 · Enter" : "发送 · Enter（Shift + Enter 换行）"}
               disabled={!text.trim() || locked || !!(revising && isMain && flying[revising.taskId])}>{isMain && revising ? "提交修改" : "发送"}</button>
             {reply && <div className="reply-strip" role="note">
-              <div><b>正在回复 {reply.author}</b><span><QuotePreview {...reply} /></span></div>
+              <div><b>正在回复 {reply.author}{reply.fileRevision?" · 第 "+reply.fileRevision+" 版":""}</b><span><QuotePreview {...reply} /></span></div>
               <button type="button" title="取消引用" aria-label="取消引用" disabled={locked}
                 onClick={() => { saveReply(inputKey, null); focusEnd(); }}><Icon name="close" /></button>
             </div>}
@@ -1619,11 +1719,31 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
         </div>}
       </div>
     </main>
-    <aside className="mb-rail" aria-label="任务与异常">{!phone && rail}</aside>
+    <aside className="mb-rail" ref={railBox} aria-label="任务、异常与文件">
+      {!phone && <>
+        <div className="rail-splitter" role="separator" aria-label="调整详情栏宽度" aria-orientation="vertical"
+          tabIndex={0} aria-valuemin={288} aria-valuenow={railWidth ?? railBox.current?.offsetWidth ?? 288}
+          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={e => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId) && railBox.current)
+              resizeRail(railBox.current.getBoundingClientRect().right - e.clientX);
+          }}
+          onDoubleClick={() => setRailWidth(undefined)}
+          onKeyDown={e => {
+            if (e.key === "Home") setRailWidth(undefined);
+            else if (e.key === "ArrowLeft" || e.key === "ArrowRight")
+              resizeRail((railBox.current?.offsetWidth ?? 288) + (e.key === "ArrowLeft" ? 24 : -24));
+            else return;
+            e.preventDefault();
+          }} />
+        {rail}
+      </>}
+    </aside>
     {visible && <BotTasks dialogOnly go={({ chatId, turnId }) => openChat(chatId, turnId)} fold={() => undefined}
       revision={chat?.updatedAt} showList={activity} closeList={() => setActivity(false)} />}
     {visible && <UpstreamSessions target={upstream ? upTarget : undefined} close={() => setUpstream(false)}
       heading={isMain ? name + " 的主会话" : "子会话「" + (row?.title ?? "") + "」"} />}
+    {viewer}
     <dialog ref={dialog} className="mb-dialog" aria-label={drawer} data-view={drawer} onCancel={close} onClose={e => { if (!e.currentTarget.open) setDrawer(undefined); }}
       onClick={event => {
         if (event.target !== event.currentTarget) return;

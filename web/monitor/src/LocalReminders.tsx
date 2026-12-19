@@ -33,6 +33,7 @@ function time(value: string) {
 }
 
 export interface ReminderLinks {
+  openFile?: (href:string)=>void;
   messageTools?: (content: string, at: string) => ReactNode;
   openTask: (taskId: string) => void; openEvent: (eventId: string) => void; openGoal?: (goalId: string) => void;
   /** D1: a NOTICE line about a rule, collector, chat or sub-Bot opens it here. */
@@ -169,7 +170,7 @@ function ResultChoice({ taskId, choice, chosen }: { taskId: string; choice?: Rem
     catch (e) { setProblem(e instanceof Error ? e.message : "没选上，稍后再试。"); }
     finally { setBusy(false); }
   };
-  return <div className="row tight" role="group" aria-label="要用哪份">
+  return <div className="row tight" role="group" data-file-task={taskId} aria-label="要用哪份">
     {choice.options.slice(0, 2).map((label, i) => <button key={label} type="button" className={i ? "compact" : "mb-primary compact"} disabled={busy}
       onClick={() => void pick(i)}>{label}</button>)}
     {problem && <small role="alert">{problem}</small>}
@@ -177,7 +178,7 @@ function ResultChoice({ taskId, choice, chosen }: { taskId: string; choice?: Rem
 }
 
 /** Some of the reminders, where they fall in the chat. List refresh errors share the workspace retry. */
-export function LocalReminders({ state, items, messageTools, status = false, openTask, openEvent, openGoal, openTarget, openTriage }: ReminderLinks & {
+export function LocalReminders({ state, items, messageTools, openFile, status = false, openTask, openEvent, openGoal, openTarget, openTriage }: ReminderLinks & {
   state: LocalReminderState; items: readonly ReminderView[]; status?: boolean;
 }) {
   const { read } = state;
@@ -213,9 +214,9 @@ export function LocalReminders({ state, items, messageTools, status = false, ope
         {item.impact && <p className="mb-impact">{item.impact}</p>}
         {/* 查看任务 opens the check's task page (its follow-up and checks); the title above still opens its sub-session. */}
         {item.problem && item.task && <a href={taskHash(item.task.id)} onClick={() => void read(item)}>查看任务</a>}
-        {/* Flywheel S1/S6: open the result exactly as it passed (a new tab; the server sends the kept copy). */}
+        {/* Keep the original download link available outside the chat viewer. */}
         {item.files?.map(f => <a key={f.href} className="mb-result-file" href={f.href} target="_blank" rel="noopener"
-          onClick={() => void read(item)}>打开 {f.name}</a>)}
+          onClick={e=>{void read(item);if(openFile&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey){e.preventDefault();openFile(f.href)}}}>打开 {f.name}</a>)}
         {(item.choice || item.chosen) && item.task && <ResultChoice taskId={item.task.id} choice={item.choice} chosen={item.chosen} />}
         {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
       </ActivityLine>)}

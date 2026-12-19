@@ -107,7 +107,25 @@
 .bot-connect select { font: inherit; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 8px; margin-top: 4px; width: 100%; }
 .rail-note[data-tone="red"] { color: var(--red); }
 
-/* Rail */
+/* One track for all detail tabs. Resizing it never changes the selected tab. */
+.mb-workspace.resized-rail {
+  --rail-w: clamp(288px,var(--custom-rail),calc(100vw - var(--side-w, clamp(240px,18vw,300px)) - 390px));
+}
+.mb-workspace > .mb-rail { position:relative; overflow:hidden; }
+.rail-splitter { position:absolute; inset:0 auto 0 0; width:6px; cursor:col-resize; touch-action:none; z-index:2; }
+.rail-splitter:is(:focus-visible,:hover,:active) { background:var(--wash); border-left:2px solid var(--accent); }
+:is(.mb-rail,.mb-rail-dialog) > .rail-tasks { display:flex; flex-direction:column; height:100%; min-height:0; }
+.rail-tasks > :is(.rail-title,.task-search) { flex:none; }
+.rail-tasks > .rail-groups { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.mb-dialog[open][data-view="详情"] { display:flex; flex-direction:column; padding-inline:16px; }
+.mb-dialog[data-view="详情"] .mb-dialog-head { flex:none; }
+.mb-dialog[data-view="详情"] .mb-rail-dialog { flex:1; min-height:0; padding:0; }
+.mb-dialog[data-view="详情"] .rail-title { height:48px; margin-bottom:6px; }
+.mb-dialog[data-view="详情"] .rail-tabs, .mb-dialog[data-view="详情"] .rail-tabs button { height:100%; font-size:13px; }
+.mb-workspace .rail-tabs { gap:14px; }
+.mb-workspace .rail-tabs button { white-space:nowrap; }
+.mb-dialog[data-view="详情"] .task-search input { margin:0; }
+
 .rail-group + .rail-group { border-top: 1px solid var(--edge); margin-top: 18px; padding-top: 18px; }
 .rail-title { margin-bottom: 10px; padding: 0 4px; }
 .rail-tasks .task-head { border-bottom: 1px solid var(--edge); }
@@ -116,7 +134,7 @@
 .mb-workspace .rail-tabs button[aria-selected=true] { color: var(--accent); }
 .rail-tabs button[aria-selected=true]::after { content: ""; position: absolute; bottom: -1px; inset-inline: 0; height: 3px; background: currentColor; border-radius: 3px; }
 .mb-workspace .rail-tabs .count { color: var(--t-green); border-radius: 10px; background: color-mix(in srgb, currentColor 12%, transparent); font-variant-numeric: tabular-nums; }
-.mb-workspace .rail-tabs button:last-child .count { color: var(--t-amber); }
+.mb-workspace .rail-tabs button:nth-child(2) .count { color: var(--t-amber); }
 .mb-workspace .rail-groups .desk-item { display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 10px 8px; text-align: left; }
 .rail-groups .desk-item strong { font-size: 13px; }
 .rail-groups .desk-item time { margin-top: 0; }
@@ -295,7 +313,7 @@
 .revoke-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-color-scheme: dark) { .task-confirm.revoke-card { background: transparent; border-color: var(--edge); } }
 
-/* Design round 11 (railPanel / botMenu / float-dock): the right column is the task list on every session; the left
+/* Design round 11 (railPanel / botMenu / float-dock): the right column holds tasks, alerts and files; the left
    column is moni and the sub-sessions in one list; 「回到最新」 and 「N 件等你决定」 share one row above the input. */
 .mb-workspace button.mb-main-entry .entry-count { flex: none; font-weight: 650; }
 .mb-workspace .task-search-toggle, .task-main .task-search-toggle { width: 30px; height: 30px; min-height: 30px; padding: 0; display: grid; place-items: center;

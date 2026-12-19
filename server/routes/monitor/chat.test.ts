@@ -794,7 +794,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const file={...next,requestId:randomUUID(),attachment};
       expect((await post("/messages",file)).json()).toMatchObject({status:"WORKING",streams:[{id:expect.any(String),queued:false}]});
       expect(lines.at(-4)).toMatchObject({text:expect.stringContaining('<attached-file path="test-upload.txt" name="test.txt" />')});
-      expect((await poll()).status).toBe("READY");
+      const history=await poll();
+      expect(history.status).toBe("READY");
+      const saved=history.messages.find(m=>m.attachment?.name===attachment.name)?.attachment;
+      expect(saved).toMatchObject({id:expect.stringMatching(/^a-/),missing:false});
+      const readCopy=(auth:typeof admin)=>isolated.inject({method:"GET",url:"/api/monitor/file-versions/"+saved!.id+"/content?chat="+chat.id,headers:auth});
+      expect((await readCopy(admin)).body).toBe("mock");
+      expect((await readCopy(headers)).statusCode).toBe(404);
+      const reused={...file,requestId:randomUUID(),attachment:{...attachment,savedId:saved!.id.slice(2)}};
+      expect((await post("/messages",{...reused,attachment:{...reused.attachment,data:"eHl6"}})).statusCode).toBe(409);
+      expect((await post("/messages",reused)).statusCode).toBe(200);
+      expect((await poll()).messages.filter(m=>m.attachment?.id===saved!.id)).toHaveLength(2);
       profile.tasks.unshift({threadId:"def"});
       const response=await post("/messages",{...body,requestId:randomUUID(),message:"今天的新闻"});
       expect(response.statusCode).toBe(200);
@@ -804,7 +814,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect((await resume("approved&preferred="+chat.id)).json().chat.id).toBe(chat.id);
       profile.approvalMode="full";
       expect((await post("/messages",{...next,requestId:randomUUID()})).json().status).toBe("FAILED");
-      expect(count).toBe(7);
+      expect(count).toBe(8); // Includes one explicit reuse of the saved copy.
     }finally{fetcher.mockRestore();await isolated.close()}
   });
 

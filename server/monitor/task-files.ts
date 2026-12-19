@@ -52,11 +52,18 @@ export async function deliveryFile(tx: StoreTransaction, resultId: string, index
 export async function readDelivery(root: string, file: NonNullable<Awaited<ReturnType<typeof deliveryFile>>>) {
   const workspace = taskWorkspace(await realpath(root), file.workspaceId ?? file.taskId);
   if (workspace !== file.workspace) return;
-  const path = join(workspace, file.path);
+  return readResultBytes(workspace, file.path, file.at);
+}
+
+// Accepted snapshots and a user's explicit choice of the current file use the
+// same bounded, link-free read. The caller checks the snapshot digest.
+export async function readResultBytes(workspace:string, relative:string, deliveredAt?:Date) {
+  if (safeRelative(relative)!==relative) return;
+  const path = join(workspace, relative);
   if (await realpath(path) !== path) return;
   const expected = await lstat(path);
   if (!expected.isFile() || expected.nlink !== 1 || expected.size > 5 * 1024 * 1024 ||
-      Math.floor(expected.ctimeMs) > file.at.getTime()) return;
+      (deliveredAt && Math.floor(expected.ctimeMs) > deliveredAt.getTime())) return;
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const sameFile = async () => {
