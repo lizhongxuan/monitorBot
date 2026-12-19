@@ -149,7 +149,8 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
 
 /**
  * Review P1-3 (方案 §3.3, §7.3): a read of this line's own data that fails counts as "no link". The caller's reminder,
- * task page, watch run, brief or reply goes on unchanged; one audit line says what failed.
+ * task page, watch run, brief or reply goes on unchanged; one audit line says what failed, at most once an hour per
+ * member and place (R3 N4: the reminders poll every 15 s, so a lasting failure would write a line each time).
  */
 export async function orNoLink<T>(tx: StoreTransaction, what: string, fallback: T, run: () => Promise<T>): Promise<T> {
   await tx.query("SAVEPOINT follow_read");
@@ -159,7 +160,11 @@ export async function orNoLink<T>(tx: StoreTransaction, what: string, fallback: 
     return out;
   } catch (e) {
     await tx.query("ROLLBACK TO SAVEPOINT follow_read");
-    await appendAudit(tx, { action: "follow.read.failed", objectType: "follow", objectId: what, outcome: "FAILED",
+    // Uses audit_log's (organization_id, project_id, object_id, occurred_at) index (migration 008).
+    const told = (await tx.query(`SELECT 1 FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND object_id=$4
+        AND user_id=$3 AND action='follow.read.failed' AND occurred_at > clock_timestamp() - interval '1 hour' LIMIT 1`,
+      [...owner(tx), what])).rowCount;
+    if (!told) await appendAudit(tx, { action: "follow.read.failed", objectType: "follow", objectId: what, outcome: "FAILED",
       details: { error: clip((e as Error)?.message ?? String(e), 200) } });
     return fallback;
   }

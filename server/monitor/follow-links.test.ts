@@ -491,7 +491,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     } finally {
       await pool.query(`ALTER TABLE ${schema}.lv1_hidden_links RENAME TO monitor_follow_links`);
     }
-    expect(await audits()).toBeGreaterThanOrEqual(before + 5);
+    // impact, task, watch, brief: one line each (the second impact read, markReminderRead, is within the hour; R3 N4).
+    expect(await audits()).toBe(before + 4);
     // reply-facts.ts's own reads and write (carriedOf, recordFacts, staleChatReply) fall back the same way.
     const id = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "再写一版", semantic: true, primary: true,
       targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
@@ -502,9 +503,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     } finally {
       await pool.query(`ALTER TABLE ${schema}.lv1_hidden_turns RENAME TO monitor_chat_turns`);
     }
-    expect(await audits()).toBeGreaterThanOrEqual(before + 8);
+    expect(await audits()).toBe(before + 7);
     // One audit line per place: withImpact, followView, endWatchIfDue, followLimitLine, carriedOf, recordFacts, staleChatReply.
     expect(await places()).toEqual(["brief", "carried", "impact", "record", "stale", "task", "watch"]);
+    // R3 N4: a place that keeps failing (the reminders poll every 15 s) writes at most one line an hour.
+    const of = async (what: string) => (await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed' AND object_id=$1", [what]))[0]!.n;
+    const briefs = await of("brief"), impacts = await of("impact");
+    await pool.query(`ALTER TABLE ${schema}.monitor_follow_links RENAME TO lv1_hidden_links`);
+    try {
+      for (let i = 0; i < 3; i++) {
+        expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
+        expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
+      }
+      expect([await of("brief"), await of("impact")]).toEqual([briefs, impacts]);
+      // An hour later the same place is written again, once.
+      await q("UPDATE audit_log SET occurred_at=occurred_at-interval '61 minutes' WHERE action='follow.read.failed' AND object_id='brief'");
+      expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
+      expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
+      expect(await of("brief")).toBe(briefs + 1);
+      // Another member's failure is its own line, though the owner's 'watch' line is less than an hour old.
+      expect(await tx(t => endWatchIfDue(t, watch!.id), other)).toBe(false);
+      expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed' AND object_id='watch' AND user_id=$1", [OTHER]))[0]!.n).toBe(1);
+    } finally {
+      await pool.query(`ALTER TABLE ${schema}.lv1_hidden_links RENAME TO monitor_follow_links`);
+    }
   });
 
   it("review P2 (P0-3 tail): the saved-link audit runs before the savepoint is released, so its failure only drops the link", async () => {
