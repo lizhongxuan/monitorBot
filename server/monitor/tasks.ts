@@ -11,7 +11,7 @@ import {
   type TaskWorkView,
 } from "../../web/monitor/src/task-contract.ts";
 import { workFor } from "./work-items.ts";
-import { followView } from "./follow-links.ts";
+import { followView, WATCH_ENDED } from "./follow-links.ts";
 import { revisionBase, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
@@ -309,6 +309,13 @@ export async function getTask(tx: StoreTransaction, id: string): Promise<TaskVie
   // Liveliness v1: the follow-up this task is part of, and whether it still holds (follow-links.ts).
   const follow = await followView(tx, id);
   if (follow) view.follow = follow;
+  // Review P2-9: past the owner's time the check has ended, even before its next run writes it (endWatchIfDue).
+  // shortcut: only this page; the task list (monitorView) says so once that run has ended it, within one interval.
+  if (follow?.role === "check" && follow.ended === "deadline" && view.monitor?.watching) {
+    const { nextAt: _next, ...monitor } = view.monitor;
+    view.monitor = { ...monitor, watching: false, ended: true };
+    view.summary = WATCH_ENDED;
+  }
   return view;
 }
 

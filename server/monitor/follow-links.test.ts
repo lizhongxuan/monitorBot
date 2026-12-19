@@ -271,6 +271,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     // Opening the 9:12 line after 10:00: no fact (decision 4). The planner gets none either.
     expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
     expect((await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts).toEqual({});
+    // Review P2-9: before the next run has ended it, the task page already says it ended (no next run promised).
+    const due = (await tx(t => getTask(t, watch!.id)))!;
+    expect(due).toMatchObject({ status: "DONE", summary: WATCH_ENDED, monitor: { watching: false, ended: true }, follow: { ended: "deadline" } });
+    expect(due.monitor!.nextAt).toBeUndefined();
     // The next scheduled run: the job ends without running a command (no workspace or criteria exist here at all).
     await tx(async t => {
       const h = (await t.query<{ holder_seq: string }>("SELECT holder_seq FROM monitor_tasks WHERE id=$1", [watch!.id])).rows[0]!;
