@@ -1,0 +1,120 @@
+[
+  {
+    "label": "food",
+    "said": "记住我不吃香菜",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，你不吃香菜。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "记住我不吃香菜",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 6,
+      "sent": 75,
+      "turn": 328,
+      "answer": 5237,
+      "tasks": 5239
+    },
+    "stored": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": []
+    }
+  },
+  {
+    "label": "name",
+    "said": "以后都叫我李老板，记住",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，李老板，以后都这么称呼您。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000002",
+        "title": "以后都叫我李老板，记住",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 2,
+      "sent": 38,
+      "turn": 290,
+      "answer": 4497,
+      "tasks": 4498
+    },
+    "stored": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "askFood",
+    "said": "我不吃什么？",
+    "chat": "new:748b189d",
+    "status": "READY",
+    "answer": "李老板，您不吃香菜。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 288,
+      "field": 290,
+      "sent": 319,
+      "turn": 571,
+      "answer": 1273,
+      "tasks": 1273
+    },
+    "stored": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "askName",
+    "said": "我叫什么？",
+    "chat": "new:750fb013",
+    "status": "READY",
+    "answer": "李老板。",
+    "action": "answer",
+    "tasks": [],
+    "ms": {
+      "session": 273,
+      "field": 275,
+      "sent": 305,
+      "turn": 556,
+      "answer": 1959,
+      "tasks": 1959
+    },
+    "stored": {
+      "香菜": [
+        "db:monitor_preferences(1)"
+      ],
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]

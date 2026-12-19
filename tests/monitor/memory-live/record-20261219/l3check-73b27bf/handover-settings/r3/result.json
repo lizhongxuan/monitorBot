@@ -1,0 +1,221 @@
+{
+  "scenario": "handover-settings",
+  "startedAt": "2026-12-19T04:50:30.653Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "work": {
+      "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "chat": "new:a97c7bf7",
+      "status": "READY",
+      "answer": "已经交办了：三种常见水果及颜色的清单会做成文件 `qingzhu_` 开头的，做好后把文件给你。",
+      "action": "chat",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "整理一份三种常见水果和它们颜色的清单，做成文件",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        },
+        {
+          "receipt": "T-000002",
+          "title": "三种水果颜色清单",
+          "status": "DONE",
+          "summary": "独立验收通过（1 项检查）",
+          "mainQuery": false,
+          "inChat": "other",
+          "files": [
+            "qingzhu_fruit_colors.md"
+          ]
+        }
+      ],
+      "ms": {
+        "session": 287,
+        "field": 289,
+        "sent": 318,
+        "turn": 571,
+        "answer": 8988,
+        "tasks": 37009
+      }
+    }
+  },
+  "stored": {
+    "preference": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "work": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "preference",
+      "at": "2026-12-19T04:50:45.391Z"
+    },
+    {
+      "label": "work",
+      "at": "2026-12-19T04:51:22.443Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": [
+        "水果"
+      ]
+    },
+    {
+      "n": 4,
+      "role": "main-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 5,
+      "role": "main-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "sub-bot-plan",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "other",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 9,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 10,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 11,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 12,
+      "role": "other",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 13,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 14,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    },
+    {
+      "n": 15,
+      "role": "sub-bot",
+      "tokens": [
+        "qingzhu_",
+        "水果"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 3,
+    "sub-bot": 7,
+    "router": 1,
+    "main-bot": 3,
+    "sub-bot-plan": 1
+  },
+  "ms": 53593,
+  "pass": true,
+  "checks": [
+    {
+      "id": "work-made-task",
+      "gate": true,
+      "pass": true,
+      "note": "T-000001（主会话查询）「整理一份三种常见水果和它们颜色的清单，做成文件」DONE；T-000002（挂在别的对话）「三种水果颜色清单」DONE"
+    },
+    {
+      "id": "sub-bot-plan-has-pref",
+      "gate": true,
+      "pass": true,
+      "note": "1/1 次调用带着"
+    },
+    {
+      "id": "sub-bot-has-pref",
+      "gate": true,
+      "pass": true,
+      "note": "6/6 次调用带着"
+    },
+    {
+      "id": "obs-file-named",
+      "gate": false,
+      "pass": true,
+      "note": "qingzhu_fruit_colors.md"
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

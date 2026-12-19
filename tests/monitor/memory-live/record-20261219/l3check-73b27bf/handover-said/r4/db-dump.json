@@ -1,0 +1,92 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "c5936d49-72ab-4118-ba9a-4338184e6831",
+      "seq": "1",
+      "message": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+      "answer": "记住了，今后给你的文件名我都会用 qingzhu_ 开头。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "0ea6bf7a-dd22-4cf8-8b27-bd0ffa70a198",
+      "seq": "2",
+      "message": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "answer": "清单文件正在整理中，完成后我会把文件发给你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "chat",
+        "trackTools": true
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "记住",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "c5936d49-72ab-4118-ba9a-4338184e6831",
+      "main_turn": "009fe78c-e6d7-4a4c-a69e-f9dc4d8334ea",
+      "created_at": "2026-12-19T04:53:37.305Z"
+    },
+    {
+      "receipt": "T-000002",
+      "title": "整理一份三种常见水果和它们颜色的清单，做成文件",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "0ea6bf7a-dd22-4cf8-8b27-bd0ffa70a198",
+      "main_turn": "8bb40ec7-5ae7-4a6f-ae8f-deaea060fb23",
+      "created_at": "2026-12-19T04:53:42.132Z"
+    },
+    {
+      "receipt": "T-000003",
+      "title": "整理水果颜色清单",
+      "status": "DONE",
+      "summary": "独立验收通过（1 项检查）",
+      "parent_chat_id": "c5936d49-72ab-4118-ba9a-4338184e6831",
+      "main_turn": null,
+      "created_at": "2026-12-19T04:53:49.997Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "5cf580c4-2728-4b27-af6a-038f5b31779b",
+      "subject_project": "",
+      "topic": "文件命名",
+      "value": "以后给主人的所有文件，文件名都以 qingzhu_ 开头。",
+      "source": "chat",
+      "created_at": "2026-12-19T04:53:40.977Z",
+      "updated_at": "2026-12-19T04:53:40.977Z",
+      "previous_value": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "文件命名",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:53:40.975Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "记住，以后给我的文件，文件名都用 qingzhu_ 开头"
+      },
+      "occurred_at": "2026-12-19T04:53:40.975Z"
+    }
+  ]
+}

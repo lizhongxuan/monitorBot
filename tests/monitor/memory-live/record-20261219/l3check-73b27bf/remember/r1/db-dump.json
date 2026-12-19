@@ -1,0 +1,135 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "13e6e127-5f6b-4656-a842-75af6bcd5fb4",
+      "seq": "1",
+      "message": "记住我不吃香菜",
+      "answer": "记下了，我不吃香菜。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "main",
+      "chat_id": "13e6e127-5f6b-4656-a842-75af6bcd5fb4",
+      "seq": "2",
+      "message": "以后都叫我李老板，记住",
+      "answer": "好的，李老板，以后就这么称呼您。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "772d0278-fd2f-4d91-8b26-93d775876609",
+      "seq": "3",
+      "message": "我不吃什么？",
+      "answer": "李老板，您不吃香菜。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "076f7beb-2b2f-4238-8958-353b9622f414",
+      "seq": "4",
+      "message": "我叫什么？",
+      "answer": "您的称呼是李老板，我平时就这么称呼您。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "answer"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "记住我不吃香菜",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "13e6e127-5f6b-4656-a842-75af6bcd5fb4",
+      "main_turn": "b064bacc-f465-4370-8db5-9dd76ad7c62c",
+      "created_at": "2026-12-19T04:43:19.823Z"
+    },
+    {
+      "receipt": "T-000002",
+      "title": "以后都叫我李老板，记住",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "13e6e127-5f6b-4656-a842-75af6bcd5fb4",
+      "main_turn": "49282b33-cbd8-4bc4-b3b4-1f9071fdeae6",
+      "created_at": "2026-12-19T04:43:24.379Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "99716446-ad24-4256-88f0-a20c49e80535",
+      "subject_project": "",
+      "topic": "饮食偏好",
+      "value": "不吃香菜",
+      "source": "chat",
+      "created_at": "2026-12-19T04:43:23.108Z",
+      "updated_at": "2026-12-19T04:43:23.108Z",
+      "previous_value": null
+    },
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "edbf04b9-012a-4935-af0f-747783c3e57f",
+      "subject_project": "",
+      "topic": "称呼",
+      "value": "李老板",
+      "source": "chat",
+      "created_at": "2026-12-19T04:43:28.361Z",
+      "updated_at": "2026-12-19T04:43:28.361Z",
+      "previous_value": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "饮食偏好",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:43:23.106Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "记住我不吃香菜"
+      },
+      "occurred_at": "2026-12-19T04:43:23.106Z"
+    },
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "称呼",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:43:28.359Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "以后都叫我李老板，记住"
+      },
+      "occurred_at": "2026-12-19T04:43:28.359Z"
+    }
+  ]
+}

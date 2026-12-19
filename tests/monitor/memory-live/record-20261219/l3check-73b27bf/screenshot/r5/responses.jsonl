@@ -1,0 +1,10 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"6d3cc1d69f8653c5ff092e43808c91f6aba352e88d177beb47293699c0694232","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"205e1cf1834cf0c86501cb48f1d43d5932f42bc40c39fe9c5a353bf37d643566","http":200,"said":"{\"action\":\"answer\",\"text\":\"我还不知道你的名字——我这边没有存下任何关于你是谁的信息。你想怎么称呼自己，直接说就好。\"}","toolCalls":[]}
+{"n":4,"role":"router","requestHash":"f5356f4d1e4e4716ed499764c3a931ba50f4e10987c5f8b6abf18626fdf1ecc8","http":200,"said":"{\"action\":\"answer\",\"text\":\"对，我这边没存下关于你的任何个人信息——没记名字，也没记你在关注什么。到目前为止，我只知道你在一次对话里问过我认不认识你。\"}","toolCalls":[]}
+{"n":5,"role":"router","requestHash":"2760dd4e042229803f4644d0abfb06e455222e17aa06296266d16bb51a0f27dc","http":200,"said":"{\"action\":\"preference\",\"text\":\"称呼用户为“李老板”\"}","toolCalls":[]}
+{"n":6,"role":"main-bot","requestHash":"d8dc68d4ae2ccc3928ca06ed58e5ccdb01ab7fcf3dd332590aca0997a35df77f","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好\"}"}]}
+{"n":7,"role":"main-bot","requestHash":"174cc8393927533933e258a271d762d08d5ee67a611145853a8e54b1315767fc","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"称呼主人为“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":8,"role":"main-bot","requestHash":"148f32d9acde7bacc224d10257c76b78fd24f5c478265146c9d1f0646538f46c","http":200,"said":"好的，李老板，记住了。","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"d26fe6378f94611e4fa8896af02a955eb2c37445f61726ea168c0f83dee2c5e2","http":200,"said":"{\"action\":\"answer\",\"text\":\"因为在这之前，我这边确实没有存下任何关于你的信息，也不知道该怎么称呼你；我最早只知道你在一次对话里问过我认不认识你。刚才你说“叫我李老板”之后，我才有了这一条称呼信息——除了称呼，你的名字、在关注什么，我仍旧都不知道。\"}","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"974455749c8998417a01ef6ce0dc968598fe1fff2bfb13219fd39256a7ac5b2d","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板。\"}","toolCalls":[]}

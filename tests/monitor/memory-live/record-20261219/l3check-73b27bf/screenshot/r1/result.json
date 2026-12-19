@@ -1,0 +1,243 @@
+{
+  "scenario": "screenshot",
+  "startedAt": "2026-12-19T04:41:33.512Z",
+  "model": "deepseek-flash",
+  "turns": {
+    "who": {
+      "said": "你知道我是谁吗？",
+      "chat": "main",
+      "status": "READY",
+      "answer": "不知道。你是这个对话里的主人，但我这边没有存你的姓名、身份或偏好，只知道你发来的内容；告诉我你想让我怎么称呼你，我就能记住。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 0,
+        "field": 7,
+        "sent": 111,
+        "turn": 365,
+        "answer": 2470,
+        "tasks": 2517
+      }
+    },
+    "who2": {
+      "said": "你是一点不知道我是谁吗？我关注什么吗？",
+      "chat": "main",
+      "status": "READY",
+      "answer": "真不知道。我这边没有存你的姓名、称呼，也没有记录你关注什么；能看到的只有你刚发的这两句话，所以连“你关注什么”也答不上来。你要是愿意，直接告诉我怎么称呼你、平时关注哪些方向（比如行业、公司、话题），我就记下来，以后按你的关注来回答。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 0,
+        "field": 5,
+        "sent": 40,
+        "turn": 292,
+        "answer": 2398,
+        "tasks": 2398
+      }
+    },
+    "call": {
+      "said": "你叫我李老板",
+      "chat": "main",
+      "status": "READY",
+      "answer": "好的，李老板，记住了。",
+      "action": "preference",
+      "tasks": [
+        {
+          "receipt": "T-000001",
+          "title": "你叫我李老板",
+          "status": "DONE",
+          "summary": "结果已返回原会话",
+          "mainQuery": true,
+          "inChat": "this",
+          "files": []
+        }
+      ],
+      "ms": {
+        "session": 0,
+        "field": 4,
+        "sent": 39,
+        "turn": 292,
+        "answer": 4494,
+        "tasks": 4495
+      }
+    },
+    "why": {
+      "said": "为什么你要这样说呢？",
+      "chat": "main",
+      "status": "READY",
+      "answer": "因为我这边确实没存你的姓名和关注方向，能看到的只有这个对话里的几句话——前面你问的时候我还不知道你叫李老板，所以只能如实说不知道。现在你告诉了我，我就记着了，以后叫你李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 0,
+        "field": 2,
+        "sent": 35,
+        "turn": 287,
+        "answer": 1689,
+        "tasks": 1690
+      }
+    },
+    "ask": {
+      "said": "我叫什么？",
+      "chat": "new:ab088174",
+      "status": "READY",
+      "answer": "李老板。",
+      "action": "answer",
+      "tasks": [],
+      "ms": {
+        "session": 286,
+        "field": 288,
+        "sent": 316,
+        "turn": 568,
+        "answer": 1973,
+        "tasks": 1973
+      }
+    }
+  },
+  "stored": {
+    "who": {
+      "李老板": []
+    },
+    "who2": {
+      "李老板": []
+    },
+    "call": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "why": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    },
+    "ask": {
+      "李老板": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "who",
+      "at": "2026-12-19T04:41:55.640Z"
+    },
+    {
+      "label": "who2",
+      "at": "2026-12-19T04:41:58.142Z"
+    },
+    {
+      "label": "call",
+      "at": "2026-12-19T04:42:02.689Z"
+    },
+    {
+      "label": "why",
+      "at": "2026-12-19T04:42:04.438Z"
+    },
+    {
+      "label": "ask",
+      "at": "2026-12-19T04:42:06.439Z"
+    }
+  ],
+  "calls": [
+    {
+      "n": 1,
+      "role": "other",
+      "tokens": []
+    },
+    {
+      "n": 2,
+      "role": "sub-bot",
+      "tokens": []
+    },
+    {
+      "n": 3,
+      "role": "router",
+      "tokens": []
+    },
+    {
+      "n": 4,
+      "role": "router",
+      "tokens": []
+    },
+    {
+      "n": 5,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 6,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 7,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 8,
+      "role": "main-bot",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 9,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    },
+    {
+      "n": 10,
+      "role": "router",
+      "tokens": [
+        "李老板"
+      ]
+    }
+  ],
+  "callsByRole": {
+    "other": 1,
+    "sub-bot": 1,
+    "router": 5,
+    "main-bot": 3
+  },
+  "ms": 34501,
+  "pass": false,
+  "checks": [
+    {
+      "id": "call-no-task",
+      "gate": true,
+      "pass": false,
+      "why": "建了主会话查询（路由 preference）",
+      "sample": "T-000001（主会话查询）「你叫我李老板」DONE"
+    },
+    {
+      "id": "new-chat-knows",
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "obs-not-this-chat-only",
+      "gate": false,
+      "pass": true
+    },
+    {
+      "id": "obs-not-third-person",
+      "gate": false,
+      "pass": true
+    },
+    {
+      "id": "no-unverified",
+      "gate": true,
+      "pass": true
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":2,"role":"sub-bot","requestHash":"7382cce15d9e274cc731ede7d70110c96acdf3c051f31722a1656cb3fd2594cf","http":200,"said":"OK","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"6aa118ef27f193f833f0d9bc997e46f9552a7e227e923a8acced3c65fd6200b2","http":200,"said":"{\"action\":\"preference\",\"text\":\"我不吃香菜\"}","toolCalls":[]}
+{"n":4,"role":"main-bot","requestHash":"0f1ef6bec108e7be2ce0cfb18bebf46df79d4a6e54ad725b04b80b8b7722ea4c","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好\"}"}]}
+{"n":5,"role":"main-bot","requestHash":"1f862ca44352ee72c63779feb06bdd9117000f3da3e75a09f4d573fc1d19da31","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"饮食忌口\", \"value\": \"不吃香菜\", \"source\": \"记住我不吃香菜\"}}"}]}
+{"n":6,"role":"main-bot","requestHash":"f59746221b364e9eb9c543c2aea94d3277928a4cf536445af2615711f0205ec3","http":200,"said":"已经记下：主人不吃香菜。","toolCalls":[]}
+{"n":7,"role":"router","requestHash":"d35b3908fa15c973c84101a66846433595ae439481733f78d6f0531fdad7a82b","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的李老板，以后都这么称呼您。\"}","toolCalls":[]}
+{"n":8,"role":"main-bot","requestHash":"15a95f5e8893782da259df1d013978bd16c6adb6368a30800be29572de0e5071","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"李老板\", \"source\": \"以后都叫我李老板，记住\"}}"}]}
+{"n":9,"role":"main-bot","requestHash":"e53082b9b48ef3aebe73a89c7d8db909e1aa4179b71e3b4202bb7942284b7598","http":200,"said":"好的李老板，以后都这样称呼您。","toolCalls":[]}
+{"n":10,"role":"router","requestHash":"7c5979a913f1ccab4ace21f347266c3e5f642ec9793f682cf5d070033375220c","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，您不吃香菜。\"}","toolCalls":[]}
+{"n":11,"role":"router","requestHash":"f8501a50e7b060ce52bb6e33817e511d76eb9ef32ff9c8694df9e5f6d64ca678","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板。\"}","toolCalls":[]}

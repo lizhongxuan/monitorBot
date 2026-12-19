@@ -1,0 +1,83 @@
+{
+  "turns": [
+    {
+      "kind": "main",
+      "chat_id": "823c8079-5192-44b0-ba0e-54cb7e53e32c",
+      "seq": "1",
+      "message": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+      "answer": "记住了，以后给你的文件名都用 qingzhu_ 开头。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "preference",
+        "trackTools": true
+      }
+    },
+    {
+      "kind": "sub",
+      "chat_id": "40756561-45b7-4a02-8109-179aadfd36f9",
+      "seq": "2",
+      "message": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+      "answer": "已接下「整理一份三种常见水果和它们颜色的清单，做成文件」，做好后告诉你。",
+      "status": "READY",
+      "routing": {
+        "state": "done",
+        "action": "work",
+        "taskId": "33594407-0bca-41ad-878f-3380f4956341"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "receipt": "T-000001",
+      "title": "记住",
+      "status": "DONE",
+      "summary": "结果已返回原会话",
+      "parent_chat_id": "823c8079-5192-44b0-ba0e-54cb7e53e32c",
+      "main_turn": "302f7fc6-ce3e-4a30-9d96-c1bd83ad7247",
+      "created_at": "2026-12-19T04:46:57.304Z"
+    },
+    {
+      "receipt": "T-000002",
+      "title": "三种水果颜色清单",
+      "status": "NEEDS_CONFIRM",
+      "summary": "工作区已只有 qingzhu_水果颜色清单.md 且内容核对无误，没有可清理的脚本或配置文件；验收失败源于冻结的 check.mjs 自身在 ES module 作用域使用 r…",
+      "parent_chat_id": "40756561-45b7-4a02-8109-179aadfd36f9",
+      "main_turn": null,
+      "created_at": "2026-12-19T04:47:05.685Z"
+    }
+  ],
+  "preferences": [
+    {
+      "organization_id": "71eb44e8-ff86-44df-8875-af5027ec95ee",
+      "project_id": "d69ac513-ea96-45d3-af57-3b83a6333369",
+      "user_id": "me",
+      "id": "5de52515-2e30-4b6e-8935-48b31616dbc0",
+      "subject_project": "",
+      "topic": "文件命名",
+      "value": "以后给主人的文件，文件名一律用 qingzhu_ 开头",
+      "source": "chat",
+      "created_at": "2026-12-19T04:47:02.678Z",
+      "updated_at": "2026-12-19T04:47:02.678Z",
+      "previous_value": null
+    }
+  ],
+  "decisions": [],
+  "memoryAudit": [
+    {
+      "action": "memory.preference.created",
+      "details": {
+        "topic": "文件命名",
+        "project": ""
+      },
+      "occurred_at": "2026-12-19T04:47:02.669Z"
+    },
+    {
+      "action": "memory.preference.by_moni",
+      "details": {
+        "source": "记住，以后给我的文件，文件名都用 qingzhu_ 开头"
+      },
+      "occurred_at": "2026-12-19T04:47:02.669Z"
+    }
+  ]
+}

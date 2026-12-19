@@ -1,0 +1,9 @@
+{"n":2,"role":"sub-bot","requestHash":"22057c906aa53c5013b60d2e8667545700faf906874b69329fd31e9e43fe2f92","http":200,"said":"OK","toolCalls":[]}
+{"n":1,"role":"other","requestHash":"ec747df6079cded6c46cba28a5df05f7c3bfb71899f580e97239cbd3ed0c5625","http":200,"said":"Connection check","toolCalls":[]}
+{"n":3,"role":"router","requestHash":"7f7049d21e224e3da3d9b5d734d30d2cdd34e4e0bac7a377ca6a9fa129edc178","http":200,"said":"{\"action\":\"preference\",\"text\":\"好的，李老板。以后我都这么称呼你。\"}","toolCalls":[]}
+{"n":4,"role":"main-bot","requestHash":"13153d39b9be4c30e338d801c1bdc2dee58c38d3e4edcdbfd358404e62cecec1","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_find","arguments":"{\"query\": \"user_profile_write 保存主人偏好\"}"}]}
+{"n":5,"role":"main-bot","requestHash":"d5fa5d494542aa9959502a77c43c39697484c9d99ba342ddea1bbbf4ad724e6a","http":200,"said":"","toolCalls":[{"name":"moni4b6ce7a3_moni_call","arguments":"{\"name\": \"user_profile_write\", \"arguments\": {\"topic\": \"称呼\", \"value\": \"称呼用户为“李老板”\", \"source\": \"你叫我李老板\"}}"}]}
+{"n":6,"role":"main-bot","requestHash":"2635bdb0259171a6417094dca36b4ad79f412de1f3aa59d1a0502fba00c2806a","http":200,"said":"好的，李老板。","toolCalls":[]}
+{"n":7,"role":"router","requestHash":"2556b99e81ce2278a37b30762950c0af72878a096b6ea843a89663ebf60d6b39","http":200,"said":"{\"action\":\"answer\",\"text\":\"你叫李老板。\"}","toolCalls":[]}
+{"n":8,"role":"router","requestHash":"25dbc94c6343dd8d04d9bd6596ce885e2711bdd7f1e85ff4baaa064d35a19742","http":200,"said":"{\"action\":\"revoke\"}","toolCalls":[]}
+{"n":9,"role":"router","requestHash":"6d9c9495b6477ca59e98449d962319b6913c05377da855dd666a39d62922148f","http":200,"said":"{\"action\":\"answer\",\"text\":\"李老板，你叫李老板呀 😄 平时我都这么称呼你。\"}","toolCalls":[]}

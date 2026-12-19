@@ -1,0 +1,77 @@
+[
+  {
+    "label": "pref",
+    "said": "记住，以后给我的文件，文件名都用 qingzhu_ 开头",
+    "chat": "main",
+    "status": "READY",
+    "answer": "记住了，今后给你的文件名我都会用 qingzhu_ 开头。",
+    "action": "preference",
+    "tasks": [
+      {
+        "receipt": "T-000001",
+        "title": "记住",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      }
+    ],
+    "ms": {
+      "session": 0,
+      "field": 5,
+      "sent": 41,
+      "turn": 295,
+      "answer": 4504,
+      "tasks": 4505
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  },
+  {
+    "label": "work",
+    "said": "帮我整理一份三种常见水果和它们颜色的清单，做成文件",
+    "chat": "new:0ea6bf7a",
+    "status": "READY",
+    "answer": "清单文件正在整理中，完成后我会把文件发给你。",
+    "action": "chat",
+    "tasks": [
+      {
+        "receipt": "T-000002",
+        "title": "整理一份三种常见水果和它们颜色的清单，做成文件",
+        "status": "DONE",
+        "summary": "结果已返回原会话",
+        "mainQuery": true,
+        "inChat": "this",
+        "files": []
+      },
+      {
+        "receipt": "T-000003",
+        "title": "整理水果颜色清单",
+        "status": "DONE",
+        "summary": "独立验收通过（1 项检查）",
+        "mainQuery": false,
+        "inChat": "other",
+        "files": [
+          "qingzhu_fruits_colors.docx"
+        ]
+      }
+    ],
+    "ms": {
+      "session": 288,
+      "field": 290,
+      "sent": 321,
+      "turn": 574,
+      "answer": 58074,
+      "tasks": 86092
+    },
+    "stored": {
+      "qingzhu_": [
+        "db:monitor_preferences(1)"
+      ]
+    }
+  }
+]
