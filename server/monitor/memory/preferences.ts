@@ -25,7 +25,23 @@ function clean(raw: unknown, max: number, what: string, optional = false): strin
 // shortcut: word lists guess the kind, use and privacy of an item at save time (the planner's items name only their
 // kind); the page can change use. A wrong guess of use only keeps an item from a sub-Bot (unsure is 说话).
 const NAME_TOPIC = /称呼|叫法|名字/;
-const PRIVATE = /过敏|病|药|怀孕|孩子.{0,4}学校|工资|收入|存款|欠款|贷款|体检|医院/;
+// D6: health, family and money (L1a re-check §3: 小学, 房贷 were missed). Words a work format also uses (药品, 医院, 收入,
+// 贷款) count only said of the owner or their family. Migration 101 marks old rows with the same list (keep them in step).
+const PRIVATE = new RegExp([
+  "过敏|生病|病了|病情|病史|患有|确诊|糖尿病|高血压|心脏病|抑郁症|焦虑症|怀孕|孕期|体检|住院|手术|看病|就医|吃药|服药|处方药|在吃.{0,6}药",
+  "(?:孩子|儿子|女儿|小孩|宝宝|老婆|老公|妻子|丈夫|爱人|父母|爸妈|爸爸|妈妈).{0,8}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|医院)",
+  "离婚|婚姻|分居|家暴",
+  "房贷|车贷|月供|(?:我|我们家|家里)(?:的)?.{0,2}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|欠债|负债|借款|余额)",
+].join("|"));
+// A name as it was said: 李老板 of 称呼主人为「李老板」 or 叫主人李老板, 王总 of 主人叫王总 (L1a re-check §3). Migration 101
+// reads old names with the same patterns in SQL (keep them in step).
+const NAME_QUOTED = /[「“"『]([^」”"』]+)[」”"』]/;
+const NAME_LEAD = /^(?:请|以后|今后|往后)?(?:都|就)?(?:(?:称呼|叫|喊)(?:主人|用户|我|您)?(?:为|作|做)?|(?:主人|用户|我|您)(?:的)?(?:称呼|名字)?(?:就)?(?:是|为|叫)?|(?:称呼|名字)(?:是|为)?)[:：\s]*/;
+const NAME_TAIL = /(?:吧|就行|就好|就可以)?[。．.!！~～\s]*$/;
+export function nameOf(value: string): string {
+  const said = value.trim();
+  return (said.match(NAME_QUOTED)?.[1] ?? said.replace(NAME_LEAD, "").replace(NAME_TAIL, "")).trim() || said;
+}
 const LIFE = /吃|喝|饮食|睡|运动|健身|作息/;
 const DELIVERY = /格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板/i;
 const text = (topic: string, value: string) => topic + " " + value;
@@ -52,12 +68,30 @@ export const KEEP_LINES = {
   secret: "这个我不记：密码、证件号、卡号和别人的联系方式都不存。",
   private: "这个我不记：健康、家庭和钱这类私事都不存。",
 } as const;
-// 15–19 digits (an ID or a bank card), a number named as one, a one-time code. shortcut: any long digit run counts,
-// an order number too (the safe side).
-const ID_OR_CARD = /(?<![\dA-Za-z])(?:\d[ -]?){14,18}[\dXx](?![\dA-Za-z])|(?:身份证|证件|护照|银行卡|信用卡|卡号|社保)(?:号码|号)?\s*(?:是|为|[:：])?\s*[A-Za-z0-9]{6,}|验证码\s*(?:是|为|[:：])?\s*\d{4,8}/;
-// A phone, an email or a street address, unless the owner says it is their own (别人的数据, by the server, not the model).
+// A number named as an ID or card, a one-time code; or a run of 15–19 digits that is one: next to 卡/证件 words, or, with
+// no order words around it, an 18-digit ID with a right check digit, 15 digits (the old ID), or a card number passing Luhn.
+// shortcut: an order number that passes Luhn with no order word near it is still refused (about 1 in 10, the safe side).
+const NAMED_NUMBER = /(?:身份证|证件|护照|银行卡|信用卡|卡号|社保)(?:号码|号)?\s*(?:是|为|[:：])?\s*[A-Za-z0-9]{6,}|验证码\s*(?:是|为|[:：])?\s*\d{4,8}/;
+const LONG_NUMBER = /(?<![\dA-Za-z])(?:\d[ -]?){14,18}[\dXx](?![\dA-Za-z])/g;
+const CARD_WORDS = /卡|身份证|证件|护照|账号|账户|社保/;
+const ORDER_WORDS = /订单|单号|编号|流水|工单|运单|快递|批次/;
+const luhn = (d: string) => /^\d+$/.test(d) && [...d].reverse().reduce((s, c, i) => { const n = Number(c) * (i % 2 ? 2 : 1); return s + (n > 9 ? n - 9 : n); }, 0) % 10 === 0;
+const ID_WEIGHTS = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+const chinaId = (d: string) => /^\d{17}[\dX]$/i.test(d)
+  && "10X98765432"[ID_WEIGHTS.reduce((s, w, i) => s + w * Number(d[i]), 0) % 11] === d[17]!.toUpperCase();
+function secretNumber(all: string): boolean {
+  if (NAMED_NUMBER.test(all)) return true;
+  return [...all.matchAll(LONG_NUMBER)].some(m => {
+    const d = m[0].replace(/[ -]/g, "");
+    return CARD_WORDS.test(all) || (!ORDER_WORDS.test(all) && (d.length === 15 || chinaId(d) || luhn(d)));
+  });
+}
+// A phone, an email or a street address of someone else (别人的数据, by the server, not the model). Said in chat it counts
+// unless the owner says it is theirs (我的…); typed on the settings page it counts only when it names someone (小陈的手机).
 const CONTACT = /(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|(?<!\d)0\d{2,3}-\d{7,8}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:住址|地址|住在|家住|家在)[^。，,；;\n]{0,20}?(?:路|街|号|区|市|省|县|村|小区|栋|单元|室)/;
 const OWN_CONTACT = /我(?:的|家)?(?:手机|电话|号码|邮箱|地址|住址)|我(?:住在|家住|家在)/;
+const WHOSE = /([\u4e00-\u9fa5A-Za-z]{1,6})的(?:手机|电话|号码|邮箱|地址|住址|微信)/;
+const someoneElse = (s: string) => { const who = s.match(WHOSE)?.[1]; return !!who && !/(?:我|我们|自己|本人)$/.test(who); };
 // Not a standing wish (the owner's words only): a guess, a question, this one time.
 const GUESS = /假如|假设|如果我是|要是我是|假装|比如说?我是|万一我是/;
 const QUESTION_END = /[?？]\s*$|[吗呢][。!！~\s]*$/;
@@ -67,11 +101,14 @@ const ASKS = /什么|谁|哪|几[个次条]|多少/;
 const ONCE = /这次|这一次|本次|这回|这一回|今天|今晚|明天|刚才|这份/;
 const LASTING = /以后|今后|往后|每次|一直|一律|从今|开始|总是|永远|都/;
 
-/** The do-not-remember list over one item; the owner's words (quote) also decide a guess, a question and a one-off. */
-export function refusalOf(topic: string, value: string, quote = ""): Refusal | undefined {
+/**
+ * The do-not-remember list over one item; the owner's words (quote) also decide a guess, a question and a one-off.
+ * onPage: the owner typed it on the settings page themselves (a contact counts only when it names someone else).
+ */
+export function refusalOf(topic: string, value: string, quote = "", onPage = false): Refusal | undefined {
   const all = [topic, value, quote].join("\n");
-  if (SECRET.test(all) || ID_OR_CARD.test(all)) return "secret";
-  if (CONTACT.test(all) && !OWN_CONTACT.test(all)) return "contact";
+  if (SECRET.test(all) || secretNumber(all)) return "secret";
+  if (CONTACT.test(all) && (onPage && !quote ? someoneElse(all) : !OWN_CONTACT.test(all))) return "contact";
   if (PRIVATE_ITEMS === "refuse" && isPrivate(topic, value + " " + quote)) return "private";
   if (!quote) return undefined;
   if (GUESS.test(quote)) return "guess";
@@ -130,7 +167,9 @@ export interface Fields {
  * Write one active item. A name replaces the member's name in place (one per member, any topic); anything else
  * replaces its topic's value in that project. What it replaced stays in previous_value and previous_quote (D5 撤回).
  */
-export async function writeItem(tx: StoreTransaction, f: Fields): Promise<{ row: Row; created: boolean; before?: string }> {
+export async function writeItem(tx: StoreTransaction, given: Fields): Promise<{ row: Row; created: boolean; before?: string }> {
+  // A name is kept as the name itself (王总, not 主人叫王总), so every reader says it the same way.
+  const f = given.kind === "name" ? { ...given, value: nameOf(given.value) } : given;
   const project = f.kind === "name" ? "" : f.project;
   const old = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' AND
       ${f.kind === "name" ? "kind='name'" : "subject_project=$4 AND topic=$5"} FOR UPDATE`,
@@ -164,7 +203,7 @@ export async function savePreference(tx: StoreTransaction, body: PreferenceBody,
   const topic = clean(body.topic, 100, "偏好名称");
   const value = clean(body.value, 500, "偏好内容");
   const project = clean(body.project, 200, "适用项目", true);
-  const why = refusalOf(topic, value);
+  const why = refusalOf(topic, value, "", source === "settings");
   if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
   const kind = isName(topic) ? "name" : "preference";
   const { row, created } = await writeItem(tx, { kind, topic, value, project, use: useIn(body.use) ?? useOf(topic, value), sensitive: isPrivate(topic, value), source });
@@ -181,18 +220,22 @@ export async function updatePreference(tx: StoreTransaction, id: string, patch: 
   const value = patch.value === undefined ? current.value : clean(patch.value, 500, "偏好内容");
   const project = patch.project === undefined ? current.subject_project : clean(patch.project, 200, "适用项目", true);
   const use = patch.use === undefined ? current.use : useIn(patch.use) ?? fail(400, "适用范围无效。");
-  const why = refusalOf(topic, value);
+  const why = refusalOf(topic, value, "", true);
   if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
   const clash = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active' AND subject_project=$4 AND topic=$5 AND id<>$6`,
     [...owner(tx), project, topic, id])).rowCount;
   if (clash) fail(409, "同一项目下已有同名偏好。");
+  // One name per member (L1a re-check §1): an edit that makes a preference a name-like topic becomes the name, if there is none.
+  const kind = current.kind === "name" || isName(topic) ? "name" : current.kind;
+  if (kind === "name" && current.kind !== "name" && (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active'
+      AND kind='name'`, owner(tx))).rowCount) fail(409, "已经有称呼了，改称呼那一行就行。");
   // D5: keep the value before this change so "不对" can put it back. The page's edit is not the owner's said words.
-  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,use=$8,updated_at=clock_timestamp(),
+  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,use=$8,kind=$9,updated_at=clock_timestamp(),
       previous_value=CASE WHEN value IS DISTINCT FROM $6 THEN value ELSE previous_value END,
       previous_quote=CASE WHEN value IS DISTINCT FROM $6 THEN quote ELSE previous_quote END,
       quote=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE quote END, chat_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE chat_id END,
       turn_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE turn_id END, source=CASE WHEN value IS DISTINCT FROM $6 THEN 'settings' ELSE source END
-    WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), id, topic, value, project, use])).rows[0]!;
+    WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), id, topic, kind === "name" ? nameOf(value) : value, project, use, kind])).rows[0]!;
   await appendAudit(tx, { action: "memory.preference.updated", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { kind: row.kind, project } });
   return view(row);
 }

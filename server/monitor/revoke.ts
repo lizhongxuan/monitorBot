@@ -419,8 +419,10 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     [...owner(tx), id, cardId, change.type, change.objectId, key, change.what.slice(0, 300), JSON.stringify(change.before), JSON.stringify(change.after), change.changeClass]);
   await tx.query(`UPDATE monitor_revoke_cards SET status = 'REVOKED', picked = $5, resolved_at = clock_timestamp() WHERE ${scoped} AND id = $4`,
     [...owner(tx), cardId, key]);
+  // Memory line §7: a memory item's revoke keeps ids and its class in the audit, not the owner's value (the revocation row
+  // keeps what 恢复 needs, until the 7-day cleanup).
   await appendAudit(tx, { action: "revoke.applied", objectType: change.type, objectId: change.objectId, outcome: "SUCCEEDED",
-    details: { revocationId: id, cardId, key, changeClass: change.changeClass, before: change.before, after: change.after } });
+    details: { revocationId: id, cardId, key, changeClass: change.changeClass, ...(change.type === "preference" ? {} : { before: change.before, after: change.after }) } });
   if (change.type === "proxy") return { revocationId: id, what: change.what, changeClass: change.changeClass,
     notice: `已改答案：${String(change.after.answer)}。原来替你答的已作废，子 Bot 按新答案重做这一步。` };
   return { revocationId: id, what: change.what, changeClass: change.changeClass, ...(trial ? { trial } : {}),
