@@ -769,7 +769,7 @@ node --test tests/monitor/flywheel-evaluation-check.mjs
 node tests/monitor/flywheel-review.mjs
 ```
 
-**完成产品验收还需要四份证据。** 一份从原始交办到最终回执的脱敏关联，一份带回归与未知的新旧版报告，一份故障注入与局部撤回记录，一份反映真实交付和用户负担的成熟窗口报告。没有实测就保持待验证。涉及可见交互先改[唯一设计稿](../../design/monitorbot-design.html)，涉及 Bot 的变更要经真实 OpenMausBot 与真模型跑通受影响路径，在[实施 TODO](./MonitorBot个人助理实施任务TODO.md)记录后才能勾选。
+**完成产品验收还需要四份证据。** 一份从原始交办到最终回执的脱敏关联，一份带回归与未知的新旧版报告，一份故障注入与局部撤回记录，一份反映真实交付和用户负担的成熟窗口报告。没有实测就保持待验证。涉及可见交互先改唯一设计稿，涉及 Bot 的变更要经真实 OpenMausBot 与真模型跑通受影响路径，在[实施 TODO](./MonitorBot个人助理实施任务TODO.md)记录后才能勾选。
 
 ---
 

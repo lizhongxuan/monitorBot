@@ -124,7 +124,7 @@
 
 2026-12-15 02:01（北京时间） · [截图相同宽度 813px](images/native-assistant-813.png) · [手机 390px](images/native-assistant-390.png) · [窄屏 320px](images/native-assistant-320.png)
 
-- 工作区助手 `web/monitor/src/NativeBots.tsx` 与样式 `native-bots.css`（这两个文件已在提交 b047352 删除，助手设置现在是 [BotSettings.tsx](../web/monitor/src/BotSettings.tsx)）按列对齐名称、服务商、模型和操作。仅缩短显示名称，保留原始服务商和模型标识作为悬停提示。同步[交互稿](../design/monitorbot-design.html)。
+- 工作区助手 `web/monitor/src/NativeBots.tsx` 与样式 `native-bots.css`（这两个文件已在提交 b047352 删除，助手设置现在是 [BotSettings.tsx](../web/monitor/src/BotSettings.tsx)）按列对齐名称、服务商、模型和操作。仅缩短显示名称，保留原始服务商和模型标识作为悬停提示。同步交互稿。
 - 本地演示验证新建、编辑和返回列表，未提交配置修改。三种宽度均无横向溢出。另用模拟数据检查超长名称、模型和待绑定助手，卡片等高。构建和四组浏览器回归通过，[自动检查](../tests/monitor/reuse-goals-workbench.mjs)包含列对齐和切换后恢复对话。
 
 ## 对话 Markdown 排版
@@ -142,13 +142,13 @@
 - 本机演示工作区实测打开资料助手、从历史选较早一条、切到写作助手再返回、主动新建和刷新。恢复选择的旧会话，文字草稿隔离。写作助手在该工作区没有历史，另用两组已有历史的合成数据验证双向切换和刷新。上次选择仅保存在当前标签页，未保存选择时按助手读取最近更新的对话。
 - 「＋」仅含附加文件、做到完成、Show and tell。用内存文本验证选择和移除，用模拟视频流验证单帧预览与自动停止。没有共享真实屏幕或外发文件。离线交互稿验证了工具菜单、模拟目标、切换和返回，截图使用占位示例。
 - 对照本机 OpenMausBot 0.1.198 的消息、附件与目标卡逻辑。隔离库及模拟上游验证搜索问题保持原助手、原文、原线程，旧独立搜索配置不再分流。另验证目标归属、执行中和完成、附件引用、重复请求与访问控制。本轮没有向真实模型发送新问题或文件，未验证实际联网质量。
-- `npm run build`、`npm test`（40 个文件，377 项）和 `npm run e2e:workbench`（四组）通过。测试库已清理。主要改动在 `web/monitor/src/ChatWorkspace.tsx`、`composer-tools.ts`、`NativeBots.tsx`、`server/routes/monitor/chat.ts`、`native-run.ts` 与[交互稿](../design/monitorbot-design.html)。
+- `npm run build`、`npm test`（40 个文件，377 项）和 `npm run e2e:workbench`（四组）通过。测试库已清理。主要改动在 `web/monitor/src/ChatWorkspace.tsx`、`composer-tools.ts`、`NativeBots.tsx`、`server/routes/monitor/chat.ts`、`native-run.ts` 与交互稿。
 
 ## 处理台精简
 
 处理台现名「异常」，「全部事件」现为「全部异常」，见文首对照。
 
-2026-12-15 01:34（上海时间）核对本机 [处理台](http://127.0.0.1:4276/#desk/todo) 及[离线交互稿](../design/monitorbot-design.html)。桌面、手机为本机演示数据。处置写入使用隔离测试库，未操作用户的工单，未向生产环境发布。
+2026-12-15 01:34（上海时间）核对本机 [处理台](http://127.0.0.1:4276/#desk/todo) 及离线交互稿。桌面、手机为本机演示数据。处置写入使用隔离测试库，未操作用户的工单，未向生产环境发布。
 
 - [桌面](images/desk-overview.png) · [手机](images/desk-mobile.png) · [处置弹窗](images/desk-action.png) · [展开原始证据](images/desk-evidence.png) · [离线稿](images/desk-design.png)
 - [对话](images/workspace-chat.png) · [监控](images/workspace-monitors.png) · [系统健康](images/workspace-health.png)
@@ -213,7 +213,7 @@
 - **过程核对**　早期试跑有一次读取工具参数错误导致拒绝。已补充通用工具使用说明，保留拒绝或失败记录，未经成功打开的链接标记未核验。最终网页运行展开 13 条步骤，刷新后仍为 13 条，长任务可返回并高亮发起消息。已验证切换助手草稿隔离、创建和编辑助手、390px 窄屏无横向溢出，离线设计稿可切换助手并演示查询。
 - **回归**　`npm run build` 通过，`npm test` 39 个文件、366 项通过，`npm run e2e:workbench` 4 组通过。自动化使用本地测试库和合成数据，与上面的真实模型联调分开。
 - **范围**　仅本机隔离演示超级管理员。当前会话打开时约每 1.2 秒回查，离开后待授权的网页调用可能暂停，重新打开原会话继续。仅按策略放行单次访客浏览器读取操作。未开放生产多用户、终端、文件、外部 MCP 或自定义 Skills。密钥管理入口指向本机底座，新浏览器可能需配对。
-- [桌面回答](images/native-answer.png) · [展开步骤](images/native-desktop.png) · [窄屏回答](images/native-narrow-answer.png) · [窄屏步骤](images/native-mobile.png) · [助手配置](images/native-config.png) · [接口示例](http-api.md#对话连接监控与健康明细) · [设计稿](../design/monitorbot-design.html)
+- [桌面回答](images/native-answer.png) · [展开步骤](images/native-desktop.png) · [窄屏回答](images/native-narrow-answer.png) · [窄屏步骤](images/native-mobile.png) · [助手配置](images/native-config.png) · [接口示例](http-api.md#对话连接监控与健康明细) · 设计稿
 
 ## 既有工作台验证
 

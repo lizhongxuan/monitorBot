@@ -2,7 +2,7 @@
 
 **目前可用的工作台**　面向个人电脑的 AI 助手。打开就能查本机记录、登记监控需求。接入模型后，你只和一个主 Bot（默认叫 moni）对话，它按任务创建并管理子 Bot，每个任务一个子会话。打开时回到主会话。只有未来使用云服务时才考虑 MonitorBot 账号。
 
-[打开这台电脑上的工作台](http://127.0.0.1:4170/#chat/main)（默认端口 4170；`.env` 改过 `PORT` 时换成对应端口） · [使用手册](docs/MonitorBot用户使用手册.md) · [现有工作台交互稿](design/monitorbot-design.html)
+[打开这台电脑上的工作台](http://127.0.0.1:4170/#chat/main)（默认端口 4170；`.env` 改过 `PORT` 时换成对应端口） · [使用手册](docs/MonitorBot用户使用手册.md)
 
 ## 本地开发
 
@@ -58,9 +58,9 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 ### 个人助理 · CO-0011
 
-[需求与设计评审](docs/个人助理/CO-0011-个人Agent客户端需求与设计评审.md) · [设计方案](docs/个人助理/MonitorBot个人助理设计方案.md) · [实施任务 TODO](docs/个人助理/MonitorBot个人助理实施任务TODO.md) · [设计稿（对话 · 任务）](design/monitorbot-design.html#tasks/all)
+[需求与设计评审](docs/个人助理/CO-0011-个人Agent客户端需求与设计评审.md) · [设计方案](docs/个人助理/MonitorBot个人助理设计方案.md) · [实施任务 TODO](docs/个人助理/MonitorBot个人助理实施任务TODO.md)
 
-目标为一个主助手统筹多个任务，首期仅在本机交办、修改和暂停。原型沿用[原设计稿](design/monitorbot-design.html)，点输入框「＋」→「另开子会话」体验模拟任务，实际实现进度按个人助理清单单独验收。
+目标为一个主助手统筹多个任务，首期仅在本机交办、修改和暂停。界面以最新代码的工作台为准，点输入框「＋」→「另开子会话」体验模拟任务，实际实现进度按个人助理清单单独验收。
 
 ### 现有工作台与工程记录
 
