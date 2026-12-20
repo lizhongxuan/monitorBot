@@ -27,6 +27,3 @@
   border: 1px solid var(--edge);
   border-radius: 9px;
 }
-.local-delivery [role="alert"] {
-  color: var(--danger);
-}

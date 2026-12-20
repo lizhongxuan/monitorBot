@@ -33,6 +33,13 @@ function Follow({ value }: { value: LocalDeliveryView }) {
   const { watch: w, revision, caseId } = value;
   if (!w) return null;
   const disabled = busy || pending === w.generation;
+  const feedback = error ? (
+    <div className="mb-error" role="alert">
+      {error}
+    </div>
+  ) : disabled ? (
+    <small role="status">正在核对状态…</small>
+  ) : null;
   async function decide(action: "allow" | "decline" | "stop") {
     if (disabled || !w) return;
     setBusy(true);
@@ -74,6 +81,7 @@ function Follow({ value }: { value: LocalDeliveryView }) {
                 }}
               />
             </label>
+            {feedback}
             <small>
               在访达选中报价文件夹，按 ⌥⌘C 复制路径。请只放本次报价和原件。仅读取本层 CSV 和 JSON，最多 32 份，共 8
               MB。不改原件，不预订。
@@ -115,10 +123,9 @@ function Follow({ value }: { value: LocalDeliveryView }) {
           )}
           {w.state === "expired" && w.checked && " · 此后未读取"}
           {w.problem && <div>{w.problem}</div>}
+          {feedback}
         </div>
       )}
-      {disabled && <small role="status">正在核对状态…</small>}
-      {error && <small role="alert">{error}</small>}
     </>
   );
 }

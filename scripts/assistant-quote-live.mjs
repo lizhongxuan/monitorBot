@@ -289,6 +289,12 @@ await withStack(
                 el.getBoundingClientRect().left >= 0,
             ),
         );
+        const errorBox = await error.boundingBox(),
+          composeBox = await page.locator(".mb-compose form").boundingBox();
+        assert.ok(
+          errorBox.y + errorBox.height <= composeBox.y && errorBox.y > 0,
+          "directory error must stay above the composer",
+        );
         await page.screenshot({ path: join(out, "retry.png") });
       }
       await page.getByLabel("本机报价文件夹").fill(quotes);
