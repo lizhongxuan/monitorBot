@@ -226,14 +226,14 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     </>;
     return <div className="mine-row" id={"mine-row-" + rowId(p.id)} tabIndex={-1} key={p.id}>
       <div className="grow">
-        <div className="mine-name"><span>{p.name}{watch && ` · ${watch.repo}`}</span></div>
+        <div className="mine-name"><span>{watch ? "GitHub · "+watch.repo : p.name}</span></div>
         {watch && state ? <>
           <b className="mine-value">{loadError ? "暂时无法确认监控状态" :
             `已连接 · ${state.title === "尚未开始" ? "监控未开启" : state.title}`}</b>
           {!loadError && <>
             {watch.rule === "PENDING" && <span className="mine-meta">先确认提醒条件，再决定是否允许定时采集。</span>}
             {watch.collection === "PENDING" && watch.rule === "APPROVED" && <span className="mine-meta">试读成功，尚未允许定时采集。</span>}
-            <span className="mine-meta">{cadence(watch.seconds)}匿名读取默认分支的最新提交编号。首次只记录，变化时在应用内提醒。</span>
+            <span className="mine-meta">{cadence(watch.seconds)}匿名读取{watch.branch ? watch.branch+" 分支" : "默认分支"}的最新提交编号。首次只记录，变化时在应用内提醒。</span>
             {watch.checkedAt && <span className="mine-meta">上次检查成功于{when(watch.checkedAt)}{watch.sha && ` · ${watch.sha.slice(0,10)}`}</span>}
             {state.tone==="error" && <span className="mine-meta">{state.note}</span>}
           </>}

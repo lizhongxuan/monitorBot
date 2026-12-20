@@ -319,6 +319,11 @@ export const monitorApi = {
     }),
   }),
 
+  switchBranch: (id:string, revision:string, branch:string|null) =>
+    request<{repo:string;branch:string|null;revision:string}>("/api/monitor/rules/"+encodeURIComponent(id)+"/watch", {
+      method:"POST",body:JSON.stringify({requestId:crypto.randomUUID(),revision,action:"switchBranch",branch}),
+    }),
+
   watchAction: (id: string, revision: string, action: import("./types").WatchAction) =>
     request<unknown>("/api/monitor/rules/" + encodeURIComponent(id) + "/watch", {
       method: "POST", body: JSON.stringify({requestId: crypto.randomUUID(), revision, action}),

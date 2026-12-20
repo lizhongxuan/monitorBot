@@ -1,6 +1,11 @@
-// Opt-in real conversation. Only synthetic text and fixtures in a disposable stack.
+// Disposable stack. Defaults to a fixture. LIVE_GITHUB_REPOSITORY=owner/name
+// tests a real public branch (LIVE_GITHUB_BRANCH, default release). Its HEAD
+// and first parent must be available locally. No pushes or external alerts.
+// LIVE_GITHUB_ADD_BRANCH also creates an independent second named watch.
 // Run after npm run build with OMB_SOURCE, FLYA_MODEL and DEEPSEEK_API_KEY as in flywheel-e2e.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { probeBranch } from "../server/monitor/github-watch.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { withStack, until } from "../tests/monitor/flywheel-e2e/stack.mjs";
@@ -24,7 +29,8 @@ await withStack(dir, async ctx=>{
     project_id AS "projectId",user_id AS "userId" FROM monitor_chats WHERE kind='main'`))[0]);
   const database=new MonitorDatabase(new Pool({connectionString:ctx.db.appUrl}));
 
-  const scope=chat, repo="example/project", page=ctx.page, url=ctx.url, config={sessionSecret:randomUUID()};
+  const live=process.env.LIVE_GITHUB_REPOSITORY, branch=process.env.LIVE_GITHUB_BRANCH || "release";
+  const scope=chat, repo=live || "example/project", page=ctx.page, url=ctx.url, config={sessionSecret:randomUUID()};
   page.setDefaultTimeout(20000);
   try{
     await seedWatch(database,scope,repo);
@@ -143,15 +149,97 @@ await withStack(dir, async ctx=>{
       await page.getByRole("button",{name:"关闭详情"}).click();
     }
     assert.equal(await tasks(),0);
-    // A branch request registers the actual condition and leaves the live watch intact.
-    const request=await say(ctx,"请把 example/project 的提交监控改为只盯 release 分支。");
+    const request=await say(ctx,"请把 "+repo+" 的提交监控改为只盯 "+branch+" 分支。");
     const route=await routed(ctx,request);
-    const [registered]=await ctx.sql("SELECT description FROM monitor_requests WHERE description LIKE '%release%'");
-    assert(registered?.description.includes("example/project"),JSON.stringify(route));
-    const tasksCreated=await ctx.sql(`SELECT status,native_run->>'mainTurn' AS origin,native_run->'steps'->0->>'label' AS step
-      FROM monitor_tasks`);
-    assert.deepEqual(tasksCreated,[{status:"DONE",origin:request.id,step:"登记监控需求"}]);
-    assert.equal((await api("rules")).items.filter(r=>r.watch?.repo===repo && r.watch.active).length,1);
+    const [record]=await ctx.sql("SELECT answer,refs FROM monitor_chat_turns WHERE id=$1",[request.id]);
+    console.log("branch plan",route,record);
+    assert.equal(record.refs[0]?.kind,"branch");
+    assert.equal(record.refs[0].branch,branch);
+    assert.equal(await tasks(),0);
+    const current=async()=> (await api("rules")).items.find(r=>r.id===watch.id).watch;
+    assert.equal((await current()).branch,null);
+    const confirm=page.getByRole("button",{name:"确认切换到 "+branch});
+    await confirm.waitFor();
+    if (live) {
+      const {trial}=await probeBranch(repo,branch);
+      assert(trial.ok,trial.reason);
+      const head=trial.sample[0].sha;
+      // Replay a real parent in this isolated database only. The next poll
+      // and verification poll read GitHub through the unmodified worker.
+      const parent=execFileSync("git",["rev-parse","--verify",head+"^1"],{encoding:"utf8"}).trim();
+      const post=page.waitForResponse(res=>res.url().endsWith("/watch") && res.request().method()==="POST");
+      await confirm.click();
+      const response=await post;
+      console.log("switch",response.status(),await response.text());
+      assert.equal(response.status(),200);
+      await page.reload();
+      await page.getByText("已切换到 "+branch+" 分支",{exact:false}).first().waitFor();
+      const switched=await current();
+      assert(switched.active && switched.branch===branch && switched.sha===null && switched.collectorId===watch.watch.collectorId);
+      assert.equal((await poll(parent,true,200,branch)).status,"DONE");
+      const initial=await evaluate();
+      assert.deepEqual((await api("events/"+initial)).event.github,{repo,branch,sha:parent,previous:null,baseline:true});
+      await deliver(0);
+      const actual=await poll();
+      console.log("real poll",actual);
+      assert.equal(actual.status,"DONE");
+      const changed=await evaluate();
+      await deliver();
+      const receipt=await api("events/"+changed);
+      assert.equal(receipt.notifications[0].status,"DELIVERED");
+      assert.deepEqual(receipt.event.github,{repo,branch,sha:head,previous:parent,baseline:false});
+      assert(receipt.event.title.includes(branch),receipt.event.title);
+      assert.equal((await poll()).status,"DONE");
+      await deliver(0);
+      assert.equal((await current()).sha,head);
+      await page.reload();
+      const alert=page.locator('.mb-chat-notice a[href="#desk/events/'+changed+'"]');
+      await alert.waitFor();
+      assert.equal(await alert.count(),1);
+      console.log("alert",await alert.innerText(),parent,head);
+      assert((await alert.innerText()).includes(branch));
+      await alert.click();
+      const link=page.locator(".incident").getByRole("link",{name:/对比变化/});
+      assert.equal(await link.getAttribute("href"),"https://github.com/"+repo+"/compare/"+parent+"..."+head);
+      assert.equal((await api("events/"+change)).event.github.branch,undefined);
+      assert.equal((await api("rules")).items.filter(r=>r.watch?.repo===repo).length,1);
+      const add=process.env.LIVE_GITHUB_ADD_BRANCH;
+      if (add) {
+        const close=page.getByRole("button",{name:"关闭详情"});
+        if (await close.isVisible()) await close.click();
+        else await page.goto(url+"/#chat/main");
+        await alert.waitFor();
+        await page.getByLabel(/给 .+ 发消息/).waitFor();
+        const create=await say(ctx,"保留原来的监控，另外新建一条 GitHub "+repo+" 的 "+add+" 分支提交监控，最新提交变化时在应用内提醒我。");
+        const creation=await routed(ctx,create);
+        console.log("second branch",creation);
+        const install=(await api("setting-asks")).items.find(a=>a.kind==="plugin.install" && a.status==="OPEN");
+        assert(install,JSON.stringify(creation));
+        const consent=await ctx.api("setting-asks/"+install.id+"/answer",{yes:true});
+        assert.equal(consent.status,200,JSON.stringify(consent.body));
+        const second=async()=> (await api("rules")).items.find(r=>r.watch?.repo===repo && r.watch.branch===add);
+        for (const action of ["confirmRule","start"]) {
+          const item=await second();
+          assert(item && item.id!==watch.id);
+          const result=await ctx.api("rules/"+item.id+"/watch",{requestId:randomUUID(),action,revision:item.watch.revision});
+          assert.equal(result.status,200);
+        }
+        const secondWatch=await second();
+        const other=await watchFixture({database,scope,repo,config,page,url,collector:secondWatch.watch.collectorId});
+        assert.equal((await other.poll(undefined,true)).status,"DONE");
+        const secondBaseline=await other.evaluate();
+        await other.deliver(0);
+        const otherHead=(await probeBranch(repo,add)).trial.sample[0].sha;
+        assert.deepEqual((await api("events/"+secondBaseline)).event.github,{repo,branch:add,sha:otherHead,previous:null,baseline:true});
+        assert.equal((await second()).watch.sha,otherHead);
+        const duplicate=await ctx.api("rules/"+watch.id+"/watch",{requestId:randomUUID(),action:"switchBranch",revision:(await current()).revision,branch:add});
+        assert.equal(duplicate.status,409);
+        assert.equal((await current()).sha,head);
+        assert.equal((await current()).branch,branch);
+        assert.deepEqual((await api("events/"+changed)).event.github,receipt.event.github);
+        console.log("other branch first check",otherHead,"duplicate switch",duplicate.status);
+      }
+    }
     assert.deepEqual(ctx.pageErrors,[]);
     console.log("PASS: baseline, commit change, recovered read failure and branch request in real MonitorBot, OpenMausBot and model");
   } finally {await database.close();}

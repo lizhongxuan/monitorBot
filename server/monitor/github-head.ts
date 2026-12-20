@@ -1,4 +1,4 @@
-// A proposed source reads one public default-branch HEAD. No arbitrary URL,
+// A proposed source reads one public branch HEAD. No arbitrary URL,
 // credentials, command or repository content comes from a model or a task file.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -25,35 +25,72 @@ export function quotesRepository(text: string, repo: string): boolean {
   return false;
 }
 
-export function headManifest(repository: string): Manifest {
-  if (!validRepository(repository)) throw new Error("Invalid GitHub repository");
+// Use short branch names, never revision expressions, globs, tags or paths supplied as URLs.
+export function validBranch(value: unknown): value is string {
+  return typeof value==="string" && value.length>0 && Buffer.byteLength(value)<=200
+    && !/^[.-]|\.$|[\s\p{C}~^:?*\[\\]|\.\.|@\{/u.test(value)
+    && value!=="@" && value!=="HEAD" && !value.startsWith("refs/")
+    && value.split("/").every(part=>part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+export const branchLabel = (branch:unknown) => validBranch(branch) ? branch+" 分支" : "默认分支";
+export function headManifest(repository:string, branch?:string):Manifest {
+  if (!validRepository(repository) || (branch!==undefined && !validBranch(branch))) throw new Error("Invalid GitHub target");
+  // Preserve existing approvals byte for byte. A named watch uses public Git ref
+  // discovery: one anonymous GET, no code, ref resolution, credentials or push.
+  const key=repository.toLowerCase()+(branch ? "\0"+branch : "");
   return {
-    id: "github-" + createHash("sha256").update(repository.toLowerCase()).digest("hex").slice(0, 24),
-    name: "GitHub", version: 1, kind: "source", adapter: "http_poll", needs: [],
-    provides: { objects: [HEAD_OBJECT], fields: ["repository", "sha"], idField: "repository", mode: "snapshot",
-      freshnessSeconds: HEAD_INTERVAL, minIntervalSeconds: HEAD_INTERVAL },
-    endpoints: [{ method: "GET", url: `https://api.github.com/repos/${repository}/commits`, params: { per_page: 1 }, rateLimitPerMinute: 1 }],
+    id:"github-"+createHash("sha256").update(key).digest("hex").slice(0,24),
+    name:"GitHub",version:1,kind:"source",adapter:"http_poll",needs:[],
+    provides:{objects:[HEAD_OBJECT], fields:branch ? ["repository","branch","sha"] : ["repository","sha"],
+      ...(branch ? {branch} : {}),idField:"repository",mode:"snapshot",freshnessSeconds:HEAD_INTERVAL,minIntervalSeconds:HEAD_INTERVAL},
+    endpoints:branch
+      ? [{method:"GET",url:"https://github.com/"+repository+".git/info/refs",params:{service:"git-upload-pack"},rateLimitPerMinute:1}]
+      : [{method:"GET",url:"https://api.github.com/repos/"+repository+"/commits",params:{per_page:1},rateLimitPerMinute:1}],
   };
 }
 
-export function headRepository(m: Manifest): string | undefined {
-  const repo = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/commits$/.exec(m.endpoints[0]?.url ?? "")?.[1];
-  return validRepository(repo) && isDeepStrictEqual(m, headManifest(repo)) ? repo : undefined;
+export function headRepository(m:Manifest):string|undefined {
+  const branch=m.provides?.branch;
+  if (branch!==undefined && !validBranch(branch)) return;
+  const pattern=branch ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\.git\/info\/refs$/ : /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/commits$/;
+  const repo=pattern.exec(m.endpoints[0]?.url ?? "")?.[1];
+  return validRepository(repo) && isDeepStrictEqual(m,headManifest(repo,branch)) ? repo : undefined;
 }
 
-export function headScope(repository: string) {
-  return { plugin: headManifest(repository).id, description: repository };
+export function headScope(repository:string, branch?:string) {
+  return {plugin:headManifest(repository,branch).id,description:repository,...(branch ? {branch} : {})};
 }
 
-export function headTarget(objectType: unknown, scope: Record<string, unknown>): string | undefined {
-  const repo = scope.description;
-  return objectType === HEAD_OBJECT && validRepository(repo) && isDeepStrictEqual(scope, headScope(repo)) ? repo : undefined;
+export function headTarget(objectType:unknown,scope:Record<string,unknown>):string|undefined {
+  const repo=scope.description, branch=scope.branch;
+  if (branch!==undefined && !validBranch(branch)) return;
+  return objectType===HEAD_OBJECT && validRepository(repo) && isDeepStrictEqual(scope,headScope(repo,branch)) ? repo : undefined;
 }
 
-// Used for draft creation and verification before offering the public read controls.
-export function headChecks(repository: string) {
+export function headChecks(repository:string,branch?:string) {
   return [
-    { id: "head-changed", field: "transition.hasPrevious", operator: "equals", value: true, outcome: "RISK", reason: `${repository} 默认分支最新提交发生变化。` },
-    { id: "first-head", field: "transition.hasPrevious", operator: "equals", value: false, outcome: "PASS", reason: "首次采集，记下当前提交作为基准。" },
+    {id:"head-changed",field:"transition.hasPrevious",operator:"equals",value:true,outcome:"RISK",reason:repository+" "+branchLabel(branch)+"最新提交发生变化。"},
+    {id:"first-head",field:"transition.hasPrevious",operator:"equals",value:false,outcome:"PASS",reason:"首次采集，记下当前提交作为基准。"},
   ];
+}
+
+// Git pkt-line lengths count bytes, not JS characters. Require a complete v0
+// advertisement; a truncated response cannot prove that a ref was deleted.
+export function advertisedHead(raw:string,branch:string):string|null|undefined {
+  const bytes=Buffer.from(raw);
+  if (!validBranch(branch) || !raw.startsWith("001e# service=git-upload-pack\n0000")) return;
+  let sha:string|null=null;
+  for(let offset=34;offset+4<=bytes.length;) {
+    const prefix=bytes.toString("utf8",offset,offset+4);
+    if (!/^[0-9a-f]{4}$/i.test(prefix)) return;
+    const size=parseInt(prefix,16);
+    if (size===0) return offset+4===bytes.length ? sha : undefined;
+    if (size<5 || offset+size>bytes.length) return;
+    const line=bytes.toString("utf8",offset+4,offset+size).split("\0",1)[0]!.replace(/\n$/,"");
+    if (line.slice(41)==="refs/heads/"+branch) {
+      if (sha || line[40]!==" " || !validSha(line.slice(0,40)) || /^0{40}/.test(line)) return;
+      sha=line.slice(0,40);
+    }
+    offset+=size;
+  }
 }

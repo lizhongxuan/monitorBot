@@ -23,6 +23,7 @@ import { forgetSelected, rememberItems } from "./memory-shortcuts.ts";
 import { dropOldOutputs, keepOutput, markOutput, type PlannerOutput } from "./planner-output.ts";
 import { CURRENT_MESSAGE, nativeSubmit, nativeTurn, QUOTED, UNREAD_FILE, type NativeRun } from "./native-run.ts";
 import { appendAudit, requestDigest, redactSecrets, SECRET, storeScope } from "./shared.ts";
+import { githubWatches } from "../../monitor/github-watch.ts";
 import { conversationTasks, planWork, previousMessages, recentConversation, withQuestions, type Candidate as Target } from "./assistant-actions.ts";
 import { offTools, requestToolAccess, TOOL_LABELS, toolLabel } from "../../monitor/tool-prefs.ts";
 import { openRevokeCard } from "../../monitor/revoke.ts";
@@ -81,7 +82,12 @@ export function startIssueText(result: { answer?: string | null; run?: NativeRun
 function snapshot({id,revision,status,confirmation,watching}:Target) {
   return {id,revision,status,...(watching ? {watching:true} : {}),...(confirmation ? {confirmation} : {})};
 }
+function watchMenu(watches:Routing["watches"]) {
+  return watches?.map((w,i)=>({监控序号:i+1,仓库:w.repo,分支:w.branch ?? "默认分支",间隔秒:w.seconds,
+    状态:w.active ? "已启用" : w.paused ? "已暂停" : "未启用",上次成功:w.checkedAt,最近提交:w.sha,最近失败:w.failedAt,检查超时:w.overdue}));
+}
 interface Routing {
+  watches?:Awaited<ReturnType<typeof githubWatches>>;
   eventVersion?: number;
   faultCount?: number|null;
   listPage?: ListPage;
@@ -234,7 +240,8 @@ ${row.routing.files?.length ? `先区分用户要的成果和做这份成果用�
 {"kind":"monitor","quote":"原文","object":"监控对象"} 持续监测业务数据或条件触发提醒。object、可选 scope 须逐字来自该项。若用户正在回答上一条澄清，prior 字段逐字摘录上一条用户要求，缺失的字段可以取自该原话。只有明确起止日期时附 from 和 to 原文（YYYY-MM-DD 或含 HH:mm），不推断范围。条件或对象不清先问。
 新增或调整监控时，用一句话明确看什么、多久看一次、什么变化才提醒、在哪里提醒。只说已知事实，未启用就说明还缺什么。例行读取中断与恢复留在监控的检查记录，和用户订阅的业务变化分开。
 用户调整监控目标、分支或触发条件时，保留上文指向的对象和全部限定，走 monitor。即使同时有排查任务，也不能把调整监控改成交给排查助手写配置或证明文件。已有默认分支监控不代表指定分支已经生效。
-要盯 GitHub 仓库的提交变化或继续解决该监控的接入问题，属持续监控，不能分派为生成配置文件的 task。对于公开仓库默认分支最新提交变化、没有其他条件的场景，只用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo"}]}。两处 owner/repo 都填用户逐字给的仓库名，保留大小写，不添加 title、ack、scope 或其他字段。若是跟进已登记需求，prior 逐字引用之前含仓库名的用户要求。只读安装由主人确认，试读后再审核启用。有指定分支、频率、时间或其他筛选要求时保留完整条件，用普通 monitor，不擅自换成默认分支。
+GitHub 公开仓库最新提交提醒用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名"}]}。仓库名、分支名保留大小写，不带引号或反引号。新建跟随默认分支时省略 githubBranch。跟进上文时 prior 可逐字摘录此前用户含仓库名的要求。新建需确认匿名试读和审核启用。还有指定频率、时间、其他过滤条件用普通 monitor 保留完整条件。
+修改已有 GitHub 监控的分支时必须在这同一个 monitor 项中加 "githubWatch":对应的监控序号，object 和 githubRepo 完整照抄下方该条监控的仓库，githubBranch 逐字取用户指定的新分支名。只有明确要求切回默认分支才省略 githubBranch 并填 "githubDefault":true。已有同仓库监控但明确要额外新增另一分支时才省略 githubWatch 并填 "githubNew":true。仓库或原监控有歧义先 ask。系统会发出一次切换确认，确认前继续原监控。不要走改设置的 chat、update 或文件任务。
 对编号任务的明确控制请求用 {"action":"pause"或"resume"或"cancel","target":序号,"evidence":"新消息中逐字操作要求"}。“先停一下”“暂停”“先别做”是 pause；“继续”“接着做”是 resume；“我来办”“我自己来”“你别管了”“不用你做了”“不要了”是主人接手或放弃这件，选 cancel。只是暂时停下不选 cancel。“忘掉我的称呼”“别记我的偏好”说的是你记住的事，用 forget，不是 cancel，也不是新任务。控制编号任务只能用这三个动作，不能用 chat 或 answer 回复。为特定活动临时设置的检查，活动明确取消且只对应一项检查时用 pause 保留恢复能力。指向不明时用 ask 核对，讨论和假设不执行。
 回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。改设置、改配置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
@@ -246,7 +253,7 @@ ${!linkedResult && targets.some(t=>t.watching) ? reuseGuide+"\n" : ""}${linkedRe
     ...(linkedResult && !extra.inputs && !extra.later && row.routing.rechecked && row.routing.rejectedExcerpt
       ? {上次复核指出的无依据原文:row.routing.rejectedExcerpt} : {}),
     ...(consolidate ? {待整理的完整要求:overflowFull.map(({i,spec})=>({序号:i+1,完整要求:redactSecrets(spec)}))} : {}),
-    任务近况:tasks,正在回复:original && redactSecrets(original.slice(0,2000)),
+    GitHub提交监控:watchMenu(row.routing.watches),任务近况:tasks,正在回复:original && redactSecrets(original.slice(0,2000)),
     已交付文件:row.routing.files?.map((file,i)=>({文件序号:i+1,文件名:redactSecrets(file.name),成果:redactSecrets(file.title),
       同一任务分组:row.routing.files!.findIndex(f=>f.taskId===file.taskId)+1,版本:file.revision,原任务状态:file.status,
       本次引用:sameFile(file,row.reply_to?.file),上次查看:sameFile(file,row.routing.viewedFile?.file)})),
@@ -859,8 +866,8 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
     // The reviewer must know the effect of this action before judging
     // whether a follow-up duplicates work or silently grants access.
     const github = route.proposal.action==="work" && route.proposal.items.some(i=>i.kind==="monitor" && i.githubRepo);
-    return reviewPrompt(route.proposal,inputs, github ? {...context,
-      监控操作说明:"monitor 的 githubRepo 表示登记或继续处理这个仓库的提交监控，按仓库复用已有需求和只读接入卡。登记回执完成只代表收到了需求。未接入时请主人确认匿名试读公开仓库，试读后还要另审采集和提醒规则。没有代为授权或直接启用。核对 quote 是否为本轮原话，prior 是否引用了用户此前同一仓库的要求，以及默认分支最新提交变化是否符合目标。若指向不同仓库、丢失用户限定条件或用排查任务或生成文件替代实际监控，应拒绝。"
+    return reviewPrompt(route.proposal,inputs, github ? {...context,GitHub提交监控:watchMenu(route.watches),
+      监控操作说明:"githubRepo 登记或复用公开仓库监控。githubBranch 是指定的分支名，省略代表跟随默认分支。修改现有监控必须有 githubWatch，切回默认需 githubDefault，额外新建另一分支需 githubNew，核对序号与仓库对应、分支忠于原话。引用已列出的仓库也有效。修改只发切换确认，保留间隔和应用内提醒，核准前不切换。新建仍需只读试读和审核启用。若遗漏用户条件或用文件代替监控，应拒绝。"
     } : context, !!liveFacts);
   }
   // Persist exactly the target order and versions used in the prompt.
@@ -881,6 +888,7 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
   route.tableTurns=history.turnIds;
   const tasks=route.semantic && !route.review ? await conversationTasks(tx,row.chat_id) : undefined;
   if (tasks) route.taskDigest=requestDigest(tasks);
+  if (route.semantic && !route.review) route.watches=await githubWatches(tx);
   route.shortAnswer=!!reply;
   const more=await followingInputs(tx,row);
   const inputs=more.length && !route.solo ? [row.message,...more.map(m=>m.message)] : undefined;

@@ -1,7 +1,48 @@
 import { useState, type ReactNode } from "react";
 import type { GithubWatch, WatchAction, ReadGap } from "./types";
 import { cadence, startAction, watchState } from "./watch-state";
+import { monitorApi, MonitorApiError } from "./api";
+import type { ChatReference } from "./chat-contract";
 import "./github-watch.css";
+
+export const branchName=(branch?:string|null)=>branch ? branch+" 分支" : "默认分支";
+
+export function BranchProposal({proposal:p}:{proposal:Extract<ChatReference,{kind:"branch"}>}) {
+  const [status,setStatus]=useState<"sending"|"done"|"idle">("idle");
+  const [error,setError]=useState("");
+  const apply=async()=>{
+    setStatus("sending");
+    setError("");
+    try {
+      await monitorApi.switchBranch(p.id,p.revision,p.branch);
+      setStatus("done");
+    } catch(e) {
+      setStatus("idle");
+      setError(e instanceof MonitorApiError ? e.message : "暂时无法核对结果，请查看监控。");
+    }
+  };
+  return <div className="branch-proposal" role="status">
+    {p.state==="expired" ? "监控设置已更新" : p.state==="applied" || status==="done" ? "已切换到 "+branchName(p.branch) :
+      <button type="button" className="button button-primary" disabled={status==="sending"} onClick={()=>void apply()}>
+        {status==="sending" ? "正在核对分支…" : "确认切换到 "+(p.branch ?? "默认分支")}
+      </button>}
+    <a href={"#monitors/rules/"+p.id}>查看监控</a>
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
+function BranchEditor({current,disabled,onSwitch}:{current:string;disabled:boolean;onSwitch:(branch:string|null)=>void}) {
+  const [draft,setDraft]=useState(current);
+  return <details className="watch-branch">
+    <summary>切换分支</summary>
+    <form onSubmit={e=>{e.preventDefault();if (!disabled && draft!==current) onSwitch(draft || null);}}>
+      <label>分支名<input value={draft} onChange={e=>setDraft(e.target.value)} placeholder="跟随默认分支"
+        spellCheck={false} autoCapitalize="none" autoComplete="off" maxLength={200} disabled={disabled}/></label>
+      <button className="button button-primary" disabled={disabled || draft===current}>{disabled ? "正在核对…" : "确认切换"}</button>
+    </form>
+    <p>留空跟随默认分支。首次检查不提醒，无法读取时保留原监控。</p>
+  </details>;
+}
 
 const time = new Intl.DateTimeFormat("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
 function when(value: string) {
@@ -17,21 +58,21 @@ export function ReadGaps({ history }: { history: History }) {
     <h4>中断与恢复{history.moreGaps && "（仅显示最近 30 次）"}</h4>
     <ul>{history.gaps.map(gap => <li key={gap.eventId}>
       <a href={"#desk/events/" + gap.eventId}>
-        {when(gap.startedAt)}{gap.recoveredAt ? <> 至 {when(gap.recoveredAt)}</> : " 起"}
+        {when(gap.startedAt)}{gap.switchedAt || gap.recoveredAt ? <> 至 {when((gap.switchedAt ?? gap.recoveredAt)!)}</> : " 起"}
       </a>
-      <span>{!gap.recoveredAt ? "读取中断" : gap.missing ? "已恢复，期间的变化无法确认" : "已恢复"}</span>
+      <span>{gap.switchedAt ? "已切换分支，原分支的变化无法确认" : !gap.recoveredAt ? "读取中断" : gap.missing ? "已恢复，期间的变化无法确认" : "已恢复"}</span>
     </li>)}</ul>
   </div>;
 }
 
-export function GithubWatchCard({watch:w, disabled, onAction, versions, history}: {
-  history: History;
+export function GithubWatchCard({watch:w, disabled, onAction, onSwitch, versions, history}: {
+  history: History; onSwitch:(branch:string|null)=>void;
   versions: ()=>ReactNode;
   watch: GithubWatch; disabled: boolean; onAction: (action:WatchAction)=>void;
 }) {
   const [advanced,setAdvanced] = useState(false);
   const state = watchState(w);
-  const interrupted = w.active && history.gaps?.some(gap => !gap.recoveredAt);
+  const interrupted = w.active && history.gaps?.some(gap => !gap.switchedAt && !gap.recoveredAt);
   const note = state.note || (interrupted ? "暂时无法确认是否有新提交，恢复后会继续检查。" : "");
   const next = !w.collecting ? "已停止" : w.checking ? "正在检查" : !w.nextAt ? "未安排" :
     new Date(w.nextAt).getTime() <= Date.now() ? "等待执行" : when(w.nextAt);
@@ -46,7 +87,8 @@ export function GithubWatchCard({watch:w, disabled, onAction, versions, history}
         {interrupted ? "读取中断" : state.title}
       </span>
     </div>
-    <p>{cadence(w.seconds)}检查默认分支，最新提交变化时在应用内提醒你。</p>
+    <p>{cadence(w.seconds)}检查<strong>{branchName(w.branch)}</strong>，最新提交变化时在应用内提醒你。</p>
+    {w.active && w.ready && <BranchEditor key={w.revision} current={w.branch ?? ""} disabled={disabled} onSwitch={onSwitch}/>}
     {!w.collecting && !w.paused && <p className="watch-privacy">匿名只读公开仓库，首次检查不提醒。</p>}
     {note && <p className="watch-note">{note}</p>}
     <div className="watch-actions">

@@ -5,7 +5,7 @@
 // Recovery records what was backfilled and what remains unknown.
 import { randomUUID } from "node:crypto";
 
-import { collectorCoverage, pollPausedByUser } from "./collector-coverage.ts";
+import { collectorCoverage, currentPollWindow, pollPausedByUser } from "./collector-coverage.ts";
 import { enqueueInAppNotification } from "./in-app.ts";
 import { evaluateRuleDefinition } from "./rule-evaluator.ts";
 import { appendAudit, createMonitorEvent, createTicket, enqueueJob } from "./store/repositories.ts";
@@ -244,7 +244,8 @@ export async function recordFault(tx: StoreTransaction, input: FaultInput, now: 
     return { fault: merged, reported: false };
   }
   const bucket = new Date(Math.floor(input.startedAt.getTime() / FAULT_BUCKET_MS) * FAULT_BUCKET_MS).toISOString().slice(0, 16);
-  const faultKey = `fault:${input.collectorId ?? "project"}:${input.kind}:${bucket}`;
+  const watch=input.kind==="SILENT" && input.rules.some(rule=>record(rule.definition).origin==="github-head");
+  const faultKey = `fault:${input.collectorId ?? "project"}:${input.kind}:${bucket}`+(watch ? ":"+input.collectorVersionId : "");
   // The same start slot after a recovery is the same fault coming back: reopened, not duplicated.
   const fault = (await tx.query<FaultRow>(
     `INSERT INTO monitor_patrol_faults (id, organization_id, project_id, fault_key, collector_id, kind, started_at,
@@ -287,11 +288,22 @@ function gapRows(rows: Array<{ gapStart: Date; gapEnd: Date; status: string; eve
   return rows.filter((row) => statuses.includes(row.status)).map((row) => ({ from: iso(row.gapStart)!, to: iso(row.gapEnd)!, events: row.events }));
 }
 
+// A switched-away branch is no longer checked. Close only its read gap,
+// preserving the original evidence and explicitly leaving recovery unknown.
+export async function endWatchGap(tx:StoreTransaction,collectorId:string) {
+  const gaps=await tx.query<FaultRow>(`SELECT ${FAULT_COLUMNS} FROM monitor_patrol_faults
+    WHERE organization_id=$1 AND project_id=$2 AND collector_id=$3 AND status='OPEN' AND kind='SILENT' FOR UPDATE`,
+    [tx.scope.organizationId,tx.scope.projectId,collectorId]);
+  for (const gap of gaps.rows) await recoverFault(tx,gap,new Date(),true);
+}
+
 /** Close a fault that the patrol no longer sees and report backfilled and still-missing spans. */
-export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: Date): Promise<Record<string, unknown>> {
+export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: Date, switched=false): Promise<Record<string, unknown>> {
   const scope = [tx.scope.organizationId, tx.scope.projectId];
   let recovery: Record<string, unknown>;
-  if (fault.collectorId && fault.kind !== "FIELD_CHANGE") {
+  if (switched) {
+    recovery={switched:true,backfilled:[],missing:[{from:iso(fault.startedAt),to:iso(now),events:0}]};
+  } else if (fault.collectorId && fault.kind !== "FIELD_CHANGE") {
     const gaps = (await tx.query<{ gapStart: Date; gapEnd: Date; status: string; events: number }>(
       `SELECT gap_start AS "gapStart", gap_end AS "gapEnd", status, backfilled_events AS events FROM collector_coverage_gaps
         WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3 AND gap_end >= $4 ORDER BY gap_start`,
@@ -328,7 +340,7 @@ export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: D
     summary: `已恢复：${String(fault.detail.collectorName ?? "")}`.slice(0, 300), outcome: "PASS", notificationKind: "RECOVERY",
     reason: lines.join("\n").slice(0, 700), evidenceAt: now.toISOString(),
   });
-  await appendAudit(tx, { action: "patrol.fault.recovered", objectType: "patrol_fault", objectId: fault.id, outcome: "SUCCEEDED",
+  await appendAudit(tx, { action: switched ? "patrol.fault.targetChanged" : "patrol.fault.recovered", objectType: "patrol_fault", objectId: fault.id, outcome: "SUCCEEDED",
     details: { kind: fault.kind, backfilled: (recovery.backfilled as unknown[]).length, missing: (recovery.missing as unknown[]).length } });
   return recovery;
 }
@@ -456,6 +468,9 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
   const reported: string[] = [];
   for (const collector of collectors.rows) {
     await database.transaction(scope, async (tx) => {
+      const current=await tx.query(`SELECT 1 FROM collectors WHERE organization_id=$1 AND project_id=$2
+        AND id=$3 AND running_version=$4 AND status='ACTIVE' FOR SHARE`,[scope.organizationId,scope.projectId,collector.id,collector.version]);
+      if (!current.rowCount) return;
       const check: PatrolCheck = { collectorId: collector.id, name: collector.name, items: [] };
       result.checks.push(check);
       const add = (id: PatrolCheck["items"][number]["id"], ok: boolean, detail: string) => check.items.push({ id, ok, detail });
@@ -475,7 +490,7 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
         [scope.organizationId, scope.projectId, collector.id, collector.version])).rows[0]?.code ?? null;
       const lastError = (await tx.query<{ code: string | null }>(
         `SELECT details->>'errorCode' AS code FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND object_id = $3
-            AND action = 'collector.poll' ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+            AND action = 'collector.poll' AND ${currentPollWindow} ORDER BY occurred_at DESC, id DESC LIMIT 1`,
         [scope.organizationId, scope.projectId, collector.id])).rows[0]?.code ?? null;
       const lastTrustedAt = coverage.lastTrustedAt ? new Date(coverage.lastTrustedAt) : null;
       if (!authorized || lastError === "SOURCE_CREDENTIAL_INVALID" || lastError === "SOURCE_SCOPE_MISMATCH") {
@@ -487,8 +502,17 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
         found.push({ ...base, kind: "CURSOR", startedAt: lastTrustedAt ?? now, lastTrustedAt,
           reason: "来源分页游标无法前进，新数据读不进来。", detail: { errorCode: cursor } });
       }
-      add("heartbeat", coverage.current === "OK", coverage.reason);
-      if (coverage.current === "UNKNOWN" && !found.length) {
+      // A scheduled first read is neither evidence of health nor an interruption.
+      // A failed attempt or a missed due time must still surface immediately.
+      const awaitingFirst = coverage.current==="UNKNOWN" && !coverage.lastAttemptAt && !found.length
+        && rules.some(rule=>record(rule.definition).origin==="github-head")
+        && (await tx.query(`SELECT 1 FROM jobs WHERE organization_id=$1 AND project_id=$2
+          AND kind='collector.poll' AND aggregate_id=$3 AND payload->>'collectorVersion'=$4
+          AND ((status='QUEUED' AND available_at>=$5::timestamptz-interval '1 minute')
+            OR (status='RUNNING' AND lease_until>$5)) LIMIT 1`,
+          [scope.organizationId,scope.projectId,collector.id,String(collector.version),now])).rowCount;
+      add("heartbeat", coverage.current === "OK" || !!awaitingFirst, awaitingFirst ? "已安排首次检查，尚未取得结果。" : coverage.reason);
+      if (coverage.current === "UNKNOWN" && !found.length && !awaitingFirst) {
         found.push({ ...base, kind: "SILENT", startedAt: lastTrustedAt ?? now, lastTrustedAt,
           reason: `采集器每 ${collector.cadenceSeconds ?? 60} 秒应读取一次，${coverage.reason}`,
           detail: { lastAttemptAt: coverage.lastAttemptAt, lastAttemptOutcome: coverage.lastAttemptOutcome, errorCode: lastError } });

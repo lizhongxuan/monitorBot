@@ -9,7 +9,8 @@ import { FOLLOW_PROTOCOL, fixChildren, type SplitItem } from "../../monitor/disp
 import { checkedPaths, type FileCheck } from "../../monitor/task-files.ts";
 import { independentInput, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
-import { HEAD_OBJECT, headManifest, headScope, quotesRepository } from "../../monitor/github-head.ts";
+import { githubWatches } from "../../monitor/github-watch.ts";
+import { branchLabel, HEAD_OBJECT, headManifest, headScope, quotesRepository } from "../../monitor/github-head.ts";
 import { requestInstall } from "../../monitor/setting-asks.ts";
 import { prepareRequest } from "../../monitor/request-analysis.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
@@ -175,7 +176,7 @@ async function resolveGrouping(tx:StoreTransaction, chat:string, item:Extract<Wo
 }
 
 export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;chat_id:string;message:string;reply_to:MessageQuote|null;
-    routing:{candidates:Pick<Candidate,"id"|"revision">[];files?:DeliveredFile[];viewedFile?:MessageQuote;tableTurns?:string[];usedTurns?:string[];needsGroup?:true|string[]}},
+    routing:{watches?:Awaited<ReturnType<typeof githubWatches>>;candidates:Pick<Candidate,"id"|"revision">[];files?:DeliveredFile[];viewedFile?:MessageQuote;tableTurns?:string[];usedTurns?:string[];needsGroup?:true|string[]}},
     items:WorkItem[], botId:string, track?:ReuseWatch) {
   const {messages:history,turnIds}=await recentConversation(tx,row.chat_id,row.id);
   const selected=items.flatMap(item=>item.kind==="task" ? item.contextTurns ?? [] : []);
@@ -204,7 +205,21 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   const monitors=items.filter(i=>i.kind==="monitor");
   if (monitors.length && !requireRoles(actor,"operator","admin"))
     return {answer:"当前账号没有登记监控需求的权限，未执行本次请求。",refs:[],ids:[]};
+  const proposals=new Map<typeof monitors[number],NonNullable<typeof row.routing.watches>[number]>();
   for (const m of monitors) {
+    if (m.githubWatch) {
+      const selected=row.routing.watches?.[m.githubWatch-1];
+      if (!selected || selected.repo!==m.githubRepo || [...proposals.values()].some(w=>w.id===selected.id)) return;
+      const current=(await githubWatches(tx,m.githubRepo)).find(w=>w.id===selected.id);
+      if (!current || current.revision!==selected.revision) return;
+      proposals.set(m,current);
+    }
+    // Re-plan if a target was dropped. A branch change must not silently
+    // become a second registration for a repository already in use.
+    if (m.githubRepo && !m.githubWatch && !m.githubNew) {
+      const watches=await githubWatches(tx,m.githubRepo);
+      if (watches.length && !watches.some(w=>w.branch===(m.githubBranch ?? null))) return;
+    }
     const context=monitorContext(m,previous);
     const description=(context ? context+"\n" : "")+(items.length===1 ? row.message : m.quote);
     if (description.length>20_000 || SECRET.test(description)) return;
@@ -315,8 +330,21 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       const context=monitorContext(item,previous);
       const description=context ? context+"\n"+words[i]! : words[i]!;
       const title=description.length<=100 ? description.replace(/\s+/g," ") : item.object.slice(0,100);
-      const source = item.githubRepo ? headManifest(item.githubRepo) : undefined;
-      const scope = item.githubRepo ? headScope(item.githubRepo) : undefined;
+      const watch=proposals.get(item);
+      if (watch) {
+        const branch=item.githubBranch ?? null;
+        if (!watch.active || !watch.ready) {
+          lines.push(no(i)+watch.repo+" 的监控当前不能切换分支。请先在监控页核对状态。");
+        } else if (watch.branch===branch) {
+          lines.push(no(i)+watch.repo+" 已在监控"+branchLabel(branch)+"。");
+        } else {
+          refs.push({kind:"branch",id:watch.id,title:watch.repo,revision:watch.revision,branch});
+          lines.push(no(i)+watch.repo+" · "+branchLabel(watch.branch)+" → "+branchLabel(branch)+"。确认后先匿名核对分支，首次检查不提醒，之后仍按原间隔在应用内提醒。");
+        }
+        continue;
+      }
+      const source = item.githubRepo ? headManifest(item.githubRepo,item.githubBranch) : undefined;
+      const scope = item.githubRepo ? headScope(item.githubRepo,item.githubBranch) : undefined;
       // A follow-up addresses the same member's exact source. Neither a generic
       // task nor a similarly named repository is evidence of a running monitor.
       if (source) await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [s.userId+":"+source.id]);
@@ -353,13 +381,13 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       if (plan.status==="GAPS") {
         if (plan.gapIds[0]) refs.push({kind:"gap",id:plan.gapIds[0],title:"监控缺口"});
         if (source && plan.gapIds[0]) {
-          const install = await requestInstall(tx,source,{words:description,gapId:plan.gapIds[0],gapTitle:item.githubRepo+" 提交监控"});
+          const install = await requestInstall(tx,source,{words:description,gapId:plan.gapIds[0],gapTitle:item.githubRepo+" "+branchLabel(item.githubBranch)+"提交监控"});
           lines.push(no(i)+plan.reason+(install.kind==="card" ? "请确认只读接入。试读通过后还需审核启用，当前未监控。" :
             install.kind==="refused" ? install.reason : install.notice));
         } else lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到「监控缺口」，监控尚未启用。");
       } else if (source && plan.rule?.status==="ACTIVE" && plan.rule.runningVersion &&
           plan.collector.status==="ACTIVE" && plan.collector.runningVersion) {
-        lines.push(no(i)+item.githubRepo+" 的提交监控已启用，采集器和提醒规则都在运行。");
+        lines.push(no(i)+item.githubRepo+" "+branchLabel(item.githubBranch)+"的提交监控已启用，采集器和提醒规则都在运行。");
       } else if (source && (plan.rule?.status==="PAUSED" || plan.collector.status==="PAUSED")) {
         lines.push(no(i)+item.githubRepo+" 的提交监控已暂停。请在监控列表确认是否恢复。");
       } else lines.push(no(i)+"已登记「"+saved.title+"」。请在监控页核对来源和规则，审核后启用。");

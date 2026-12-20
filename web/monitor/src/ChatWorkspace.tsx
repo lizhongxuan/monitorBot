@@ -5,6 +5,7 @@ import { SourceDetails } from "./SourceDetails";
 import { captureFrame, prepareAttachment } from "./composer-tools";
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Growth } from "./Growth";
+import { BranchProposal } from "./GithubWatch";
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply, QuotePreview } from "./MarkdownReply";
 import { readDraft, saveDraft, beginMessage, finishMessage, clearOutgoing, readOutgoing, readOutbox, saveOutgoing } from "./draft-storage";
@@ -615,6 +616,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
 
   function refs(links: ChatReference[] = [], inline = false) {
     return links.length > 0 && <div className="mb-refs">{links.map((ref) =>
+      ref.kind === "branch" ? <BranchProposal key={ref.id+ref.revision} proposal={ref}/> :
       ref.kind === "gap" ? <button key={ref.id} onClick={() => openGap(ref.id)}>查看监控缺口</button> :
       ref.kind === "request" ? <button key={ref.id} onClick={() => openRequest(ref.id)}>查看需求 · {ref.title}</button> :
       ref.kind === "news" ? <a className="mb-headline" key={ref.id} href={ref.url} target="_blank" rel="noopener noreferrer">

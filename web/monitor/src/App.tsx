@@ -1,4 +1,4 @@
-import { GithubWatchCard, ReadGaps } from "./GithubWatch";
+import { GithubWatchCard, ReadGaps, branchName } from "./GithubWatch";
 import { cadence, watchReceipt, watchState } from "./watch-state";
 import { PairingDialog, PairingPage } from "./BrowserPairing";
 import { SourceDetails } from "./SourceDetails";
@@ -122,7 +122,7 @@ function reviewItemStatus(item: ReviewItem): string {
 
 function reviewObjectType(item: ReviewItem): string {
   const value = currentReviewVersion(item)?.definition?.objectType;
-  if (value === "github_default_head") return "GitHub 默认分支最新提交";
+  if (value === "github_default_head") return "GitHub 分支最新提交";
   return typeof value === "string" && value.trim() ? value.trim() : "未绑定对象";
 }
 
@@ -908,7 +908,7 @@ export function App() {
         {items.map((item) => {
           const watch = watchByRequest.get(item.id);
           return <article className="record-entry request-row" key={item.id}>
-            <div><h3>{item.title}</h3><small>{watch ? "GitHub 默认分支" : item.objectType} · {formatDate(item.createdAt)}</small>
+            <div><h3>{item.title}</h3><small>{watch ? "GitHub "+branchName(watch.item.watch?.branch) : item.objectType} · {formatDate(item.createdAt)}</small>
               {openGaps.some(g=>g.requestIds.includes(item.id)) &&
                 <button className="text-button" onClick={()=>{navigate("gaps");setRequestSearch(item.id)}}>查看监控缺口</button>}
             </div>
@@ -1051,7 +1051,7 @@ export function App() {
       const filters = [state.title, state.tone==="ok" ? "运行中" : !w.collecting ? "未启用" : "", pending ? "待审核" : (!w.active && !w.paused && w.rule==="APPROVED" && w.collection==="APPROVED" ? "待启用" : ""),
         state.tone === "error" ? "采集异常" : ""];
       return (!statusFilter || filters.includes(statusFilter)) &&
-        ["GitHub",w.repo,id,w.collectorId,"默认分支 最新提交变化",state.title].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase());
+        ["GitHub",w.repo,id,w.collectorId,branchName(w.branch),"最新提交变化",state.title].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase());
     });
     const visibleItems = reviewItems.filter(matchesConfig);
     const versionEditor = (item:ReviewItem) => <ConfigurationVersionEditor
@@ -1061,6 +1061,7 @@ export function App() {
     return (
       <>
         {visibleWatches.map(({id,watch,gaps,moreGaps}) => <GithubWatchCard key={id} watch={watch} history={{gaps,moreGaps}} disabled={busyId !== null || refreshing}
+          onSwitch={branch=>void perform(id,()=>monitorApi.switchBranch(id,watch.revision,branch),"已切换到 "+branchName(branch)+"，已安排首次检查。")}
           onAction={action=>void perform(id,()=>monitorApi.watchAction(id,watch.revision,action),watchReceipt[action])}
           versions={()=>standalone.filter(item=>item.id===id || item.id===watch.collectorId).map(item=><div key={item.id}>
             <strong>{item.kind==="rules" ? "提醒条件" : "采集方式"} · v{item.currentVersion} · {labelForStatus(reviewItemStatus(item))}</strong>
@@ -1401,7 +1402,7 @@ export function App() {
   }
   const eventRows: Entry[] = eventList.map(e=>({
     id:e.id,title:e.title,compactTitle:e.repository ?? queueTitle(e.title),
-    detail:(e.objectType==="collector" && e.status==="RESOLVED" ? "已解决 · " : e.repository && e.verdict==="RISK" ? "默认分支有变化 · " : "")+(e.viewed?"已查看":"未查看"), unread:!e.viewed,
+    detail:(e.objectType==="collector" && e.status==="RESOLVED" ? "已解决 · " : e.repository && e.verdict==="RISK" ?  "提交有变化 · " : "")+(e.viewed?"已查看":"未查看"), unread:!e.viewed,
     time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"判不了":e.repository?"提交变化":"风险",
     target:()=>openEventDetails(e.id),
   }));
@@ -1411,7 +1412,7 @@ export function App() {
     history.replaceState(null, "", "#" + paths.reviews + "/" + r.id);
   }
   const configRows:Entry[]=allConfigurations.filter(r=>!grouped.has(r.id) || r.watch).map(r=>({
-    id:r.id,title:r.name,kind:r.watch?"监控":"审核",detail:r.watch ? watchState(r.watch).title : (r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
+    id:r.id,title:r.watch ? "GitHub · "+r.watch.repo+" "+branchName(r.watch.branch) : r.name,kind:r.watch?"监控":"审核",detail:r.watch ? watchState(r.watch).title : (r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
     target:()=>focusReview(r),
   }));
   const eventProblem=data.events.state!=="ready" && <LoadState state={data.events.state} onRetry={reload}/>;
@@ -1848,8 +1849,8 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose, rela
     <header className="incident-header">
       {detail && <div className="desk-meta">
         {detail.event.checkOnly ? <StatusPill status="PASS">正常检查</StatusPill> :
-          detail.event.fault ? <StatusPill status={detail.event.fault.recoveredAt ? "PASS" : detail.event.status}>
-            {detail.event.fault.recoveredAt ? "已恢复" : activeEvent(detail.event) ? "监控中断" : undefined}
+          detail.event.fault ? <StatusPill status={detail.event.fault.switchedAt ? "RESOLVED" : detail.event.fault.recoveredAt ? "PASS" : detail.event.status}>
+            {detail.event.fault.switchedAt ? "已切换分支" : detail.event.fault.recoveredAt ? "已恢复" : activeEvent(detail.event) ? "监控中断" : undefined}
           </StatusPill> :
           detail.event.github && activeEvent(detail.event) && detail.event.verdict==="RISK" ?
           <span className="check-change">提交变化</span> :
@@ -1890,7 +1891,7 @@ function CommitEvidence({event,reason}:{event:MonitorEvent;reason:string|undefin
   const changed=head.previous && head.sha && head.previous!==head.sha;
   return <section className="check-facts" aria-label="提交记录">
     <p>{head.baseline ? "这是第一次检查，已记下当时的提交，供下次比较。无需处理。"
-      : changed && event.verdict==="RISK" ? "默认分支的最新提交变了。可以对比两次提交，看看改了什么。"
+      : changed && event.verdict==="RISK" ? branchName(head.branch)+"的最新提交变了。可以对比两次提交，看看改了什么。"
       : reason || "这次检查没有留下说明。"}</p>
     {head.sha ? <dl>
       {changed && head.previous && commit(head.previous,"上次提交")}
@@ -1905,12 +1906,13 @@ function FaultEvidence({fault}:{fault:NonNullable<MonitorEvent["fault"]>}) {
   const time=(label:string,at:string|null)=><div><dt>{label}</dt>
     <dd>{at ? <time dateTime={at}>{formatDate(at,true)}</time> : "未知"}</dd></div>;
   return <section className="check-facts" aria-label="监控中断记录">
-    <p>{fault.reason}{" "}{fault.recoveredAt
+    <p>{fault.reason}{" "}{fault.switchedAt ? "此后已切换分支，原分支在中断期间的变化无法确认。" : fault.recoveredAt
       ? fault.missing ? "监控已恢复，但中断期间的变化仍无法确认。" : "监控已恢复。"
       : "还没有确认恢复，可以查看监控的最新状态。"}</p>
     <dl>
       {time("上次读到",fault.trustedAt)}
       {fault.failedAt && time("读取失败",fault.failedAt)}
+      {fault.switchedAt && time("切换分支",fault.switchedAt)}
       {fault.recoveredAt && time("确认恢复",fault.recoveredAt)}
     </dl>
   </section>;
@@ -1969,7 +1971,7 @@ function EvidenceDetails({detail}: {detail: EventDetail}) {
     {view==="evidence" && evidence.slice(0,limit).map(item=>{
       const row=describeEvidence(item,event.objectType==="connection_attempt");
       return <details className="log-entry raw" key={item.id}>
-        <summary><time dateTime={row.at}>{formatDate(row.at,true).slice(5)}</time><strong>{event.github ? "默认分支提交记录" : row.text}</strong></summary>
+        <summary><time dateTime={row.at}>{formatDate(row.at,true).slice(5)}</time><strong>{event.github ? branchName(event.github.branch)+"提交记录" : row.text}</strong></summary>
         <div>{item.title}
           {item.excerpt && <p>{item.excerpt}</p>}
           <small>记录于 {formatDate(item.observedAt,true)}{item.version!=null && " · 版本 "+item.version}</small>

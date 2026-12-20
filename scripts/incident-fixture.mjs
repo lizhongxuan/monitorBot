@@ -1,5 +1,5 @@
 // Shared by the browser regression and the opt-in OpenMausBot run. Both callers
-// use disposable databases. Only the response to GitHub's HTTP request is synthetic.
+// use disposable databases. Pass no SHA to exercise the real public GitHub reader.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { headManifest, headScope, HEAD_OBJECT } from "../server/monitor/github-head.ts";
@@ -27,14 +27,15 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
     assert.equal(response.status(),200,path);
     return response.json();
   };
-  const watch=async()=> (await api("rules")).items.find(r=>r.watch?.repo===repo)?.watch;
+  const watch=async()=> (await api("rules")).items.find(r=>r.watch?.repo===repo && (!collector || r.watch.collectorId===collector))?.watch;
   const collectorId=collector ?? (await watch()).collectorId;
   const worker = {...scope,userId:"system:monitor-worker"};
-  async function poll(sha, first=false, status=200) {
+  async function poll(sha, first=false, status=200, branch) {
+    const current=await watch();
     const job = await database.transaction(worker,async tx=>{
       if (!first) {
         // Advance this fixture's next due time, without sleeping through each 5-minute interval.
-        const updated = await tx.query("UPDATE jobs SET available_at=now() WHERE aggregate_id=$1 AND kind='collector.poll' AND status='QUEUED'",[collectorId]);
+        const updated = await tx.query("UPDATE jobs SET available_at=now() WHERE aggregate_id=$1 AND kind='collector.poll' AND status='QUEUED' AND payload->>'collectorVersion'=$2",[collectorId,String(current?.collectorVersion ?? 1)]);
         assert.equal(updated.rowCount,1);
       }
       const [job] = await claimJobs(tx,{workerId:"browser-test",kinds:["collector.poll"],limit:1,leaseMs:30000});
@@ -42,7 +43,11 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
       return job;
     });
     const result = await pollCollector(database,worker,job,{secret:config.sessionSecret,
-      pluginFetch:async()=>({status,headers:{get:()=>null},text:async()=>JSON.stringify([{sha,author:"omitted"}])})});
+      ...(sha===undefined ? {} : {pluginFetch:async()=>({status,headers:{get:()=>null},text:async()=>{
+        if (!branch) return JSON.stringify([{sha,author:"omitted"}]);
+        const line=sha+" refs/heads/"+branch+"\n";
+        return "001e# service=git-upload-pack\n0000"+(Buffer.byteLength(line)+4).toString(16).padStart(4,"0")+line+"0000";
+      }})})});
     assert(await database.transaction(worker,tx=>completeJob(tx,{jobId:job.id,leaseToken:job.lease_token,result})));
     if (!collector) {
       const plan=await watch();
@@ -53,12 +58,13 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
   }
   async function evaluate() {
     const jobs=await database.transaction(worker,tx=>claimJobs(tx,{workerId:"browser-test",kinds:["source.event.evaluate"],limit:20,leaseMs:30000}));
-    assert(jobs.length);
-    for(const job of jobs) {
-      const result=await evaluateSourceEvent(database,worker,job);
-      assert(await database.transaction(worker,tx=>completeJob(tx,{jobId:job.id,leaseToken:job.lease_token,result})));
-    }
-    return database.transaction(scope,async tx=>(await tx.query("SELECT id FROM monitor_events WHERE object_ref=$1 ORDER BY last_seen_at DESC",[repo])).rows[0].id);
+    assert.equal(jobs.length,1);
+    const [job]=jobs;
+    const result=await evaluateSourceEvent(database,worker,job);
+    assert(await database.transaction(worker,tx=>completeJob(tx,{jobId:job.id,leaseToken:job.lease_token,result})));
+    assert.equal(result.status,"DONE");
+    assert.equal(result.results.length,1);
+    return result.results[0].eventId;
   }
   async function deliver(expected=1) {
     const notifications=await database.transaction(worker,tx=>claimJobs(tx,{workerId:"browser-test",kinds:["notification.deliver"],limit:10,leaseMs:30000}));

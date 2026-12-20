@@ -7,6 +7,7 @@ import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingRowView, ToolRowView } from "../../web/monitor/src/my-settings-contract.ts";
 import { CADENCE, SETTINGS, SETTING_KEYS, quietNow, pollMonitors, range, settingValue, showSeconds } from "./settings.ts";
+import { branchLabel, headRepository } from "./github-head.ts";
 import { getPlugin, listPlugins, pluginMonitors, readCredentials, readSource, settleTrial, type PluginFetch, type TrialResult } from "./plugins.ts";
 import { listAsks, settleAskTrial } from "./setting-asks.ts";
 import { offTools, residentNames, switchable, TOOL_LABELS } from "./tool-prefs.ts";
@@ -54,7 +55,8 @@ export async function mySettings(tx: StoreTransaction): Promise<MySettingsView> 
   const plugins: PluginRowView[] = [];
   for (const p of await listPlugins(tx)) {
     const keys = (await tx.query<{ name: string }>(`SELECT name FROM monitor_plugin_credentials WHERE ${scoped} AND plugin_id=$4`, [...owner(tx), p.id])).rows.map(r => r.name);
-    plugins.push({ id: p.id, kind: p.kind, name: p.name, status: p.status,
+    const repo=headRepository(p.manifest);
+    plugins.push({ id: p.id, kind: p.kind, name: repo ? "GitHub · "+repo+" "+branchLabel(p.manifest.provides.branch) : p.name, status: p.status,
       statusText: p.status === "ACTIVE" ? (p.kind === "channel" ? "已加 · 只发要告诉你的事" : "在用（ACTIVE）") : p.status === "TRIAL" ? (p.reason ? "试用中（TRIAL）· 试读没读到" : "试用中（TRIAL）· 等你填钥匙") : "已停用",
       reason: p.reason, lastReadAt: p.lastReadAt?.toISOString() ?? null, monitors: await pluginMonitors(tx, p), needs: p.manifest.needs,
       hasKeys: p.manifest.needs.every(n => keys.includes(n)), last: changes.get(`plugin:${p.id}`) ?? null, waiting: waitingOn(p.id) });
@@ -79,9 +81,9 @@ export async function mySettings(tx: StoreTransaction): Promise<MySettingsView> 
       changeKey: `preference:${p.id}:${p.updated_at.getTime()}` })) };
 }
 
-let fetchImpl: PluginFetch | undefined;
+export let trialFetch: PluginFetch | undefined;
 /** Tests: the plugin's HTTP reads (a local server or a stub). */
-export const usePluginFetch = (f: PluginFetch | undefined) => { fetchImpl = f; };
+export const usePluginFetch = (f: PluginFetch | undefined) => { trialFetch = f; };
 
 /**
  * One trial read of a plugin, outside any transaction (it waits on the network), then its result in one: ACTIVE or
@@ -99,7 +101,7 @@ export async function tryPlugin(database: MonitorDatabase, scope: StoreScope, se
   const missing = p.manifest.needs.filter(n => !keys[n]);
   const trial: TrialResult = p.kind === "channel"
     ? missing.length ? { ok: false, count: 0, reason: `还没填钥匙：${missing.join("、")}。`, sample: [] } : { ok: true, count: 0, reason: "", sample: [] }
-    : await readSource(p.manifest, keys, fetchImpl);
+    : await readSource(p.manifest, keys, trialFetch);
   const after = await database.transaction(scope, async tx => {
     // Never apply an earlier network response to a replaced or disabled source.
     const current = await tx.query(`SELECT id FROM monitor_plugins WHERE ${scoped} AND id=$4

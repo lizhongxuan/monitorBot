@@ -877,6 +877,18 @@ const apiCall: Handler = async (ctx, args) => {
 
 // ----- D8-D10: settings, plugins and the tool switch (main Bot only) -----
 
+const githubWatchRead: Handler = async (ctx,args) => inTx(ctx,async tx=>{
+  const {validBranch,validRepository}=await import("../github-head.ts");
+  const {githubWatches}=await import("../github-watch.ts");
+  const {repo,branch}=args;
+  if ((repo!==undefined && !validRepository(repo)) || (branch!==undefined && !validBranch(branch)))
+    throw new ToolError("VALIDATION_ERROR","请核对仓库和分支名称。");
+  const rows=await githubWatches(tx,repo ?? null);
+  const items=rows.filter(w=>branch===undefined || branch===w.branch)
+    .map(({id,revision,...watch})=>({...watch,link:"#monitors/rules/"+id}));
+  return json({items:items.slice(0,50),total:items.length});
+});
+
 const settingRead: Handler = async ctx => inTx(ctx, async tx => {
   const { SETTINGS, SETTING_KEYS, settingValue, range, pollMonitors, showSeconds } = await import("../settings.ts");
   const items = [];
@@ -939,7 +951,7 @@ const toolSwitch: Handler = async (ctx, args) => inTx(ctx, async tx => {
 });
 
 export const HANDLERS: Record<string, Handler> = {
-  setting_read: settingRead, setting_change: settingChange, plugin_manage: pluginManage, tool_switch: toolSwitch,
+  github_watch_read: githubWatchRead, setting_read: settingRead, setting_change: settingChange, plugin_manage: pluginManage, tool_switch: toolSwitch,
   task_progress: taskProgress, ledger_query: ledgerQuery, task_pause: taskPauseResume("pause"), task_resume: taskPauseResume("resume"),
   task_cancel: taskCancel, task_dispatch: taskDispatch, task_reject: taskReject,
   grant_issue: grantIssue, grant_narrow: grantNarrow, grant_revoke: grantRevoke,

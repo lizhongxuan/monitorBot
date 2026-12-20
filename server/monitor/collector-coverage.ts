@@ -68,11 +68,22 @@ export interface CoverageGapRow {
 const GAP_COLUMNS = `id, gap_start AS "gapStart", gap_end AS "gapEnd", cause, status, reason,
   backfilled_events AS "backfilledEvents", resolved_at AS "resolvedAt"`;
 
+// A cadence revision keeps its history. A change of GitHub target begins
+// a new observation window, even if the monitor later returns to that ref.
+export const currentPollWindow = `occurred_at >= COALESCE((
+  SELECT max(cv.created_at) FROM collector_versions cv JOIN collector_versions prev
+    ON prev.organization_id=cv.organization_id AND prev.project_id=cv.project_id
+      AND prev.collector_id=cv.collector_id AND prev.version=cv.version-1
+  WHERE cv.organization_id=$1 AND cv.project_id=$2 AND cv.collector_id=$3::text::uuid
+    AND cv.review_status='APPROVED' AND cv.definition->>'origin'='github-head'
+    AND cv.definition->>'capabilityId' IS DISTINCT FROM prev.definition->>'capabilityId'
+),'-infinity'::timestamptz)`;
+
 async function lastPoll(tx: StoreTransaction, collectorId: string, outcome: "SUCCEEDED" | null) {
   const result = await tx.query<{ at: Date; outcome: string }>(
     `SELECT occurred_at AS at, outcome FROM audit_log
       WHERE organization_id = $1 AND project_id = $2 AND object_id = $3 AND action = 'collector.poll'
-        AND outcome IN ('SUCCEEDED', 'FAILED') AND ($4::text IS NULL OR outcome = $4)
+        AND ${currentPollWindow} AND outcome IN ('SUCCEEDED', 'FAILED') AND ($4::text IS NULL OR outcome = $4)
       ORDER BY occurred_at DESC, id DESC LIMIT 1`,
     [tx.scope.organizationId, tx.scope.projectId, collectorId, outcome],
   );

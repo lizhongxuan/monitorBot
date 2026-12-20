@@ -2,6 +2,13 @@
 export const ASSISTANT_NOT_CONNECTED = "本机助手服务未连接，消息尚未发出。请在「Bot 设置」检查连接后重试。";
 // Retain read access to previously persisted headline cards. New searches use the Bot thread.
 export type ChatReference = {
+  kind:"branch";
+  id:string;
+  title:string;
+  revision:string;
+  branch:string|null;
+  state?:"applied"|"expired";
+} | {
   kind: "news";
   id: string;
   title: string;

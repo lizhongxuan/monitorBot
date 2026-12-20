@@ -20,6 +20,7 @@ import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import { pairs } from "../../monitor/github-watch.ts";
 import { ASSISTANT_NOT_CONNECTED, type ChatDecision, type ChatDetail, type ChatMessage, type ChatReference, type ChatSummary, type SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
@@ -259,6 +260,15 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     FROM page JOIN activity USING(id)
     ORDER BY page.at DESC,id DESC,is_reply DESC`, [...owner(tx), id, before]);
   const turns = result.rows.slice(0, 50).reverse();
+  const proposals=turns.flatMap(row=>row.refs ?? []).filter(ref=>ref.kind==="branch");
+  if (proposals.length) {
+    const current=await pairs(tx,{rules:proposals.map(ref=>ref.id)});
+    for (const ref of proposals) {
+      const watch=current.get(ref.id)?.view;
+      if (watch?.revision!==ref.revision)
+        ref.state=watch?.branch===ref.branch && watch.active ? "applied" : "expired";
+    }
+  }
   const unavailable = chat.botId?.startsWith("native:") ? (await tx.query<{ id: string }>(
     `SELECT gateway_turn_id AS id FROM monitor_native_bots WHERE ${scoped} AND 'native:'||origin||'/bots/'||bot_id=$4
       AND gateway_recovered_at IS NULL AND gateway_turn_id IN (

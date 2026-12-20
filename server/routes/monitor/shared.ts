@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { requestDigest } from "../../monitor/request-digest.ts";
+export { requestDigest };
+import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 import { actorFromRequest, hasRole } from "../../monitor/auth.ts";
@@ -18,19 +20,6 @@ export function storeScope(actor: Actor): StoreScope {
 
 export function requestActor(request: FastifyRequest): Actor {
   return actorFromRequest(request);
-}
-
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
-    return `{${entries.map(([key, child]) => `${JSON.stringify(key)}:${stable(child)}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-
-export function requestDigest(value: unknown): string {
-  return createHash("sha256").update(stable(value)).digest("hex");
 }
 
 /** A password, key or token written into a message (never sent to a model or stored in a sample). */

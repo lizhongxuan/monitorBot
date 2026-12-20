@@ -1,3 +1,4 @@
+import { HEAD_OBJECT, branchLabel } from "./monitor/github-head.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { prepareRequest, matchingRequestCapabilities, assessCapabilityReadiness, capabilityBlockerText } from "./monitor/request-analysis.ts";
@@ -1650,7 +1651,7 @@ async function prepareBotJudgment(
         eventKey,
         sourceEventId: String(source.id),
         collectorVersionId: safeText(source.collectorVersionId ?? config.runningCollectorVersionId, 80) || null,
-        correlationKey: monitorEventCorrelationKey(objectType, objectRef),
+        correlationKey: definition.origin==="github-head" ? null : monitorEventCorrelationKey(objectType, objectRef),
         title: `${objectType} · ${objectRef}`,
         objectType,
         objectRef,
@@ -2349,8 +2350,10 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         eventKey: `${source.id}:${ruleVersionId}`,
         sourceEventId: String(source.id),
         collectorVersionId: safeText(source.collectorVersionId ?? config.runningCollectorVersionId, 80) || null,
-        correlationKey: monitorEventCorrelationKey(objectType, objectRef),
-        title: head ? `${objectRef} · 默认分支提交` : `${objectType} · ${objectRef}`,
+        // A commit transition is a discrete notice, not an ongoing fault.
+        // The source/rule link still deduplicates retries of this transition.
+        correlationKey: head ? null : monitorEventCorrelationKey(objectType, objectRef),
+        title: head ? `${objectRef} · ${branchLabel(eventPayload.branch)}提交` : `${objectType} · ${objectRef}`,
         objectType,
         objectRef,
         severity: safeText(version.severity, 20) || "MEDIUM",
@@ -2891,7 +2894,8 @@ async function saveCollectorPage(
       for (const event of records) {
         const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
         // Source identity survives a collector cutover. Keep the first runtime snapshot on replay.
-        const snapshot = identity.snapshot ? await nextSnapshot(tx, identity.capabilityId, event, identity.snapshot.versionField) : undefined;
+        const snapshot = identity.snapshot ? await nextSnapshot(tx, identity.capabilityId, event, identity.snapshot.versionField,
+          event.objectType===HEAD_OBJECT ? identity.collectorVersionId : undefined) : undefined;
         if (snapshot === "invalid") { identity.partial = "来源版本缺失、倒退或同版本内容不一致"; continue; }
         if (snapshot === null) continue;
         const sourceEventId = snapshot?.sourceEventId ?? event.sourceEventId;
@@ -3151,6 +3155,12 @@ export async function pollCollector(
   const cadenceSeconds = await database.transaction(scope, (tx) => collectorCadence(tx, collectorId, configuration.cadenceSeconds));
   const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
   await database.transaction(scope, async (tx) => {
+    // A previous branch's HTTP request can finish after the switch. Fence
+    // rescheduling and health receipts too, including errors before insertion.
+    const active=await tx.query(`SELECT 1 FROM collectors WHERE organization_id=$1 AND project_id=$2
+      AND id=$3 AND status='ACTIVE' AND running_version=$4 FOR SHARE`,
+      [scope.organizationId,scope.projectId,collectorId,configuration.version]);
+    if (!active.rowCount) return;
     // Line E: a second chain (a resume or rollback poll queued meanwhile) is merged, not doubled.
     await scheduleCollectorPoll(tx, {
       collectorId, collectorVersion: configuration.version, availableAt: nextRunAt,

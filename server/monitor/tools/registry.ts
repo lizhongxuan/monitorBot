@@ -239,6 +239,10 @@ export const REGISTRY: readonly RegistryEntry[] = [
     description: "Sandbox trial of a new idea. 新玩法试用。", keywords: ["试用"], instead: "后期：{idea_text} → {trial_id, access_hint}，隔离沙箱、有期限、转正要评分加审批。" },
 
   // ----- D8-D10: settings, plugins, the tool switch (main Bot only, found with moni_find; not in the 42) -----
+  { no: 0, name: "github_watch_read", group: "monitor", stage: 4, kind: "tool", roles: ["main"], risk: "read", effect: "none",
+    description: "Read the owner's GitHub commit watches, branch, schedule, latest verified SHA and check status. Null branch follows the default. No network calls or changes. 查看 GitHub 分支监控。",
+    keywords: ["GitHub", "分支", "仓库", "提交监控", "branch", "commit"],
+    inputSchema: obj({ repo: str(140, "Optional owner/repository"), branch: str(200, "Exact short branch name") }) },
   { no: 0, name: "setting_read", group: "manage", stage: 4, kind: "tool", roles: ["main"], risk: "read", effect: "none",
     description: "The owner's settings moni may change when asked (patrol interval, quiet hours, daily model and task limits, triages per rule, how often a monitor is checked): value, default, range, who changed it last. 读设置。",
     keywords: ["巡检间隔", "安静时段", "花钱上限", "模型上限", "任务上限", "细查次数", "多久查一次", "现在的设置", "settings"],

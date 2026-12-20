@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { validateConnectorParameters, validateInputContract } from "./connector-parameters.ts";
-import { HEAD_INTERVAL, HEAD_OBJECT, headChecks, headTarget } from "./github-head.ts";
+import { HEAD_INTERVAL, HEAD_OBJECT, headChecks, headTarget, branchLabel } from "./github-head.ts";
 import { hasReadAdapter } from "./source-profile.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import {
@@ -72,7 +72,7 @@ export function assessCapabilityReadiness(matching: Record<string, unknown>[], r
 export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], request?:Record<string,unknown>): { reason: string; recommendation: string } {
   const repo = headTarget(request?.objectType, record(request?.scope));
   if (repo) return {
-    reason: `还没有可读取 ${repo} 默认分支最新提交的 GitHub 数据源。`,
+    reason: `还没有可读取 ${repo} ${branchLabel(record(request?.scope).branch)}最新提交的 GitHub 数据源。`,
     recommendation: "请确认只读接入并完成试读，再审核采集方式和提醒规则。",
   };
   if (releaseStories(request) && (blocker === "MISSING_FIELDS" || blocker === "MISSING_SOURCE")) {
@@ -105,6 +105,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
     const request = await getMonitorRequest(tx, requestId);
     if (!request) return { status: "FAILED" as const, reason: "需求记录不存在。" };
     const repository = headTarget(request.objectType, record(request.scope));
+    const branch = repository ? record(request.scope).branch as string|undefined : undefined;
     const groupKey = requestGroupKey(request);
     if (groupKey) await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["request:"+groupKey]);
     const related = groupKey
@@ -126,7 +127,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       const gap = await upsertGap(tx, {
         gapKey,
         kind: readiness.blocker === "MISSING_FIELDS" ? "FIELD" : "DATA",
-        title: repository ? `GitHub · ${repository} 提交监控` : `缺少 ${String(request.objectType)} 数据能力`,
+        title: repository ? `GitHub · ${repository} ${branchLabel(branch)}提交监控` : `缺少 ${String(request.objectType)} 数据能力`,
         reason: blockerText.reason,
         impact: "无法验证需求中的监控目标；不能把缺少数据解释为没有风险。",
         recommendation: blockerText.recommendation,
@@ -174,7 +175,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       ...(releaseStories(request) ? {scenario:"release-stories"} : {}),
       // Snapshot storage emits the baseline and actual changes only. Missing
       // transition evidence is UNKNOWN and can never establish a clean baseline.
-      checks: repository ? headChecks(repository) : releaseStories(request) ? [
+      checks: repository ? headChecks(repository,branch) : releaseStories(request) ? [
         { id: "story-incomplete", field: "completed", operator: "equals", value: false, outcome: "RISK", reason: "发版时用户故事尚未完成。" },
         { id: "story-complete", field: "completed", operator: "equals", value: true, outcome: "PASS", reason: "用户故事已完成。" },
       ] : [
@@ -214,7 +215,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       }
     }
 
-    const collectorName = repository ? `GitHub · ${repository} 默认分支 · ${groupId.slice(0, 12)}` : `自动采集器 · ${groupId.slice(0, 12)}`;
+    const collectorName = repository ? `GitHub · ${repository} ${branchLabel(branch)} · ${groupId.slice(0, 12)}` : `自动采集器 · ${groupId.slice(0, 12)}`;
     // Omit an absent time window. An explicit {} is an invalid bounded
     // window and would make activation reject an otherwise valid draft.
     const definition = { origin, requestIds, objectType: request.objectType, capabilityId: available.id,

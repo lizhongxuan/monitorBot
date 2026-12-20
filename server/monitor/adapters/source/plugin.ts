@@ -75,26 +75,35 @@ function version(payload: JsonRecord, path: string): bigint | null {
 
 /** Called under the capability generation fence, in the insert + enqueue transaction.
  * Legacy polls supply the first baseline. Strip the server's prior transition to keep history linear. */
-export async function nextSnapshot(tx: StoreTransaction, source: string, event: SourceEventRecord, versionField?: string) {
-  const last = (await tx.query<{ seq: string | null; payload: JsonRecord }>(
-    `SELECT snapshot_sequence AS seq,payload FROM source_events
+export async function nextSnapshot(tx: StoreTransaction, source: string, event: SourceEventRecord, versionField?: string, watchVersion?:string) {
+  const last = (await tx.query<{ seq: string | null; payload: JsonRecord; reset:boolean }>(
+    `SELECT snapshot_sequence AS seq,payload, ($6::uuid IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM collector_versions old JOIN collector_versions current
+        ON current.organization_id=$1 AND current.project_id=$2 AND current.collector_id=old.collector_id AND current.id=$6
+      WHERE old.id=source_events.collector_version_id AND old.organization_id=$1 AND old.project_id=$2
+        AND NOT EXISTS (SELECT 1 FROM collector_versions v WHERE v.organization_id=$1 AND v.project_id=$2
+          AND v.collector_id=old.collector_id AND v.version BETWEEN old.version AND current.version
+          AND v.definition->>'capabilityId' IS DISTINCT FROM $3)
+    )) AS reset FROM source_events
       WHERE organization_id=$1 AND project_id=$2 AND source_id=$3 AND object_ref=$4 AND collector_version_id IS NOT NULL
         AND (snapshot_sequence IS NOT NULL OR source_event_id=$5)
       ORDER BY snapshot_sequence DESC NULLS LAST LIMIT 1`,
-    [tx.scope.organizationId, tx.scope.projectId, source, event.objectRef, event.sourceEventId])).rows[0];
+    [tx.scope.organizationId, tx.scope.projectId, source, event.objectRef, event.sourceEventId,watchVersion ?? null])).rows[0];
   const current = { ...event.payload, objectType: event.objectType };
-  const previous = { ...last?.payload };
+  // A return to an earlier branch keeps its monotone sequence but starts a
+  // new comparison window. A cadence-only change keeps the previous commit.
+  const previous = last?.reset ? {} : { ...last?.payload };
   delete previous.transition;
   if (versionField) {
     const v = version(current, versionField), old = version(previous, versionField);
     if (v === null || (old !== null && v < old)) return "invalid";
     if (old === v) return canonicalJson(current) === canonicalJson(previous) ? null : "invalid";
-  } else if (last && canonicalJson(current) === canonicalJson(previous)) return null;
+  } else if (last && !last.reset && canonicalJson(current) === canonicalJson(previous)) return null;
   const sequence = last ? Number(last.seq ?? 1) + 1 : 1;
   const key = JSON.stringify([event.objectRef, sequence]);
   return {
     snapshotSequence: sequence,
     sourceEventId: "snap-" + createHash("sha256").update(key).digest("hex"),
-    payload: { ...current, transition: { hasPrevious: !!last, previous, sequence } },
+    payload: { ...current, transition: { hasPrevious: !!last && !last.reset, previous, sequence } },
   };
 }

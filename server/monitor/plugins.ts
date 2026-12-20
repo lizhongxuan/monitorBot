@@ -8,7 +8,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
-import { HEAD_RESTRICTED, headRepository, headScope } from "./github-head.ts";
+import { HEAD_RESTRICTED, headRepository, headScope, advertisedHead, branchLabel } from "./github-head.ts";
 import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
 
@@ -23,7 +23,7 @@ export interface Endpoint { method: "GET" | "POST"; url: string; params?: Record
 export type ChannelAuth = { type: "bearer" } | { type: "feishu_tenant_token"; url: string; appId: string; appSecret: string };
 export interface Manifest {
   id: string; name: string; version: number; kind: PluginKind; adapter: Adapter; auth?: ChannelAuth;
-  provides: { objects?: string[]; fields?: string[]; freshnessSeconds?: number; access?: string; minIntervalSeconds?: number;
+  provides: { branch?: string; objects?: string[]; fields?: string[]; freshnessSeconds?: number; access?: string; minIntervalSeconds?: number;
     records?: string; mode?: "event" | "snapshot"; versionField?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
   endpoints: Endpoint[];
   needs: string[];
@@ -65,7 +65,7 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
     if (!["http_poll", "webhook", "local"].includes(raw.adapter as string)) throw new Error("adapter 只能选已有的做法：http_poll、webhook、local。");
     if (!isObj(raw.provides)) throw new Error("provides 要写清来源能给什么。");
     const p = raw.provides;
-    only(p, ["objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "mode", "versionField", "idField", "timeField", "sends", "to"], "provides ");
+    only(p, ["branch", "objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "mode", "versionField", "idField", "timeField", "sends", "to"], "provides ");
     const text = (v: unknown, at: string, max = 200) => {
       if (v === undefined) return undefined;
       if (typeof v !== "string" || v.length > max || /[\0\r\n]/.test(v)) throw new Error(`${at}要是一行字（${max} 字以内）。`);
@@ -75,6 +75,7 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
     if ((p.mode === "snapshot" || p.versionField !== undefined) && (!p.idField || p.mode === "event" || raw.adapter !== "http_poll"))
       throw new Error("可变对象须声明轮询和对象编号。");
     const provides: Manifest["provides"] = {
+      ...(p.branch !== undefined ? {branch:text(p.branch,"provides.branch ")!} : {}),
       ...(p.objects !== undefined ? { objects: strList(p.objects, "provides.objects ", /^[a-z][a-z0-9_]{0,59}$/, 10) } : {}),
       ...(p.fields !== undefined ? { fields: strList(p.fields, "provides.fields ", FIELD, 60) } : {}),
       ...(p.freshnessSeconds !== undefined ? { freshnessSeconds: posInt(p.freshnessSeconds, "provides.freshnessSeconds ", 1, 86_400)! } : {}),
@@ -125,8 +126,9 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
         auth = { type: "feishu_tenant_token", url: url.href, appId: a.appId, appSecret: a.appSecret };
       } else throw new Error("auth.type 只能是 bearer 或 feishu_tenant_token。");
     }
-    return { ok: true, manifest: { id: raw.id, name: raw.name.trim(), version, kind: raw.kind, adapter: raw.adapter as Adapter, provides, endpoints, needs,
-      ...(auth ? { auth } : {}) } };
+    const manifest:Manifest={id:raw.id,name:raw.name.trim(),version,kind:raw.kind,adapter:raw.adapter as Adapter,provides,endpoints,needs,...(auth ? {auth} : {})};
+    if (p.branch!==undefined && !headRepository(manifest)) throw new Error("分支必须绑定到对应的 GitHub 公开仓库。");
+    return {ok:true,manifest};
   } catch (e) { return { ok: false, reason: (e as Error).message }; }
 }
 
@@ -157,10 +159,10 @@ export function pluginFacts(m: Manifest): [string, string][] {
   ];
   const repo = headRepository(m);
   if (repo) return [
-    ["数据范围", `GitHub 公开仓库 ${repo} 默认分支的最新提交编号`],
+    ["数据范围", `GitHub 公开仓库 ${repo} ${branchLabel(m.provides.branch)}的最新提交编号`],
     ["读取方式", "先匿名试读一次。另行审核并启用后每 5 分钟检查一次。"],
     ["提醒条件", "首次采集建立基准，最新提交变化时提醒。两次检查之间的多次提交合并成一次提醒。"],
-    ["请求地址", m.endpoints[0]!.url + "?per_page=1"],
+    ["请求地址", m.endpoints[0]!.url + (m.provides.branch ? "?service=git-upload-pack" : "?per_page=1")],
   ];
   const get = m.endpoints.filter(e => e.method === "GET");
   return [
@@ -232,14 +234,15 @@ export async function listPlugins(tx: StoreTransaction): Promise<PluginRow[]> {
 }
 
 /** The owner approved the install (or upgrade) card: the plugin is written in TRIAL and waits for its keys and one trial read. */
-export async function writeApproved(tx: StoreTransaction, m: Manifest, by: ChangedBy): Promise<PluginRow> {
+export async function writeApproved(tx: StoreTransaction, m: Manifest, by: ChangedBy, createOnly=false): Promise<PluginRow> {
   const hash = manifestHash(m);
-  await tx.query(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by,approved_hash)
+  const inserted=await tx.query(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by,approved_hash)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'TRIAL',$10,$9)
     ON CONFLICT (organization_id,project_id,user_id,id) DO UPDATE SET previous_version=monitor_plugins.manifest, manifest=EXCLUDED.manifest,
       manifest_hash=EXCLUDED.manifest_hash, version=EXCLUDED.version, name=EXCLUDED.name, status='TRIAL', status_reason=NULL,
-      approved_hash=EXCLUDED.approved_hash, updated_at=clock_timestamp()`,
-    [...owner(tx), m.id, m.kind, m.name, m.version, JSON.stringify(m), hash, by === "owner" ? "owner" : "agreed"]);
+      approved_hash=EXCLUDED.approved_hash, updated_at=clock_timestamp() WHERE NOT $11::boolean`,
+    [...owner(tx), m.id, m.kind, m.name, m.version, JSON.stringify(m), hash, by === "owner" ? "owner" : "agreed",createOnly]);
+  if (!inserted.rowCount) fail(409,"来源已变化，请重新核对。");
   await appendAudit(tx, { action: "plugin.approved", objectType: "plugin", objectId: m.id, outcome: "SUCCEEDED", details: { version: m.version, hash } });
   return (await getPlugin(tx, m.id))!;
 }
@@ -265,22 +268,28 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   const url = new URL(ep.url);
   for (const [k, v] of Object.entries(ep.params ?? {})) url.searchParams.set(k, String(v));
   const token = keys[m.needs[0] ?? ""];
+  const repository = headRepository(m);
+  const branch = repository && m.provides.branch;
   let res: { status: number; headers?: { get(name: string): string | null }; text(): Promise<string> };
   try {
-    res = await f(url.href, { method: "GET", headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
+    res = await f(url.href, { method: "GET", headers: { ...(branch ? {"Git-Protocol":"version=0",accept:"application/x-git-upload-pack-advertisement"} : {accept:"application/json"}), ...(token && !repository ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
       signal: AbortSignal.timeout(10_000) });
   } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
-  if (headRepository(m) && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
-  if (headRepository(m) && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: HEAD_RESTRICTED, sample: [] };
+  if (repository && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
+  if (repository && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: HEAD_RESTRICTED, sample: [] };
   if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
   if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
   let body: unknown;
   try {
     const raw = await res.text();
     if (raw.length > 2_000_000) return { ok: false, count: 0, reason: "响应过大，未能查全。", sample: [] };
+    if (repository && branch) {
+      const sha=res.status===200 ? advertisedHead(raw,branch) : undefined;
+      if (!sha) return {ok:false,count:0,sample:[],reason:sha===null ? "找不到分支「"+branch+"」，请核对拼写和大小写。" : "没有读到完整的 GitHub 分支记录，请稍后再试。"};
+      return {ok:true,count:1,reason:"",sample:[{repository,branch,sha}]};
+    }
     body = JSON.parse(raw);
   } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
-  const repository = headRepository(m);
   if (repository) {
     // The first item IS the complete snapshot of HEAD. Older history (Link: next)
     // is outside this source's scope. Drop all metadata, including author details.
@@ -325,8 +334,8 @@ export async function settleTrial(tx: StoreTransaction, id: string, trial: Trial
   if (p.kind === "source") {
     capabilityId ??= uuidFrom(`${tx.scope.organizationId}:${tx.scope.projectId}:${tx.scope.userId}:plugin:${id}`);
     const repository = headRepository(p.manifest);
-    await upsertCapability(tx, { id: capabilityId, name: repository ? "GitHub · "+repository : `${p.name}（插件）`, objectType: p.manifest.provides.objects![0]!, sourceType: "DATA_SOURCE",
-      sourceRef: `plugin://${id}`, scope: repository ? headScope(repository) : { plugin: id }, credentialRef: `plugin:${id}`, outputContract: { fields: p.manifest.provides.fields ?? [] },
+    await upsertCapability(tx, { id: capabilityId, name: repository ? "GitHub · "+repository+(p.manifest.provides.branch ? " · "+p.manifest.provides.branch : "") : `${p.name}（插件）`, objectType: p.manifest.provides.objects![0]!, sourceType: "DATA_SOURCE",
+      sourceRef: `plugin://${id}`, scope: repository ? headScope(repository,p.manifest.provides.branch) : { plugin: id }, credentialRef: `plugin:${id}`, outputContract: { fields: p.manifest.provides.fields ?? [] },
       freshnessSeconds: p.manifest.provides.freshnessSeconds ?? null, status: "ACTIVE", tags: ["plugin"], businessDomain: "插件",
       // http_poll: read on a cadence. webhook: the other side pushes (to /api/monitor/sources/<capability>/events with the
       // plugin's first key as its bearer); with a GET endpoint missed pushes can be read again.

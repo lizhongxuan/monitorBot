@@ -341,7 +341,8 @@ export async function settleAskTrial(tx: StoreTransaction, pluginId: string, ok:
       if (!gap || !Array.isArray(ids) || !requests.length || requests.length !== ids.length ||
           requests.some(req => req.createdBy !== tx.scope.userId || req.source !== "chat"
             || gap.gapKey !== "request-capability:" + req.groupKey || !quotesRepository(String(req.description), repository)
-            || (headTarget(req.objectType, record(req.scope)) !== repository && Object.keys(record(req.scope)).length)))
+            || (Object.keys(record(req.scope)).length ? headTarget(req.objectType,record(req.scope))!==repository
+              || record(req.scope).plugin!==pluginId : !!plugin.manifest.provides.branch)))
         fail(409, "关联的需求或范围已变化，请重新核对。");
       // Older chat requests recorded only the owner's free text and empty scope.
       for (const req of requests) if (!headTarget(req.objectType, record(req.scope))) {

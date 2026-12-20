@@ -5410,7 +5410,12 @@ function catalog(){
   rows.push({name:'提交记录查询',type:'release',kind:'工具',tag:'commit · 合并记录',status:sourceStatus('release'),domain:'研发',scope:specs.release.scope});
   return rows;
 }
+// 搜索结果按「GitHub · example/project release 分支」区分同一仓库的不同监控。
 // 监控列表中的公开仓库示例。提醒和访问范围在原处确认，不跨监控跳转。
+// 对话内使用同一个分支切换操作，用户核对后一次确认。
+function branchProposalExample(){
+  return '<p>example/project · 默认分支 → release，仍每 5 分钟检查，首次检查不提醒。</p><button>确认切换到 release</button>';
+}
 let publicWatchStage='draft';
 function publicWatchExample(){
   const state=publicWatchStage;
@@ -5423,10 +5428,14 @@ function publicWatchExample(){
     resuming:['等待恢复检查','已重新安排检查，尚未取得新的提交记录。','live','模拟检查完成']
   }[state];
   return `<article class="box stack"><div class="between"><strong>GitHub · example/project</strong>${pill(status,state==='live'?'green':'amber')}</div>
-    <p>每 5 分钟检查默认分支，最新提交变化时在应用内提醒你。</p>
+    <p>每 5 分钟检查 <strong>release</strong> 分支，提交变化时提醒你。</p>
+    <details><summary>切换分支</summary><label>分支名 <input value="feature/demo"></label>
+      <p>留空跟随默认分支。确认后先核对分支，首次检查不提醒。无法读取时保留原监控。</p>
+      <button>确认切换</button></details>
+    <details><summary>对话确认示例</summary>${branchProposalExample()}</details>
     <div class="between"><small>${esc(detail)}</small>${btn(label,'publicWatch:'+next,'compact')}</div>
     <details><summary>检查记录</summary>
-      ${['live','paused','resuming'].includes(state)?'<p>14:05　最新提交 a91c3e2</p><p>13:15 至 13:25　读取中断，已恢复。期间的变化无法确认。</p>':''}
+      ${['live','paused','resuming'].includes(state)?'<p>14:05　最新提交 a91c3e2</p><p>13:55　默认分支读取中断，已切换分支。</p><p>13:15 至 13:25　读取中断，已恢复。期间的变化无法确认。</p>':''}
       <p>匿名只读公开仓库，不下载代码。首次检查不提醒，后续只比较最近一条提交。电脑关机时不检查。</p>
       <details><summary>版本与高级设置</summary>提醒条件 · v1　采集方式 · v1</details></details></article>`;
 }

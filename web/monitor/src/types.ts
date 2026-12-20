@@ -163,6 +163,7 @@ export type ConfigurationKind = "rules" | "collectors";
 export type WatchAction = "confirmRule" | "start" | "pause" | "check" | "decline";
 export type WatchDecision = "PENDING" | "APPROVED" | "REJECTED";
 export interface GithubWatch {
+  branch?: string|null;
   repo: string;
   revision: string;
   seconds: number;
@@ -187,6 +188,7 @@ export interface GithubWatch {
 }
 
 export interface ReadGap {
+  switchedAt?: string;
   eventId: string;
   startedAt: string;
   recoveredAt: string | null;
@@ -245,10 +247,10 @@ export interface RulePreviewResult {
 
 export interface MonitorEvent {
   checkOnly?: boolean;
-  fault?: {reason:string|null; trustedAt:string|null; failedAt:string|null; recoveredAt:string|null; missing:boolean|null};
+  fault?: {switchedAt?:string;reason:string|null; trustedAt:string|null; failedAt:string|null; recoveredAt:string|null; missing:boolean|null};
   repository?: string|null;
   ruleId?: string;
-  github?: { repo:string; sha:string|null; previous:string|null; baseline:boolean };
+  github?: { repo:string; branch?:string; sha:string|null; previous:string|null; baseline:boolean };
   viewed: boolean;
   version: number;
   ticketStatus?:string|null;

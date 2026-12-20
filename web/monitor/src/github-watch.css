@@ -26,3 +26,10 @@
   .watch-buttons, .watch-actions button { width:100%; justify-content:center; }
   .watch-times { gap:12px 22px; }
 }
+
+.watch-branch form, .branch-proposal { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:10px 0 0; }
+.watch-branch label { display:flex; gap:10px; align-items:center; font-size:14px; min-width:0; }
+.watch-branch input { width:18em; min-width:0; flex:1; font:inherit; }
+.watch-branch summary, .branch-proposal a { padding-block:5px; }
+.branch-proposal button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.branch-proposal [role=alert] { flex-basis:100%; color:var(--red); }

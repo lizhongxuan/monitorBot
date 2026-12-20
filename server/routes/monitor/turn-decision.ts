@@ -1,6 +1,6 @@
 import { validRowPolicy, type RowPolicy } from "../../monitor/managed-bots/selection-input.ts";
 import { validDeadline, type Deadline, type FollowUse, type ReuseWatch } from "../../monitor/follow-links.ts";
-import { quotesRepository, validRepository } from "../../monitor/github-head.ts";
+import { quotesRepository, validRepository, validBranch } from "../../monitor/github-head.ts";
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 import { redactSecrets, SECRET } from "./shared.ts";
@@ -13,14 +13,14 @@ export type WorkItem =
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
   | { kind:"watch"; quote:string; minutes:number; depends?:boolean; until?:Deadline|null }
-  | { kind:"monitor"; quote:string; object:string; githubRepo?:string; prior?:string; scope?:string; from?:string; to?:string };
+  | { kind:"monitor"; quote:string; object:string; githubRepo?:string; githubBranch?:string; githubWatch?:number; githubNew?:true; githubDefault?:true; prior?:string; scope?:string; from?:string; to?:string };
 
 const string = (v:unknown, max:number): v is string =>
   typeof v==="string" && !!v.trim() && v.length<=max && !v.includes("\0");
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,until,depends,contextTurns,rowPolicy,policyTurn,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,until,depends,contextTurns,rowPolicy,policyTurn,object,scope,from,to,prior,githubRepo,githubBranch,githubWatch,githubNew,githubDefault,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if (kind==="task" && size===2+Number(rowPolicy!=null)+Number(policyTurn!=null)+Number(contextTurns!=null)+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
@@ -48,12 +48,19 @@ function workItem(raw:unknown): WorkItem | undefined {
     return {kind,quote,target};
   if (kind==="watch" && (depends===undefined || typeof depends==="boolean") && (until===null && !depends || validDeadline(until)) && Object.keys(raw).length===4+Number(depends!==undefined) && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
     return {kind,quote,minutes,until,...(depends===true ? {depends:true} : {})};
-  if (kind!=="monitor" || !string(object,120) || size!==3+Number(githubRepo!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
+  if (kind!=="monitor" || !string(object,150) || size!==3+Number(githubRepo!=null)+Number(githubBranch!=null)+Number(githubWatch!=null)+Number(githubNew!=null)+Number(githubDefault!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
   if (prior!=null && !string(prior,600)) return;
   if (scope!=null && !string(scope,240)) return;
+  if (githubRepo==null && (githubWatch!=null || githubBranch!=null || githubNew!=null || githubDefault!=null)) return;
+  if (githubNew!=null && (githubNew!==true || githubWatch!=null)) return;
+  if (githubDefault!=null && (githubDefault!==true || githubBranch!=null || githubWatch==null)) return;
+  if (githubWatch!=null && githubBranch==null && githubDefault!==true) return;
   if (githubRepo!=null) {
+    if (githubBranch!=null && !validBranch(githubBranch)) return;
+    if (githubWatch!=null && (typeof githubWatch!=="number" || !Number.isSafeInteger(githubWatch) || githubWatch<1 || object!==githubRepo)) return;
     if (!validRepository(githubRepo) || from!=null || to!=null || (scope!=null && scope!==githubRepo)) return;
-    return { kind,quote,object,githubRepo,...(prior ? {prior} : {}) };
+    return { kind,quote,object,githubRepo,...(githubBranch ? {githubBranch} : {}),...(githubWatch ? {githubWatch} : {}),
+      ...(githubNew ? {githubNew} : {}),...(githubDefault ? {githubDefault} : {}),...(prior ? {prior} : {}) };
   }
   if (from!=null || to!=null) {
     if (!string(from,16) || !string(to,16)) return;
@@ -110,7 +117,7 @@ function memoryItem(raw:unknown): PlannedItem | undefined {
 
 // A clarification or a verified GitHub follow-up can supply earlier fields.
 export function monitorContext(item:Extract<WorkItem,{kind:"monitor"}>, previous?:string) {
-  const missing=[item.object,item.scope,item.githubRepo,item.from,item.to].filter((v):v is string=>!!v && !item.quote.includes(v));
+  const missing=[...(item.githubWatch ? [] : [item.object,item.githubRepo]),item.githubBranch,item.scope,item.from,item.to].filter((v):v is string=>!!v && !item.quote.includes(v));
   if (!item.prior && !missing.length) return "";
   if (!previous || (item.prior && !previous.includes(item.prior)) || missing.some(v=>!previous.includes(v))) return;
   return previous;
@@ -131,7 +138,7 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
     if (item.kind==="monitor") {
       const context = monitorContext(item,previous);
       if (context===undefined) return false;
-      if (item.githubRepo && !quotesRepository(context || message, item.githubRepo)) return false;
+      if (item.githubRepo && !item.githubWatch && !quotesRepository(context || message, item.githubRepo)) return false;
     }
   }
   return true;

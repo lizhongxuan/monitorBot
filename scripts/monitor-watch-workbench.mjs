@@ -100,7 +100,7 @@ try {
   assert.equal((await poll("bad")).status,"UNKNOWN");
   await state("采集失败");
   assert.match(await card.textContent(),/aaaaaaaaaa/);
-  assert(await card.locator(":scope > details").evaluate(el=>el.open));
+  assert(await card.locator(":scope > details:not(.watch-branch)").evaluate(el=>el.open));
   assert(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=innerWidth));
   await shot("failure");
   await card.getByText("版本与高级设置",{exact:true}).click();
@@ -156,7 +156,7 @@ try {
   await page.setViewportSize({width:1280,height:830});
   await page.emulateMedia({colorScheme:"light"});
   await incident.getByText("已查看").waitFor();
-  await page.locator(".desk-item[data-unread=false]").getByText(/默认分支有变化 · 已查看/).waitFor();
+  await page.locator(".desk-item[data-unread=false]").getByText(/提交有变化 · 已查看/).waitFor();
   await unreadSignal.waitFor({state:"detached"});
   await shot("change");
   await incident.locator(".check-history > summary").press("Enter");
@@ -164,6 +164,16 @@ try {
   await incident.locator(".check-trail").getByText(/默认分支最新提交发生变化/).waitFor();
   await incident.getByRole("button",{name:"查看监控"}).click();
   await state("等待恢复检查");
+  // A new observed change has its own receipt even before the first ticket
+  // is closed. Re-reading it must leave both comparisons unchanged.
+  assert.equal((await poll("c".repeat(40))).emitted,1);
+  const nextChange=await evaluate();
+  assert.notEqual(nextChange,change);
+  await deliver();
+  assert.equal((await poll("c".repeat(40))).emitted,0);
+  await deliver(0);
+  assert.deepEqual((await api("events/"+change)).event.github,{repo,sha:"b".repeat(40),previous:"a".repeat(40),baseline:false});
+  assert.deepEqual((await api("events/"+nextChange)).event.github,{repo,sha:"c".repeat(40),previous:"b".repeat(40),baseline:false});
   assert.deepEqual(errors,[]);
   console.log("PASS: settings and monitor share one decision, direct link, reload, scheduled first read, live evidence, failed read, pause/resume and automatic recovery, baseline deep link, reminder, quoted check after immediate reload, comparison, 360 dark");
 } finally {
