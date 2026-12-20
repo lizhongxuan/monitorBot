@@ -292,6 +292,7 @@ export interface ReviewReceipt extends ReviewContent {
 export interface TaskReview extends ReviewReceipt {
   revision: number;
   scopeGrant?: true;
+  taskRead?: true;
   /** This older card can be matched to a local tool input on demand. */
   lookup?: true;
 }
@@ -319,6 +320,8 @@ export interface TaskConfirmation {
   category?: TaskConfirmationCategory;
   /** Safe description of a structured, non-file data grant. */
   queryScope?: string;
+  /** A new explicit choice for this operation only. Omission means allow once. */
+  taskRead?: { key: string; targets: string[]; hours: number };
   // Includes the full stored scope on a grant. Only the collapsed card may shorten it.
   target?: string;
   // Tool final audit P1-4 (design 9.1): a tool approval in plain words; target is then the exact call, folded away.
@@ -328,7 +331,7 @@ export interface TaskConfirmationExplain { what: string; why: string; impact: st
 // POST /tasks/:id/confirmations/:confirmationId -> TaskView.
 // Body {behavior:"allow"|"deny"} or {behavior:"answer",message}. A stale,
 // expired, replayed or mismatched answer is 409 and never reaches the executor.
-export type TaskConfirmationBody = { behavior: "allow" | "deny" } | { behavior: "answer"; message: string };
+export type TaskConfirmationBody = { behavior: "allow"; readKey?: string } | { behavior: "deny" } | { behavior: "answer"; message: string };
 
 // Separate counters so nothing unknown is ever shown as zero.
 export interface TaskCounts {

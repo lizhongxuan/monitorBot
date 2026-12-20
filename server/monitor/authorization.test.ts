@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, PREVIEW_CUT, taskWorkspace,
+  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, PREVIEW_CUT, taskReadOffer, taskWorkspace,
   type AuthorizationContext, type AuthorizationTask, type LiveGrant,
 } from "./authorization.ts";
 
@@ -40,6 +40,30 @@ describe("PA-02b scope decisions", () => {
     const other = randomUUID();
     await symlink(outside, join(root, other));
     await expect(ensureTaskWorkspace(root, other)).rejects.toThrow("TASK_WORKSPACE_ESCAPES_ROOT");
+  });
+
+  it("keeps repeated file reads specific to one task, executor, version and exact arguments", () => {
+    const path = join(outside, "secret.txt");
+    const read = { kind: "permission" as const, id: "call1", turnId: "u", tool: "Read File", canAllow: true,
+      input: JSON.stringify({ path, limit: 10 }) };
+    const offer = taskReadOffer(read)!;
+    const scope = { action: "inspect" as const, readKey: offer.key, target: path };
+    const saved = grant({ kind: "action", scope });
+    const again = card(read.tool, { limit: 10, path });
+    expect(evaluate(again, task, ctx([saved]))).toMatchObject({ decision: "auto", grantIds: [saved.id] });
+    for (const patch of [{ revision: 2 }, { executor: "other" }, { taskId: randomUUID() }, { expiresAt: new Date(0) }])
+      expect(decide(again, task, ctx([{ ...saved, ...patch }]))).toBe("ask");
+    for (const changed of [card(read.tool, { path, limit: 11 }), card(read.tool, { path: path + ".bak", limit: 10 }),
+      card("fs_write", { path }), card("shell", { command: "cat " + path }), { kind: "inspect" }])
+      expect(decide(changed, task, ctx([saved]))).toBe("ask");
+    expect(() => normalizeGrantScope("action", scope)).toThrow(); // never supplied by a planner
+    for (const patch of [{ canAllow: false }, { singleUse: true as const }, { tool: "Write File" }, { tool: "remote/read" },
+      { tool: "unverified" }, { input: read.input + PREVIEW_CUT }])
+      expect(taskReadOffer({ ...read, ...patch })).toBeUndefined();
+    const shell = (command: string) => ({ ...read, tool: "shell", input: JSON.stringify({ cwd: home, command }) });
+    expect(taskReadOffer(shell("cat " + path))).toBeDefined();
+    for (const command of ["git merge branch", "npm publish", "node test.js", "cat x > y", "ls && rm x",
+      "sandbox-exec -f /tmp/unknown.sb ls"]) expect(taskReadOffer(shell(command))).toBeUndefined();
   });
 
   it("answers reads and writes inside the fixed folder and nothing outside it", async () => {

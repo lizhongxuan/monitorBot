@@ -136,7 +136,7 @@ try {
         return route.fulfill({ status: 409, json: { error: { code: "CONFLICT", message: "确认已失效、已使用或已过期。" } } });
       const c = t.confirmation;
       (t.reviews ??= []).push({ id: cid, revision: c.revision, createdAt: c.createdAt ?? t.updatedAt, decidedAt: iso(),
-        behavior: body.behavior, answer: body.message, question: c.action.kind === "question" || undefined,
+        behavior: body.behavior, ...(body.readKey && {taskRead: true}), answer: body.message, question: c.action.kind === "question" || undefined,
         ...(c.category === "code_merge" ? { headline: "允许这次合并代码吗？", target: c.target } : reviewSnapshot(c.action)) });
       delete t.confirmation;
       touch(t, { status: "RUNNING", summary: body.behavior === "deny" ? "已拒绝，换个做法" : "正在执行" });
@@ -496,6 +496,24 @@ try {
   await page.locator("#chat-feed .mb-mine").first().waitFor();
   assert.equal(await page.locator("#chat-feed .sub-brief, #chat-feed .sub-progress").count(), 0);
   await side.getByRole("button", { name: "主会话 · moni" }).click();
+
+  // Repeating a read is an explicit task-scoped choice, independent of
+  // the one-shot command and merge choices exercised above.
+  const readKey = "d".repeat(64);
+  tasks.set(uid(12), base(12, "核对客户总数", "NEEDS_CONFIRM", { updatedAt: iso(), confirmation: {
+    id: uid(112), revision: 1, expiresAt: iso(30 * 60e3), category: "permission",
+    action: perm(12, "Read File", JSON.stringify({path: "/tmp/客户表.csv"})),
+    taskRead: { key: readKey, hours: 8, targets: ["/tmp/客户表.csv"] },
+  }}));
+  await page.reload();
+  const read = page.locator('#chat-feed [data-confirm="' + uid(12) + '"]');
+  await read.getByRole("button", {name: "允许本任务读取"}).waitFor();
+  assert.doesNotMatch(await read.innerText(), /同意本次|readKey/);
+  await read.locator("summary").press("Enter");
+  assert.match(await read.innerText(), /仅限本版任务.*最长 8 小时/);
+  await read.getByRole("button", {name:"允许本任务读取"}).click();
+  await record(112).getByText("已允许本任务读取").waitFor();
+  assert.deepEqual(answers.filter(a => a.cid === uid(112)), [{id: uid(12), cid: uid(112), behavior: "allow", readKey}]);
 
   // 390 px: the task page shows the list first, then one task with its controls; cards fit the width.
   await page.setViewportSize({ width: 390, height: 844 });

@@ -64,7 +64,7 @@ export type Call = {
   task?:AuthorizationTask|null;
   // PA-02b: a task's caller decides a permission card against its scope and
   // grants, writing the audit before this answers the card. Absent = ask.
-  authorize?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<boolean>;
+  authorize?:(action:Extract<ChatAction,{kind:"permission"}>, grantedReadsOnly:boolean)=>Promise<boolean>;
   // D10 定法 22: the owner turned this engine-native tool off (code_write). A reason = the card is refused by the
   // server (the Bot hears no, the owner sees no card); undefined = decide as before.
   refuse?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<string|undefined>;
@@ -780,7 +780,10 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     // Only permission cards are ever answered automatically: a public-page read,
     // or (PA-02b) an action the task's scope covers, decided and audited by
     // out.authorize. A card with clipped or unknown input always asks.
-    const eligible=!decision && !out.manual && !card?.held && !card?.heldCode && action.kind==="permission" && lines.filter(l=>l.card?.answered).length<24;
+    const eligible=!decision && !out.manual && !card.held && !card.heldCode && action.kind==="permission";
+    // The automatic turn budget stops implicit allowances. A task's explicit
+    // live read grant does not turn back into a prompt on its 25th call.
+    const overBudget=lines.filter(l=>l.card?.answered).length>=24;
     // R7 (user run): a card whose arguments cannot be checked was shown with only 拒绝. Denying is the only safe
     // answer, so the server gives it and the Bot hears no and can retry or say why; the owner never sees it.
     // Tool registry LC (review P0-A): the main Bot's own gateway tools are allowed here without a card, for the
@@ -793,14 +796,15 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     // A failed policy read is not clearance. Leave the card unanswered for the next refresh.
     const switchedOff=!decision && action.kind==="permission" && !gateway && !!out.refuse ? await out.refuse(action) : undefined;
     // A parallel public lookup never expands the native browser permission allowlist.
-    const browserAllowed=eligible && browserPermission(lines,p.instanceId==="kiro",run.publicLookup || run.conversation);
+    const browserAllowed=eligible && !overBudget && browserPermission(lines,p.instanceId==="kiro",run.publicLookup || run.conversation);
     const outsideSearch=run.publicLookup && !browserAllowed;
     const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || outsideSearch || !!out.refuseAll || !!run.refuseNative || !!switchedOff);
     // A gateway card is the server's own to answer even on a turn already waiting (manual): no owner decision applies to it.
-    const automatic=broken || (!!gateway && !decision) || (eligible && (browserAllowed || readsAttachment(action,run) ||
-      (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
+    const automatic=broken || (!!gateway && !decision) || (eligible && (browserAllowed || (!overBudget && readsAttachment(action,run)) ||
+      (action.canAllow && !!out.authorize && (!overBudget || !!out.task) && await out.authorize(action,overBudget).catch(()=>false))));
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending = open ? { ...action, createdAt: new Date(open.at).toISOString() } : action;
+      if (run.pending.kind === "permission" && (card.held || card.heldCode || out.manual)) run.pending.singleUse = true;
       // Review #10/H (round 8 U6, real base J1/E4/P5): the card summary must not name the executor; p.name is the
       // versioned sub-Bot id (moni·网页小游戏助手·v1) and leaked into the owner's reply. Say it without a Bot name.
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?"要用一个工具，等你决定。":"请补充信息。"};

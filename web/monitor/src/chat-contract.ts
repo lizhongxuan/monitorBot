@@ -84,7 +84,7 @@ export interface QuestionCard {
 // Only the current turn can have an active action. Its opaque ID binds the
 // displayed operation to the upstream request without exposing the thread.
 export type ChatAction = { id: string; turnId: string; createdAt?: string } & (
-  | { kind: "permission"; tool: string; input: string; canAllow: boolean }
+  | { kind: "permission"; tool: string; input: string; canAllow: boolean; singleUse?: true }
   // plain (design round 11, "子 Bot 说做不下去" cards): the one line in view. plainBy: moni wrote it, or it is the
   // first sentence of the sub-Bot's words (moni could not answer in time).
   | { kind: "question"; card?: QuestionCard; questions?:import("./question-set").Question[]; title: string; detail: string; options: string[]; plain?: string; plainBy?: "moni" | "first-sentence" }

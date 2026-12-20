@@ -13,7 +13,7 @@ import { authorizedTaskRead, issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../routes/monitor/shared.ts";
-import { authorizeCard, cardContentDigest, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
+import { authorizeCard, cardContentDigest, operationKey, rememberTaskRead, taskReadOffer, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
 import { nativeRefusal } from "./tool-prefs.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
@@ -561,15 +561,16 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
   if (!task.thread_id || !task.native_run) throw new Error("TASK_THREAD_MISSING");
   const call = { profile, thread: task.thread_id, turnId: sendId, run: task.native_run, task: { id: p.taskId, revision: p.revision },
     // PA-02b: only the current holder may answer a card, and only inside the task's scope.
-    authorize: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
+    authorize: (action: Extract<ChatAction, { kind: "permission" }>, grantedReadsOnly: boolean) => database.transaction(user, async tx => {
       const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
         AND revision=$5 AND holder_seq=$6 AND attempt=$7 AND status='RUNNING' FOR UPDATE`,
         [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq, task.attempt]);
       if (!current.rowCount) return false;
-      if (profile.managed?.server && await authorizedTaskRead(tx, {
+      if (profile.managed?.server && (!grantedReadsOnly || action.tool.replace(/^remote\//, "") === "data_query")
+        && await authorizedTaskRead(tx, {
         origin: origin!, botId: profile.id, server: profile.managed.server, taskId: p.taskId, revision: p.revision, attempt: task.attempt,
       }, action)) return true;
-      return (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action)).decision === "auto";
+      return (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action, grantedReadsOnly)).decision === "auto";
     }),
     // D10 定法 22: code_write turned off is refused on the engine's write card; the task's owner gets 打开它 / 换个做法.
     refuse: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
@@ -698,20 +699,25 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
   // PA-21 P0-1: a sub-Bot's question block is answered locally and continued in its thread.
   if (await respondAsk(database, user, taskId, confirmationId, body)) return;
   const taken = await database.transaction(user, async tx => {
-    const task = (await tx.query<TaskRow & { holder_seq: string }>(`SELECT t.*, '' AS spec, 0 AS pending FROM monitor_tasks t
+    const task = (await tx.query<TaskRow & { executor: string }>(`SELECT t.*, '' AS spec, 0 AS pending,
+      monitor_task_executor(managed_bot_id,managed_version,bot_id) AS executor FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE`,
       [user.organizationId, user.projectId, user.userId, taskId])).rows[0];
     if (!task) reject(404, "任务不存在或不可见。");
     const pending = task.native_run?.pending;
-    const decision = { actionId: pending?.id ?? "", ...body } as ChatDecision;
+    const decision = { actionId: pending?.id ?? "", ...(body.behavior === "allow" ? { behavior: "allow" } : body) } as ChatDecision;
     if (task.status !== "NEEDS_CONFIRM" || !pending || !task.thread_id || !matchesAction(pending, decision))
       reject(409, "确认已失效，请查看任务的最新状态。");
+    const read = body.behavior === "allow" && body.readKey ? taskReadOffer(pending) : undefined;
+    if (body.behavior === "allow" && body.readKey && (!task.executor || read?.key !== body.readKey))
+      reject(409, "读取范围有变化，请核对最新的文件位置。");
     const sendId = sendIdOf({ taskId, revision: task.revision, attempt: task.attempt });
     const used = await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$9::jsonb
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND task_id=$5 AND task_revision=$6
         AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
       [user.organizationId, user.projectId, user.userId, confirmationId, taskId, task.revision, pending.id,
         requestDigest([task.thread_id, sendId, pending.id]), JSON.stringify({ ...body, outcome: "unconfirmed", review: reviewSnapshot(pending),
+          ...(pending.kind === "permission" && (body.behavior === "deny" || read) ? { operationKey: operationKey(pending) } : {}),
           ...(pending.kind === "question" && pending.questions ? { grouped: true } : {}) })]);
     if (!used.rowCount) reject(409, "确认已失效、已使用或已过期。");
     const holderSeq = Number(task.holder_seq) + 1;
@@ -730,7 +736,7 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
         coalesce(native_run->'deniedPaths','[]'::jsonb) || $5::jsonb) WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
         [user.organizationId, user.projectId, user.userId, taskId, JSON.stringify(paths)]);
     }
-    return { task, decision, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id, task) };
+    return { task, decision, read, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!taken.profile || !origin) reject(409, "无法确认原助手。");
   const { task, decision, sendId, holderSeq } = taken;
@@ -750,6 +756,8 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
     const key = { taskId, revision: task.revision, holderSeq, attempt: task.attempt };
     if (status === "DONE" && await hasCriteria(tx, taskId, task.revision)) status = "CHECKING";
     if (!await writeBack(tx, key, { status, summary: status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? (task.managed_bot_id ? "子 Bot 说做完了，这件没设验收标准，没独立核对" : "已完成") : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
+    if (taken.read && "cardOutcome" in state && state.cardOutcome === "allowed-once")
+      await rememberTaskRead(tx, taskId, confirmationId, taken.read, { ...key, executor: task.executor });
     if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
     if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId, revision: task.revision, thread: task.thread_id!, sendId, action: run.pending,

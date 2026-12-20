@@ -732,6 +732,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       {task:t.receipt, kind:"action", scope:{action:"query", sources}, expiresHours})));
     const result = await issue([source, "builds"]);
     expect((await issue(["builds", source], 2)).confirmation).toBe(result.confirmation);
+    expect((await issue([source], 4)).confirmation).toBe(result.confirmation);
     expect(await read("data_query", {source})).toBe(false);
     await api("POST", `/tasks/${t.id}/confirmations/${result.confirmation}`, { behavior:"allow" });
     const original = await issue([source, "builds"]);
@@ -851,7 +852,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(item.title).toContain("这是第 1 版的结果，之后改过，现在是第 2 版");
   });
 
-  it("P1-10: a read the owner already allowed in this revision is not asked again; a write still is", async () => {
+  it("a standalone approval without verified delivery or a task scope cannot authorize a future read or write", async () => {
     const { authorizeCard, cardContentDigest, requestConfirmation, answerConfirmation } = await import("../authorization.ts");
     const t = await accept("同一条只读命令");
     const card = { kind: "permission" as const, id: "c1", turnId: "u", tool: "Read File", input: JSON.stringify({ path: "/etc/hosts" }), canAllow: true };
@@ -865,7 +866,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
         await answerConfirmation(tx, id, true);
       }
     });
-    expect((await decide({ ...card, id: "c3" })).decision).toBe("auto");
+    expect((await decide({ ...card, id: "c3" })).decision).toBe("ask");
     expect((await decide({ ...write, id: "c4" })).decision).toBe("ask");
   });
 

@@ -255,7 +255,7 @@ export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; 
       details: task ? { taskId: task.id } : {} });
     return secret;
   }
-  const { cardContentDigest, permissionAction, queryRefusal } = await import("./authorization.ts");
+  const { cardContentDigest, operationKey, permissionAction, queryRefusal } = await import("./authorization.ts");
   // A concrete refusal has priority over a broader grant. Bind it to the
   // current revision, not the transient request id assigned on each retry.
   if (task) {
@@ -263,9 +263,14 @@ export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; 
       ON t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id
         AND t.id=c.task_id AND t.revision=c.task_revision
       WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.task_id=$4 AND c.action='tool.permission'
-        AND c.content_digest=$5 AND (c.state='DENIED' OR (c.state='CONSUMED' AND c.decision->>'behavior'='deny'))
-      LIMIT 1`, [...owner(tx), task.id, cardContentDigest(card)]);
-    if (refused.rowCount) return "这项操作已被你拒绝，本版任务不再重复申请。";
+        AND (c.content_digest=$5 OR c.decision->>'operationKey'=$6)
+        AND (c.state='DENIED' OR (c.state='CONSUMED' AND c.decision->>'behavior'='deny') OR EXISTS (
+          SELECT 1 FROM monitor_grants g WHERE g.organization_id=c.organization_id AND g.project_id=c.project_id
+            AND g.user_id=c.user_id AND g.task_id=c.task_id AND g.source_confirmation_id=c.id
+            AND g.revoked_at IS NOT NULL AND g.scope ? 'readKey'
+            AND g.executor IS NOT DISTINCT FROM monitor_task_executor(t.managed_bot_id,t.managed_version,t.bot_id)))
+      LIMIT 1`, [...owner(tx), task.id, cardContentDigest(card), operationKey(card)]);
+    if (refused.rowCount) return "这项操作已被你拒绝或撤销，本版任务不再重复申请。";
   }
   if (task && (card.tool === "data_query" || card.tool === "remote/data_query")) {
     let source: unknown;

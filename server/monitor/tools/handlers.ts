@@ -10,7 +10,7 @@ import { readQuestionCard } from "../ledger/question-card.ts";
 import { maskToolText } from "../../routes/monitor/shared.ts";
 import { editTaskCard, taskCard, taskCards } from "../ledger/task-cards.ts";
 import { recordSources } from "../provenance.ts";
-import { ensureTaskGrant, listGrants, queryRefusal, revokeGrant } from "../authorization.ts";
+import { ensureTaskGrant, listGrants, taskGrants, queryRefusal, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
 import { invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
@@ -220,7 +220,7 @@ const grantIssue: Handler = async (ctx, args) => inTx(ctx, async tx => {
     scope: result.grant.scope, expiresAt: result.grant.expiresAt, note: "已有有效授权。直接在原范围内继续，有效期不变。" });
   if (!result.card) return json({ task: line(t), refused: true, note: "用户已拒绝或撤销授权。不要再次申请或绕行。" });
   const card = result.card;
-  if (note) {
+  if (note && !result.reused) {
     const task = await getTask(tx, t.id);
     const pending = task && (task.confirmations ?? (task.confirmation ? [task.confirmation] : [])).find(c => c.id === card.id);
     // A repeat request must never replace an existing explanation.
@@ -253,7 +253,7 @@ const grantRevoke: Handler = async (ctx, args) => inTx(ctx, async tx => {
   // grants to pick from instead of guessing.
   if (args.task !== undefined) {
     const t = await findTask(tx, args.task);
-    const live = (await listGrants(tx, t.id)).items.filter(g => g.state === "active");
+    const live = (await taskGrants(tx, t.id)).filter(g => g.state === "active");
     if (!live.length) throw new ToolError("NOT_FOUND", `任务 ${t.receipt} 现在没有有效授权可收回。`);
     for (const g of live) await revokeGrant(tx, g.id, clip(String(args.reason), 200));
     return json({ task: t.receipt, revoked: live.map(g => g.id), count: live.length });
@@ -769,7 +769,7 @@ export async function expireTemporaryBots(tx: StoreTransaction, now: Date, learn
     for (const t of tasks) {
       // Before cancelTask, which would take them back as an owner's cancel.
       await revokeTaskKeys(tx, t.id, "bot_expired");
-      for (const g of (await listGrants(tx, t.id)).items.filter(g => g.state === "active")) { await revokeGrant(tx, g.id, "临时子 Bot 到期"); grants++; }
+      for (const g of (await taskGrants(tx, t.id)).filter(g => g.state === "active")) { await revokeGrant(tx, g.id, "临时子 Bot 到期"); grants++; }
       await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期", learning });
     }
     await disableBot(tx, b.id, "临时子 Bot 到期", "bot_expired", { by: "ttl", tasksCancelled: tasks.length, grantsRevoked: grants });

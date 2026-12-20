@@ -92,6 +92,7 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, i
   const denied = r.behavior === "deny";
   const issue = r.deliveryIssue;
   const status = issue ?? statusLabel ?? (r.behavior === "answer" ? "已回答" : denied ? (r.question ? "已选择不回答" : "已拒绝")
+    : "taskRead" in r && r.taskRead ? "已允许本任务读取"
     : "scopeGrant" in r && r.scopeGrant ? "已同意授权" : "已允许一次");
   const when = (at: string) => new Date(at).toLocaleString("zh-CN", { hour12: false });
   const at = inList ? r.createdAt : r.decidedAt;
@@ -160,7 +161,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const sub = single && (local || card?.context) ? card?.context : question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
     (check ? `我想核对${/生成.*(?:图片|插画|图像)/.test(task.title) ? "刚生成的图片" : "「"+task.title+"」的结果"}。脚本运行时可能读写文件。`
       : critical && scope ? scope : query ? "" : said!.target);
-  const effect = question ? "" : c.explain?.impact ?? (critical ? "" : said!.after);
+  const effect = question || c.taskRead ? "" : c.explain?.impact ?? (critical ? "" : said!.after);
   function actionFacts() {
     if (a.kind === "question") return <div><dt>问题</dt><dd>
       <b>{a.title}</b>
@@ -181,6 +182,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
         {a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}
         {said?.facts.map(f => <p key={f}>{f}</p>)}
       </dd></div>
+      {c.taskRead && <div><dt>范围</dt><dd>仅限本版任务的同一助手重复相同读取，最长 {c.taskRead.hours} 小时。
+        {c.taskRead.targets.map((target, i) => <p key={i}>{target}</p>)}</dd></div>}
       {query && effect && <div><dt>权限</dt><dd>{effect}</dd></div>}
       {!query && !c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
     </>;
@@ -191,7 +194,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       {actionFacts()}
       <div><dt>执行者</dt><dd>{exec}</dd></div>
       <div><dt>任务</dt><dd>{task.receipt} · 第 {c.revision} 版</dd></div>
-      <div><dt>{c.category === "expand_scope" ? "确认期限" : "有效期"}</dt><dd data-expired={expired}>{left}</dd></div>
+      <div><dt>{c.taskRead || c.category === "expand_scope" ? "确认期限" : "有效期"}</dt><dd data-expired={expired}>{left}</dd></div>
     </dl>
   </SourceDetails>;
   const at = c.createdAt ?? task.updatedAt;
@@ -226,7 +229,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
             {!writing && <button ref={otherAnswer} type="button" disabled={locked} data-answer="write" className="text-link"
               onClick={() => { setWriting(true); requestAnimationFrame(() => box.current?.focus()); }}>其他回答</button>}
           </> : <>
-            <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : check ? "允许运行一次" : "同意本次"}</button>
+            <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : c.taskRead ? "允许本任务读取" : check ? "允许运行一次" : "同意本次"}</button>
             <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>{check ? "拒绝运行" : "拒绝"}</button>
           </>}
         </div>

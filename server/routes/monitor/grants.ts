@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { listGrants, requestGrant, revokeGrant } from "../../monitor/authorization.ts";
+import { listGrants, ensureTaskGrant, revokeGrant } from "../../monitor/authorization.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { strictKeys } from "./tasks.ts";
 
@@ -37,8 +37,9 @@ export async function registerGrantRoutes(app: FastifyInstance, { database }: De
         expiresInMs: { type: "integer", minimum: 60_000, maximum: 604_800_000 },
       } } },
     }, async (request, reply) => {
-      const confirmation = await tx(request, t => requestGrant(t, request.body));
-      return reply.code(202).send({ confirmation });
+      const result = await tx(request, t => ensureTaskGrant(t, request.body, "owner"));
+      if (result.grant) return reply.code(200).send({ alreadyAuthorized: true, grant: result.grant });
+      return reply.code(202).send({ confirmation: result.card });
     });
 
     routes.post<{ Params: { id: string }; Body: { reason?: string } }>("/api/monitor/grants/:id/revoke", {

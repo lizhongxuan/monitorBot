@@ -18,7 +18,7 @@ import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
 import {
-  authorizationContext, evaluate, listGrants, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
+  authorizationContext, evaluate, taskGrants, permissionAction, requestConfirmation, ensureTaskGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { briefPreferences } from "../memory/owner-memory.ts";
@@ -1005,8 +1005,9 @@ export const planAsk = (key: { taskId: string; revision: number; attempt: number
 
 // Never send tokens, confirmation payloads, raw commands or previous executors' grants to the planner.
 async function currentGrants(tx: StoreTransaction, taskId: string, revision: number) {
-  const active = (await listGrants(tx, taskId)).items.filter(g => g.state === "active" && g.revision === revision);
-  const lines = active.slice(0, 10).map(g => JSON.stringify({ scope: g.scope, expiresAt: g.expiresAt }));
+  const active = (await taskGrants(tx, taskId)).filter(g => g.state === "active" && g.revision === revision);
+  const lines = active.slice(0, 10).map(g => JSON.stringify({
+    scope: "readKey" in g.scope ? { 已授权相同读取: g.scope.target } : g.scope, expiresAt: g.expiresAt }));
   if (active.length > lines.length) lines.push("其余授权已省略");
   return lines;
 }
@@ -1407,11 +1408,10 @@ export async function unisolatedGate(deps: ManagedDeps, user: StoreScope, taskId
     const folder = loaded.task.workspacePath ?? taskFolder(deps.root, taskId);
     const ev = evaluate({ kind: "test", executes: true, paths: [{ path: folder, access: "write" }] }, loaded.task, { ...loaded.ctx, sandbox: null });
     if (ev.decision === "auto" && ev.grantIds.length) return "ok";
-    const last = (await tx.query<{ state: string; live: boolean }>(`SELECT state,expires_at>clock_timestamp() AS live FROM monitor_confirmations
-      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND action='scope.expand'
-        AND request->'grant'->'scope'->>'action'='test' ORDER BY created_at DESC LIMIT 1`, [...owner(tx), taskId, loaded.task.revision])).rows[0];
-    if (last?.state === "DENIED") return { denied: UNISOLATED_DENIED };
-    if (!last || !(last.state === "PENDING" && last.live)) await requestGrant(tx, { taskId, kind: "action", scope: { action: "test" } });
+    const result = await ensureTaskGrant(tx, { taskId, kind: "action", scope: { action: "test" } });
+    if (result.refused) return { denied: UNISOLATED_DENIED };
+    // Even a live test grant cannot override a path or workspace failure.
+    if (result.grant) return { denied: ev.reason };
     return "wait";
   });
 }

@@ -1986,6 +1986,13 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     db.roles.cards.imageCheck={time:'11:32'};
     db.imageSeed=true;
   }
+  // 同一任务只问一次。相同读取复用有效授权，运行脚本仍按次确认。
+  if(!db.readSeed){
+    mainChat().messages.push(['me','用原表再核对一次客户总数。',null,null,'11:33'],
+      ['bot','','roleCard',['readSheet'],'11:33']);
+    db.roles.cards.readSheet={time:'11:33'};
+    db.readSeed=true;
+  }
   // 原表分组不明时在主会话补问，用户选择后才派单。同表换比较列保留明确的分组。
   if(!db.groupingSeed){
     mainChat().messages.push(['me','这张表按更新时间取最新，输出行标到 result.json。表头有客户、订单、行标、序号、更新时间和下单时间。',null,null,'11:34'],
@@ -3006,6 +3013,7 @@ function roleDecisionList(){
   modal(`待回复 · ${c.total} 件`,`<div class="stack tight">${c.all.map(x=>`<button class="item decision-row" data-do="${x.open}"><span class="sub-dot amber" aria-hidden="true"></span><span class="grow"><strong>${esc(x.title)}</strong><span class="desc" title="${esc(x.place)}">${esc(x.place)}</span></span>${icon('right')}</button>`).join('')||'<small>没有待回复的问题。</small>'}</div>`,btn('完成','close','primary'));
 }
 function roleCardTitle(id){
+  if(id==='readSheet')return '表格助手想读取客户表';
   if(id==='imageCheck')return '允许在这台电脑上运行检查脚本吗？';
   if(id.startsWith('access'))return toolQuestion(db.roles.cards[id]?.tool);
   if(id==='subask')return '3 条「耗费录入提醒」算不算你要处理的';
@@ -3072,7 +3080,7 @@ function reviews(){
     const id=refs[0];
     if(ids.has(id))return `<div data-open-review="true">${roleBubble('roleCard',[id])}</div>`;
     if(!main)return '';
-    const image=id==='imageCheck'&&db.roles.cards.imageCheck?.done;
+    const image=(id==='imageCheck'||id==='readSheet')&&db.roles.cards[id]?.done;
     if(!image&&(!db.mine||!MINE_CARDS.includes(id)))return '';
     hasHistory=true;
     if(image)return `<div data-open-review="false">${roleBubble('roleCard',[id])}</div>`;
@@ -3255,6 +3263,14 @@ function toolQuestion(tool){
   return tool==='api_call'?'允许调用外部网站的接口？':`允许使用「${label}」？`;
 }
 function roleBubble(kind,refs){
+  if(kind==='roleCard'&&refs[0]==='readSheet'){
+    const c=db.roles.cards.readSheet;
+    const details=sourceDetails('查看详情','<dl class="review-facts"><div><dt>范围</dt><dd>仅限本版任务的同一助手重复相同读取，最长 8 小时。</dd></div></dl>','收起详情');
+    return roleCardShell('readSheet',c.done?'revoke-card':'blocked-card',roleCardTitle('readSheet'),
+      c.time+' · 核对客户总数',`<p class="said">客户表.csv</p>`+(c.done
+        ? `<p>${c.done==='yes'?'已允许本任务读取':'已拒绝'}</p>`+details
+        : `<div class="review-decision"><div class="row tight">${btn('允许本任务读取','roleReadSheet:yes','primary compact')}${btn('拒绝','roleReadSheet:no','compact')}</div>${details}</div>`));
+  }
   if(kind==='roleCard'&&refs[0]==='imageCheck'){
     const c=db.roles.cards.imageCheck;
     const status=c.outcome==='unavailable'?'请求已失效':c.outcome==='unconfirmed'?'未收到回执':c.done==='yes'?'已允许一次':'已拒绝';
@@ -3367,6 +3383,9 @@ function roleAction(key,id,arg){
   const tell=x=>{const k='t'+(++r.seq);r.tells[k]={time:roleTime(),quiet:true,...x};roleHost.main().messages.push(['bot','','tell',[k]])};
   const done=(sel)=>{save();roleHost.refresh(sel)};
   switch(key){
+    case 'roleReadSheet':
+      if(r.cards.readSheet.done)return;
+      r.cards.readSheet.done=id;return done();
     case 'roleImageCheck':
       if(r.cards.imageCheck.done)return;
       r.cards.imageCheck.done=id;r.cards.imageCheck.doneAt=now();return done();
@@ -4894,7 +4913,7 @@ function chatRuns(t,messages,start,end,tail){
   for(let i=start;i<end;i++){
     const row=messages[i],[who,,kind,refs]=row,id=refs?.[0];
     if(isMain(t)&&kind==='roleCard'){
-      if(id==='imageCheck'||((id.startsWith('access')||roleHost.cardJob(id))&&roleWaiting().includes(id))){
+      if(id==='imageCheck'||id==='readSheet'||((id.startsWith('access')||roleHost.cardJob(id))&&roleWaiting().includes(id))){
         put(`<div class="inline-review">${roleBubble(kind,refs).replace('id="role-','id="inline-')}</div>`,'reply');continue;
       }
       if(id==='toolblk'&&messages.some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;

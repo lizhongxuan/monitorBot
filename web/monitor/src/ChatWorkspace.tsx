@@ -1501,7 +1501,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     // Routine one-off tool approvals remain in 审核与提问. Keep questions,
     // denials, scope changes and unacknowledged decisions in the conversation.
     if (m.kind==="reviewed" && m.review.behavior==="allow" && m.review.tool &&
-        !m.review.scopeGrant && !m.review.deliveryIssue && !m.review.note) return [];
+        !m.review.scopeGrant && !m.review.taskRead && !m.review.deliveryIssue && !m.review.note) return [];
     const createdAt = requestedAt(m);
     return createdAt ? [{createdAt, model:m}] : [];
   }) : [];

@@ -403,7 +403,7 @@ export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标
  * owner already said things in (the task's requirement text, a preference, a decision already 'auto') and must name
  * the one it used and quote it; anything else, and every choice the owner must make, goes on to the owner.
  */
-const DECISION_GUIDE = "先对照主人原话、已回答的问题和本版有效授权。同一选择不要再问。范围内的实现方式、文件读回和自检由你安排，保留原目标和交付时间。" +
+const DECISION_GUIDE = "先对照主人原话、已回答的问题和本版有效授权。同一选择不要再问。“已授权相同读取”仅限原操作按原参数再读，不可扩大范围或改写。范围内的实现方式、文件读回和自检由你安排，保留原目标和交付时间。" +
   "卡片回答只解释原问题，口头同意和单次操作都不能扩权。需要新权限时只走正式授权，不要用提问代替授权，拒绝或撤销后不可换名重试。";
 function decisionContext(grants?: readonly string[]) {
   return [DECISION_GUIDE, ...(grants === undefined ? [] : ["本版执行者当前的额外授权（仅供核对，不可当作主人原话，执行时重新校验）", ...(grants.length ? grants : ["无"])])];

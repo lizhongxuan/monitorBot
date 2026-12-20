@@ -223,7 +223,8 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
 
 export function confirmBody(c: TaskConfirmation, allow: boolean, answer?: string): TaskConfirmationBody {
   if (!allow) return { behavior: "deny" };
-  return c.action.kind === "question" ? { behavior: "answer", message: answer?.trim() ?? "" } : { behavior: "allow" };
+  if (c.action.kind === "question") return { behavior: "answer", message: answer?.trim() ?? "" };
+  return c.taskRead ? { behavior: "allow", readKey: c.taskRead.key } : { behavior: "allow" };
 }
 
 // ---- Acceptance ---------------------------------------------------------

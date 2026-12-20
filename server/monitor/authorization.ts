@@ -15,8 +15,8 @@ import type { TaskConfirmationBody, TaskConfirmationCategory } from "../../web/m
 //
 // Default scope: the task's own folder under the fixed workspace root (read
 // and write). A grant widens one task revision for one executor, by path,
-// project or action category, and only after the owner approved a
-// scope.expand confirmation. ALWAYS_CONFIRM actions are never automatic.
+// project or action category after scope.expand. The owner may also approve
+// an exact read on its task card. ALWAYS_CONFIRM actions are never automatic.
 export type AuthorizationDecision = "auto" | "ask";
 
 // These always need the owner's explicit, per-use confirmation on this machine.
@@ -69,7 +69,8 @@ export type GrantKind = "path" | "project" | "action";
 export type GrantScope =
   | { path: string; access: PathAccess; branch?: string }
   | { project: string; branch?: string }
-  | { action: ScopedAction; branch?: string; sources?: string[] };
+  | { action: ScopedAction; branch?: string; sources?: string[] }
+  | { action: "inspect"; readKey: string; target: string; branch?: never };
 export interface LiveGrant {
   id: string; taskId: string; revision: number; executor: string | null;
   kind: GrantKind; scope: GrantScope; expiresAt: Date;
@@ -196,6 +197,13 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
   const realRoot = ctx.root ? canonicalPath(ctx.root) : null;
   const home = ctx.root ? canonicalPath(task.workspacePath ?? taskWorkspace(ctx.root, task.id)) : null;
   if (home && (!realRoot || home === realRoot || !insidePath(home, realRoot))) return ask("任务文件夹不在固定文件夹内");
+  // A remembered read is never a directory grant or a generic inspection
+  // grant. Re-resolve links on every call, including after a worker restart.
+  if (live.some(g => "readKey" in g.scope)) {
+    const read = taskRead(action);
+    const match = read && live.find(g => g.kind === "action" && "readKey" in g.scope && g.scope.readKey === read.key);
+    if (match) return { decision: "auto", reason: "本任务已允许相同读取", grantIds: [match.id] };
+  }
   let outside = false;
   for (const { path, access } of paths) {
     const real = canonicalPath(path);
@@ -228,7 +236,7 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
   if (action.sandbox && !sandboxed) return ask("沙箱配置不是这个任务的，或不在任务文件夹里运行");
   if (sandboxed) return { decision: "auto", reason: "在任务沙箱内", grantIds: [...used] };
   if (action.executes || (!paths.length && action.project === undefined)) {
-    const grant = live.find(g => g.kind === "action" && "action" in g.scope && g.scope.action === action.kind);
+    const grant = live.find(g => g.kind === "action" && "action" in g.scope && g.scope.action === action.kind && !("readKey" in g.scope));
     if (!grant) return ask(!action.executes ? "这类操作未授权"
       : ctx.sandbox ? `请在任务沙箱里运行：sandbox-exec -f ${ctx.sandbox} <命令>；否则需要先授权`
       : "这台电脑没有可用的沙箱，运行工作区里的代码需要先授权（每个任务一次）");
@@ -552,6 +560,37 @@ export function permissionAction(tool: string, input: string): AuthorizationActi
   return { ...base, kind: access === "read" ? "file.read" : "file.write", paths };
 }
 
+// Permission input is a wire value, not a caption. Only normalize lossless
+// JSON. Keep array order and all values, including the working directory.
+export function operationKey(card: { tool: string; input: string }): string {
+  let args: unknown = card.input;
+  try {
+    const parsed = JSON.parse(card.input);
+    if (parsed && typeof parsed === "object" && (JSON.stringify(parsed) === card.input ||
+        JSON.stringify(parsed, null, 2) === card.input)) args = parsed;
+    return requestDigest(["operation", card.tool, args]);
+  } catch { return cardContentDigest(card); }
+}
+
+// Only a server-classified local read with fully known operands is eligible.
+// A gateway call has its own live token and scoped grant checks. A sandbox
+// mismatch, arbitrary execution, writes and held cards stay single-use.
+function taskRead(action: AuthorizationAction) {
+  const { kind, tool, input, paths } = action;
+  if ((kind !== "file.read" && kind !== "inspect") || !tool || !input || action.executes || action.sandbox ||
+      action.project !== undefined || action.branch !== undefined || /^remote\//i.test(tool) ||
+      !paths?.length || paths.some(p => p.access !== "read")) return;
+  const targets = paths.map(p => canonicalPath(p.path));
+  if (!targets.every(t => t !== null)) return;
+  const key = requestDigest(["task-read-v1", kind, operationKey({ tool, input }), targets.slice().sort()]);
+  return { key, targets, hours: GRANT_TTL_MS.default / 3_600_000 };
+}
+
+export function taskReadOffer(card: ChatAction) {
+  if (card.kind === "permission" && card.canAllow && !card.singleUse)
+    return taskRead(permissionAction(card.tool, card.input));
+}
+
 // ---------------------------------------------------------------------------
 // Confirmations
 
@@ -749,10 +788,11 @@ async function prepareGrant(tx: StoreTransaction, input: GrantInput) {
   return { task, request };
 }
 
-/** Explicit owner request. No permission is issued until the owner approves it. */
+/** Callers that need a new confirmation must not mistake an active grant for a new card. */
 export async function requestGrant(tx: StoreTransaction, input: GrantInput) {
-  const { task, request } = await prepareGrant(tx, input);
-  return openRequest(tx, task, "scope.expand", request);
+  const result = await ensureTaskGrant(tx, input, "owner");
+  if (!result.card) reject(409, "任务已有这项授权。");
+  return result.card;
 }
 
 function coversScope(current: GrantScope, needed: GrantScope): boolean {
@@ -769,21 +809,25 @@ function coversScope(current: GrantScope, needed: GrantScope): boolean {
 
 /** The Bot needs access for the current task, not a new lease on each retry.
  * Serialize with owner decisions. Never combine scopes, renew, or re-open a refusal. */
-export async function ensureTaskGrant(tx: StoreTransaction, input: GrantInput) {
+export async function ensureTaskGrant(tx: StoreTransaction, input: GrantInput, initiator: "bot" | "owner" = "bot") {
   const { task, request } = await prepareGrant(tx, input);
   const { kind, scope } = request.grant;
-  const grants = (await listGrants(tx, task.id)).items;
+  const grants = await taskGrants(tx, task.id);
   const live = grants.find(g => g.kind === kind && g.state === "active" && coversScope(g.scope, scope));
   if (live) return { grant: live };
-  const previous = (await tx.query<{ id: string; state: string; target: string; expires_at: Date }>(`
-    SELECT id,state,request->>'target' AS target,expires_at FROM monitor_confirmations
+  // The original duration, target and purpose stay on the existing card. A
+  // narrower retry may wait on it, but cannot approve it or change its scope.
+  const previous = (await tx.query<{ id: string; state: string; target: string; scope: GrantScope; expires_at: Date }>(`
+    SELECT id,state,request->>'target' AS target,request->'grant'->'scope' AS scope,expires_at FROM monitor_confirmations
     WHERE ${scoped} AND task_id=$4 AND task_revision=$5 AND action='scope.expand'
       AND request->>'executor' IS NOT DISTINCT FROM $6 AND request->'grant'->>'kind'=$7
-      AND request->'grant'->'scope'=$8::jsonb AND (state='DENIED' OR (state='PENDING' AND expires_at>clock_timestamp()))
-    ORDER BY created_at DESC,id DESC LIMIT 1`, [...owner(tx), task.id, task.revision, task.executor, kind, JSON.stringify(scope)])).rows[0];
-  if (previous?.state === "DENIED") return { refused: true };
-  if (previous) return { card: { id: previous.id, target: previous.target, expiresAt: previous.expires_at.toISOString() } };
-  if (grants.some(g => g.revision === task.revision && g.state === "revoked" && g.kind === kind && coversScope(g.scope, scope)))
+      AND (state='DENIED' OR (state='PENDING' AND expires_at>clock_timestamp()))
+    ORDER BY created_at DESC,id DESC`, [...owner(tx), task.id, task.revision, task.executor, kind])).rows;
+  const pending = previous.find(c => c.state === "PENDING" && coversScope(c.scope, scope));
+  if (pending) return { card: { id: pending.id, taskId: task.id, revision: task.revision, category: "expand_scope" as const,
+    target: pending.target, expiresAt: pending.expires_at.toISOString() }, reused: true };
+  if (initiator === "bot" && (previous.some(c => c.state === "DENIED" && coversScope(c.scope, scope))
+    || grants.some(g => g.state === "revoked" && g.kind === kind && coversScope(g.scope, scope))))
     return { refused: true };
   return { card: await openRequest(tx, task, "scope.expand", request) };
 }
@@ -896,11 +940,20 @@ export async function listGrants(tx: StoreTransaction, taskId?: string): Promise
   return { items: rows.rows.map(grantView) };
 }
 
+/** Policy checks must never depend on the 200-row history shown by listGrants. */
+export async function taskGrants(tx: StoreTransaction, taskId: string): Promise<GrantView[]> {
+  const rows = await tx.query<GrantRow>(GRANT_SQL + ` AND g.task_id=$4 AND g.task_revision=t.revision
+    AND g.executor IS NOT DISTINCT FROM monitor_task_executor(t.managed_bot_id,t.managed_version,t.bot_id)
+    AND (g.revoked_at IS NOT NULL OR g.expires_at>clock_timestamp()) ORDER BY g.created_at DESC,g.id DESC`,
+    [...owner(tx), taskId]);
+  return rows.rows.map(grantView);
+}
+
 /** The executor's one-call permission cannot broaden the task's data scope.
  * Check before prompting and again at the actual read, including expiry and revocation. */
 export async function queryAccess(tx: StoreTransaction, taskId: string, source: unknown) {
   const allowed = new Set<string>();
-  for (const grant of (await listGrants(tx, taskId)).items) {
+  for (const grant of await taskGrants(tx, taskId)) {
     const scope = grant.scope;
     // data_query cannot constrain the result to a branch. Such a grant is
     // never sufficient for a source-wide read, even for a repeated call.
@@ -934,6 +987,27 @@ export async function revokeGrant(tx: StoreTransaction, id: string, reason = "�
   return grantView(row);
 }
 
+/** Only an acknowledged, explicitly task-scoped choice can create this
+ * grant. A cancelled or reassigned task cannot acquire it from a late reply.
+ * The executor itself still gets a one-call decision, never "always". */
+export async function rememberTaskRead(tx: StoreTransaction, taskId: string, id: string, read: NonNullable<ReturnType<typeof taskRead>>,
+  binding: { revision: number; executor: string }) {
+  const task = await lockTask(tx, taskId);
+  if (task.revision !== binding.revision || task.executor !== binding.executor) return;
+  const grantId = randomUUID();
+  const scope: GrantScope = { action: "inspect", readKey: read.key, target: read.targets.join("、") };
+  const saved = await tx.query(`INSERT INTO monitor_grants
+    (organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at)
+    SELECT $1,$2,$3,$5,$4,$6,$7,'action',$8::jsonb,id,clock_timestamp()+make_interval(secs=>$9::double precision/1000)
+    FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND task_revision=$6 AND id=$10
+      AND state='CONSUMED' AND action='tool.permission' AND decision->>'behavior'='allow'
+      AND decision->>'outcome'='allowed-once' AND decision->>'readKey'=$11
+    ON CONFLICT (source_confirmation_id) DO NOTHING`,
+    [...owner(tx), taskId, grantId, task.revision, task.executor, JSON.stringify(scope), GRANT_TTL_MS.default, id, read.key]);
+  if (saved.rowCount) await appendAudit(tx, { action: "grant.created", objectType: "task", objectId: taskId, outcome: "ALLOWED",
+    authorizationRef: id, details: { grantId, revision: task.revision, kind: "exact-read" } });
+}
+
 /** The task binding and its live grants, read in the caller's transaction. */
 export async function authorizationContext(tx: StoreTransaction, root: string | null | undefined, taskId: string):
   Promise<{ task: AuthorizationTask; ctx: AuthorizationContext } | undefined> {
@@ -959,21 +1033,13 @@ export async function authorizationContext(tx: StoreTransaction, root: string | 
 export const cardContentDigest = (card: { tool: string; input: string }) => requestDigest(["card", card.tool.trim(), card.input]);
 
 export async function authorizeCard(tx: StoreTransaction, root: string | null | undefined, key: { taskId: string; revision: number },
-  card: Extract<ChatAction, { kind: "permission" }>): Promise<Evaluation> {
+  card: Extract<ChatAction, { kind: "permission" }>, grantedReadsOnly = false): Promise<Evaluation> {
   const loaded = await authorizationContext(tx, root, key.taskId);
   if (!loaded || loaded.task.revision !== key.revision) return ask("任务版本已变化");
-  if (!card.canAllow) return ask("请求内容不完整");
+  if (!card.canAllow || card.singleUse) return ask("需要单独确认");
   const action = permissionAction(card.tool, card.input);
-  let result = evaluate(action, loaded.task, loaded.ctx);
-  // Tool final audit P1-10: the exact card the owner already allowed in this revision (a sub-Bot running the same
-  // check again) is not asked twice, unless it writes, runs something, or is a class that always asks.
-  if (result.decision !== "auto" && !alwaysConfirm(action.kind) && !action.executes && !(action.paths ?? []).some(p => p.access === "write")
-    && action.kind !== "tool.permission" && !action.sandbox && !card.tool.startsWith("/bin/")) {
-    const seen = await tx.query(`SELECT 1 FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND task_revision=$5 AND action='tool.permission'
-      AND content_digest=$6 AND state IN ('APPROVED','CONSUMED') AND (decision IS NULL OR decision->>'behavior'='allow') LIMIT 1`,
-      [...owner(tx), key.taskId, key.revision, cardContentDigest(card)]);
-    if (seen.rowCount) result = { decision: "auto", reason: "这一版里你已经同意过同一个操作", grantIds: [] };
-  }
+  const result = evaluate(action, loaded.task, loaded.ctx);
+  if (grantedReadsOnly && (!result.grantIds.length || !taskRead(action))) return ask("本轮自动操作已达上限");
   if (result.decision === "auto")
     await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: key.taskId, outcome: "ALLOWED",
       authorizationRef: result.grantIds.join(","), details: { revision: key.revision, actionId: card.id, tool: card.tool.startsWith("/bin/") ? "run_command" : card.tool, kind: action.kind,

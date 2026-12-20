@@ -1294,6 +1294,93 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await task(t.id)).lastConfirmation).toMatchObject({ state: "rejected" });
   }));
 
+  it("shares one confirmed read across fresh call IDs, without expanding the target or reusing an old choice", () => withRoot(async (_root, outside) => {
+    const { confirmBody } = await import("../../web/monitor/src/task-control.ts");
+    const { t, thread, home } = await running("反复核对原表");
+    const path = join(home, "source");
+    const original = join(outside, "source.csv");
+    await writeFile(original, "1");
+    await symlink(original, path);
+    const ask = async (id: string, args: object) => {
+      fake.ask(thread, id, "Read File", JSON.stringify(args));
+      await tick();
+      return task(t.id);
+    };
+    const first = (await ask("read1", { path, limit: 2 })).confirmation!;
+    expect(first.taskRead).toMatchObject({ targets: [original], hours: 8 });
+    const post = (card: typeof first) => api("POST", "/tasks/" + t.id + "/confirmations/" + card.id, confirmBody(card, true));
+    const swap = async (target: string) => { await rm(path); await symlink(target, path); };
+    await swap(join(outside, "other.csv"));
+    expect((await post(first)).statusCode).toBe(409);
+    await swap(original);
+    const ok = await post(first);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json().reviews.find((r: {id:string}) => r.id === first.id)).toMatchObject({ taskRead: true });
+    expect((await post(first)).statusCode).toBe(409);
+    const grants = (await api("GET", "/grants?taskId=" + t.id)).json().items;
+    expect(grants).toHaveLength(1);
+    const [grant] = grants;
+    expect(grant).toMatchObject({ state: "active", sourceConfirmationId: first.id, scope: { action: "inspect", readKey: first.taskRead!.key } });
+    const before = fake.responds.length;
+    expect((await ask("read2", { limit: 2, path })).status).toBe("RUNNING");
+    expect(fake.responds.slice(before)).toEqual([{ requestId: "read2", behavior: "allow" }]);
+    expect((await audits(t.id, "task.permission.auto")).at(-1)!.details).toMatchObject({ grantIds: [grant.id] });
+    // Long turns keep the same read permission, but the implicit cap still
+    // applies to workspace writes and unapproved operations.
+    for (let i = 0; i < 24; i++) expect((await ask("again-" + i, { path, limit: 2 })).status).toBe("RUNNING");
+    expect(fake.responds.slice(before)).toHaveLength(25);
+    const changed = await ask("read3", { path, limit: 5 });
+    expect(changed.status).toBe("NEEDS_CONFIRM");
+    expect((await answerCard(t.id, changed.confirmation!.id)).statusCode).toBe(200);
+    expect((await ask("read4", { path, limit: 5 })).status).toBe("NEEDS_CONFIRM"); // legacy allow-once
+    expect((await answerCard(t.id, (await task(t.id)).confirmation!.id)).statusCode).toBe(200);
+    await swap(join(outside, "other.csv"));
+    expect((await ask("read5", { path, limit: 2 })).status).toBe("NEEDS_CONFIRM");
+    expect((await answerCard(t.id, (await task(t.id)).confirmation!.id)).statusCode).toBe(200);
+    await swap(original);
+    expect((await api("POST", "/grants/" + grant.id + "/revoke", {})).statusCode).toBe(200);
+    expect((await ask("read6", { limit: 2, path })).confirmation).toBeUndefined();
+    expect(fake.responds.at(-1)).toEqual({ requestId: "read6", behavior: "deny" });
+    expect((await api("GET", "/grants?taskId=" + t.id)).json().items).toEqual([expect.objectContaining({ state: "revoked" })]);
+  }));
+
+  it("never remembers a read without a matching executor receipt, or accepts a read key for a write", () => withRoot(async (_root, outside) => {
+    const { t, thread } = await running("回执丢失");
+    const path = join(outside, "data");
+    fake.ask(thread, "stale-review", "read", JSON.stringify({ path }));
+    await tick();
+    const card = (await task(t.id)).confirmation!;
+    const allow = (cid: string) => api("POST", "/tasks/" + t.id + "/confirmations/" + cid, { behavior: "allow", readKey: card.taskRead!.key });
+    expect((await allow(card.id)).statusCode).toBe(200);
+    expect((await api("GET", "/grants?taskId=" + t.id)).json().items).toEqual([]);
+    fake.ask(thread, "write1", "fs_write", writeCard(path));
+    await tick();
+    const write = (await task(t.id)).confirmation!;
+    expect(write.taskRead).toBeUndefined();
+    expect((await allow(write.id)).statusCode).toBe(409);
+    expect(fake.responds.map(r => r.requestId)).not.toContain("write1");
+    expect((await answerCard(t.id, write.id, "deny")).statusCode).toBe(200);
+    fake.ask(thread, "write2", "fs_write", JSON.stringify({ content: "x", path }));
+    await tick();
+    expect((await task(t.id)).confirmation).toBeUndefined();
+    expect(fake.responds.at(-1)).toEqual({ requestId: "write2", behavior: "deny" });
+  }));
+
+  it("serializes simultaneous owner requests and reuses the active scope without renewal", async () => {
+    const t = await accept("重复申请同一授权");
+    const request = (hours: number) => api("POST", "/grants", { taskId: t.id, kind: "action",
+      scope: { action: "query", sources: ["events"] }, expiresInMs: hours * 3_600_000 });
+    const [a, b] = await Promise.all([request(1), request(2)]);
+    expect(a.statusCode).toBe(202);
+    expect(b.json().confirmation).toEqual(a.json().confirmation);
+    expect((await answerCard(t.id, a.json().confirmation.id)).statusCode).toBe(200);
+    const [grant] = (await api("GET", "/grants?taskId=" + t.id)).json().items;
+    const again = await request(24);
+    expect(again.statusCode).toBe(200);
+    expect(again.json()).toEqual({ alreadyAuthorized: true, grant });
+    expect((await task(t.id)).confirmation).toBeUndefined();
+  });
+
   it("PA-02b: a wider scope needs one approval, covers only that task, and ends on revoke", () => withRoot(async (_root, outside) => {
     const { t, thread } = await running("需要写外部文件夹");
     const other = await running("另一个任务");

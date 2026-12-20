@@ -268,12 +268,15 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {
       schema: { params: { type: "object", required: ["id", "confirmationId"], properties: { id: uuid, confirmationId: uuid } },
         body: { type: "object", additionalProperties: false, required: ["behavior"], properties: {
+          readKey: { type: "string", pattern: "^[a-f0-9]{64}$" },
           behavior: { enum: ["allow", "deny", "answer"] }, message: { type: "string", minLength: 1, maxLength: 32000 },
         } } },
     }, async request => {
       const actor = requestActor(request);
       if (!enabled(config, actor)) throw Object.assign(new Error("此工作区未开放助手操作。"), { statusCode: 403 });
       const { id, confirmationId } = request.params;
+      if ("readKey" in request.body && request.body.behavior !== "allow")
+        throw Object.assign(new Error("只能在允许读取时选择任务范围。"), { statusCode: 400 });
       // P12: the same card answered in another window says so, instead of 已失效.
       if (await tx(request, t => answeredAlready(t, id, confirmationId)))
         throw Object.assign(new Error(ANSWERED_ALREADY), { statusCode: 409 });
@@ -281,6 +284,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       const served = await tx(request, async t => {
         await person(t);
         if (!alwaysConfirm(await confirmationAction(t, id, confirmationId) ?? "")) return false;
+        if ("readKey" in request.body) throw Object.assign(new Error("这项操作需要单独确认。"), { statusCode: 409 });
         await answerTaskConfirmation(t, id, confirmationId, request.body);
         return true;
       });

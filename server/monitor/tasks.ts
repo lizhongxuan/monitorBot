@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
-import { CONFIRMATION_CATEGORY, cardTarget, confirmationTarget, type ConfirmationRequest, listGrants, revokeGrant } from "./authorization.ts";
+import { CONFIRMATION_CATEGORY, cardTarget, confirmationTarget, type ConfirmationRequest, taskGrants, taskReadOffer, revokeGrant } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
@@ -309,8 +309,9 @@ function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatA
   const base = { ...(c.presentation && { presentation: c.presentation }), id: c.id, revision: c.revision, createdAt: new Date(c.createdAt).toISOString(), expiresAt: new Date(c.expiresAt).toISOString() };
   if (!c.request) {
     if (!pending) return undefined;
+    const taskRead = taskReadOffer(pending);
     return { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
-      target: cardTarget(pending) };
+      target: cardTarget(pending), ...(taskRead && { taskRead }) };
   }
   const target = confirmationTarget(c.action, c.request);
   // Tool final audit P1-4: a tool approval's card says what, why, the effect and how to undo it in plain words.
@@ -1114,7 +1115,7 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
     [...keys, taskId]);
   await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='CANCELLED',finished_at=clock_timestamp()
     WHERE ${scoped} AND approval_task_id=$4 AND outcome='NEEDS_APPROVAL'`, [...keys, taskId]);
-  const live = (await listGrants(tx, taskId)).items.filter(g => g.state === "active");
+  const live = (await taskGrants(tx, taskId)).filter(g => g.state === "active");
   for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + reason);
   await appendAudit(tx, { action: "task.cancelled", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
     details: { previousStatus: t.status, stopping, reason } });
