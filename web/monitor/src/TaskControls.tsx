@@ -136,6 +136,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const [text, setText] = useState(() => model.kind === "live" ? drafts.get(model.confirmation.id)?.text ?? "" : "");
   const [writing, setWriting] = useState(!!text);
   const box = useRef<HTMLTextAreaElement>(null);
+  const otherAnswer = useRef<HTMLButtonElement>(null);
   if (model.kind === "reviewed") return <ReviewRecord {...model} inList={inList} />;
   if (model.kind === "ended") return <p className="task-confirm-detail">
     「{model.title}」的确认{model.label}。{model.reason}
@@ -145,16 +146,18 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const question = a.kind === "question";
   const local = question && !a.questions && (!c.category || c.category === "question") &&
     a.id === taskQuestionId(task.id, c.revision, task.attempt);
-  const card = local ? a.card : undefined;
+  const single = question && !a.questions;
+  const card = local ? a.card : single ? c.presentation : undefined;
+  const note = !single && c.presentation?.context;
   const choices = question ? (a.options.length ? a.options : card?.choices ?? []) : [];
-  const direct = local && !choices.length;
+  const direct = single && !choices.length;
   const locked = busy || expired;
   const said = !question ? describeAction(a.tool, a.input, exec) : undefined;
   const check = !critical && !c.explain && said?.checkScript;
   const query = !critical && !question && !c.explain && (a.tool==="data_query" || a.tool==="remote/data_query");
   const headline = question ? card?.title ?? a.title : c.explain?.what ?? (critical ? `允许这次${critical}吗？` : said!.headline + (query && said!.target ? " · "+said!.target : ""));
   const scope = c.category === "expand_scope" && c.target ? scopePreview(c.target) : c.target;
-  const sub = local ? card?.context : question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
+  const sub = single && (local || card?.context) ? card?.context : question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
     (check ? `我想核对${/生成.*(?:图片|插画|图像)/.test(task.title) ? "刚生成的图片" : "「"+task.title+"」的结果"}。脚本运行时可能读写文件。`
       : critical && scope ? scope : query ? "" : said!.target);
   const effect = question ? "" : c.explain?.impact ?? (critical ? "" : said!.after);
@@ -194,14 +197,14 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const at = c.createdAt ?? task.updatedAt;
   const origin = task.owner.kind === "sub" && task.sessionId ? "查看子会话" : "查看任务";
   return <section className={"task-confirm card-unified" + (critical ? " critical" : "")} data-confirm={task.id}
-    data-question={local ? "task" : undefined}
+    data-question={single ? local ? "task" : "native" : undefined}
     aria-label={(local ? "提问 · " : question ? "澄清 · " : "审核 · ") + headline}>
     <small className="card-meta">
       <span className="card-dot" aria-hidden="true" />
       {inList ? <span className="pill" data-tone={expired ? "gray" : critical ? "red" : "amber"}>
         {expired ? "已过期" : question ? "待回答" : critical ? "审核 · " + critical : "待审核"}
       </span> : <>{local ? "提问" : question ? "澄清" : critical ? "审核 · " + critical : "审核"} · {clock(at)} · </>}
-      {openTask && (!question || local) && !expired
+      {openTask && !expired
         ? <button type="button" className="review-origin" title={origin} aria-label={origin + " · " + task.title}
             onClick={openTask}>{task.title}<Glyph name="right" /></button>
         : <span>{task.title}</span>}
@@ -211,35 +214,36 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     <strong className="card-title">{headline}</strong>
     {sub && sub !== headline && <p className="card-said">{sub}</p>}
     {effect && !query && !expired && <p className="card-effect">{effect}</p>}
+    {note && !expired && note !== sub && note !== effect && <p className="card-purpose"><b>{mainName}</b> · {note}</p>}
     {!question && !a.canAllow && <small>这一步的参数不完整，没法核对，只能拒绝。</small>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
       : direct ? null : <div className={question ? "card-choices" : "review-decision"}>
         <div className="mb-options card-actions">
           {question ? a.questions ? <Questions key={a.id} questions={a.questions} locked={locked} submit={value=>answer(true,value)}
             initial={drafts.get(c.id)?.rows} onEdit={rows=>drafts.set(c.id,{rows})}/> : <>
-            {choices.map((o, i) => <button key={o + i} type="button" disabled={locked} className={!local && i === 0 ? "mb-primary" : undefined}
+            {choices.map((o, i) => <button key={o + i} type="button" disabled={locked}
               data-option={o} onClick={() => answer(true, o)}>{o}</button>)}
-            <button type="button" disabled={locked} aria-expanded={writing} data-answer="write"
-              className={local ? "text-link" : choices.length ? undefined : "mb-primary"}
-              onClick={() => { setWriting(w => !w); requestAnimationFrame(() => box.current?.focus()); }}>{local ? "其他回答" : "自己写"}</button>
+            {!writing && <button ref={otherAnswer} type="button" disabled={locked} data-answer="write" className="text-link"
+              onClick={() => { setWriting(true); requestAnimationFrame(() => box.current?.focus()); }}>其他回答</button>}
           </> : <>
             <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : check ? "允许运行一次" : "同意本次"}</button>
             <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>{check ? "拒绝运行" : "拒绝"}</button>
           </>}
-          {question && !local && openTask && <button type="button" className="text-link" onClick={openTask}>{origin}</button>}
-          {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
-          {question && !local && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
         </div>
         {!question && disclosure}
       </div>}
     {question && (direct || writing) && !expired && <div className="card-write">
       <textarea ref={box} rows={2} aria-label={local ? "你的回答" : "自己写回答"} placeholder={card?.placeholder ?? "写下你的回答…"} maxLength={4000} value={text} disabled={locked}
+        onFocus={() => { if (direct) setWriting(true); }}
         onChange={e => { setText(e.target.value); if (direct) setWriting(true); drafts.set(c.id,{text:e.target.value}); }} />
-      <div className="mb-line card-write-actions">{!direct && <button type="button" onClick={() => setWriting(false)} disabled={locked}>收起</button>}
+      <div className="mb-line card-write-actions">{!direct && <button type="button" onClick={() => { setWriting(false); requestAnimationFrame(() => otherAnswer.current?.focus()); }} disabled={locked}>收起</button>}
         <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>{busy ? "正在提交…" : "提交回答"}</button></div>
     </div>}
     {error && <p className="mb-error" role="alert">{error}</p>}
     {expired && <footer><button onClick={dismiss}>知道了</button></footer>}
-    {(expired || question) && disclosure}
+    {question && !local && !expired ? <div className="card-secondary">
+      {disclosure}
+      <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>
+    </div> : (expired || question) && disclosure}
   </section>;
 }

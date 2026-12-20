@@ -498,6 +498,11 @@
 .card-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); }
 .card-title { font-size: 14px; font-weight: 620; color: var(--ink); line-height: 1.5; }
 .card-said { color: var(--text); }
+:is(.task-confirm, [data-stopped]) .card-purpose { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; color: var(--muted); }
+.task-confirm .card-purpose b { font-weight: 600; }
+.task-confirm .card-secondary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.task-confirm .card-secondary .card-raw[open] { flex-basis: 100%; }
+.task-confirm .card-secondary > button { color: var(--muted); font-size: 13px; }
 .task-confirm .card-effect { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .mb-stream > .task-confirm { min-width: 0; overflow-wrap: anywhere; }
 .mb-stream > .task-confirm .card-title { font-size: 16px; }
@@ -512,24 +517,24 @@
 .mb-stream .mb-who { display: block; font-size: 14px; font-weight: 650; color: var(--ink); line-height: 1.5; margin-bottom: 4px; white-space: normal; }
 .mb-stream article.mb-cont { padding-left: 40px; margin-top: -10px; }
 /* Plain answers have equal prominence. No implied default or permission. */
-.task-confirm[data-question="task"] .card-said { line-height: 1.6; overflow-wrap: anywhere; }
-.task-confirm[data-question="task"] .card-write textarea {
+.task-confirm[data-question] .card-said { line-height: 1.6; overflow-wrap: anywhere; }
+.task-confirm[data-question] .card-write textarea {
   padding: 10px 12px; border-radius: 10px; line-height: 1.55; min-height: 66px; resize: vertical;
 }
-:is(.mb-workspace, .task-main) .task-confirm[data-question="task"] .card-actions button[data-option]:enabled {
+:is(.mb-workspace, .task-main) .task-confirm[data-question] .card-actions button[data-option]:enabled {
   color: var(--ink); background: var(--soft); border-color: var(--edge); overflow-wrap: anywhere;
 }
-:is(.mb-workspace, .task-main) .task-confirm[data-question="task"] .card-actions button[data-option]:is(:hover,:focus-visible):enabled {
+:is(.mb-workspace, .task-main) .task-confirm[data-question] .card-actions button[data-option]:is(:hover,:focus-visible):enabled {
   color: var(--accent); border-color: currentColor;
 }
 @media (max-width: 560px) {
-  .task-confirm[data-question="task"] .card-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .task-confirm[data-question="task"] .card-actions button[data-option] { justify-content: flex-start; min-height: 42px; }
-  .task-confirm[data-question="task"] .card-actions .text-link { justify-self: start; }
+  .task-confirm[data-question] .card-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .task-confirm[data-question] .card-actions button[data-option] { justify-content: flex-start; min-height: 42px; }
+  .task-confirm[data-question] .card-actions .text-link { justify-self: start; }
 }
-/* Design round 11 (roleCard): 「自己写」 opens the answer box on the card; the exact call and validity sit under 看原话. */
+/* The exact call and validity stay under the disclosure. */
 .card-meta .pill { margin-left: 4px; }
-.card-write { display: grid; gap: 6px; }
+.card-write { display: grid; gap: 10px; min-width: 0; }
 .card-write textarea { width: 100%; box-sizing: border-box; }
 .card-write-actions { justify-content: flex-end; gap: 8px; }
 :is(.mb-workspace, .task-main) .card-write-actions button:not(.mb-primary) { border: 1px solid var(--edge); padding-inline: 14px; }

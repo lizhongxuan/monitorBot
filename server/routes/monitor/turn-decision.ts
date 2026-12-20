@@ -161,7 +161,7 @@ type Decision =
   | { action:"forget"; memory?:number; topic?:string; quote:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
-  | { action:"task_card_edit"; target:number; card:QuestionCard }
+  | { action:"task_card_edit"; target:number; slot?:number; card:QuestionCard }
   | { action:"clarify"; target:number; option?:number }
   | { action:"lookup" | "refine"; order?:TimelineOrder }
   | { action:"new" | "amend" }
@@ -279,9 +279,11 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
     }
     if (size===3 && (action==="pause" || action==="resume" || action==="cancel") && string(evidence,2000))
       return {action,target,evidence};
-    if (size===3 && action==="task_card_edit") {
+    if (action==="task_card_edit") {
+      const slot=value.slot;
+      if (size!==3+Number(slot!=null) || (slot!=null && (typeof slot!=="number" || !Number.isSafeInteger(slot) || slot<1))) return;
       const card=readQuestionCard(value.card);
-      return card ? {action,target,card} : undefined;
+      return card ? {action,target,card,...(typeof slot==="number" && {slot})} : undefined;
     }
     if (action==="clarify") {
       if (size===2) return {action,target};
@@ -312,7 +314,7 @@ const FIELDS: Record<string, readonly string[]> = {
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
   superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
-  cancel:["target","evidence"], clarify:["target","option"], task_card_edit:["target","card"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
+  cancel:["target","evidence"], clarify:["target","option"], task_card_edit:["target","slot","card"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
   same:["target","evidence"], progress:["target"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
 };
 /**

@@ -376,7 +376,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const cards = !readOnly ? confirmCards(reviewTasks, seen, now).filter(m => m.kind === "reviewed" || !hidden.has(cardKey(m))) : [];
   const stopped = isMain ? data.tasks.flatMap(t => {
     const reason = t.status === "NEEDS_CONFIRM" && stoppedReason(t.confirmation);
-    return reason ? [{ id: t.id, title: t.title, reason, confirmationId: t.confirmation?.id, createdAt: t.updatedAt }] : [];
+    return reason ? [{ id: t.id, title: t.title, reason, note: t.confirmation?.presentation?.context, confirmationId: t.confirmation?.id, createdAt: t.confirmation?.createdAt ?? t.updatedAt }] : [];
   }) : [];
   const taskCardCount = cards.filter(m => m.kind === "live" && !m.expired).length;
   const [revokeCards, setRevokeCards] = useState<RevokeCardView[]>([]);
@@ -1514,7 +1514,9 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const reports = placeReminders(feedMessages, stopped);
   const report = (item: typeof stopped[number]) => <article className="mb-reply" key={item.id} data-stopped={item.id}>
     <span className="mb-bot"><Icon name="bot" /></span>
-    <div><b className="mb-who">{name}</b>「{item.title}」没完成。{item.reason}</div>
+    <div><b className="mb-who">{name}</b>「{item.title}」没完成。{item.reason}
+      {item.note && item.note !== item.reason && <p className="card-purpose">{item.note}</p>}
+    </div>
     {messageTools("「" + item.title + "」没完成。" + item.reason, item.createdAt, name, false, item.confirmationId)}
   </article>;
   // A legacy result notification may have the old retry-limit text. Use the corrected outcome

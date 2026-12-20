@@ -300,8 +300,15 @@ export interface TaskReview extends ReviewReceipt {
 export type TaskConfirmationCategory =
   | "permission" | "expand_scope" | "alert_rule" | "alert_recipient" | "code_merge" | "prod_release" | "question";
 
+// The ALWAYS_CONFIRM classes. Each is shown with a louder card.
+export const CRITICAL: Partial<Record<TaskConfirmationCategory, string>> = {
+  expand_scope: "扩大权限", alert_rule: "改告警标准", alert_recipient: "改告警接收人", code_merge: "合并代码", prod_release: "生产发布",
+};
+
 // A card bound to one task revision and target; it expires and is used once.
 export interface TaskConfirmation {
+  /** Display-only. Never part of a decision, permission or native tool call. */
+  presentation?: import("./chat-contract").QuestionCard;
   createdAt?: string;
   id: string;
   revision: number;
@@ -310,6 +317,8 @@ export interface TaskConfirmation {
   // permission/question: an executor card. The others are per-use actions
   // (ALWAYS_CONFIRM) that no grant can cover.
   category?: TaskConfirmationCategory;
+  /** Safe description of a structured, non-file data grant. */
+  queryScope?: string;
   // Includes the full stored scope on a grant. Only the collapsed card may shorten it.
   target?: string;
   // Tool final audit P1-4 (design 9.1): a tool approval in plain words; target is then the exact call, folded away.

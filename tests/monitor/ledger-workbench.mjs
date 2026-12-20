@@ -109,8 +109,10 @@ try {
   const reminder = { id: uid(950), kind: "RESULT", state: "GENERATED", title: "「同步日历，整理周报」2 件都有结果：1 件完成，1 件没完成",
     body: "1. T-000004「同步日历」 · 没完成：没有日历访问权限\n2. T-000005「周报素材」 · 已完成", eventId: null, notificationId: null, task: null,
     goal: { id: DONE_GOAL, title: "同步日历，整理周报" }, createdAt: iso(-5e3), shownAt: null, readAt: null, showAttempts: 0, lastShowError: null };
+  // Both samples need the same clock. A scheduling delay must not reverse the pair.
+  const sampleTime = Date.now();
   const change = (n, sha) => ({ id:uid(n), kind:"ALERT", state:"SHOWN", title:"最新提交发生变化。",
-    body:"最新提交发生变化。", eventId:uid(n+10), notificationId:uid(n+20), task:null, createdAt:iso(-3000+n),
+    body:"最新提交发生变化。", eventId:uid(n+10), notificationId:uid(n+20), task:null, createdAt:new Date(sampleTime - 3000 + n).toISOString(),
     update:{repository:"demo/app",branch:"team/release",sha:sha.repeat(40)} });
   const changes = [change(952,"a"), change(951,"b")];
   await page.route(/\/api\/monitor\/reminders(\/.*)?(\?.*)?$/, async route => {
@@ -141,11 +143,13 @@ try {
   assert.equal(await update.getByRole("img", { name:"GitHub 更新" }).count(), 1);
   assert.match(await update.innerText(), /demo\/app · team\/release 分支有新提交\s*aaaaaaa/);
   assert.equal(await update.getByRole("link").getAttribute("href"), "#desk/events/" + uid(962));
-  assert.equal(await update.locator("code").last().isVisible(), false);
+  const older = update.locator(".commit-history code");
+  await older.waitFor({ state: "attached" });
+  assert.equal(await older.isVisible(), false);
   const disclosure = update.locator("summary");
   await disclosure.focus();
   await page.keyboard.press("Enter");
-  await update.locator("code").last().waitFor();
+  await older.waitFor();
   assert.equal(await update.getByRole("link").last().getAttribute("href"), "#desk/events/" + uid(961));
   if (shots) await page.screenshot({ path: shots + "/1440-updates.png" });
   await page.setViewportSize({ width:390, height:844 });

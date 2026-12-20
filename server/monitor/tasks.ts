@@ -31,6 +31,7 @@ export const TASK_IMPROVE = "task.improve";
 // R9: the main Bot answers a sub-Bot's question from the brief and the main-session context, or passes it to the owner.
 export const TASK_ANSWER = "task.answer";
 // Design round 11: moni writes the one plain line on a "子 Bot 说做不下去" card from the sub-Bot's words.
+export const TASK_CARD = "task.card";
 export const TASK_PLAIN = "task.plain";
 // 2026-12-17: moni names a task from its content when the plan could not (the model was down) or the title is a bare reply.
 export const TASK_TITLE = "task.title";
@@ -39,7 +40,7 @@ export const MANAGED_SWEEP = "managed.sweep";
 export const MANAGED_CREATE = "managed.create";
 // R5 line U: a passed monitor re-runs its frozen command checks (no model call).
 export const TASK_WATCH = "task.watch";
-export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_PLAIN, TASK_TITLE, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
+export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_CARD, TASK_PLAIN, TASK_TITLE, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
 export const DEFAULT_WATCH_MINUTES = 10;
 export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
 // R5 line H: the task loop only sends, polls and stops. Acceptance checks and
@@ -47,7 +48,7 @@ export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAG
 // a pause or a change never waits behind them.
 export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
 // R6 P1-11: monitor re-runs have their own loop, so slow monitors never hold up a new task's planning or acceptance.
-export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_PLAIN, TASK_TITLE, MANAGED_SWEEP, MANAGED_CREATE] as const;
+export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_CARD, TASK_PLAIN, TASK_TITLE, MANAGED_SWEEP, MANAGED_CREATE] as const;
 export const TASK_WATCH_LOOP_KINDS = [TASK_WATCH] as const;
 // Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
 export const TASK_COMMAND_PRIORITY = 10;
@@ -126,6 +127,7 @@ export function stepView(raw: unknown): TaskStepView | undefined {
 }
 
 interface ConfirmationRow {
+  presentation: import("../../web/monitor/src/chat-contract.ts").QuestionCard | null;
   id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: ConfirmationRequest | null;
 }
 interface TaskRow {
@@ -228,14 +230,14 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
   (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
      AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=t.revision AND p.purpose='assign' AND p.status='DONE'
     ORDER BY p.round DESC,p.seq DESC LIMIT 1) AS brief,
-  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'createdAt',c.created_at,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
+  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'createdAt',c.created_at,'expiresAt',c.expires_at,'action',c.action,'request',c.request,'presentation',c.presentation)
      FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
       AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
       AND ((t.status='NEEDS_CONFIRM' AND c.request IS NULL AND c.action_digest=t.native_run->'pending'->>'id') OR c.request IS NOT NULL)
     ORDER BY (c.request IS NULL) DESC, c.created_at LIMIT 1) AS confirmation,
   -- Retest N9: every open card for this task (not only the first), so the task page can list and answer each.
-  (SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'revision',c.task_revision,'createdAt',c.created_at,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
+  (SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'revision',c.task_revision,'createdAt',c.created_at,'expiresAt',c.expires_at,'action',c.action,'request',c.request,'presentation',c.presentation)
        ORDER BY (c.request IS NULL) DESC, c.created_at),'[]'::jsonb)
      FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
@@ -304,7 +306,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
 // An executor card carries its own action; a server-side request (扩权,
 // 合并, 发布, 告警) is shown as a permission-like card that names its target.
 function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null): NonNullable<TaskView["confirmation"]> | undefined {
-  const base = { id: c.id, revision: c.revision, createdAt: new Date(c.createdAt).toISOString(), expiresAt: new Date(c.expiresAt).toISOString() };
+  const base = { ...(c.presentation && { presentation: c.presentation }), id: c.id, revision: c.revision, createdAt: new Date(c.createdAt).toISOString(), expiresAt: new Date(c.expiresAt).toISOString() };
   if (!c.request) {
     if (!pending) return undefined;
     return { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
@@ -312,12 +314,32 @@ function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatA
   }
   const target = confirmationTarget(c.action, c.request);
   // Tool final audit P1-4: a tool approval's card says what, why, the effect and how to undo it in plain words.
-  return { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain && !c.request.grant ? { explain } : {}),
+  const scope = c.request.grant?.scope;
+  return { ...base, ...(scope && "action" in scope && scope.action === "query" && { queryScope: target }),
+    category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain && !c.request.grant ? { explain } : {}),
     action: { kind: "permission", id: c.id, turnId: "", tool: c.action, input: target, canAllow: true } };
 }
 function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null = null): Pick<TaskView, "confirmation"> {
   const one = oneConfirmation(c, pending, explain);
   return one ? { confirmation: one } : {};
+}
+
+/** Page by open decision, independent of the recent-task limit. */
+export async function pendingCards(tx: StoreTransaction, offset: number, limit: number, taskId?: string) {
+  const result = await tx.query<TaskRow & { selected: string }>(`SELECT ${TASK_COLUMNS},due.id AS selected
+    FROM monitor_tasks t JOIN monitor_confirmations due
+      ON due.organization_id=t.organization_id AND due.project_id=t.project_id AND due.user_id=t.user_id
+      AND due.task_id=t.id AND due.task_revision=t.revision
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND ($4::uuid IS NULL OR t.id=$4)
+      AND due.state='PENDING' AND due.expires_at>clock_timestamp()
+      AND (due.request IS NOT NULL OR (t.status='NEEDS_CONFIRM' AND due.action_digest=t.native_run->'pending'->>'id'))
+    ORDER BY due.created_at,due.id LIMIT $5 OFFSET $6`, [...owner(tx), taskId ?? null, limit, offset]);
+  const main = await assistantName(tx);
+  return result.rows.flatMap(row => {
+    const t = taskView(row, main);
+    const c = (t.confirmations ?? [t.confirmation]).find(c => c?.id === row.selected);
+    return c ? [{ t, c }] : [];
+  });
 }
 
 export async function getTask(tx: StoreTransaction, id: string): Promise<TaskView | undefined> {
@@ -539,7 +561,7 @@ export type TaskJobPayload = {
   // task.improve: the correction round of this revision (1-based).
   round?: number;
   // task.plain: the card whose line moni writes, and when that card was made (the wait ends PLAIN_WAIT_MS later).
-  cardId?: string; since?: number;
+  cardId?: string; since?: number; cardVersion?: string;
 };
 
 // OpenMausBot accepts only client ids matching this (server/send-idempotency.ts);

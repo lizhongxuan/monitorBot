@@ -49,6 +49,7 @@ export function reviewDelivery(outcome: string | undefined) {
 }
 
 export interface ReviewRow {
+  presentation?: import("../../web/monitor/src/chat-contract.ts").QuestionCard | null;
   id: string; task_revision: number; action: string; state: string; content_digest: string | null;
   decision: (TaskConfirmationBody & { review?: ReviewContent; outcome?: string; grouped?: true; message?: string; answeredAt?: string }) | null;
   request: ConfirmationRequest | null; expires_at: Date; created_at: Date; decided_at: Date | null; void_reason: string | null;
@@ -76,14 +77,20 @@ export function reviewedCard(c: ReviewRow, topic: string | undefined,
   // decision intact, and leave custom or authority-specific descriptions alone.
   const label = c.action==="tool.permission" && content.tool && toolLabel(content.tool);
   const headline = label && content.headline===`助手想使用工具「${content.tool}」` ? "助手想"+label : content.headline;
+  // The presentation freezes with the decision. Keep the original facts and
+  // headline available even when the owner saw a shorter question.
+  const card = c.presentation;
+  const title = question && !d.grouped ? card?.title ?? headline : headline;
+  const detail = [title !== headline ? headline : "", content.detail, card?.context,
+    question && !d.grouped && card?.choices?.join(" / ")].filter(Boolean).join("\n");
   const decided = d.answeredAt ? new Date(d.answeredAt) : c.decided_at;
   return { id: c.id, revision: c.task_revision, createdAt: c.created_at.toISOString(), decidedAt: decided?.toISOString() ?? null,
     ...reviewDelivery(d.outcome),
     behavior: d.behavior, ...(question ? { question: true } : {}),
     ...(c.action === "scope.expand" ? { scopeGrant: true } : {}),
     ...(d.behavior === "answer" && d.message ? { answer: reviewAnswer(d.message, !!d.grouped) } : {}),
-    headline: preview(headline), ...(content.target ? { target: preview(content.target, c.action === "scope.expand" ? 5000 : 1000) } : {}),
-    ...(content.tool ? { tool: preview(content.tool, 120) } : {}), ...(content.detail ? { detail: preview(content.detail, 2200) } : {}),
+    headline: preview(title), ...(content.target ? { target: preview(content.target, c.action === "scope.expand" ? 5000 : 1000) } : {}),
+    ...(content.tool ? { tool: preview(content.tool, 120) } : {}), ...(detail ? { detail: preview(detail, 2200) } : {}),
     ...(!d.review && c.action === "tool.permission" && c.content_digest ? { lookup: true } : {}),
     ...(note ? { note: preview(note) } : {}) };
 }

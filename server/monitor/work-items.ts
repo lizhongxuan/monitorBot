@@ -122,7 +122,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         created_at: Date; voided_at: Date | null }>(`SELECT task_id,id,question,answer,source_label,quote,status,corrected,created_at,voided_at
       FROM monitor_proxy_answers WHERE ${own} ORDER BY created_at,id`);
   const cards = await q<ReviewRow & { task_id: string; action_digest: string; consumed_at: Date | null }>(
-      `SELECT task_id,id,task_revision,action,action_digest,content_digest,state,decision,request,expires_at,created_at,
+      `SELECT task_id,id,task_revision,action,action_digest,content_digest,state,decision,request,presentation,expires_at,created_at,
         CASE WHEN state='REVOKED' AND decision IS NOT NULL AND decision->>'answeredAt' IS NULL THEN
           (SELECT a.occurred_at FROM audit_log a WHERE a.organization_id=c.organization_id AND a.project_id=c.project_id
             AND a.user_id=c.user_id AND a.object_type='task' AND a.object_id=c.task_id::text
@@ -326,7 +326,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       if (open && c.action === "rework.extend") {
         moni.push({ id: "card:" + c.id, kind: "card", at: iso(c.created_at), status: "failed",
           title: "已停止自动返工", line: pending?.kind === "question"
-            ? pending.plain || currentBlocker || firstLine(pending.detail) || pending.title : "未通过验收" });
+            ? [pending.plain || currentBlocker || firstLine(pending.detail) || pending.title, c.presentation?.context].filter(Boolean).join(" · ") : "未通过验收" });
         continue;
       }
       const state = open ? "open" : c.state === "REVOKED" ? "voided" : c.state === "EXPIRED" || (["PENDING", "APPROVED"].includes(c.state) && c.expires_at.getTime() <= now) ? "expired"
@@ -336,7 +336,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       const answered = review?.deliveryIssue ?? (review?.question ? (review.behavior === "answer" ? "已回答" : "已选择不回答")
         : { approved: "你同意了", rejected: "你没同意", expired: review ? "同意后已过期" : "过期没答", voided: "作废了", open: "待回复" }[state]);
       const permission = pending?.kind === "permission" ? describeAction(pending.tool, pending.input, botName(t.managed_bot_id)) : undefined;
-      const ask = pending?.kind === "question" ? pending.title : undefined;
+      const ask = pending?.kind === "question" ? c.presentation?.title ?? pending.card?.title ?? pending.title : undefined;
       const title = c.action === "tool.permission" ? (open ? permission?.checkScript ? "等你允许运行检查脚本" : "等你确认这次操作" : toolLabel(review?.tool ?? "") ?? "操作授权") : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
       const reason = c.void_reason ?? review?.answer;
       const about = c.request?.target ?? (pending?.kind === "question" ? pending.plain ?? firstLine(pending.detail) : permission?.headline ?? "");

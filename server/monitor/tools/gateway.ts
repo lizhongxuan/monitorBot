@@ -531,7 +531,7 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       const unresolved = once && prior && prior.outcome !== "OK";
       // A grant receipt may have been answered or revoked since the last
       // call. Re-read under the task lock, still blocking unresolved calls.
-      const replay = def.name !== "grant_issue" && prior?.dedupe_key === dedupe && (prior.fresh || (once && (task || request)));
+      const replay = def.name !== "grant_issue" && def.name !== "task_card_edit" && prior?.dedupe_key === dedupe && (prior.fresh || (once && (task || request)));
       if (prior && (unresolved || replay)) {
         const last = prior;
         const said = { OK: "同样的调用这个任务已经做过，没有再做一次，下面是上次的结果：\n" + (last.result ?? ""),

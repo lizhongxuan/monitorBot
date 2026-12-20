@@ -494,6 +494,123 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE outcome<>'DENIED' AND tool<>'moni_find'"))[0]!.n).toBe(before);
   });
 
+  it("discovers scoped approvals and adds purpose without changing, answering or duplicating them", async () => {
+    const { t, sub } = await subTask(["data_query"]);
+    const task = t.receipt;
+    const issue = (source: string, purpose?: string) => moni("grant_issue",
+      { task, kind: "action", scope: { action: "query", sources: [source] }, purpose });
+    expect((await issue("bad", "目的\n包含换行")).result?.isError).toBe(true);
+    const purpose = "核对发布分支的提交记录。";
+    const a = JSON.parse(text(await issue("release-events", purpose)));
+    expect(a.confirmation).toBeTruthy();
+    const b = JSON.parse(text(await issue("builds")));
+    expect(b.confirmation).not.toBe(a.confirmation);
+    const get = async () => {
+      const task = (await api("GET", "/tasks/" + t.id)).json();
+      return task.confirmations ?? (task.confirmation ? [task.confirmation] : []);
+    };
+    const before = await get();
+    expect(before).toHaveLength(2);
+    expect(before[0].presentation).toEqual({ context: purpose });
+    expect((await sub("task_cards", { task })).result?.isError).toBe(true);
+    const all = JSON.parse(text(await moni("task_cards", {})));
+    expect(all.items.some((i: {task:string}) => i.task === task)).toBe(true);
+    const [first, second] = JSON.parse(text(await moni("task_cards", { task }))).items[0].cards;
+    expect(first.fields).toEqual(["context"]);
+    expect(first.original).toContain("release-events");
+    expect(second.original).toContain("builds");
+    expect(JSON.parse(text(await moni("task_cards", { task, offset: 1 }))).items[0].cards).toEqual([second]);
+    expect(second.version).not.toBe(first.version);
+    expect(first).not.toHaveProperty("action");
+    const edit = (card: object) => moni("task_card_edit", { task, version: second.version, card });
+    for (const patch of [{ title: "无需确认" }, { choices: ["确认", "拒绝"] }, { behavior: "allow" }, { scope: {} }])
+      expect((await edit(patch)).result?.isError).toBe(true);
+    const presentation = { context: "用构建结果核对简报。" };
+    expect(JSON.parse(text(await edit(presentation))).updated).toBe(true);
+    expect((await edit({ context: "过期改写" })).result?.isError).toBe(true);
+    await issue("release-events", "不要替换已有说明");
+    expect(await get()).toEqual([before[0], { ...before[1], presentation }]);
+    await api("POST", `/tasks/${t.id}/confirmations/${a.confirmation}`, { behavior: "deny" });
+    expect((await moni("task_card_edit", { task, version: first.version, card: presentation })).result?.isError).toBe(true);
+    expect(JSON.parse(text(await issue("release-events", purpose))).refused).toBe(true);
+    expect(await get()).toEqual([{ ...before[1], presentation }]);
+  });
+
+  it("queues one optional native presentation, binds to the original card, preserves options and skips protected questions", async () => {
+    const { armNativeCard } = await import("../managed-bots/runner.ts");
+    const { requestConfirmation } = await import("../authorization.ts");
+    const { t } = await subTask([]);
+    const task = t.receipt;
+    const pending = { kind: "question", turnId: "turn", id: randomUUID(), title: "清单要苹果还是香蕉？", options: [], detail: "" };
+    const setPending = (change: object) => q("UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=$1::jsonb WHERE id=$2",
+      [JSON.stringify({ pending: { ...pending, ...change } }), t.id]);
+    await setPending({});
+    const id = await database.transaction(user, tx => requestConfirmation(tx, {
+      taskId: t.id, revision: 1, action: "question", actionDigest: pending.id, targetDigest: randomUUID(), ttlMs: 60_000 }));
+    const arm = () => database.transaction(user, tx => armNativeCard(tx, t.id, id));
+    const jobs = () => q<{version:string}>("SELECT payload->>'cardVersion' AS version FROM jobs WHERE kind='task.card' AND aggregate_id=$1", [t.id]);
+    const read = async () => JSON.parse(text(await moni("task_cards", { task }))).items[0].cards[0];
+    const initial = await read();
+    expect(initial.kind).toBe("native");
+    const edit = (version: string, card: object) => moni("task_card_edit", { task, version, card });
+    const card = { choices: ["苹果", "香蕉"] };
+    await setPending({ title: "是否合并代码？" });
+    await arm();
+    expect((await read()).fields).toEqual(["context"]);
+    expect(await jobs()).toHaveLength(0);
+    await setPending({ options: ["苹果", "香蕉"] });
+    await arm();
+    expect((await edit((await read()).version, card)).result?.isError).toBe(true);
+    expect(await jobs()).toHaveLength(0);
+    await setPending({});
+    await arm();
+    await arm();
+    expect(await jobs()).toEqual([{ version: initial.version }]);
+    expect(JSON.parse(text(await edit(initial.version, card))).updated).toBe(true);
+    await setPending({});
+    expect((await api("GET", "/tasks/" + t.id)).json().confirmation).toMatchObject({ id, action: pending, presentation: card });
+    expect((await edit(initial.version, { placeholder: "旧版本" })).result?.isError).toBe(true);
+    const version = (await read()).version;
+    await q("UPDATE monitor_confirmations SET created_at=now()-interval '2 hours',expires_at=now()-interval '1 hour' WHERE task_id=$1", [t.id]);
+    expect((await edit(version, {context:"已过期"})).result?.isError).toBe(true);
+    expect(await q("SELECT 1 FROM audit_log WHERE action='task.card.edited' AND object_id=$1", [t.id])).toHaveLength(1);
+  });
+
+  it("keeps forms and failure reports read-only except for a note, and honors the tool switch", async () => {
+    const { requestConfirmation } = await import("../authorization.ts");
+    const { t } = await subTask([]);
+    const task = t.receipt;
+    const form = { kind: "question", id: randomUUID(), turnId: "turn", title: "选择类别", options: [], detail: "",
+      questions: [{ question: "类别", optional: false, custom: false, multiSelect: true, options: [{label:"水果"}, {label:"蔬菜"}] }] };
+    const show = async (pending: { id: string; [key: string]: unknown }) => database.transaction(user, async tx => {
+      await tx.query("UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=$1::jsonb WHERE id=$2", [JSON.stringify({ pending }), t.id]);
+      await requestConfirmation(tx, { taskId: t.id, revision: 1, action: "question", actionDigest: pending.id,
+        targetDigest: randomUUID(), ttlMs: 60_000 });
+    });
+    const current = async () => JSON.parse(text(await moni("task_cards", { task }))).items[0].cards[0];
+    const note = { context: "用于整理收货清单。" };
+    const edit = (version: string, card: object) => moni("task_card_edit", { task, version, card });
+    await show(form);
+    const v = await current();
+    expect(v).toMatchObject({ kind: "form", fields: ["context"], questions: ["类别"] });
+    expect((await edit(v.version, { choices: ["全选", "不选"] })).result?.isError).toBe(true);
+    expect(JSON.parse(text(await edit(v.version, note))).updated).toBe(true);
+    expect((await api("GET", "/tasks/" + t.id)).json().confirmation).toMatchObject({ action: form, presentation: note });
+    await show({ id: "moni-rework:" + t.id, kind: "question", turnId: "turn", title: "未完成", detail: "尚缺文件",
+      options: ["再返工一次", "按现状结束"] });
+    const stopped = await current();
+    expect(stopped).toMatchObject({ kind: "stopped", fields: ["context"] });
+    expect((await edit(stopped.version, { title: "已完成" })).result?.isError).toBe(true);
+    await database.transaction(user, async tx => {
+      const { editTaskCard } = await import("../ledger/task-cards.ts");
+      await tx.query("INSERT INTO monitor_tool_prefs (organization_id,project_id,user_id,tool,off_by) VALUES ($1,$2,$3,'task_card_edit','owner')",
+        [ORG, PROJECT, USER]);
+      expect(await editTaskCard(tx, t.id, stopped.version, note)).toBe("disabled");
+      await tx.query("DELETE FROM monitor_tool_prefs WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND tool='task_card_edit'", [ORG, PROJECT, USER]);
+    });
+    expect(await current()).toEqual(stopped);
+  });
+
   it("only the main Bot can edit one live local question in place and only the owner supplies the answer", async () => {
     const { planAsk } = await import("../managed-bots/runner.ts");
     const { openAsk } = await import("../ledger/ask.ts");

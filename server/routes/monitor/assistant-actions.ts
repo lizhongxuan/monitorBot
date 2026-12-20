@@ -19,7 +19,7 @@ import type { Actor } from "../../monitor/domain.ts";
 import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-contract.ts";
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requestDigest, requireRoles, SECRET } from "./shared.ts";
-import { editableQuestion } from "../../monitor/ledger/edit-question.ts";
+import { taskCards } from "../../monitor/ledger/task-cards.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
 import { type ReuseWatch, explicitUntil, linkHandOver, untilLabel } from "../../monitor/follow-links.ts";
 import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
@@ -32,26 +32,20 @@ export interface Candidate {
   minutes?:number|null;
   confirmation?:string;
   questionVersion?:string;
-  question?:{ title:string; options:string[]; editable?:true; display?:string; context?:string; choices?:string[] };
+  hasCards?:boolean;
+  cards?:ReturnType<typeof taskCards>;
 }
 
 export async function withQuestions(tx:StoreTransaction, tasks:Candidate[]) {
   for (const task of tasks) {
-    if (task.status!=="NEEDS_CONFIRM") continue;
+    if (task.status!=="NEEDS_CONFIRM" && !task.hasCards) continue;
     const current=await getTask(tx,task.id);
     const card=current?.confirmation;
     if (!card || card.revision!==task.revision) continue;
     task.confirmation=card.id;
-    if (card.action.kind==="question" && (!card.category || card.category==="question")) {
-      const editable=current && editableQuestion(current);
-      const display=editable?.card;
-      if (editable) task.questionVersion=editable.version;
-      task.question={title:redactSecrets(card.action.title),options:card.action.options.map(o=>redactSecrets(o)),
-        ...(editable ? {editable:true} : {}),
-        ...(display?.title ? {display:redactSecrets(display.title)} : {}),
-        ...(display?.context ? {context:redactSecrets(display.context)} : {}),
-        ...(display?.choices ? {choices:display.choices.map(o=>redactSecrets(o))} : {})};
-    }
+    task.cards=taskCards(current);
+    const first=task.cards[0];
+    if (first?.kind==="question" || first?.kind==="native") task.questionVersion=first.version;
   }
   return tasks;
 }

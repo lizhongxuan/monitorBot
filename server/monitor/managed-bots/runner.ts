@@ -30,11 +30,14 @@ import { TASK_WITHHELD, WATCH_ENDED, endWatchIfDue, taskFollow, sameGuard, watch
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
-  cancelTask, DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
+  getTask, TASK_CARD, cancelTask, DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
   TASK_JOB_MAX_ATTEMPTS, TASK_PLAIN, TASK_TITLE, TASK_WATCH, needsName, UNNAMED_TITLE, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision, QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
-import { nativeRefusal } from "../tool-prefs.ts";
+import { taskCard, editTaskCard } from "../ledger/task-cards.ts";
+import { QUESTION_CARD_GUIDE, readQuestionCard } from "../ledger/question-card.ts";
+import { maskToolText } from "../../routes/monitor/shared.ts";
+import { isOff, nativeRefusal } from "../tool-prefs.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import {
   acceptedDir, CHANGED_AFTER_CHECK, checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, keepAccepted, UNISOLATED, verificationInputs, verify as verifyArtifacts,
@@ -48,7 +51,7 @@ import { inputInstructions, type TaskInput } from "../task-inputs.ts";
 import { failedItems, FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  extractJson, answerPrompt, guessedTexts, improvePrompt, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -624,7 +627,7 @@ async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
 // R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
 // plain (design round 11, migration 075): moni's one line on a "子 Bot 说做不下去" card (round = the card's rework count).
 // title (2026-12-17, migration 077): moni names a task from its content (round = the naming try).
-type PlanPurpose = "assign" | "improve" | "answer" | "plain" | "title";
+type PlanPurpose = "assign" | "improve" | "answer" | "plain" | "title" | "card";
 
 async function latestPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: PlanPurpose, round: number) {
   return (await tx.query<PlanRow>(`SELECT * FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4
@@ -798,6 +801,7 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
   if (job.kind === TASK_CHECK) return check(deps, scope, job);
   if (job.kind === TASK_IMPROVE) return improve(deps, scope, job);
   if (job.kind === TASK_ANSWER) return answer(deps, scope, job);
+  if (job.kind === TASK_CARD) return presentCard(deps, scope, job);
   if (job.kind === TASK_PLAIN) return plainLine(deps, scope, job);
   if (job.kind === TASK_TITLE) return nameTask(deps, scope, job);
   if (job.kind === MANAGED_SWEEP) return sweepJob(deps, scope, job);
@@ -1844,6 +1848,69 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
 
 /** How long moni has to write the line; after that the card keeps the first sentence of the sub-Bot's words. */
 export const PLAIN_WAIT_MS = 90_000;
+
+// Native questions are immediately usable. Give the tool-less main planner a
+// bounded chance to offer concrete answers, without polling or holding up the task.
+export async function armNativeCard(tx: StoreTransaction, taskId: string, id: string) {
+  const t = await getTask(tx, taskId);
+  const c = t?.confirmation;
+  if (!t || !c || c.id !== id || c.presentation || await isOff(tx, "task_card_edit")) return;
+  const view = taskCard(t, c);
+  if (view.kind !== "native" || !view.fields.includes("choices")) return;
+  const { rows } = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_confirmations
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5
+    AND request IS NULL AND action='question'`, [...owner(tx), taskId, t.revision]);
+  const round = rows[0]!.n;
+  if (round > 2) return;
+  await enqueueManaged(tx, TASK_CARD, { taskId, revision: t.revision, attempt: t.attempt, holderSeq: 0,
+    round, cardId: id, cardVersion: view.version, since: Date.parse(c.createdAt ?? t.createdAt) });
+}
+
+async function presentCard(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
+  const p = payloadOf(job);
+  const user = { ...scope, userId: p.userId };
+  const { taskId, revision, cardVersion, round } = p;
+  if (!round || !cardVersion) return finish(deps, scope, job, { stale: true });
+  const ctx = await deps.database.transaction(user, async tx => {
+    const t = await getTask(tx, taskId);
+    const c = t?.confirmation;
+    if (!t || !c || c.id !== p.cardId || t.revision !== revision || t.attempt !== p.attempt || c.presentation ||
+        await isOff(tx, "task_card_edit")) return;
+    const view = taskCard(t, c);
+    if (view.version !== cardVersion || view.kind !== "native" || !view.fields.includes("choices")) return;
+    const main = await mainProfile(tx, deps.origin);
+    if (main) return { main, title: maskToolText(t.title), view, reserved: !!await latestPlan(tx, taskId, revision, "card", round) };
+  });
+  if (!ctx || Date.now() - (p.since ?? 0) > PLAIN_WAIT_MS) {
+    await deps.database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error='保留原卡'
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5
+        AND purpose='card' AND round=$6 AND status IN ('SENDING','SENT')`, [...owner(tx), taskId, revision, round]));
+    return finish(deps, scope, job, { stale: true });
+  }
+  if (!ctx.reserved && !(await reserveTaskBudget(deps.database, user, taskId, revision, round, "card")).left)
+    return finish(deps, scope, job, { skipped: true });
+  const { original, detail } = ctx.view;
+  const plan = await drivePlan<QuestionCard | null>(deps, user, { taskId, revision, purpose: "card", round, profile: ctx.main,
+    first: async () => `整理一张正在等用户回答的卡片。原题保持显示。题目列出可选方案却没有按钮时，提取这些方案作为可直接点击的完整回答。只输出 JSON {"card":{"choices":["回答一","回答二"]}} 或 {"card":{"placeholder":"填写示例"}}。无需补充、含授权或没有把握就输出 {"card":null}。不要回答问题。
+${QUESTION_CARD_GUIDE}
+${JSON.stringify({ task: ctx.title, original, detail })}`,
+    parse: async text => {
+      const raw = extractJson(text) as { card?: unknown } | null;
+      const card = readQuestionCard(raw?.card);
+      // No correction loop for optional presentation. Never persist arbitrary model text.
+      if (!card || !(card.choices || card.placeholder) ||
+          maskToolText(JSON.stringify(card)) !== JSON.stringify(card)) return { ok: null };
+      // Project to the single capability requested, even if a valid card also
+      // includes a redundant title or explanation. Original facts stay visible.
+      return { ok: card.choices ? { choices: card.choices } : { placeholder: card.placeholder! } };
+    } });
+  if (plan.state === "pending") return wait(deps, user, job, 2_000);
+  if (plan.state !== "done" || !plan.value) return finish(deps, scope, job, { skipped: true });
+  await deps.database.transaction(user, async tx => {
+    const result = await editTaskCard(tx, taskId, cardVersion, plan.value);
+    if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { result } })) throw new Error("LEASE_LOST");
+  });
+}
 
 async function plainLine(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;

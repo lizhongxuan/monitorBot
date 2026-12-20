@@ -3165,9 +3165,12 @@ const roleCardShell=(id,cls,head,side,body)=>{
   return `<section id="role-${id}" tabindex="-1" class="box stack tight role-card ${cls}" aria-label="${esc(type+' · '+title)}"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>${esc(type)} · ${meta}</small><strong class="card-title">${esc(title)}</strong>${body}</section>`;
 };
 function roleRepairCard(){
+  // 审核事实、影响和按钮由服务端固定。主助手只能补一句用途，原卡即时可用。
   const n=roleName(),done=db.roles.repair;
+  const purpose='让旧的风险分标准适用于新的计分方式。';
   return roleCardShell('repair',done?'revoke-card':'blocked-card',`需要你决定 · ${n} 想改一条监控的提醒线`,'10:55 · 敏感报表异常访问',
-    `<p class="said">数据来源把风险分改成满分 10，提醒线要从 60 分改成 6 分。改了以后，最近 30 条里有 2 条会多提醒，发给谁不变。</p>
+    `<p class="said">提醒线将从 60 分改成 6 分。最近 30 条里会多提醒 2 条，接收人不变。</p>
+    ${!done&&purpose?`<p class="muted"><b>${esc(n)}</b> · ${esc(purpose)}</p>`:''}
     ${done?'':`<div class="row tight">${btn('同意修改','roleRepair:yes','primary compact')}${btn('先不改','roleRepair:no','compact')}</div>`}
     ${sourceDetails('看详情',`${facts([['谁要改',n+'（定时检查时发现）'],['改什么','风险分改按满分 10 算，提醒线从 60 分改成 6 分'],['为什么','数据来源 12/16 起把风险分从满分 100 改成满分 10。不改的话，这条监控再也不会提醒'],
       ['改了会怎样','拿最近 30 条记录试算：28 条结论不变，2 条原来不提醒、改后会提醒。提醒发给谁不变']])}
@@ -3188,7 +3191,8 @@ function groupedQuestions(){
 }
 function roleAskCard(){
   const done=db.roles.ask;
-  // 主 Bot 为同一张提问卡组织问题与回答，按钮文案就是实际提交的回答。原文随卡片保留。
+  // 主助手原地整理执行端和本地的单题。按钮文字就是实际回答，已有选项锁定。
+  // 无选项时直接显示输入框，分组问题仅补充提示。整理失败、停用或离线均保留原题。
   const card={title:'跳过的用例要算失败吗？',context:'有 2 个用例一直被跳过。算作失败时，每次遇到它们都会提醒你。'};
   return roleCardShell('ask',done?'revoke-card':'blocked-card',esc(card.title),'提问 · 10:46 · 监控本机测试结果',
     `<p class="said">${esc(card.context)}</p>

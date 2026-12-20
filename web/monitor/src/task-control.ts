@@ -1,12 +1,13 @@
 // Pure logic for the workbench task controls (PA-03b): which of pause,
 // resume may be pressed, single-flight commands with a persisted
 // requestId, confirmation cards and the acceptance line.
+import { CRITICAL } from "./task-contract";
 import { isChoiceCard, plainFallback } from "./ledger-contract";
 import { MonitorApiError } from "./api";
 import { readDraft, saveDraft } from "./draft-storage";
 import type {
   TaskCommandBody, TaskCommandKind, TaskCommandResult, TaskCommandView, TaskConfirmation, TaskConfirmationBody,
-  TaskConfirmationCategory, TaskReview, TaskView,
+  TaskReview, TaskView,
 } from "./task-contract";
 
 export interface Control { enabled: boolean; label: string }
@@ -121,10 +122,7 @@ export function createCommandRunner(deps: {
 
 // ---- Confirmation cards -------------------------------------------------
 
-// The ALWAYS_CONFIRM classes. Each is shown with a louder card.
-export const CRITICAL: Partial<Record<TaskConfirmationCategory, string>> = {
-  expand_scope: "扩大权限", alert_rule: "改告警标准", alert_recipient: "改告警接收人", code_merge: "合并代码", prod_release: "生产发布",
-};
+export { CRITICAL };
 export const NOT_PROVIDED = "后端未提供";
 
 // UI P1-2: a time on another day carries its date ("明天 17:25", "12月17日 17:25"),

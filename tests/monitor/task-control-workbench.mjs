@@ -72,7 +72,7 @@ try {
     base(1, "订单导出", "RUNNING", { tokens: { used: 4096, budget: 5000, left: 904, estimated: true } }),
     base(2, "消息筛选", "RUNNING", { owner: sub("测试看护") }),
     base(3, "合并 feat/export", "NEEDS_CONFIRM", { confirmation: { id: uid(103), revision: 1, expiresAt: iso(30 * 60e3),
-      action: perm(3, "shell", '{"command":"git merge feat/export"}'), category: "code_merge", target: "feat/export → release" } }),
+      action: perm(3, "shell", '{"command":"git merge feat/export"}'), category: "code_merge", presentation: {context: "把导出功能合入发布分支。"}, target: "feat/export → release" } }),
     base(4, "随机生成一张图片", "NEEDS_CONFIRM", { confirmation: { id: uid(104), revision: 1, expiresAt: iso(30 * 60e3),
       action: perm(4, "run_command", JSON.stringify({command:'sandbox-exec -f /test/profile.sb node /test/checks/check.mjs 2>&1; echo "EXIT:$?"',cwd:'/test'})), category: "permission" } }),
     base(5, "周报整理", "DONE", { revision: 2, acceptance: "PASSED", summary: "已完成",
@@ -213,6 +213,7 @@ try {
   assert.match(await merge.innerText(), /审核 · 合并代码[\s\S]*合并 feat\/export/);
   assert.doesNotMatch(await merge.innerText(), /有效期/);
   await merge.locator(".card-raw > summary").click();
+  assert.match(await merge.locator(".card-purpose").innerText(), /把导出功能合入发布分支/);
   assert.match(await merge.locator(".card-raw").innerText(), /动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
   const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
   assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
@@ -243,7 +244,8 @@ try {
   assert.equal(await skip.locator("[data-answer=write]").count(), 0);
   await freeAnswer.fill("暂不统计");
   action.card = presentation;
-  await skip.getByRole("button", { name: "其他回答" }).waitFor();
+  await skip.getByRole("button", { name: "收起", exact:true }).waitFor();
+  assert.equal(await skip.locator("[data-answer=write]").count(), 0);
   assert.equal(await freeAnswer.inputValue(), "暂不统计");
   assert.equal(answers.length, 0);
   await skip.getByRole("button", { name: "收起", exact:true }).click();
@@ -305,8 +307,8 @@ try {
   assert.match(await record(104).innerText(), /运行检查脚本[\s\S]*处理于[\s\S]*check\.mjs/);
   await record(104).locator("summary").press("Enter");
   assert.equal(await record(104).innerText(), storedReceipt);
-  // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
-  await cal.getByRole("button", { name: "自己写" }).click();
+  // 「其他回答」 opens the answer box on the card; the written answer goes as the answer.
+  await cal.getByRole("button", { name: "其他回答" }).click();
   const box = cal.getByLabel("自己写回答");
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "自己写回答");
   await box.fill("只要工作日历里的会议");

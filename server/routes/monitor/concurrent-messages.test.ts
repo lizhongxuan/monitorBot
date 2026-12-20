@@ -180,7 +180,8 @@ describe("personal assistant plan boundary", () => {
   it("separates presentation edits from answers, authority and task revisions", () => {
     const edit={action:"task_card_edit",target:1,card:{title:"按哪一列排序？",choices:["日期","金额"]}};
     expect(readChoice(JSON.stringify(edit))).toEqual(edit);
-    for (const invalid of [{...edit,option:1},{...edit,delta:"改变要求"},{...edit,card:{...edit.card,allow:true}},
+    expect(readChoice(JSON.stringify({...edit,slot:2}))).toEqual({...edit,slot:2});
+    for (const invalid of [{...edit,slot:0},{...edit,slot:1.5},{...edit,slot:"2"},{...edit,option:1},{...edit,delta:"改变要求"},{...edit,card:{...edit.card,allow:true}},
       {...edit,card:{choices:["确认","确认"]}},{...edit,target:0}]) {
       expect(readChoice(JSON.stringify(invalid))).toBeUndefined();
     }

@@ -21,7 +21,7 @@ const toolNames: Record<string,string> = {
   monitor_trial_run: "试运行监控", permission_gateway: "核对权限", playground_trial: "试运行方案",
   plugin_manage: "管理插件", pr_create: "创建合并请求", rule_manage: "管理监控规则", rule_register: "登记监控规则",
   sandbox_exec: "在隔离环境运行命令", scoring_evaluate: "评估结果", setting_change: "修改设置", setting_read: "查看设置",
-  task_card_edit: "整理提问选项", task_cancel: "取消任务", task_dispatch: "分派任务", task_pause: "暂停任务", task_progress: "查看任务进度",
+  task_cards: "查看待处理卡片", task_card_edit: "整理任务卡片", task_cancel: "取消任务", task_dispatch: "分派任务", task_pause: "暂停任务", task_progress: "查看任务进度",
   task_reject: "退回任务", task_resume: "继续任务", test_run: "运行测试", tool_switch: "调整工具开关",
   user_profile_read: "查看偏好", user_profile_write: "更新偏好", work_item_propose: "提出任务方案",
 };

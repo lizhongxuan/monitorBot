@@ -22,7 +22,7 @@ import { reviewSnapshot } from "./review-history.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
+  armNativeCard, enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
 import { selectionRuleWords } from "./managed-bots/selection-input.ts";
@@ -649,7 +649,8 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       await voidCardConfirmations(tx, p.taskId, ask.id, "子 Bot 改为直接问你");
       await openAsk(tx, attemptKey, ask);
     } else if (status === "NEEDS_CONFIRM" && run?.pending)
-      await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
+      await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending,
+        fresh: !!task.managed_bot_id && task.native_run?.pending?.id !== run.pending.id });
     else if (status !== "NEEDS_CONFIRM") await voidCardConfirmations(tx, p.taskId, null, "执行端已不再等待这次确认");
     if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt });
     // B2: the send is not in the thread (refused, or still in flight after a
@@ -673,12 +674,14 @@ const SEND_SETTLE_MS = 12_000;
 const CONFIRMATION_TTL_MS = 30 * 60_000;
 
 /** One PA-02a confirmation per live card, bound to the task revision, thread, send and card digest. */
-async function openConfirmation(tx: StoreTransaction, input: { taskId: string; revision: number; thread: string; sendId: string; action: ChatAction }) {
+async function openConfirmation(tx: StoreTransaction, input: { taskId: string; revision: number; thread: string; sendId: string; action: ChatAction; fresh: boolean }) {
   await voidCardConfirmations(tx, input.taskId, input.action.id, "执行端要你决定的事已变化");
-  await requestConfirmation(tx, { taskId: input.taskId, revision: input.revision,
+  const id = await requestConfirmation(tx, { taskId: input.taskId, revision: input.revision,
     action: input.action.kind === "permission" ? "tool.permission" : "question", actionDigest: input.action.id,
     targetDigest: requestDigest([input.thread, input.sendId, input.action.id]), ttlMs: CONFIRMATION_TTL_MS,
     ...(input.action.kind === "permission" ? { contentDigest: cardContentDigest(input.action) } : {}) });
+  if (input.fresh && input.action.kind === "question" && !input.action.questions && !input.action.options.length)
+    await unblocking(tx, () => armNativeCard(tx, input.taskId, id));
 }
 
 /**
@@ -749,7 +752,8 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
     if (!await writeBack(tx, key, { status, summary: status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? (task.managed_bot_id ? "子 Bot 说做完了，这件没设验收标准，没独立核对" : "已完成") : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
     if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
     if (status === "NEEDS_CONFIRM" && run?.pending)
-      await openConfirmation(tx, { taskId, revision: task.revision, thread: task.thread_id!, sendId, action: run.pending });
+      await openConfirmation(tx, { taskId, revision: task.revision, thread: task.thread_id!, sendId, action: run.pending,
+        fresh: !!task.managed_bot_id && task.native_run?.pending?.id !== run.pending.id });
     // The answer is recorded: bring the safety-net refresh forward so polling resumes now.
     await tx.query(`UPDATE jobs SET available_at=clock_timestamp()+interval '2 seconds' WHERE organization_id=$1 AND project_id=$2
       AND dedupe_key=$3 AND status='QUEUED'`, [user.organizationId, user.projectId, `${TASK_REFRESH}:${taskId}:${task.revision}:${holderSeq}`]);

@@ -5,8 +5,10 @@ import { folderDigest, gitRefusal, reviewSnapshot, safeGit, SECRET_FILE, SECRET_
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
-import { cancelTask, commandTask, getTask, MANAGED_CREATE, revokeTaskKeys, taskChanges, type CommandOptions } from "../tasks.ts";
-import { editableQuestion, editQuestion } from "../ledger/edit-question.ts";
+import { cancelTask, commandTask, getTask, pendingCards, MANAGED_CREATE, revokeTaskKeys, taskChanges, type CommandOptions } from "../tasks.ts";
+import { readQuestionCard } from "../ledger/question-card.ts";
+import { maskToolText } from "../../routes/monitor/shared.ts";
+import { editTaskCard, taskCard, taskCards } from "../ledger/task-cards.ts";
 import { recordSources } from "../provenance.ts";
 import { ensureTaskGrant, listGrants, queryRefusal, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
@@ -83,13 +85,38 @@ async function command(ctx: HandlerContext, ref: unknown, kind: "pause" | "resum
   });
 }
 
+const listTaskCards: Handler = async (ctx, args) => inTx(ctx, async tx => {
+  if (ctx.role !== "main" || ctx.task) throw new ToolError("PERMISSION_DENIED", "只有主助手能查看任务卡片。");
+  const task = args.task === undefined ? undefined : await findTask(tx, args.task);
+  const offset = Number(args.offset ?? 0);
+  const rows = await pendingCards(tx, offset, 11, task?.id);
+  type Item = { task: string; title: string; cards: ReturnType<typeof taskCards> };
+  const groups = new Map<string, Item>();
+  let n = 0;
+  // Keep JSON whole through the gateway's 8 KiB result limit. Continue by
+  // card, so even one task with many outstanding decisions can be paged.
+  let bytes = 0;
+  for (const { t, c } of rows.slice(0, 10)) {
+    const item = groups.get(t.id) ?? { task: t.receipt, title: clip(maskToolText(t.title), 48), cards: [] };
+    const view = taskCard(t, c);
+    bytes += Buffer.byteLength(JSON.stringify(view)) + 1;
+    if (!groups.has(t.id)) bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (bytes > 7900) break;
+    item.cards.push(view);
+    groups.set(t.id, item);
+    n++;
+  }
+  return json({ items: [...groups.values()], more: rows.length > n, ...(rows.length > n && { nextOffset: offset + n }), editWith: "task_card_edit" });
+});
+
 const taskCardEdit: Handler = async (ctx, args) => inTx(ctx, async tx => {
-  if (ctx.role !== "main" || ctx.task) throw new ToolError("PERMISSION_DENIED", "只有主助手能整理提问。");
+  if (ctx.role !== "main" || ctx.task) throw new ToolError("PERMISSION_DENIED", "只有主助手能整理卡片。");
   const t = await findTask(tx, args.task);
-  const result = await editQuestion(tx, t, String(args.version), args.card);
-  if (result === "stale") throw new ToolError("CONFLICT", "提问已变化或不可编辑，请用 task_progress 重新查看。");
-  if (result === "invalid") throw new ToolError("VALIDATION_ERROR", "请提供简短的提问或两到四个不同的回答。原题已有选项时请保留它们，省略 choices。");
-  return json({ updated: true, waitingForOwner: true, note: "原卡已更新，等待用户回答。未授予权限。" });
+  const result = await editTaskCard(tx, t.id, String(args.version), args.card);
+  if (result === "disabled") throw new ToolError("PERMISSION_DENIED", "整理卡片已关闭。");
+  if (result === "stale") throw new ToolError("CONFLICT", "卡片已变化或失效，请用 task_cards 重新查看。");
+  if (result === "invalid") throw new ToolError("VALIDATION_ERROR", "只可更新卡片列出的展示字段。保留原选项，审核卡只可补充用途。");
+  return json({ updated: result === "edited", note: "只整理卡片展示，不改变决定或任务状态。" });
 });
 
 const taskProgress: Handler = async (ctx, args) => inTx(ctx, async tx => {
@@ -99,9 +126,12 @@ const taskProgress: Handler = async (ctx, args) => inTx(ctx, async tx => {
     const recent = [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 10);
     return json({ counts, recent: recent.map(line) });
   }
-  const question = ctx.role === "main" && !ctx.task ? editableQuestion(t) : undefined;
+  const cards = t.confirmation && ctx.role === "main" && !ctx.task ? taskCards(t) : undefined;
+  // Older main assistants still read the local question at this key.
+  const question = cards?.[0]?.kind === "question" ? cards[0] : undefined;
   return json({ task: line(t), revision: t.revision, attempt: t.attempt,
-    ...(question ? { question, editWith: "task_card_edit" } : {}), summary: clip(t.summary, 300),
+    ...(question ? { question } : {}),
+    ...(cards ? { cards, editWith: "task_card_edit" } : {}), summary: clip(t.summary, 300),
     ...(t.report ? { report: { status: t.report.status, summary: clip(t.report.summary, 300) } } : {}),
     ...(t.confirmation ? { waitingForOwner: true } : {}),
     steps: (t.steps ?? []).slice(-3).map(s => clip([s.label, s.target].filter(Boolean).join(" "), 120)), stepCount: t.stepCount ?? 0,
@@ -181,12 +211,23 @@ const taskReject: Handler = async (ctx, args) => inTx(ctx, async tx => {
 
 const grantIssue: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
+  const note = args.purpose === undefined ? undefined : readQuestionCard({ context: args.purpose });
+  if (args.purpose !== undefined && (!note || maskToolText(JSON.stringify(note)) !== JSON.stringify(note)))
+    throw new ToolError("VALIDATION_ERROR", "请用一句话说明申请用途，不要包含敏感信息。");
   const hours = typeof args.expiresHours === "number" ? args.expiresHours : 8;
   const result = await ensureTaskGrant(tx, { taskId: t.id, kind: args.kind, scope: args.scope, expiresInMs: Math.round(hours * 3_600_000) });
   if (result.grant) return json({ task: line(t), alreadyAuthorized: true, grant: result.grant.id,
     scope: result.grant.scope, expiresAt: result.grant.expiresAt, note: "已有有效授权。直接在原范围内继续，有效期不变。" });
   if (!result.card) return json({ task: line(t), refused: true, note: "用户已拒绝或撤销授权。不要再次申请或绕行。" });
   const card = result.card;
+  if (note) {
+    const task = await getTask(tx, t.id);
+    const pending = task && (task.confirmations ?? (task.confirmation ? [task.confirmation] : [])).find(c => c.id === card.id);
+    // A repeat request must never replace an existing explanation.
+    if (task && pending && !pending.presentation) {
+      await editTaskCard(tx, task.id, taskCard(task, pending).version, note);
+    }
+  }
   return json({ task: line(t), confirmation: card.id, target: card.target, expiresAt: card.expiresAt,
     note: "等待用户在原卡片确认，确认前没有权限。不要另发提问。" });
 });
@@ -959,7 +1000,7 @@ const toolSwitch: Handler = async (ctx, args) => inTx(ctx, async tx => {
 
 export const HANDLERS: Record<string, Handler> = {
   github_watch_read: githubWatchRead, setting_read: settingRead, setting_change: settingChange, plugin_manage: pluginManage, tool_switch: toolSwitch,
-  task_progress: taskProgress, task_card_edit: taskCardEdit, ledger_query: ledgerQuery, task_pause: taskPauseResume("pause"), task_resume: taskPauseResume("resume"),
+  task_progress: taskProgress, task_cards: listTaskCards, task_card_edit: taskCardEdit, ledger_query: ledgerQuery, task_pause: taskPauseResume("pause"), task_resume: taskPauseResume("resume"),
   task_cancel: taskCancel, task_dispatch: taskDispatch, task_reject: taskReject,
   grant_issue: grantIssue, grant_narrow: grantNarrow, grant_revoke: grantRevoke,
   rule_manage: configManage("rules"), collector_manage: configManage("collectors"), rule_register: ruleRegister,

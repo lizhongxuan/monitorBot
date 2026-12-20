@@ -22,6 +22,8 @@ export const TOOL_LABELS: Readonly<Record<string, [string, string]>> = Object.fr
   test_run: ["跑测试", "在本机跑项目的测试"],
   pr_create: ["开合并请求", "把改好的代码提成合并请求。合并本身每次都要你点头，和这个开关无关"],
   sandbox_exec: ["在隔离目录里跑命令", "装依赖、跑脚本"],
+  task_cards: ["查看待处理卡片", "按任务查看还没回答的问题和待审核的操作"],
+  task_card_edit: ["整理任务卡片", "补充说明、选项和填写示例，保留原操作和决定权"],
   data_query: ["查数据", "查监控读到的数据和记录"],
   setting_change: ["说着改设置", "你说一句，改巡检间隔、上限这些"],
   user_profile_write: ["记下你的偏好", "你说「以后先说结论」这类话时记下来"],
