@@ -5,6 +5,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
+import { entry } from "./tools/registry.ts";
 import { ensureSandbox } from "./sandbox.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
@@ -591,6 +592,24 @@ export function taskReadOffer(card: ChatAction) {
     return taskRead(permissionAction(card.tool, card.input));
 }
 
+// This classification may only decline an optional read. It is never evidence to allow it.
+export function optionalTaskRead(card: ChatAction) {
+  if (card.kind !== "permission" || !card.canAllow || card.singleUse) return false;
+  const def = entry(card.tool.replace(/^remote\//, ""));
+  if (def) return def.kind === "tool" && def.roles.includes("sub") && def.risk === "read" && def.effect === "none" && !def.confirm;
+  // A read-only inspection inside a sandbox can be skipped even though
+  // the wrapper makes it ineligible for a reusable read grant.
+  const action = permissionAction(card.tool, card.input);
+  return !!taskRead(action) || (action.kind === "inspect" && !!action.sandbox && !action.executes &&
+    !!action.paths?.length && action.paths.every(p => p.access === "read"));
+}
+
+export async function existingAccessOnly(tx: StoreTransaction, taskId: string, revision?: number) {
+  return !!(await tx.query(`SELECT 1 FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4
+      AND ($5::int IS NULL OR t.revision=$5) AND r.existing_access_only`, [...owner(tx), taskId, revision ?? null])).rowCount;
+}
+
 // ---------------------------------------------------------------------------
 // Confirmations
 
@@ -829,6 +848,9 @@ export async function ensureTaskGrant(tx: StoreTransaction, input: GrantInput, i
   if (initiator === "bot" && (previous.some(c => c.state === "DENIED" && coversScope(c.scope, scope))
     || grants.some(g => g.state === "revoked" && g.kind === kind && coversScope(g.scope, scope))))
     return { refused: true };
+  const read = ("action" in scope && (scope.action === "query" || scope.action === "inspect")) ||
+    ("access" in scope && scope.access === "read");
+  if (initiator === "bot" && read && await existingAccessOnly(tx, task.id, task.revision)) return { restricted: true };
   return { card: await openRequest(tx, task, "scope.expand", request) };
 }
 
@@ -962,6 +984,8 @@ export async function queryAccess(tx: StoreTransaction, taskId: string, source: 
     if (!scope.sources || (typeof source === "string" && scope.sources.includes(source))) return { grantId: grant.id };
     for (const id of scope.sources) allowed.add(id);
   }
+  if (!allowed.size && await existingAccessOnly(tx, taskId))
+    return { refusal: "本版任务仅使用已有权限，未授权读取监控记录。请使用已有材料，无法核实时报告缺口，不要申请新权限。" };
   return { refusal: allowed.size
     ? "这项任务只授权查这些数据源：" + [...allowed].join("、") + "。请指定其中一个。"
     : "这项任务没有查数据的授权。请先由主 Bot 申请所需监控记录的只读权限。" };

@@ -648,6 +648,23 @@ describe("Kiro ACP integration",()=>{
     expect(chatTranscript(lead+" 找到了。",legacy)).toBe(lead+" 找到了。");
   });
 
+  it("only resumes after a confirmed policy skip when this was the sole operation and no answer followed", async () => {
+    const ordered: import("./native-run.ts").NativeObservation["ordered"] = [
+      {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"核对"},
+      {...parent,tool:{name:"read",ok:false}}, {...card,card:{...permission,answered:"deny"}}, {...parent,id:"summary",kind:"digest"}
+    ];
+    const settle=(skippedRead?:string)=>nativeSettle(origin,send,{ run:{since:1,steps:[],...(skippedRead && {skippedRead})},
+      thread:send.thread,ordered,job:{threadId:send.thread,state:"completed",nodes:[],roots:[]} });
+    expect(await settle()).not.toHaveProperty("afterSkippedRead");
+    expect(await settle("other")).not.toHaveProperty("afterSkippedRead");
+    expect(await settle("card")).toHaveProperty("afterSkippedRead",true);
+    ordered.push({...parent,id:"effect",at:3,tool:{name:"write",ok:true}});
+    expect(await settle("card")).not.toHaveProperty("afterSkippedRead");
+    ordered.pop();
+    ordered.push({...parent,id:"reply",kind:"text",at:4,turnSucceeded:true,turnTerminal:true,text:"有替代方案"});
+    expect(await settle("card")).toMatchObject({status:"READY",answer:"有替代方案"});
+  });
+
   it("requires a successful public read from the current request before reporting news", async () => {
     const lines: import("./native-run.ts").NativeObservation["ordered"] = [
       {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"查最新新闻"},

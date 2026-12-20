@@ -3265,7 +3265,7 @@ function toolQuestion(tool){
 function roleBubble(kind,refs){
   if(kind==='roleCard'&&refs[0]==='readSheet'){
     const c=db.roles.cards.readSheet;
-    const details=sourceDetails('查看详情','<dl class="review-facts"><div><dt>范围</dt><dd>仅限本版任务的同一助手重复相同读取，最长 8 小时。</dd></div></dl>','收起详情');
+    const details=sourceDetails('查看详情','<dl class="review-facts"><div><dt>范围</dt><dd>仅限本版任务的同一助手重复相同读取，最长 8 小时。</dd></div><div><dt>不想逐次确认</dt><dd>对主 Bot 说「这件事只用已有权限做」。它会跳过未授权的读取，必要的决定仍由你确认。说「恢复询问」即可撤回。</dd></div></dl>','收起详情');
     return roleCardShell('readSheet',c.done?'revoke-card':'blocked-card',roleCardTitle('readSheet'),
       c.time+' · 核对客户总数',`<p class="said">客户表.csv</p>`+(c.done
         ? `<p>${c.done==='yes'?'已允许本任务读取':'已拒绝'}</p>`+details

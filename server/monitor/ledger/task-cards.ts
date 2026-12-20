@@ -42,6 +42,7 @@ export function taskCard(t: TaskView, c: TaskConfirmation) {
     ...(stored.choices && { choices: stored.choices.map(clean) }), ...(stored.placeholder && { placeholder: clean(stored.placeholder) }),
   } : null;
   const view = { version, kind, original, fields, options, card,
+    ...(c.optionalRead && { optionalRead: true }),
     ...(a.kind === "question" && a.questions ? { questions: a.questions.map(q => clean(q.question)) } : {}),
     ...(a.kind === "question" && !a.questions && a.detail ? { detail: clean(a.detail) } : {}) };
   // A large form cannot be safely understood from a few options. Keep its

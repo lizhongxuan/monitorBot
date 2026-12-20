@@ -184,6 +184,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       </dd></div>
       {c.taskRead && <div><dt>范围</dt><dd>仅限本版任务的同一助手重复相同读取，最长 {c.taskRead.hours} 小时。
         {c.taskRead.targets.map((target, i) => <p key={i}>{target}</p>)}</dd></div>}
+      {c.optionalRead && <div><dt>不想逐次确认</dt><dd>对主 Bot 说「这件事只用已有权限做」。它会跳过未授权的读取，必要的决定仍由你确认。说「恢复询问」即可撤回。</dd></div>}
       {query && effect && <div><dt>权限</dt><dd>{effect}</dd></div>}
       {!query && !c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
     </>;

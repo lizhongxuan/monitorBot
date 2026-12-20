@@ -321,6 +321,7 @@ export interface TaskConfirmation {
   /** Safe description of a structured, non-file data grant. */
   queryScope?: string;
   /** A new explicit choice for this operation only. Omission means allow once. */
+  optionalRead?: true;
   taskRead?: { key: string; targets: string[]; hours: number };
   // Includes the full stored scope on a grant. Only the collapsed card may shorten it.
   target?: string;

@@ -218,6 +218,8 @@ const grantIssue: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const result = await ensureTaskGrant(tx, { taskId: t.id, kind: args.kind, scope: args.scope, expiresInMs: Math.round(hours * 3_600_000) });
   if (result.grant) return json({ task: line(t), alreadyAuthorized: true, grant: result.grant.id,
     scope: result.grant.scope, expiresAt: result.grant.expiresAt, note: "已有有效授权。直接在原范围内继续，有效期不变。" });
+  if (result.restricted) return json({ task: line(t), existingAccessOnly: true,
+    note: "本版任务只用已有权限，未发起扩权。请用已授权的材料换种办法，仍无法达成时报告具体缺口。不要改用提问索取授权。" });
   if (!result.card) return json({ task: line(t), refused: true, note: "用户已拒绝或撤销授权。不要再次申请或绕行。" });
   const card = result.card;
   if (note && !result.reused) {

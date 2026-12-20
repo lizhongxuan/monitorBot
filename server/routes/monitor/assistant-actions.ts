@@ -33,6 +33,7 @@ export interface Candidate {
   confirmation?:string;
   questionVersion?:string;
   hasCards?:boolean;
+  existingAccessOnly?:boolean;
   cards?:ReturnType<typeof taskCards>;
 }
 

@@ -494,6 +494,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE outcome<>'DENIED' AND tool<>'moni_find'"))[0]!.n).toBe(before);
   });
 
+  it("keeps already granted queries and does not reopen read requests in existing-access mode", async () => {
+    const { t, sub } = await subTask(["data_query"]);
+    const issue = async (source: string) => JSON.parse(text(await moni("grant_issue",
+      { task:t.receipt, kind:"action", scope:{ action:"query", sources:[source] } })));
+    await q("UPDATE monitor_task_revisions SET existing_access_only=true WHERE task_id=$1 AND revision=1", [t.id]);
+    expect(await issue("builds")).toMatchObject({existingAccessOnly:true});
+    expect(text(await sub("data_query",{source:"builds"}))).toContain("不要申请新权限");
+    expect(await q("SELECT 1 FROM monitor_confirmations WHERE task_id=$1",[t.id])).toEqual([]);
+    const req = await api("POST", "/grants", {taskId:t.id,kind:"action",scope:{action:"query",sources:["events"]}});
+    const cid = req.json().confirmation.id;
+    await api("POST", `/tasks/${t.id}/confirmations/${cid}`, { behavior:"allow" });
+    expect(await issue("events")).toMatchObject({alreadyAuthorized:true});
+    expect(await issue("builds")).toMatchObject({existingAccessOnly:true});
+    expect(await q("SELECT state FROM monitor_confirmations WHERE task_id=$1",[t.id])).toEqual([{state:"CONSUMED"}]);
+  });
+
   it("discovers scoped approvals and adds purpose without changing, answering or duplicating them", async () => {
     const { t, sub } = await subTask(["data_query"]);
     const task = t.receipt;

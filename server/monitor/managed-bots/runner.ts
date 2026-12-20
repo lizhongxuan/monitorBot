@@ -18,7 +18,7 @@ import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
 import {
-  authorizationContext, evaluate, taskGrants, permissionAction, requestConfirmation, ensureTaskGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
+  authorizationContext, evaluate, existingAccessOnly, taskGrants, permissionAction, requestConfirmation, ensureTaskGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { briefPreferences } from "../memory/owner-memory.ts";
@@ -1004,12 +1004,14 @@ export const planAsk = (key: { taskId: string; revision: number; attempt: number
     detail: "", options: [], ...(card ? { card } : {}) });
 
 // Never send tokens, confirmation payloads, raw commands or previous executors' grants to the planner.
-async function currentGrants(tx: StoreTransaction, taskId: string, revision: number) {
+export const ACCESS_LIMIT = "本版任务只用已有权限。优先用已授权的来源和已有材料，普通读取未获授权就跳过。不要申请新权限、转成提问或绕开限制。目标和验收标准不变，仍有缺口时保留已完成部分并报告阻碍与影响。";
+
+async function currentAccess(tx: StoreTransaction, taskId: string, revision: number) {
   const active = (await taskGrants(tx, taskId)).filter(g => g.state === "active" && g.revision === revision);
   const lines = active.slice(0, 10).map(g => JSON.stringify({
     scope: "readKey" in g.scope ? { 已授权相同读取: g.scope.target } : g.scope, expiresAt: g.expiresAt }));
   if (active.length > lines.length) lines.push("其余授权已省略");
-  return lines;
+  return { grants: lines, ...(await existingAccessOnly(tx, taskId, revision) && { accessLimit: ACCESS_LIMIT }) };
 }
 
 async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
@@ -1049,7 +1051,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (round && !fixed) return failTask(deps, user, job, p, "未找到本版的原始交办说明，已停止重新派发", "QUEUED");
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ redesign: !!fixed, spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
-      quotes, subjectProject: subjectProjectOf(quotes), grants: await database.transaction(user, tx => currentGrants(tx, p.taskId, p.revision)),
+      quotes, subjectProject: subjectProjectOf(quotes), ...await database.transaction(user, tx => currentAccess(tx, p.taskId, p.revision)),
       // Memory line L3: the same list the sub-Bot's brief gets (managedBrief), so the brief and the checks agree.
       preferences: await database.transaction(user, tx => briefPreferences(tx, subjectProjectOf(quotes))),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
@@ -1487,7 +1489,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (!current(task, p, "CHECKING")) return;
     if (task!.kind==="monitor" && await expireWatch(tx,p.taskId,deps.learning)) return;
     const blocker = deps.ledger && await verifiedBlocker(tx, { ...p, attempt: task!.attempt });
-    if (blocker) return { blocker } as const;
+    if (blocker) return { blocker, limited: blocker === "query" && await existingAccessOnly(tx, p.taskId, p.revision) } as const;
     const criteria = (await tx.query<CriteriaRow & { rework_budget: number; rework_granted: number }>(
       `SELECT * FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     const v = task!.managed_bot_id && task!.managed_version ? await version(tx, task!.managed_bot_id, task!.managed_version) : undefined;
@@ -1502,6 +1504,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (!ctx) return finish(deps, scope, job, { stale: true });
   if ("blocker" in ctx) return failTask(deps, user, job, p, ctx.blocker === "budget" ?
     "这项任务已达到用量上限，已停止重试。可在主对话中缩小任务范围后重新交办。" :
+    ctx.limited ? "已有权限无法读取所需的监控记录，未申请新权限。可提供记录副本后继续核对。" :
     "未能读取监控记录，已停止重试。请让主助手申请对应数据源的只读权限后再继续。", "CHECKING", undefined, ctx.blocker);
   const { task, criteria } = ctx;
   if (hasCommands(criteria.checks)) {
@@ -1800,7 +1803,7 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const planned = skip ? { state: "done" as const, value: { owner: skip } }
     : main ? await drivePlan<ProxiedAnswer | { answer: string } | { owner: string; card?: QuestionCard }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
       round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources,
-        grants: await database.transaction(user, tx => currentGrants(tx, p.taskId, p.revision)) }),
+        ...await database.transaction(user, tx => currentAccess(tx, p.taskId, p.revision)) }),
       parse: async text => parseAnswer(text, sources, asked.options) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
   if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
   // Roles review P2-7: the answer itself is checked as well (a question that read harmless can still be answered with a

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, PREVIEW_CUT, taskReadOffer, taskWorkspace,
+  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, PREVIEW_CUT, optionalTaskRead, taskReadOffer, taskWorkspace,
   type AuthorizationContext, type AuthorizationTask, type LiveGrant,
 } from "./authorization.ts";
 
@@ -62,6 +62,13 @@ describe("PA-02b scope decisions", () => {
       expect(taskReadOffer({ ...read, ...patch })).toBeUndefined();
     const shell = (command: string) => ({ ...read, tool: "shell", input: JSON.stringify({ cwd: home, command }) });
     expect(taskReadOffer(shell("cat " + path))).toBeDefined();
+    const wrapped = shell("sandbox-exec -f /tmp/unknown.sb cat " + path);
+    expect(optionalTaskRead(wrapped)).toBe(true);
+    expect(taskReadOffer(wrapped)).toBeUndefined();
+    expect(optionalTaskRead({...read, tool:"remote/data_query"})).toBe(true);
+    for (const denied of [{...read, singleUse:true as const}, {...read,tool:"remote/test_run"},
+      {...read,tool:"unknown"}, {...read,canAllow:false}, shell("git merge branch"), shell("npm publish"),
+      shell("sandbox-exec -f /tmp/unknown.sb node test.js")]) expect(optionalTaskRead(denied)).toBe(false);
     for (const command of ["git merge branch", "npm publish", "node test.js", "cat x > y", "ls && rm x",
       "sandbox-exec -f /tmp/unknown.sb ls"]) expect(taskReadOffer(shell(command))).toBeUndefined();
   });

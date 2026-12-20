@@ -5,12 +5,20 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, errorLine, judge, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, improvePrompt, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, parseTitle, planPrompt, SUB_BOT_SPEC_SCHEMA, titlePrompt, validateChecks, validateCommand, validateSpec, type Check, type SubBotSpec } from "./spec.ts";
+import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, improvePrompt, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, parseTitle, planPrompt, scriptProblems, SUB_BOT_SPEC_SCHEMA, titlePrompt, validateChecks, validateCommand, validateSpec, type Check, type SubBotSpec } from "./spec.ts";
 import type { TaskSource } from "../provenance.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
 describe("sub-Bot spec (PA-05)", () => {
+  it("checks the entry script against its interpreter before freezing acceptance", () => {
+    const files = [{name:"check.mjs",content:"import assert from 'node:assert/strict';"}, {name:"read.py",content:"import sys"}];
+    const problems = (...command:string[]) => scriptProblems([{kind:"exit_code",command}],files);
+    expect(problems("python3","{checks}/check.mjs")[0]).toContain("node {checks}/check.mjs");
+    expect(problems("node","{checks}/read.py")[0]).toContain("python3 {checks}/read.py");
+    expect(problems("python3","{checks}/read.py","{checks}/check.mjs")).toEqual([]);
+  });
+
   const root = "/srv/moni";
   const ctx = { scope: { folders: [root], tools: ["native:*"] }, models };
   const good = {

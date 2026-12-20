@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
-import { CONFIRMATION_CATEGORY, cardTarget, confirmationTarget, type ConfirmationRequest, taskGrants, taskReadOffer, revokeGrant } from "./authorization.ts";
+import { CONFIRMATION_CATEGORY, cardTarget, confirmationTarget, type ConfirmationRequest, taskGrants, taskReadOffer, optionalTaskRead, revokeGrant } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
@@ -311,7 +311,7 @@ function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatA
     if (!pending) return undefined;
     const taskRead = taskReadOffer(pending);
     return { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
-      target: cardTarget(pending), ...(taskRead && { taskRead }) };
+      target: cardTarget(pending), ...(taskRead && { taskRead }), ...(optionalTaskRead(pending) && { optionalRead: true }) };
   }
   const target = confirmationTarget(c.action, c.request);
   // Tool final audit P1-4: a tool approval's card says what, why, the effect and how to undo it in plain words.
@@ -550,7 +550,7 @@ export type TaskJobPayload = {
   taskId: string; userId: string; revision: number; holderSeq: number; attempt: number; verify?: boolean; retry?: number;
   // B2: how many times this attempt's send was found missing upstream and resent with the same sendId.
   resend?: number;
-  continueThread?: string; commandId?: string;
+  continueThread?: string; commandId?: string; afterSkippedRead?: boolean;
   // task.pause: what follows a confirmed stop. "revise" dispatches the new revision.
   then?: "pause" | "revise";
   // task.dispatch: why this attempt continues earlier work.

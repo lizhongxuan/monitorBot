@@ -35,6 +35,8 @@ export interface NativeRun {
   asked?:ChatAction;
   respondingAt?:number;
   handled?:string[];
+  // The exact optional read declined by policy, only after the executor acknowledged it.
+  skippedRead?:string;
   receipts?:string[];
   reviews?:import("../../../web/monitor/src/chat-contract.ts").ChatReview[];
   // Final review P0-1: the sendId of this turn's one resend at the default thinking level.
@@ -64,7 +66,7 @@ export type Call = {
   task?:AuthorizationTask|null;
   // PA-02b: a task's caller decides a permission card against its scope and
   // grants, writing the audit before this answers the card. Absent = ask.
-  authorize?:(action:Extract<ChatAction,{kind:"permission"}>, grantedReadsOnly:boolean)=>Promise<boolean>;
+  authorize?:(action:Extract<ChatAction,{kind:"permission"}>, grantedReadsOnly:boolean)=>Promise<boolean|"skip">;
   // D10 定法 22: the owner turned this engine-native tool off (code_write). A reason = the card is refused by the
   // server (the Bot hears no, the owner sees no card); undefined = decide as before.
   refuse?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<string|undefined>;
@@ -800,8 +802,11 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const outsideSearch=run.publicLookup && !browserAllowed;
     const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || outsideSearch || !!out.refuseAll || !!run.refuseNative || !!switchedOff);
     // A gateway card is the server's own to answer even on a turn already waiting (manual): no owner decision applies to it.
-    const automatic=broken || (!!gateway && !decision) || (eligible && (browserAllowed || (!overBudget && readsAttachment(action,run)) ||
-      (action.canAllow && !!out.authorize && (!overBudget || !!out.task) && await out.authorize(action,overBudget).catch(()=>false))));
+    const covered=broken || (!!gateway && !decision) || (eligible && (browserAllowed || (!overBudget && readsAttachment(action,run))));
+    const policy=!covered && eligible && action.canAllow && out.authorize && (!overBudget || out.task)
+      ? await out.authorize(action,overBudget).catch(()=>false) : false;
+    const skipped=policy==="skip";
+    const automatic=covered || policy===true || skipped;
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending = open ? { ...action, createdAt: new Date(open.at).toISOString() } : action;
       if (run.pending.kind === "permission" && (card.held || card.heldCode || out.manual)) run.pending.singleUse = true;
@@ -809,7 +814,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       // versioned sub-Bot id (moni·网页小游戏助手·v1) and leaked into the owner's reply. Say it without a Bot name.
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?"要用一个工具，等你决定。":"请补充信息。"};
     }
-    const behavior=decision?.behavior??(broken?"deny":"allow");
+    const behavior=decision?.behavior??(broken || skipped ? "deny":"allow");
     const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:action.kind==="question" && action.questions ? answerSet(action.questions,decision.message) : decision.message.trim()}:{}),
       ...(gateway?.always && behavior==="allow"?{always:true}:{})};
     run.handled=[...run.handled??[],requestKey];
@@ -823,6 +828,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     // Reflect the executor's acknowledgement on the original step immediately.
     // The next poll reads that same options message patched by OpenMausBot.
     const acknowledged = reply?.ok && reply.outcome === expected;
+    if (skipped && acknowledged && open) run.skippedRead=open.id;
     if (open && (acknowledged || reply?.outcome === "unavailable")) {
       const settled = activity({ ...open, card: { ...card, answered: acknowledged ? behavior : "unavailable" } })[0];
       if (settled) run.steps = run.steps.map(s => s.id === settled.id ? settled : s);
@@ -852,8 +858,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       }
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
     }
-    if(decision || broken){
-      const receipt=foreign?"不是这个 Bot 能用的工具，已自动拒绝":switchedOff?`${switchedOff}，已自动拒绝`:broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
+    if(decision || broken || skipped){
+      const receipt=skipped?"只用已有权限，已跳过读取":foreign?"不是这个 Bot 能用的工具，已自动拒绝":switchedOff?`${switchedOff}，已自动拒绝`:broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
       const note=outsideSearch ? "已拒绝超出公开查询范围的操作" : receipt+" · "+(action.kind==="permission"?action.tool:action.title);
       if(!outsideSearch || !run.receipts?.includes(note)) run.receipts=[...run.receipts??[],note];
     }
@@ -910,6 +916,15 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     return {...partial,status:"FAILED",answer:startFailure(failure,p)};
   }
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
+  // Some executors end the entire turn at a denied read. A continuation is
+  // safe only on a settled turn with no other operations and no final answer.
+  if (run.skippedRead && !answer && !childFailed && !retries.size && job.state==="completed" &&
+      !job.nodes.some(n=>n.parentId)) {
+    const skipped=lines.find(l=>l.id===run.skippedRead && l.kind==="options");
+    if (skipped?.card && cardState(skipped.card)==="deny" && lines.every(l=>
+        l===skipped || l.kind==="text" || l.kind==="digest" || (l.kind==="activity" && l.id===skipped.parentId && l.tool?.ok!==true)))
+      return {...partial,status:"FAILED",afterSkippedRead:true as const,answer:"读取已跳过，执行端结束了本轮。"};
+  }
   const undone=unfinishedAfter(lines,final);
   if(undone)return {...partial,status:"FAILED",answer:undone+"\n\n助手之前说的是："+(answer||"（没有文字）")};
   if(!childFailed && job.state==="completed" && final?.turnSucceeded===true && answer){

@@ -177,6 +177,13 @@ describe("personal assistant plan boundary", () => {
     expect(readChoice('{"action":"clarify","target":2,"allow":true}')).toBeUndefined();
   });
 
+  it("accepts only an evidenced single-task access preference, never a grant or decision", () => {
+    const action={action:"task_access",mode:"existing",evidence:"现有权限就好",target:1,ack:"我只用已有权限核对。"};
+    expect(readChoice(JSON.stringify(action))).toEqual(action);
+    for (const bad of [{target:0},{target:1.1},{mode:"allow"},{evidence:""},{allow:true},{ack:""},{scope:"all"}])
+      expect(readChoice(JSON.stringify({...action,...bad}))).toBeUndefined();
+  });
+
   it("separates presentation edits from answers, authority and task revisions", () => {
     const edit={action:"task_card_edit",target:1,card:{title:"按哪一列排序？",choices:["日期","金额"]}};
     expect(readChoice(JSON.stringify(edit))).toEqual(edit);

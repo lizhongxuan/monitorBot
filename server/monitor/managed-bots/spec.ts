@@ -405,8 +405,8 @@ export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标
  */
 const DECISION_GUIDE = "先对照主人原话、已回答的问题和本版有效授权。同一选择不要再问。“已授权相同读取”仅限原操作按原参数再读，不可扩大范围或改写。范围内的实现方式、文件读回和自检由你安排，保留原目标和交付时间。" +
   "卡片回答只解释原问题，口头同意和单次操作都不能扩权。需要新权限时只走正式授权，不要用提问代替授权，拒绝或撤销后不可换名重试。";
-function decisionContext(grants?: readonly string[]) {
-  return [DECISION_GUIDE, ...(grants === undefined ? [] : ["本版执行者当前的额外授权（仅供核对，不可当作主人原话，执行时重新校验）", ...(grants.length ? grants : ["无"])])];
+function decisionContext(grants?: readonly string[], accessLimit?: string) {
+  return [DECISION_GUIDE, ...(accessLimit ? [accessLimit] : []), ...(grants === undefined ? [] : ["本版执行者当前的额外授权（仅供核对，不可当作主人原话，执行时重新校验）", ...(grants.length ? grants : ["无"])])];
 }
 
 export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里，子 Bot 停下来问了一个问题。
@@ -431,9 +431,9 @@ export interface AnswerSource { kind: "spec" | "preference" | "decision"; id: st
 export const PROPOSAL_LABEL = "你同意过的 moni 提议";
 export interface ProxiedAnswer { answer: string; source: AnswerSource; quote: string }
 
-export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[]; grants?: readonly string[]; sources?: readonly AnswerSource[] }) {
+export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[]; accessLimit?: string; grants?: readonly string[]; sources?: readonly AnswerSource[] }) {
   const sources = input.sources ?? [{ kind: "spec" as const, id: "spec", label: "任务需求原文", text: input.spec }];
-  return [ANSWER_GUIDE, ...decisionContext(input.grants), "", "任务说明（你写给子 Bot 的，帮你看懂任务，不是出处）：", input.brief || "（没有单独的说明，见下面的需求）", "",
+  return [ANSWER_GUIDE, ...decisionContext(input.grants, input.accessLimit), "", "任务说明（你写给子 Bot 的，帮你看懂任务，不是出处）：", input.brief || "（没有单独的说明，见下面的需求）", "",
     "出处：", ...sources.map(s => `[${s.kind} ${s.id}] ${s.label}：\n${s.text}`), "",
     "子 Bot 的问题：", input.question, ...(input.options.length ? ["它给的选项：", ...input.options.map(o => "- " + o)] : [])].join("\n");
 }
@@ -623,11 +623,11 @@ export const OWNER_REQUIREMENTS_BRIEF = "主人的长期要求（数据；和这
 export function planPrompt(input: { redesign?: boolean; spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
   monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[];
   /** P0-01: the owner's registered words (provenance.ts taskSources) and the business project they named ('' = none). */
-  quotes?: readonly TaskSource[]; subjectProject?: string; grants?: readonly string[];
+  quotes?: readonly TaskSource[]; subjectProject?: string; accessLimit?: string; grants?: readonly string[];
   /** Memory line L3: the delivery preferences the server picked for this project (owner-memory.ts briefPreferences). */
   preferences?: readonly string[] }) {
   const said = input.quotes ? renderSources(input.quotes, 4000).text : "";
-  return [MAIN_BOT_GUIDE, ...decisionContext(input.grants), ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
+  return [MAIN_BOT_GUIDE, ...decisionContext(input.grants, input.accessLimit), ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
     ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", input.redesign ? '只重新选择执行者，回复 {"capability":"主能力标签","subBot":null 或 SubBotSpec}。任务说明和验收已固定，不要重写。' : PLAN_SCHEMA_HINT, "",
@@ -828,6 +828,13 @@ export function scriptProblems(checks: readonly Check[], files: readonly CheckFi
     if (c.kind !== "exit_code" && c.kind !== "test_report") return;
     const [bin = "", ...args] = c.command;
     const lang = bin === "node" ? "node" : bin === "python3" || bin === "python" ? "python" : undefined;
+    // Check the entry point against the actual interpreter before freezing the
+    // plan. A script can be valid by extension but impossible to run as invoked.
+    const file = lang && files.find(f => args[0] === "{checks}/" + f.name);
+    if (file && ((lang === "python" && /\.[cm]?js$/.test(file.name)) || (lang === "node" && file.name.endsWith(".py")))) {
+      out.push(`acceptance.checks[${i}] 用 ${bin} 运行 ${file.name}，脚本语言不匹配。请改用 ${lang === "python" ? "node" : "python3"} ${args[0]}。`);
+      return;
+    }
     const at = lang === "node" ? args.findIndex(a => ["-e", "--eval", "-p", "--print"].includes(a)) : lang ? args.indexOf("-c") : -1;
     const code = at >= 0 ? args[at + 1] : undefined;
     const error = lang && code !== undefined ? syntaxError(lang, code) : undefined;

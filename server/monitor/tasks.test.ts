@@ -30,7 +30,7 @@ const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Rout
   routeTurn(tx, actor, origin, id, choice, true, root);
 import { acceptTask, commandTask, getTask, ensureMainSession, createMainBotSession, mainBotId, MAX_SPEC, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
-  ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
+  ALWAYS_CONFIRM, answerConfirmation, authorizationContext, ensureTaskGrant, existingAccessOnly, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
@@ -1292,6 +1292,113 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     // The owner answers it; the task leaves NEEDS_CONFIRM and the answer is recorded.
     expect((await answerCard(t.id, out.confirmation!.id, "deny")).statusCode).toBe(200);
     expect((await task(t.id)).lastConfirmation).toMatchObject({ state: "rejected" });
+  }));
+
+  async function setAccess(id: string, mode: "existing" | "ask", evidence?: string) {
+    const { withQuestions } = await import("../routes/monitor/assistant-actions.ts");
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat = await ensureMainSession(tx);
+      const targets = await withQuestions(tx, await activeTargets(tx,chat,true));
+      const target = targets.findIndex(t=>t.id===id)+1;
+      expect(target).toBeGreaterThan(0);
+      const message = mode==="existing" ? "这次别为了读取反复问我了" : "恢复询问";
+      const {routingId} = await beginRouting(tx,actor,{chat,message,bot:"dev",semantic:true,primary:true,
+        targets,requestId:randomUUID(),digest:"a".repeat(64)});
+      const choice = {action:"task_access" as const,target,mode,evidence:evidence ?? message,ack:"测试回执"};
+      await finishRouting(tx,actor,origin,routingId,choice);
+      await finishRouting(tx,actor,origin,routingId,choice);
+    });
+  }
+
+  it("retires only the pending read and skips new uncovered reads without impersonating the owner", () => withRoot(async (_root, outside) => {
+    const { t, thread, home } = await running("核对清单");
+    const read = async (id:string, path:string) => {
+      fake.ask(thread,id,"Read File",JSON.stringify({path}));
+      await tick();
+      return task(t.id);
+    };
+    const path = join(outside,"a.csv");
+    await writeFile(path,"1");
+    const first = (await read("outside",path)).confirmation!;
+    expect(first.optionalRead).toBe(true);
+    await setAccess(t.id,"existing");
+    expect(await audits(t.id, "task.access.preference")).toHaveLength(1);
+    const before = fake.responds.length;
+    await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    expect((await answerCard(t.id,first.id)).statusCode).toBe(409);
+    expect((await read("repeat",path)).confirmation).toBeUndefined();
+    expect((await read("inside",join(home,"totals.csv"))).confirmation).toBeUndefined();
+    expect(fake.responds.slice(before)).toEqual([
+      {requestId:"outside",behavior:"deny"}, {requestId:"repeat",behavior:"deny"}, {requestId:"inside",behavior:"allow"}]);
+    expect(await audits(t.id,"task.permission.skipped")).toHaveLength(2);
+    expect(await audits(t.id,"task.confirmation.answered")).toHaveLength(0);
+    expect((await api("GET", "/grants?taskId=" + t.id)).json().items).toEqual([]);
+    const closed = await database.transaction(user,tx=>tx.query("SELECT state,decision FROM monitor_confirmations WHERE task_id=$1",[t.id]));
+    expect(closed.rows).toEqual([{state:"REVOKED",decision:null}]);
+    await setAccess(t.id,"ask");
+    expect((await read("again",path)).confirmation?.id).toBeTruthy();
+  }));
+
+  it("skips a pending data_query if its executor binding cannot be verified, without widening the data grant", () => withRoot(async () => {
+    const { t, thread } = await running("核对测试记录");
+    const grant = await api("POST","/grants",{taskId:t.id,kind:"action",scope:{action:"query",sources:["events"]}});
+    expect((await answerCard(t.id,grant.json().confirmation.id)).statusCode).toBe(200);
+    const list = async () => (await api("GET","/grants?taskId="+t.id)).json().items;
+    const before = await list();
+    fake.ask(thread,"gateway-read","data_query",JSON.stringify({source:"events"}));
+    await tick();
+    const card = (await task(t.id)).confirmation!;
+    expect(card.optionalRead).toBe(true);
+    await setAccess(t.id,"existing");
+    await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    expect(fake.responds.at(-1)).toEqual({requestId:"gateway-read",behavior:"deny"});
+    expect(await list()).toEqual(before);
+    expect((await answerCard(t.id,card.id)).statusCode).toBe(409);
+  }));
+
+  it("cannot change access through a paraphrased quote or a replaced permission card", () => withRoot(async (_root,outside) => {
+    const { t, thread } = await running("检查录入表");
+    fake.ask(thread,"old","Read File",JSON.stringify({path:join(outside,"a.csv")}));
+    await tick();
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    const {withQuestions} = await import("../routes/monitor/assistant-actions.ts");
+    const message = "能用现有的就用现有的";
+    const {routingId,target}=await database.transaction(user,async tx=>{
+      const chat=await ensureMainSession(tx);
+      const targets=await withQuestions(tx,await activeTargets(tx,chat,true));
+      const {routingId}=await beginRouting(tx,actor,{chat,message,bot:"dev",semantic:true,primary:true,
+        targets,requestId:randomUUID(),digest:"a".repeat(64)});
+      return {routingId,target:targets.findIndex(item=>item.id===t.id)+1};
+    });
+    fake.ask(thread,"replacement","Read File",JSON.stringify({path:join(outside,"b.csv")}));
+    await tick();
+    await database.transaction(user,tx=>finishRouting(tx,actor,origin,routingId,
+      {action:"task_access",target,evidence:message,mode:"existing",ack:"测试"}));
+    expect(await audits(t.id,"task.access.preference")).toHaveLength(0);
+    await setAccess(t.id,"existing","别再问我");
+    expect(await database.transaction(user,tx=>existingAccessOnly(tx,t.id))).toBe(false);
+    expect((await task(t.id)).confirmation?.target).toContain("b.csv");
+  }));
+
+  it("keeps the scope local to this revision, respects essential cards and never converts it to an approval", () => withRoot(async (_root,outside) => {
+    const { t, thread } = await running("汇总记录");
+    const other = await accept("独立的另一件事");
+    await setAccess(t.id,"existing");
+    await database.transaction(user,async tx=>{
+      expect(await existingAccessOnly(tx,other.id,1)).toBe(false);
+      const request={taskId:t.id,kind:"action",scope:{action:"query",sources:["events"]}};
+      expect(await ensureTaskGrant(tx,request)).toEqual({restricted:true});
+      expect((await ensureTaskGrant(tx,request,"owner")).card?.category).toBe("expand_scope");
+    });
+    fake.ask(thread,"outside-write","fs_write",writeCard(join(outside,"total.txt")));
+    await tick();
+    expect((await task(t.id)).confirmations?.map(c=>c.category)).toEqual(["permission","expand_scope"]);
+    expect(fake.responds.some(r=>r.requestId==="outside-write")).toBe(false);
+    expect((await command(await task(t.id),"revise",{message:"按月统计"})).statusCode).toBe(200);
+    expect(await database.transaction(user,tx=>existingAccessOnly(tx,t.id,2))).toBe(false);
   }));
 
   it("shares one confirmed read across fresh call IDs, without expanding the target or reusing an old choice", () => withRoot(async (_root, outside) => {

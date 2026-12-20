@@ -13,7 +13,7 @@ import { authorizedTaskRead, issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../routes/monitor/shared.ts";
-import { authorizeCard, cardContentDigest, operationKey, rememberTaskRead, taskReadOffer, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
+import { authorizeCard, cardContentDigest, operationKey, rememberTaskRead, taskReadOffer, optionalTaskRead, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
 import { nativeRefusal } from "./tool-prefs.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
@@ -22,7 +22,7 @@ import { reviewSnapshot } from "./review-history.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  armNativeCard, enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
+  ACCESS_LIMIT, armNativeCard, enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
 import { selectionRuleWords } from "./managed-bots/selection-input.ts";
@@ -72,13 +72,14 @@ export function forgetInFlightSend(jobId: string) { inFlight.delete(jobId); }
 // P1-5: what a resend or a re-check must keep from the original dispatch, so a
 // "continue" resend goes to the original thread with the same message.
 const carry = (p: Partial<TaskJobPayload>) => ({
+  ...(p.afterSkippedRead ? { afterSkippedRead: true } : {}),
   ...(p.continueThread ? { continueThread: p.continueThread } : {}), ...(p.reason ? { reason: p.reason } : {}), ...(p.note ? { note: p.note } : {}),
 });
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
   follow_guard: FollowBaseline | null;
-  workspace_id:string|null; file_inputs:TaskInput[];
+  workspace_id:string|null; file_inputs:TaskInput[]; existing_access_only:boolean;
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
   workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
@@ -95,7 +96,7 @@ export { sendIdOf } from "./tasks.ts";
 import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string,lock=false): Promise<TaskRow | undefined> {
-  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,t.follow_guard,r.spec,r.workspace_id,r.file_inputs,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
+  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,t.follow_guard,r.spec,r.workspace_id,r.file_inputs,r.existing_access_only,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
       c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
@@ -246,7 +247,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     const assignment = built && "assignment" in built ? built.assignment : undefined;
     const follow = built && "follow" in built ? built.follow : await taskFollow(tx,p.taskId);
     if (Object.values(follow.baseline).includes(null)) return {refuse:"写作依据已失效，未派发。请核对最新要求。"};
-    return { task, profile, follow, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine };
+    return { task, profile, follow, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine: keyLine + (task.existing_access_only ? "\n" + ACCESS_LIMIT : "") };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -359,7 +360,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   // The marker revisedSpec writes for this revision (a change that itself quotes "【第 " is not cut).
   const at = task.spec.lastIndexOf(`【第 ${p.revision} 版修改`);
   const change = at >= 0 ? task.spec.slice(at) : request;
-  const head = p.reason === "answer"
+  const head = p.afterSkippedRead
+    ? "上一轮因跳过可选读取而结束。没有取得该内容，请按原要求中允许的替代方案接着做，不要重复该读取。保留原有成果和验收标准，确实做不到时如实说明缺口。"
+    : p.reason === "answer"
     ? `${p.note ?? ""}\n\n需求已按这个回答更新为第 ${p.revision} 版，验收按新要求。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
     : p.reason === "relay"
     ? `${p.note ?? ""}\n\n这是主 Bot 按任务说明和主会话的对话替主人答的，需求和验收不变。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
@@ -562,15 +565,39 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
   const call = { profile, thread: task.thread_id, turnId: sendId, run: task.native_run, task: { id: p.taskId, revision: p.revision },
     // PA-02b: only the current holder may answer a card, and only inside the task's scope.
     authorize: (action: Extract<ChatAction, { kind: "permission" }>, grantedReadsOnly: boolean) => database.transaction(user, async tx => {
-      const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
-        AND revision=$5 AND holder_seq=$6 AND attempt=$7 AND status='RUNNING' FOR UPDATE`,
-        [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq, task.attempt]);
-      if (!current.rowCount) return false;
+      const keys = [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq, task.attempt];
+      const current = (await tx.query<{ status: string; existing_access_only: boolean }>(`SELECT t.status,r.existing_access_only
+        FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
+        WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 AND t.revision=$5
+          AND t.holder_seq=$6 AND t.attempt=$7 AND t.status IN ('RUNNING','NEEDS_CONFIRM') FOR UPDATE OF t,r`, keys)).rows[0];
+      if (!current) return false;
+      const optional = current.existing_access_only && optionalTaskRead(action);
+      if (current.status === "NEEDS_CONFIRM") {
+        // Serialize against a real answer. Only take back this exact live read;
+        // no decision, remembered denial or grant is created on the owner's behalf.
+        const pending = task.native_run?.pending;
+        if (!optional || pending?.kind !== "permission" || pending.singleUse || pending.id !== action.id ||
+            cardContentDigest(pending) !== cardContentDigest(action)) return false;
+        const closed = await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),
+            void_reason='本版任务改为只用已有权限，已撤回读取申请'
+          WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5
+            AND state='PENDING' AND expires_at>clock_timestamp() AND action='tool.permission'
+            AND action_digest=$6 AND target_digest=$7 AND content_digest=$8`,
+          [...keys.slice(0, 5), action.id, requestDigest([task.thread_id, sendId, action.id]), cardContentDigest(action)]);
+        if (!closed.rowCount) return false;
+        await tx.query(`UPDATE monitor_tasks SET status='RUNNING',summary='正在核对已有权限'
+          WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, keys.slice(0, 4));
+      }
       if (profile.managed?.server && (!grantedReadsOnly || action.tool.replace(/^remote\//, "") === "data_query")
         && await authorizedTaskRead(tx, {
         origin: origin!, botId: profile.id, server: profile.managed.server, taskId: p.taskId, revision: p.revision, attempt: task.attempt,
       }, action)) return true;
-      return (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action, grantedReadsOnly)).decision === "auto";
+      const check = await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action, grantedReadsOnly);
+      if (check.decision === "auto") return true;
+      if (!optional) return false;
+      await appendAudit(tx, { action: "task.permission.skipped", objectType: "task", objectId: p.taskId, outcome: "DENIED",
+        details: { revision: p.revision, attempt: task.attempt, actionId: action.id, reason: "existing_access_only" } });
+      return "skip" as const;
     }),
     // D10 定法 22: code_write turned off is refused on the engine's write card; the task's owner gets 打开它 / 换个做法.
     refuse: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
@@ -592,6 +619,27 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
   // PA-21 L2: the sub-Bot's report block, parsed from the raw final reply of a finished turn.
   let report = config.ledger && task.managed_bot_id && status === "DONE" ? parseReport("raw" in state ? state.raw : undefined) : undefined;
   await database.transaction(user, async tx => {
+    // A local read skip can terminate an executor without a reply. Resume the
+    // same thread once, without spending a rework round or changing acceptance.
+    if (status === "FAILED" && "afterSkippedRead" in state && state.afterSkippedRead &&
+        task.managed_bot_id && !task.lookup && task.thread_id && task.existing_access_only) {
+      const moved = await tx.query<{holder_seq:string}>(`UPDATE monitor_tasks t SET status='QUEUED',holder=NULL,
+          holder_seq=holder_seq+1,summary='已跳过读取，正用已有资料继续'
+        WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 AND t.revision=$5
+          AND t.holder_seq=$6 AND t.attempt=$7 AND t.status='RUNNING'
+          AND EXISTS (SELECT 1 FROM monitor_task_revisions WHERE task_id=t.id AND revision=t.revision AND existing_access_only)
+          AND NOT EXISTS (SELECT 1 FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+            AND action='task.access.continued' AND object_type='task' AND object_id=t.id::text AND details->>'revision'=t.revision::text)
+        RETURNING holder_seq`, [user.organizationId,user.projectId,user.userId,p.taskId,p.revision,p.holderSeq,task.attempt]);
+      if (moved.rows[0]) {
+        if (!await completeJob(tx,{jobId:job.id,leaseToken:token})) throw new Error("LEASE_LOST");
+        await enqueueDispatch(tx,{...attemptKey,attempt:task.attempt+1,holderSeq:Number(moved.rows[0].holder_seq),
+          continueThread:task.thread_id,reason:"resume",afterSkippedRead:true});
+        await appendAudit(tx,{action:"task.access.continued",objectType:"task",objectId:p.taskId,outcome:"SUCCEEDED",
+          details:{revision:p.revision,attempt:task.attempt}});
+        return;
+      }
+    }
     // P0-1: a question block is not a result. It skips the verifier and asks the owner (the turn is over: no more polling).
     // Review P2-H: past MAX_ASKS questions on one task it counts as blocked, so the "做不下去" route decides.
     let ask: ReturnType<typeof askAction> | undefined;
