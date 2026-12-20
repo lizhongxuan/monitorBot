@@ -33,7 +33,7 @@ import {
   cancelTask, DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
   TASK_JOB_MAX_ATTEMPTS, TASK_PLAIN, TASK_TITLE, TASK_WATCH, needsName, UNNAMED_TITLE, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
-import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
+import type { ChatAction, ChatDecision, QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
 import { nativeRefusal } from "../tool-prefs.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import {
@@ -989,15 +989,15 @@ function rowCheckNote(kind: string, spec: string): string {
 
 /** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */
 export type SelectionOutcome = "row_selection" | "none" | { unread: string };
-type Assigned = { plan: Plan; spec: SubBotSpec | null; selection?: SelectionOutcome } | { ask: string; selection?: "ask" };
+type Assigned = { plan: Plan; spec: SubBotSpec | null; selection?: SelectionOutcome } | { ask: string; card?: QuestionCard; selection?: "ask" };
 
 /** R9: the task's line when the main Bot asks the owner instead of sending a task it cannot describe. */
 export const ASKED_IN_MAIN = "等你补充";
 
 /** Concurrency round 1: moni's own question on a task it cannot describe yet, answered like a sub-Bot's question card. */
-export const planAsk = (key: { taskId: string; revision: number; attempt: number }, question: string): Extract<ChatAction, { kind: "question" }> =>
+export const planAsk = (key: { taskId: string; revision: number; attempt: number }, question: string, card?: QuestionCard): Extract<ChatAction, { kind: "question" }> =>
   ({ kind: "question", id: askCardId(key), turnId: sendIdOf(key), title: question, plain: question, plainBy: "moni",
-    detail: "回答后我按你说的安排，不用再说一遍。", options: [] });
+    detail: "", options: [], ...(card ? { card } : {}) });
 
 async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;
@@ -1115,10 +1115,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // reminder. It was FAILED + a "T-… 要你补充" line: not counted (3 waiting showed 1), and an answer typed in the
     // main session reached nothing. The owner's answer revises the task (respondAsk) and moni plans it again.
     const question = planned.value.ask.slice(0, 400);
+    const presentation = planned.value.card;
     await database.transaction(user, async tx => {
       if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
       const key = { taskId: p.taskId, revision: p.revision, attempt: task.attempt };
-      const card = planAsk(key, question);
+      const card = planAsk(key, question, presentation);
       const r = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=coalesce(native_run,'{}'::jsonb)||jsonb_build_object('pending',$8::jsonb),
           summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$6 AND holder_seq=$7 AND status='QUEUED'`,
         [...owner(tx), p.taskId, `${ASKED_IN_MAIN}：${question}`.slice(0, 500), p.revision, p.holderSeq, JSON.stringify(card)]);
@@ -1784,9 +1785,9 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (asked.kind !== "question") return finish(deps, scope, job, { stale: true });
   // No main Bot (or it cannot answer in time): the owner gets the card, as before R9. D3: nor when moni may not answer it.
   const planned = skip ? { state: "done" as const, value: { owner: skip } }
-    : main ? await drivePlan<ProxiedAnswer | { answer: string } | { owner: string }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
+    : main ? await drivePlan<ProxiedAnswer | { answer: string } | { owner: string; card?: QuestionCard }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
       round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources }),
-      parse: async text => parseAnswer(text, sources) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
+      parse: async text => parseAnswer(text, sources, asked.options) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
   if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
   // Roles review P2-7: the answer itself is checked as well (a question that read harmless can still be answered with a
   // merge or a release); one hit sends it to the owner.
@@ -1820,7 +1821,8 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // The owner answers: the card opens as it did before R9, with the main Bot's reason when it gave one.
     if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
     const why = planned.state === "done" && "owner" in planned.value ? planned.value.owner : undefined;
-    const card = { ...asked, ...(why ? { detail: `${asked.detail}（主 Bot：${why}）`.slice(0, 600) } : {}) };
+    const presentation = planned.state === "done" && "card" in planned.value ? planned.value.card : undefined;
+    const card = { ...asked, ...(presentation ? { card: presentation } : {}), ...(why ? { detail: `${asked.detail}（主 Bot：${why}）`.slice(0, 600) } : {}) };
     await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=$5::jsonb,summary=$6
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), p.taskId, JSON.stringify({ ...rest, pending: card }), "子 Bot 有问题要问你"]);

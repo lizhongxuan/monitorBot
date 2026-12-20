@@ -37,7 +37,7 @@ export async function openAsk(tx: StoreTransaction, key: { taskId: string; revis
   await requestConfirmation(tx, { taskId: key.taskId, revision: key.revision, action: "question", actionDigest: action.id,
     targetDigest: requestDigest([key.taskId, key.revision, action.id]), ttlMs: ASK_TTL_MS });
   await appendAudit(tx, { action: "task.question.asked", objectType: "task", objectId: key.taskId, outcome: "SUCCEEDED",
-    details: { revision: key.revision, attempt: key.attempt, options: action.kind === "question" ? action.options.length : 0 } });
+    details: { revision: key.revision, attempt: key.attempt, options: action.kind === "question" ? action.card?.choices?.length ?? action.options.length : 0 } });
 }
 
 interface Row { id: string; status: string; revision: number; attempt: number; thread_id: string | null; native_run: { pending?: ChatAction } & Record<string, unknown> | null }

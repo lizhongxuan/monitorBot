@@ -1,3 +1,5 @@
+import { readQuestionCard } from "../../monitor/ledger/question-card.ts";
+import type { QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
 import { validRowPolicy, type RowPolicy } from "../../monitor/managed-bots/selection-input.ts";
 import { validDeadline, type Deadline, type FollowUse, type ReuseWatch } from "../../monitor/follow-links.ts";
 import { validDailyTime, quotesRepository, validRepository, validBranch } from "../../monitor/github-head.ts";
@@ -159,6 +161,7 @@ type Decision =
   | { action:"forget"; memory?:number; topic?:string; quote:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
+  | { action:"task_card_edit"; target:number; card:QuestionCard }
   | { action:"clarify"; target:number; option?:number }
   | { action:"lookup" | "refine"; order?:TimelineOrder }
   | { action:"new" | "amend" }
@@ -276,6 +279,10 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
     }
     if (size===3 && (action==="pause" || action==="resume" || action==="cancel") && string(evidence,2000))
       return {action,target,evidence};
+    if (size===3 && action==="task_card_edit") {
+      const card=readQuestionCard(value.card);
+      return card ? {action,target,card} : undefined;
+    }
     if (action==="clarify") {
       if (size===2) return {action,target};
       if (size===3 && typeof option==="number" && Number.isSafeInteger(option) && option>0) return {action,target,option};
@@ -305,7 +312,7 @@ const FIELDS: Record<string, readonly string[]> = {
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
   superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
-  cancel:["target","evidence"], clarify:["target","option"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
+  cancel:["target","evidence"], clarify:["target","option"], task_card_edit:["target","card"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
   same:["target","evidence"], progress:["target"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
 };
 /**

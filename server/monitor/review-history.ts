@@ -26,6 +26,12 @@ export function reviewAnswer(message: string, grouped: boolean) {
 // Never copy a file body, the executor request or a reusable permission.
 export function reviewSnapshot(action: ChatAction): ReviewContent {
   if (action.kind === "question") {
+    if (action.card) {
+      const { title, context, choices } = action.card;
+      const detail = [title && title !== action.title ? action.title : "", context,
+        (action.options.length ? action.options : choices)?.join(" / "), action.detail].filter(Boolean).join("\n");
+      return { headline: preview(title ?? action.title), ...(detail ? { detail: preview(detail, 2000) } : {}) };
+    }
     const detail = action.questions?.map((q, i) => `${i + 1}. ${q.question}`).join("\n") ?? action.detail;
     return { headline: preview(action.title), ...(detail ? { detail: preview(detail, 2000) } : {}) };
   }

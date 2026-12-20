@@ -494,6 +494,83 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE outcome<>'DENIED' AND tool<>'moni_find'"))[0]!.n).toBe(before);
   });
 
+  it("only the main Bot can edit one live local question in place and only the owner supplies the answer", async () => {
+    const { planAsk } = await import("../managed-bots/runner.ts");
+    const { openAsk } = await import("../ledger/ask.ts");
+    const { t, sub } = await subTask([]);
+    const key = { taskId: t.id, revision: 1, attempt: 1 };
+    const original = planAsk(key, "本周表格按哪一列排？");
+    await database.transaction(user, async tx => {
+      await tx.query("UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=$1::jsonb WHERE id=$2",
+        [JSON.stringify({ pending: original }), t.id]);
+      await openAsk(tx, key, original);
+    });
+    const get = async () => (await api("GET", "/tasks/" + t.id)).json().confirmation;
+    const progress = async () => JSON.parse(text(await call(mainToken, "task_progress", { task: t.receipt })));
+    const before = await get();
+    expect(JSON.parse(text(await sub("task_progress")))).not.toHaveProperty("question");
+    const { question } = await progress();
+    expect(question.original).toBe(original.title);
+    const first = { title: "表格按哪列排序？", context: "仅调整这一周的表格。", choices: ["按销售额", "按日期"] };
+    const edit = { task: t.receipt, version: question.version, card: first };
+    expect((await sub("task_card_edit", edit)).result?.isError).toBe(true);
+    expect((await moni("task_card_edit", { ...edit, card: { ...first, behavior: "allow" } })).result?.isError).toBe(true);
+    expect((await moni("task_card_edit", { ...edit, card: { choices: ["a", "a"] } })).result?.isError).toBe(true);
+    const found = JSON.parse(text(await call(mainToken, "moni_find", { query: "整理提问卡片补充选项" })));
+    expect(found.matches.map((tool: {name: string}) => tool.name)).toContain("task_card_edit");
+    const cards = [first, { ...first, context: "只影响本周的数据。" }];
+    const racing = await Promise.all(cards.map(card => moni("task_card_edit", { ...edit, card })));
+    expect(racing.filter(r => !r.result?.isError)).toHaveLength(1);
+    const card = cards[racing.findIndex(r => !r.result?.isError)]!;
+    expect(await q("SELECT action FROM audit_log WHERE action='task.question.edited' AND object_id=$1", [t.id])).toHaveLength(1);
+    expect(await get()).toEqual({ ...before, action: { ...original, card } });
+    const next = (await progress()).question;
+    expect(next.version).not.toEqual(question.version);
+    expect(next.card).toEqual(card);
+    const context = "只改本周，不改其他表。";
+    const patch = { task: t.receipt, version: next.version, card: { context } };
+    expect((await moni("task_card_edit", patch)).result?.isError).toBeFalsy();
+    expect((await get()).action.card).toEqual({ ...card, context });
+    const currentVersion = (await progress()).question.version;
+    expect(await q("SELECT state FROM monitor_confirmations WHERE task_id=$1", [t.id])).toEqual([{state:"PENDING"}]);
+    const submit = (behavior: string) => api("POST", `/tasks/${t.id}/confirmations/${before.id}`,
+      behavior === "answer" ? { behavior, message: card.choices[1] } : { behavior });
+    expect((await submit("allow")).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await submit("answer")).statusCode).toBe(200);
+    expect((await submit("answer")).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await moni("task_card_edit", { ...edit, version: currentVersion })).result?.isError).toBe(true);
+    const [row] = await q<{decision: { review: { detail: string } }}>("SELECT decision FROM monitor_confirmations WHERE id=$1", [before.id]);
+    expect(row?.decision).toMatchObject({ behavior: "answer", message: "按日期", review: { headline: card.title } });
+    expect(row?.decision.review.detail).toContain(original.title);
+    expect(await q("SELECT revision FROM monitor_tasks WHERE id=$1", [t.id])).toEqual([{revision:2}]);
+  });
+
+  it("does not edit expired questions or native confirmation requests", async () => {
+    const { planAsk } = await import("../managed-bots/runner.ts");
+    const { openAsk } = await import("../ledger/ask.ts");
+    const { t } = await subTask([]);
+    const key = { taskId: t.id, revision: 1, attempt: 1 };
+    const pending = planAsk(key, "哪一天？");
+    await database.transaction(user, async tx => {
+      await tx.query("UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=$1::jsonb WHERE id=$2",
+        [JSON.stringify({ pending }), t.id]);
+      await openAsk(tx, key, pending);
+    });
+    const task = t.receipt;
+    const progress = async () => JSON.parse(text(await call(mainToken, "task_progress", { task })));
+    const { question } = await progress();
+    await q("UPDATE monitor_confirmations SET created_at=now()-interval '2 hours',expires_at=now()-interval '1 hour' WHERE task_id=$1", [t.id]);
+    const edit = { task, version: question.version, card: { choices: ["周一", "周二"] } };
+    expect((await moni("task_card_edit", edit)).result?.isError).toBe(true);
+    expect((await q("SELECT native_run->'pending' AS pending FROM monitor_tasks WHERE id=$1", [t.id]))[0]).toEqual({ pending });
+    const permission = {kind:"permission", id:pending.id, tool:"data_query", input:"{}", canAllow:true, turnId:pending.turnId};
+    await q("UPDATE monitor_tasks SET native_run=$1::jsonb WHERE id=$2", [JSON.stringify({ pending: permission }), t.id]);
+    await q("UPDATE monitor_confirmations SET expires_at=now()+interval '1 hour' WHERE task_id=$1", [t.id]);
+    expect(await progress()).not.toHaveProperty("question");
+    expect((await moni("task_card_edit", {...edit, card:{title:"不能重写权限"}})).result?.isError).toBe(true);
+    expect(await q("SELECT 1 FROM audit_log WHERE action='task.question.edited' AND object_id=$1", [t.id])).toHaveLength(0);
+  });
+
   it("stops ungrantable data reads before a user prompt, and only blocks retries on the same reported attempt", async () => {
     const { nativeRefusal } = await import("../tool-prefs.ts");
     const { verifiedBlocker } = await import("../ledger/report.ts");

@@ -81,9 +81,10 @@ try {
     base(6, "依赖检查", "DONE", { summary: "已完成，待验收" }),
     base(7, "检查示例提交", "NEEDS_CONFIRM", { confirmation: { id: uid(107), revision: 1, expiresAt: iso(25e3),
       action: perm(7, "data_query", '{"source":"example"}') } }),
-    // Design round 11: question cards are a title, their options and 「自己写」; a typed choice answers them too.
+    // Local questions offer the main Bot's choices, with a free answer still available.
     base(8, "测试看护", "NEEDS_CONFIRM", { confirmation: { id: uid(108), revision: 1, expiresAt: iso(30 * 60e3), category: "question",
-      action: { id: "act-8", turnId: "turn-8", kind: "question", title: "跳过的 2 个用例要算失败吗", detail: "本机测试里有 2 个用例一直被跳过。", options: ["算失败，告诉我", "不算，跳过就行"] } } }),
+      action: { id: "moni-ask:" + uid(8) + ":1:1", turnId: "turn-8", kind: "question", title: "原始用例统计口径", detail: "", options: [],
+        card: { title: "跳过的 2 个用例要算失败吗", context: "本机测试里有 2 个用例一直被跳过。", choices: ["算失败，告诉我", "不算，跳过就行"] } } } }),
     base(9, "日历同步", "NEEDS_CONFIRM", { confirmation: { id: uid(109), revision: 1, expiresAt: iso(30 * 60e3), category: "question",
       action: { id: "act-9", turnId: "turn-9", kind: "question", title: "同步哪个日历", detail: "你有工作和个人两个日历。", options: ["只同步工作日历", "两个都同步"] } } }),
   ].map(t => [t.id, t]));
@@ -227,7 +228,29 @@ try {
   assert.match(await skip.innerText(), /待回答[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
   // Only the first seven fixtures have a transcript. A task without one opens its detail.
   await merge.getByRole("button", { name: "查看子会话" }).waitFor();
-  assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "自己写", "查看任务", "不回答，让它自己定"]);
+  assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "其他回答"]);
+  assert.equal(await skip.locator("[data-answer=deny]").count(), 0);
+  await skip.locator("summary").click();
+  assert.match(await skip.innerText(), /原始用例统计口径/);
+  await skip.locator("summary").press("Enter");
+  // Older tasks with no presentation start with an inline field. A live edit
+  // on that same confirmation keeps the draft and must not submit it.
+  const action = tasks.get(uid(8)).confirmation.action;
+  const presentation = action.card;
+  delete action.card;
+  const freeAnswer = skip.getByLabel("你的回答");
+  await freeAnswer.waitFor();
+  assert.equal(await skip.locator("[data-answer=write]").count(), 0);
+  await freeAnswer.fill("暂不统计");
+  action.card = presentation;
+  await skip.getByRole("button", { name: "其他回答" }).waitFor();
+  assert.equal(await freeAnswer.inputValue(), "暂不统计");
+  assert.equal(answers.length, 0);
+  await skip.getByRole("button", { name: "收起", exact:true }).click();
+  await skip.getByRole("button", { name: "其他回答" }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "你的回答");
+  assert.equal(await freeAnswer.inputValue(), "暂不统计");
+  await skip.getByRole("button", { name: "收起", exact:true }).click();
   assert.equal(await skip.locator("textarea").count(), 0);
   if (shots) await page.screenshot({ path: shots + "/1440-main-confirm.png" });
 
@@ -317,6 +340,9 @@ try {
   await web.getByRole("button", { name: "知道了" }).click();
   await web.waitFor({ state: "detached" });
   // The explicit choice on a clarification card is still handled directly.
+  const custom = skip.getByLabel("你的回答");
+  if (!(await custom.isVisible())) await skip.getByRole("button", { name: "其他回答" }).click();
+  assert.equal(await custom.inputValue(), "暂不统计");
   await skip.getByRole("button", { name: "算失败，告诉我", exact: true }).click();
   await skip.waitFor({ state: "detached" });
   assert.deepEqual(answers.at(-1), { id: uid(8), cid: uid(108), behavior: "answer", message: "算失败，告诉我" });

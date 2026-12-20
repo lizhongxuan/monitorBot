@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import type { AuthorizedScope } from "./scope.ts";
+import type { QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
+import { QUESTION_CARD_GUIDE, readQuestionCard } from "../ledger/question-card.ts";
 import { SUB_TOOLS } from "../tools/registry.ts";
 import { plainProblems } from "../../../web/monitor/src/ledger-contract.ts";
 import { needsName } from "../tasks.ts";
@@ -390,10 +392,11 @@ file_exists{path}、svg_image{path}、csv_header{path,columns}、file_contains{p
 - done：怎么算做完，和 acceptance.checks 一一对应。
 - limits：产物写在任务工作区里。用户点名的、在任务工作区外的文件（如主人给了绝对路径的 bills.csv），让子 Bot 按那个绝对路径直接读或写——引擎每次会单独问主人同意，folder 仍是任务工作区；不要反过来让主人把文件挪进工作区，也不要为此申请扩大目录。做不到时当场说一句原因（D15）。写明这次不做什么。有并行任务时，只写清本任务可改的范围。
 title：给主人看的短标题，不超过 16 个字，概括这件事，不要用“可以”“好的”这类回话。标题用主人的话，不写「用户」。
-对话和需求里看不出要做什么、写不出 goal 和 done 时，不要编，也不要派活：只回 {"ask":"要问主人的一句话"}，这句话会在主会话里问主人。
+对话和需求里看不出要做什么、写不出 goal 和 done 时，不要编，也不要派活：直接组织一张提问卡放到主会话，ask 写简短的问题。
+${QUESTION_CARD_GUIDE}
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
-export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":{"goal":"…","context":"…","userWords":["…"],"deliverable":"…","done":"…","limits":"…"},"acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}；信息不够时只回 {"ask":"…"}`;
+export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":{"goal":"…","context":"…","userWords":["…"],"deliverable":"…","done":"…","limits":"…"},"acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}；信息不够时只回 {"ask":"问题","card":{"context":"不同选项的影响","choices":["具体回答一","具体回答二"]}} 或 {"ask":"问题","card":{"placeholder":"填写示例"}}`;
 
 /**
  * R9 + D3 (roles plan): a sub-Bot's question goes to the main Bot first. It may answer only from three places the
@@ -405,7 +408,8 @@ export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里�
 每个答案都要写明出处：source.kind 和 source.id 照抄出处前面方括号里的两项，source.quote 是那条出处里能回答这个问题的原话，逐字摘抄、不改一个字。
 出处里都没有答案，或者要主人自己拿主意（选方案、花钱、删除、对外发送、改验收标准、改提醒条件或提醒对象、扩权限、合并代码、上线发布）时，交给主人答。
 每个答案还要写 touches：这个问题或你的答案是否涉及合并代码、上线发布、扩权限、改提醒条件、改提醒对象、给子 Bot 加工具之一；涉及就写那一项的名字，不涉及写 null。涉及时不要答，交给主人。
-只回复一个 \`\`\`json 代码块：能答 {"answer":"…","touches":null,"source":{"kind":"spec","id":"spec","quote":"…"}}；要主人答 {"owner":"为什么要主人答，一句话"}。`;
+${QUESTION_CARD_GUIDE}
+只回复一个 \`\`\`json 代码块：能答 {"answer":"…","touches":null,"source":{"kind":"spec","id":"spec","quote":"…"}}；要主人答 {"owner":"交还原因","card":{"title":"用自己的话问主人","context":"选择的影响","choices":["具体回答一","具体回答二"]}}。`;
 /** Roles review P2-7: what moni says the question touches, when it names one of the ALWAYS_CONFIRM matters. */
 export const TOUCHES_OWNER = "涉及每次都要你自己定的事，交给你答";
 
@@ -467,7 +471,7 @@ const squash = (s: string) => s.normalize("NFC").replace(/[\s"“”「」『』
 /** Final sentence for a proxy answer that names no source it can be checked against (D3: 给不出出处就当答不了). */
 export const NO_SOURCE = "给不出能核对的出处，交给你答";
 
-export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { ok: ProxiedAnswer | { answer: string } | { owner: string } } | { problems: Problems } {
+export function parseAnswer(text: string, sources?: readonly AnswerSource[], options?: readonly string[]): { ok: ProxiedAnswer | { answer: string } | { owner: string; card?: QuestionCard } } | { problems: Problems } {
   const raw = extractJson(text);
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
   const clean = (v: unknown) => typeof v === "string" ? v.replace(/[\0-\x08\x0b-\x1f]/g, "").trim() : "";
@@ -497,7 +501,10 @@ export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { 
     return { ok: { answer, quote: checked.ok.quote, source: { kind: "spec", id: piece.key.slice(0, 100),
       label: piece.role === "proposal" ? PROPOSAL_LABEL : found.label, text: piece.body.length > 4000 ? piece.body.slice(0, 3999) + "…" : piece.body } } };
   }
-  if (owner && !answer) return { ok: { owner: owner.slice(0, 300) } };
+  if (owner && !answer) {
+    const card = readQuestionCard(raw.card, options);
+    return { ok: { owner: owner.slice(0, 300), ...(card ? { card } : {}) } };
+  }
   return { problems: ["只能给 answer 或 owner 其中一个"] };
 }
 
@@ -681,13 +688,15 @@ function jsonProblem(text: string): string {
 }
 
 /** quotes: the task revision's registered pieces (provenance.ts taskSources); only words found in them are 用户原话. */
-export function parsePlan(text: string, quotes?: readonly TaskSource[], fixed?: Plan, monitor = false): { plan: Plan } | { problems: Problems } | { ask: string } {
+export function parsePlan(text: string, quotes?: readonly TaskSource[], fixed?: Plan, monitor = false): { plan: Plan } | { problems: Problems } | { ask: string; card?: QuestionCard } {
   const raw = extractJson(text);
   const out: Problems = [];
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
   // R9: the main Bot could not tell what to do; it asks the owner in the main session instead of sending an empty task.
-  if (raw.capability === undefined && typeof raw.ask === "string" && raw.ask.trim())
-    return { ask: raw.ask.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, 400) };
+  if (raw.capability === undefined && typeof raw.ask === "string" && raw.ask.trim()) {
+    const card = readQuestionCard(raw.card);
+    return { ask: raw.ask.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, 400), ...(card ? { card } : {}) };
+  }
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
   // A failed trial replaces only the candidate. Never accept a second brief,
   // test script, budget or set of task checks for an already frozen revision.

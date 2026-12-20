@@ -24,6 +24,8 @@ import { dropOldOutputs, keepOutput, markOutput, type PlannerOutput } from "./pl
 import { CURRENT_MESSAGE, nativeSubmit, nativeTurn, QUOTED, UNREAD_FILE, type NativeRun } from "./native-run.ts";
 import { appendAudit, requestDigest, redactSecrets, SECRET, storeScope } from "./shared.ts";
 import { githubWatches } from "../../monitor/github-watch.ts";
+import { editQuestion, editableQuestion } from "../../monitor/ledger/edit-question.ts";
+import { QUESTION_CARD_GUIDE } from "../../monitor/ledger/question-card.ts";
 import { conversationTasks, planWork, previousMessages, recentConversation, withQuestions, type Candidate as Target } from "./assistant-actions.ts";
 import { offTools, requestToolAccess, TOOL_LABELS, toolLabel } from "../../monitor/tool-prefs.ts";
 import { openRevokeCard } from "../../monitor/revoke.ts";
@@ -79,8 +81,8 @@ export function startIssueText(result: { answer?: string | null; run?: NativeRun
 
 
 
-function snapshot({id,revision,status,confirmation,watching}:Target) {
-  return {id,revision,status,...(watching ? {watching:true} : {}),...(confirmation ? {confirmation} : {})};
+function snapshot({id,revision,status,confirmation,questionVersion,watching}:Target) {
+  return {id,revision,status,...(watching ? {watching:true} : {}),...(confirmation ? {confirmation} : {}),...(questionVersion ? {questionVersion} : {})};
 }
 // The structured proposal itself asks for consent. Give the planner and
 // reviewer the same boundary so they do not add a second confirmation turn.
@@ -247,7 +249,8 @@ ${dailyProposal}每天整理功能、优化或提交用 {"action":"work","items"
 GitHub 公开仓库最新提交提醒用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名"}]}。仓库名、分支名保留大小写，不带引号或反引号。新建跟随默认分支时省略 githubBranch。跟进上文时 prior 可逐字摘录此前用户含仓库名的要求。新建需确认匿名试读和审核启用。除每日简报外，还有指定频率、时间、其他过滤条件用普通 monitor 保留完整条件。
 修改已有 GitHub 监控的分支时必须在这同一个 monitor 项中加 "githubWatch":对应的监控序号，object 和 githubRepo 完整照抄下方该条监控的仓库，githubBranch 逐字取用户指定的新分支名。只有明确要求切回默认分支才省略 githubBranch 并填 "githubDefault":true。已有同仓库监控但明确要额外新增另一分支时才省略 githubWatch 并填 "githubNew":true。仓库或原监控有歧义先 ask。系统会发出一次切换确认，确认前继续原监控。不要走改设置的 chat、update 或文件任务。
 对编号任务的明确控制请求用 {"action":"pause"或"resume"或"cancel","target":序号,"evidence":"新消息中逐字操作要求"}。“先停一下”“暂停”“先别做”是 pause；“继续”“接着做”是 resume；“我来办”“我自己来”“你别管了”“不用你做了”“不要了”是主人接手或放弃这件，选 cancel。只是暂时停下不选 cancel。“忘掉我的称呼”“别记我的偏好”说的是你记住的事，用 forget，不是 cancel，也不是新任务。控制编号任务只能用这三个动作，不能用 chat 或 answer 回复。为特定活动临时设置的检查，活动明确取消且只对应一项检查时用 pause 保留恢复能力。指向不明时用 ask 核对，讨论和假设不执行。
-回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。改设置、改配置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}除 GitHub 每日简报外，按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
+${targets.some(t=>t.question?.editable) ? `用户看不懂待回答的提问卡、希望换个问法、调整选项或补充说明时，只整理原卡，用 {"action":"task_card_edit","target":序号,"card":{"title":"短问题","context":"差别","choices":["回答一","回答二"]}}，不改任务要求、不提交答案。只限 question.editable，参照原题 title 及当前 display、context、choices；options 是不可编辑的原始选项。${QUESTION_CARD_GUIDE}` : ""}
+用户明确给出答案时，回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，按 options 或 choices 的顺序编号，自填回答省略 option。不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。改设置、改配置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}除 GitHub 每日简报外，按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务，也不能说已改设置、已开工具、以后不问或不再弹卡。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 remember。" : ""}不得虚构操作和进度。
 ${extra.later ? '优先遵守本段。本轮只处理「新消息」这一条。「随后收到」是已经到达、会分别处理的后续原话，必须一起理解，但不可替它们执行或回复。若本条的请求已被随后某条撤销、更正、合并或补充而不能独立执行，用 {"action":"superseded","by":随后收到的序号从1起} 留给那条结合本条处理。不重复交办已撤销的事项。独立的要求照常处理。' : ""}
@@ -631,6 +634,7 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       `SELECT revision,status,title,summary,chat_id=$4 AND owner_kind='sub' AS linked FROM monitor_tasks WHERE ${scoped} AND (parent_chat_id=$4 OR (chat_id=$4 AND owner_kind='sub')) AND id=$5 FOR UPDATE`,
       [...keys,row.chat_id,target.id])).rows[0];
     if (!task) return finish(changed);
+    if (choice.action==="task_card_edit" && target.revision!==task.revision) return finish(changed);
     if (choice.action==="update" || target.revision!==task.revision) {
       // An older input must not overwrite a subsequent user instruction just because its model ran slower.
       const newer=await tx.query(`SELECT 1 FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
@@ -641,13 +645,24 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     }
     const name="「"+task.title+"」";
     if (choice.action==="progress") return finish(name+"："+task.summary,"progress",target.id);
+    if (choice.action==="task_card_edit") {
+      if (!row.routing.semantic || !target.questionVersion || !target.confirmation) return finish(changed);
+      const current=await getTask(tx,target.id);
+      if (!current || current.confirmation?.id!==target.confirmation) return finish(changed);
+      const result=await editQuestion(tx,current,target.questionVersion,choice.card);
+      if (result!=="edited") return finish(changed);
+      return finish("提问卡已更新，仍在等你回答。","task_card_edit",target.id);
+    }
     if (choice.action==="clarify") {
       if (!row.routing.semantic || !target.confirmation || task.revision!==target.revision) return finish(changed);
-      const c=(await getTask(tx,target.id))?.confirmation;
+      const current=await getTask(tx,target.id);
+      if (target.questionVersion && (!current || editableQuestion(current)?.version!==target.questionVersion)) return finish(changed);
+      const c=current?.confirmation;
       if (c?.id!==target.confirmation || c.action.kind!=="question" || (c.category && c.category!=="question"))
         return finish("请在对应审核卡上确认，我没有代你授权。");
       if(c.action.questions)return finish("请在这组问题里分别选择答案，再一起提交。");
-      const answer=choice.option ? c.action.options[choice.option-1] : c.action.options.length ? undefined : row.message;
+      const options=c.action.options.length ? c.action.options : target.questionVersion ? c.action.card?.choices ?? [] : [];
+      const answer=choice.option ? options[choice.option-1] : c.action.options.length ? undefined : row.message;
       if (!answer || answer.length>4000) return finish(unclear);
       await finish("正在核对这条回答。","answering",target.id);
       return {question:true,id:row.chat_id,turnId:row.id,taskId:target.id,confirmation:c.id,answer} satisfies QuestionReply;

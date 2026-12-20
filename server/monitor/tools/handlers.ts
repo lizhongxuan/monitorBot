@@ -6,6 +6,7 @@ import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, revokeTaskKeys, taskChanges, type CommandOptions } from "../tasks.ts";
+import { editableQuestion, editQuestion } from "../ledger/edit-question.ts";
 import { recordSources } from "../provenance.ts";
 import { listGrants, queryRefusal, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
@@ -82,6 +83,15 @@ async function command(ctx: HandlerContext, ref: unknown, kind: "pause" | "resum
   });
 }
 
+const taskCardEdit: Handler = async (ctx, args) => inTx(ctx, async tx => {
+  if (ctx.role !== "main" || ctx.task) throw new ToolError("PERMISSION_DENIED", "只有主助手能整理提问。");
+  const t = await findTask(tx, args.task);
+  const result = await editQuestion(tx, t, String(args.version), args.card);
+  if (result === "stale") throw new ToolError("CONFLICT", "提问已变化或不可编辑，请用 task_progress 重新查看。");
+  if (result === "invalid") throw new ToolError("VALIDATION_ERROR", "请提供简短的提问或两到四个不同的回答。原题已有选项时请保留它们，省略 choices。");
+  return json({ updated: true, waitingForOwner: true, note: "原卡已更新，等待用户回答。未授予权限。" });
+});
+
 const taskProgress: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await taskFor(ctx, tx, args.task, false);
   if (!t) {
@@ -89,7 +99,9 @@ const taskProgress: Handler = async (ctx, args) => inTx(ctx, async tx => {
     const recent = [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 10);
     return json({ counts, recent: recent.map(line) });
   }
-  return json({ task: line(t), revision: t.revision, attempt: t.attempt, summary: clip(t.summary, 300),
+  const question = ctx.role === "main" && !ctx.task ? editableQuestion(t) : undefined;
+  return json({ task: line(t), revision: t.revision, attempt: t.attempt,
+    ...(question ? { question, editWith: "task_card_edit" } : {}), summary: clip(t.summary, 300),
     ...(t.report ? { report: { status: t.report.status, summary: clip(t.report.summary, 300) } } : {}),
     ...(t.confirmation ? { waitingForOwner: true } : {}),
     steps: (t.steps ?? []).slice(-3).map(s => clip([s.label, s.target].filter(Boolean).join(" "), 120)), stepCount: t.stepCount ?? 0,
@@ -943,7 +955,7 @@ const toolSwitch: Handler = async (ctx, args) => inTx(ctx, async tx => {
 
 export const HANDLERS: Record<string, Handler> = {
   github_watch_read: githubWatchRead, setting_read: settingRead, setting_change: settingChange, plugin_manage: pluginManage, tool_switch: toolSwitch,
-  task_progress: taskProgress, ledger_query: ledgerQuery, task_pause: taskPauseResume("pause"), task_resume: taskPauseResume("resume"),
+  task_progress: taskProgress, task_card_edit: taskCardEdit, ledger_query: ledgerQuery, task_pause: taskPauseResume("pause"), task_resume: taskPauseResume("resume"),
   task_cancel: taskCancel, task_dispatch: taskDispatch, task_reject: taskReject,
   grant_issue: grantIssue, grant_narrow: grantNarrow, grant_revoke: grantRevoke,
   rule_manage: configManage("rules"), collector_manage: configManage("collectors"), rule_register: ruleRegister,

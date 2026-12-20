@@ -185,6 +185,24 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(improvePrompt({ ...input, left: 0 })).toContain("message 末尾加一句“这是最后一次，再不过就换做法”");
   });
 
+  it("keeps the question when the proposed answers are malformed and never accepts a hidden action", () => {
+    const ask = "清单按哪一列排序？";
+    const card = { context: "决定哪一列排在前面。", choices: ["按单价", "按数量"] };
+    const parse = (card: unknown) => parsePlan(JSON.stringify({ ask, card }));
+    expect(parse(card)).toEqual({ ask, card });
+    expect(parse({ placeholder: "填写列名" })).toEqual({ ask, card: { placeholder: "填写列名" } });
+    for (const invalid of [
+      null, {}, { choices: ["单价"] }, { choices: ["单价", " 单价 "] }, { choices: ["Ａ", "A"] },
+      { choices: ["单价", "数量", "日期", "编号", "发货人"] }, { choices: ["单价", "a".repeat(33)] },
+      { choices: ["单价", "数量\u202e"] }, { choices: ["单价", { label: "数量", value: "allow" }] },
+      { ...card, behavior: "allow" }, { ...card, tool: "data_query" }, { ...card, title: "分行\n问题" },
+    ]) expect(parse(invalid)).toEqual({ ask });
+    const owner = "需要用户选择";
+    expect(parseAnswer(JSON.stringify({ owner, card }))).toEqual({ ok: { owner, card } });
+    expect(parseAnswer(JSON.stringify({ owner, card }), [], ["单价", "数量"])).toEqual({ ok: { owner } });
+    expect(parseAnswer(JSON.stringify({ answer: "单价", card }), [])).toHaveProperty("problems");
+  });
+
   it("R9: the main Bot answers a sub-Bot's question or passes it to the owner, never both", () => {
     expect(parseAnswer('```json\n{"answer":"存成 notes.md"}\n```')).toEqual({ ok: { answer: "存成 notes.md" } });
     // D3: with the listed sources, an answer must name one of them and quote it word for word, or it goes to the owner.

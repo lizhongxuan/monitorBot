@@ -10,6 +10,8 @@
 // come from text a model or a person wrote (design red line, prompt injection),
 // and a change is a reviewed commit. Nothing here is read from the database.
 
+import { questionCardSchema } from "../ledger/question-card.ts";
+
 export type ToolRole = "main" | "sub";
 export type ToolGroup = "manage" | "monitor" | "exec" | "gate" | "memory" | "later" | "meta";
 export type ToolKind = "tool" | "mechanism" | "workflow" | "native" | "later";
@@ -265,6 +267,11 @@ export const REGISTRY: readonly RegistryEntry[] = [
       action: { enum: ["off", "request_access"], description: "Default off. request_access asks the owner to review without granting access." } }, ["tool", "words"]) },
 
   // ----- the gateway's own tools (not in the 42) -----
+  { no: 0, name: "task_card_edit", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "db",
+    description: "Clarify an existing unanswered task question. Read task_progress(task) first. Edit only its presentation. Omitted fields are kept. Preserve the original scope and alternatives. Never answer, grant access, or edit approvals. 调整提问卡片、补充选项。",
+    keywords: ["提问卡", "澄清卡", "问题选项", "补充选项", "改写问题", "card", "question", "choices"],
+    inputSchema: obj({ task: taskArg, version: str(64, "Exact question.version returned by task_progress."), card: questionCardSchema },
+      ["task", "version", "card"]) },
   { no: 0, name: "task_pause", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "db", resident: true,
     description: "Pause one running or queued task when the owner asked to stop or wait. task_resume undoes it. " +
       "task is the receipt (T-000001) or the task id; if it matches none, say so and never guess. 暂停任务。",

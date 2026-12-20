@@ -511,6 +511,22 @@
 /* Design (chatRuns): one avatar and the Bot's name over a run of replies; the next replies line up under the first. */
 .mb-stream .mb-who { display: block; font-size: 14px; font-weight: 650; color: var(--ink); line-height: 1.5; margin-bottom: 4px; white-space: normal; }
 .mb-stream article.mb-cont { padding-left: 40px; margin-top: -10px; }
+/* Plain answers have equal prominence. No implied default or permission. */
+.task-confirm[data-question="task"] .card-said { line-height: 1.6; overflow-wrap: anywhere; }
+.task-confirm[data-question="task"] .card-write textarea {
+  padding: 10px 12px; border-radius: 10px; line-height: 1.55; min-height: 66px; resize: vertical;
+}
+:is(.mb-workspace, .task-main) .task-confirm[data-question="task"] .card-actions button[data-option]:enabled {
+  color: var(--ink); background: var(--soft); border-color: var(--edge); overflow-wrap: anywhere;
+}
+:is(.mb-workspace, .task-main) .task-confirm[data-question="task"] .card-actions button[data-option]:is(:hover,:focus-visible):enabled {
+  color: var(--accent); border-color: currentColor;
+}
+@media (max-width: 560px) {
+  .task-confirm[data-question="task"] .card-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .task-confirm[data-question="task"] .card-actions button[data-option] { justify-content: flex-start; min-height: 42px; }
+  .task-confirm[data-question="task"] .card-actions .text-link { justify-self: start; }
+}
 /* Design round 11 (roleCard): 「自己写」 opens the answer box on the card; the exact call and validity sit under 看原话. */
 .card-meta .pill { margin-left: 4px; }
 .card-write { display: grid; gap: 6px; }

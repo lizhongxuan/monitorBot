@@ -3182,10 +3182,12 @@ function groupedQuestions(){
     <div><button type="submit" class="primary compact">提交回答</button></div></form>`;
 }
 function roleAskCard(){
-  const n=roleName(),done=db.roles.ask;
-  return roleCardShell('ask',done?'revoke-card':'blocked-card','需要你决定 · 跳过的 2 个用例要算失败吗？','10:46 · 监控本机测试结果',
-    `<p class="said">本机测试里有 2 个用例一直被跳过。你的原话、偏好和以前的决定里都没说过，我来问你：要算失败告诉你吗？</p>
-    ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('算失败，告诉我','roleAsk:算失败，告诉我','primary compact')}${btn('不算，跳过就行','roleAsk:不算，跳过就行','compact')}${link('看过程','roleTaskOpen:'+roleHost.job.test)}</div>`}
+  const done=db.roles.ask;
+  // 主 Bot 为同一张提问卡组织问题与回答，按钮文案就是实际提交的回答。原文随卡片保留。
+  const card={title:'跳过的用例要算失败吗？',context:'有 2 个用例一直被跳过。算作失败时，每次遇到它们都会提醒你。'};
+  return roleCardShell('ask',done?'revoke-card':'blocked-card',esc(card.title),'提问 · 10:46 · 监控本机测试结果',
+    `<p class="said">${esc(card.context)}</p>
+    ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('算失败，告诉我','roleAsk:算失败，告诉我','compact')}${btn('不算，跳过就行','roleAsk:不算，跳过就行','compact')}<details><summary>其他回答</summary><form onsubmit="event.preventDefault();if(this.answer.value.trim())roleAnswer('ask',this.answer.value.trim())"><textarea aria-label="其他回答" name="answer" maxlength="4000" required></textarea><button>提交回答</button></form></details></div>`}
     ${sourceDetails('看原话','<p class="said">有 2 个用例在这台电脑上一直被跳过，要算失败告诉你吗？</p>')}`);
 }
 function roleUnknownCard(){

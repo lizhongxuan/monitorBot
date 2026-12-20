@@ -6,6 +6,7 @@
 // The block is data, never an instruction (plan v2 R1): it names no task (the
 // report is bound to the sendId's attempt by the caller), and it never changes
 // the verdict (R2). Anything wrong voids the whole block; nothing is half-read.
+import { TASK_QUESTION_PREFIX, taskQuestionId } from "../../../web/monitor/src/chat-contract.ts";
 import type { CheckResult } from "../managed-bots/acceptance.ts";
 import type { StoreTransaction } from "../store/types.ts";
 
@@ -155,8 +156,8 @@ export async function recordReport(tx: StoreTransaction, key: { taskId: string; 
 }
 
 /** PA-21 P0-1: the owner card for a sub-Bot's question block, answered locally and continued in the same thread. */
-export const ASK_CARD = "moni-ask:";
-export const askCardId = (key: { taskId: string; revision: number; attempt: number }) => `${ASK_CARD}${key.taskId}:${key.revision}:${key.attempt}`;
+export const ASK_CARD = TASK_QUESTION_PREFIX;
+export const askCardId = (key: { taskId: string; revision: number; attempt: number }) => taskQuestionId(key.taskId, key.revision, key.attempt);
 
 /** A missing grant or exhausted budget cannot be fixed by rewriting a file.
  * Require both a blocked report and an independent receipt for this attempt.

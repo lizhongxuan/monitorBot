@@ -66,13 +66,25 @@ export interface ChatSummary {
 // GET /chats?before=<nextCursor> -> 10 chats including the pinned chat on page one. ChatPage<ChatSummary> & { pendingGoals?: number }
 // GET /chats/:id?before=<nextCursor> -> ChatDetail, most recent 50 messages, oldest first.
 export interface ChatPage<T> { items: T[]; nextCursor?: string }
+// Only for local task questions. Choice text is the whole reply. There is
+// deliberately no action, value, tool name or permission in this contract.
+export const TASK_QUESTION_PREFIX = "moni-ask:";
+export const taskQuestionId = (taskId: string, revision: number, attempt: number) =>
+  `${TASK_QUESTION_PREFIX}${taskId}:${revision}:${attempt}`;
+export interface QuestionCard {
+  title?: string;
+  context?: string;
+  choices?: string[];
+  placeholder?: string;
+}
+
 // Only the current turn can have an active action. Its opaque ID binds the
 // displayed operation to the upstream request without exposing the thread.
 export type ChatAction = { id: string; turnId: string; createdAt?: string } & (
   | { kind: "permission"; tool: string; input: string; canAllow: boolean }
   // plain (design round 11, "子 Bot 说做不下去" cards): the one line in view. plainBy: moni wrote it, or it is the
   // first sentence of the sub-Bot's words (moni could not answer in time).
-  | { kind: "question"; questions?:import("./question-set").Question[]; title: string; detail: string; options: string[]; plain?: string; plainBy?: "moni" | "first-sentence" }
+  | { kind: "question"; card?: QuestionCard; questions?:import("./question-set").Question[]; title: string; detail: string; options: string[]; plain?: string; plainBy?: "moni" | "first-sentence" }
 );
 export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }

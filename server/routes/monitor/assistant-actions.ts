@@ -19,6 +19,7 @@ import type { Actor } from "../../monitor/domain.ts";
 import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-contract.ts";
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requestDigest, requireRoles, SECRET } from "./shared.ts";
+import { editableQuestion } from "../../monitor/ledger/edit-question.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
 import { type ReuseWatch, explicitUntil, linkHandOver, untilLabel } from "../../monitor/follow-links.ts";
 import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
@@ -30,17 +31,26 @@ export interface Candidate {
   watching?:boolean|null;
   minutes?:number|null;
   confirmation?:string;
-  question?:{ title:string; options:string[] };
+  questionVersion?:string;
+  question?:{ title:string; options:string[]; editable?:true; display?:string; context?:string; choices?:string[] };
 }
 
 export async function withQuestions(tx:StoreTransaction, tasks:Candidate[]) {
   for (const task of tasks) {
     if (task.status!=="NEEDS_CONFIRM") continue;
-    const card=(await getTask(tx,task.id))?.confirmation;
+    const current=await getTask(tx,task.id);
+    const card=current?.confirmation;
     if (!card || card.revision!==task.revision) continue;
     task.confirmation=card.id;
     if (card.action.kind==="question" && (!card.category || card.category==="question")) {
-      task.question={title:redactSecrets(card.action.title),options:card.action.options.map(o=>redactSecrets(o))};
+      const editable=current && editableQuestion(current);
+      const display=editable?.card;
+      if (editable) task.questionVersion=editable.version;
+      task.question={title:redactSecrets(card.action.title),options:card.action.options.map(o=>redactSecrets(o)),
+        ...(editable ? {editable:true} : {}),
+        ...(display?.title ? {display:redactSecrets(display.title)} : {}),
+        ...(display?.context ? {context:redactSecrets(display.context)} : {}),
+        ...(display?.choices ? {choices:display.choices.map(o=>redactSecrets(o))} : {})};
     }
   }
   return tasks;
