@@ -1,3 +1,4 @@
+import { toolLabel } from "../../web/monitor/src/tool-labels.ts";
 import { describeAction } from "../../web/monitor/src/action-text.ts";
 import { reviewedCard, type ReviewRow } from "./review-history.ts";
 import { taskGoal, taskInstruction } from "./task-handoff.ts";
@@ -73,7 +74,7 @@ type TaskRow = {
   main_query: boolean; query_result: string | null;
   id: string; title: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
   owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
-  watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string } | null;
+  watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; digest?: { at: string } } | null;
   pending: ChatAction | null; steps: unknown[] | null; step_count: number; ended_at: Date | null;
   approval: TaskConfirmationExplain | null;
 };
@@ -287,7 +288,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     for (const r of of(reports, t.id)) {
       if (r.status === "none") continue;
       const botId = runs.find(a => a.task_revision === r.task_revision && a.attempt === r.attempt)?.managed_bot_id ?? (t.owner_kind === "sub" ? t.managed_bot_id : null);
-      const said = r.status === "done" ? "汇报：做完了" : r.status === "blocked" ? "汇报：做不下去" : "问了一个问题";
+      const said = r.status === "done" ? "汇报：做完了" : r.status === "blocked" ? "执行受阻" : "问了一个问题";
       const files = Object.entries(r.artifacts ?? {}).map(([label, path]) => ({ label, path: String(path) }));
       into(botId).push({ id: `report:${r.task_revision}:${r.attempt}`, kind: "report", at: iso(r.created_at), attempt: r.attempt,
         status: r.status === "blocked" ? "failed" : "done", title: said, line: cut(r.status === "done" ? r.summary : r.why || r.summary, 120),
@@ -336,7 +337,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         : { approved: "你同意了", rejected: "你没同意", expired: review ? "同意后已过期" : "过期没答", voided: "作废了", open: "待回复" }[state]);
       const permission = pending?.kind === "permission" ? describeAction(pending.tool, pending.input, botName(t.managed_bot_id)) : undefined;
       const ask = pending?.kind === "question" ? pending.title : undefined;
-      const title = c.action === "tool.permission" ? (open ? permission?.checkScript ? "等你允许运行检查脚本" : "等你确认这次操作" : "操作授权") : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
+      const title = c.action === "tool.permission" ? (open ? permission?.checkScript ? "等你允许运行检查脚本" : "等你确认这次操作" : toolLabel(review?.tool ?? "") ?? "操作授权") : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
       const reason = c.void_reason ?? review?.answer;
       const about = c.request?.target ?? (pending?.kind === "question" ? pending.plain ?? firstLine(pending.detail) : permission?.headline ?? "");
       const item: WorkItem = { id: "card:" + c.id, kind: "card", at: iso(open ? c.created_at : c.consumed_at ?? c.decided_at ?? c.created_at),
@@ -346,7 +347,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       (c.action === "tool.permission" ? into(t.owner_kind === "sub" ? t.managed_bot_id : null) : moni).push(item);
     }
     for (const b of of(blocked, t.id)) into(t.owner_kind === "sub" ? t.managed_bot_id : null).push({ id: "blocked:" + b.id, kind: "card", at: iso(b.created_at),
-      status: b.status === "OPEN" ? "ask" : "done", title: `要用的工具「${b.tool ?? "?"}」被你关了`, line: b.status === "OPEN" ? "打开它，或让它换个做法" : "你已经答了" });
+      status: b.status === "OPEN" ? "ask" : "done", title: `要用的工具「${toolLabel(b.tool ?? "") ?? b.tool ?? "?"}」被你关了`, line: b.status === "OPEN" ? "打开它，或让它换个做法" : "你已经答了" });
     // 9. Your pause / resume (a revise is its own version above).
     for (const c of of(commands, t.id)) {
       const [state, status] = COMMAND_STATE[c.status] ?? ["没确认结果", "failed"];
@@ -355,9 +356,12 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     // 10. A monitor the server keeps re-checking (no Bot runs these).
     const w = t.watch_state;
     if (t.kind === "monitor" && w?.runs) moni.push({ id: "watch", kind: "check", at: w.lastRunAt ?? iso(t.updated_at), status: w.lastOk === false ? "failed" : "done",
-      title: `定时检查了 ${w.runs} 次`, line: cut(w.lastDetail ?? "", 120) || (w.lastOk === false ? "最近一次没过" : "最近一次通过") });
+      ...(w.digest ? {
+        title: w.lastOk === false ? "暂时无法发送简报" : "已送达提交简报",
+        line: w.lastOk === false ? cut(w.lastDetail ?? "", 120) : "每天 " + w.digest.at + "（北京时间）"
+      } : { title: `定时检查了 ${w.runs} 次`, line: cut(w.lastDetail ?? "", 120) || (w.lastOk === false ? "最近一次没过" : "最近一次通过") }) });
     // 11. What moni told you at the end.
-    if (["DONE", "FAILED", "CANCELLED"].includes(t.status)) {
+    if (["DONE", "FAILED", "CANCELLED"].includes(t.status) && !(w?.digest && t.status === "DONE")) {
       // Earlier versions used the retry limit for every failure, even if the model never started.
       const stoppedPlan = t.status === "FAILED" && /^(主 Bot )?6 次都没排出能执行的安排/.test(t.summary)
         ? of(plans, t.id).findLast(p => p.task_revision === t.revision && p.purpose === "assign") : undefined;
@@ -439,8 +443,8 @@ function refused(id: string, at: string, title: string, error: string | null): W
 }
 
 function stepItem(s: TaskStepView, id: string, attempt: number, recorded: boolean, status: WorkStatus): WorkItem {
-  return { id, kind: "step", at: new Date(s.at).toISOString(), attempt, status, title: s.label,
-    line: cut(s.target || s.summary || (s.result ? "结果：" + s.result : ""), 120),
+  return { id, kind: "step", at: new Date(s.at).toISOString(), attempt, status, title: s.label === "调用工具" && s.tool ? toolLabel(s.tool) ?? s.label : s.label,
+    line: cut(s.target || s.summary || (s.result && s.result !== "未记录结果" ? "结果：" + s.result : ""), 120),
     detail: { ...(recorded && (s.tool || s.target || s.result) ? { hasCall: true as const } : {}),
       ...(s.result ? { outcome: s.result } : {}), ...(s.summary ? { text: s.summary } : {}), ...(s.tool ? { tool: s.tool } : {}), ...(s.target ? { target: s.target } : {}) } };
 }

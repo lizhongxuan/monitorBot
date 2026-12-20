@@ -840,6 +840,21 @@ export async function listGrants(tx: StoreTransaction, taskId?: string): Promise
   return { items: rows.rows.map(grantView) };
 }
 
+/** The executor's one-call permission cannot broaden the task's data scope.
+ * Check before prompting and again at the actual read, including expiry and revocation. */
+export async function queryRefusal(tx: StoreTransaction, taskId: string, source: unknown) {
+  const allowed = new Set<string>();
+  for (const grant of (await listGrants(tx, taskId)).items) {
+    const scope = grant.scope;
+    if (grant.state !== "active" || !("action" in scope) || scope.action !== "query") continue;
+    if (!scope.sources) return;
+    for (const id of scope.sources) allowed.add(id);
+  }
+  if (!allowed.size) return "这项任务没有查数据的授权。请先由主 Bot 申请所需监控记录的只读权限。";
+  if (typeof source !== "string" || !allowed.has(source))
+    return `这项任务只授权查这些数据源：${[...allowed].join("、")}。请指定其中一个。`;
+}
+
 /** Revoke a grant (idempotent) and void the task's open confirmations with it. */
 export async function revokeGrant(tx: StoreTransaction, id: string, reason = "授权已撤销"): Promise<GrantView> {
   const text = reason.trim().slice(0, 200) || "授权已撤销";

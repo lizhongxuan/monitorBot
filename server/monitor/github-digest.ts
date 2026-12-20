@@ -1,0 +1,179 @@
+import { commitBrief } from "./managed-bots/commit-brief.ts";
+import { redactSecrets } from "../routes/monitor/shared.ts";
+import type { MonitorDatabase } from "./store/database.ts";
+import type { StoreScope, StoreTransaction } from "./store/types.ts";
+import { randomUUID } from "node:crypto";
+import { headManifest, validBranch, validDailyTime, validRepository, validSha } from "./github-head.ts";
+import { check, Conflict, probeBranch } from "./github-watch.ts";
+import { getPlugin, manifestHash, type PluginFetch } from "./plugins.ts";
+import { appendAudit } from "./store/repositories.ts";
+import { acceptTask, enqueueWatch, type WatchState } from "./tasks.ts";
+import type { ChatReference } from "../../web/monitor/src/chat-contract.ts";
+
+type Proposal = Extract<ChatReference,{kind:"digest"}>;
+type Target = { repo:string; branch:string; at:string };
+export type Digest = Target & { sha:string; failures?:number };
+type Edition = { sha:string; body:string };
+type CommitWindow = { sha:string; label:string; commits:{sha:string;title:string}[] };
+const DAY = 86_400_000;
+const owner = (tx:StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+
+// A wall-clock schedule, independent of the server's timezone and of late or retried jobs.
+export function nextDigestAt(at:string, now:number) {
+  check(validDailyTime(at));
+  const offset = 8 * 3_600_000;
+  const time = Date.parse(new Date(now+offset).toISOString().slice(0,10)+"T"+at+":00+08:00");
+  return time > now ? time : time+DAY;
+}
+
+export async function digestEnabled(tx:StoreTransaction, target:Target) {
+  const manifest = headManifest(target.repo,target.branch);
+  const plugin = await getPlugin(tx,manifest.id);
+  return !plugin || plugin.status==="ACTIVE" && plugin.approvedHash===manifestHash(manifest);
+}
+
+// Prove an exact branch before fetching its immutable history. Titles are untrusted
+// data. Only an isolated text-only planner may summarize them.
+export async function readDigest(target:Target, previous?:string, read:PluginFetch=fetch, now=Date.now()):Promise<CommitWindow> {
+  const {repo,branch} = target;
+  check(validRepository(repo) && validBranch(branch));
+  const {trial} = await probeBranch(repo,branch,read);
+  const sha = trial.ok && validSha(String(trial.sample[0]?.sha));
+  check(sha,trial.reason || "没有读到分支记录。");
+  if (previous===sha) return {sha,label:"分支与上次相同，没有新提交。",commits:[]};
+  const url = new URL("https://api.github.com/repos/"+repo+"/commits");
+  url.searchParams.set("sha",sha);
+  url.searchParams.set("per_page","100");
+  const incomplete = "没有读到完整的 GitHub 提交记录，请稍后再试。";
+  try {
+    const res = await read(url.href,{method:"GET",redirect:"error",headers:{accept:"application/json"},signal:AbortSignal.timeout(10_000)});
+    check(res.status===200,res.status===403 || res.status===429 ? "GitHub 暂时限制了公开读取，请稍后再试。" : incomplete);
+    const raw = await res.text();
+    check(raw.length<=2_000_000,incomplete);
+    const rows:unknown = JSON.parse(raw);
+    check(Array.isArray(rows) && rows.length>0 && rows.length<=100 && rows[0]?.sha===sha,incomplete);
+    const seen = new Set<string>(), commits:CommitWindow["commits"] = [];
+    let found = false;
+    for (const row of rows) {
+      const id = row?.sha, message = row?.commit?.message, date = row?.commit?.committer?.date;
+      check(typeof id==="string" && validSha(id) && !seen.has(id) && typeof message==="string" &&
+        typeof date==="string" && Number.isFinite(Date.parse(date)),incomplete);
+      if (id===previous) { found=true; break; }
+      seen.add(id);
+      if (!previous && (Date.parse(date)<now-DAY || Date.parse(date)>now)) continue;
+      const subject = message.split(/[\r\n]/,1)[0]!.replace(/[\p{Cc}\p{Cf}]/gu,"").trim() || "无标题";
+      const chars = [...redactSecrets(subject)];
+      commits.push({sha:id,title:chars.slice(0,110).join("")+(chars.length>110 ? "…" : "")});
+    }
+    const partial = previous ? !found : rows.length===100 || !!res.headers?.get("link")?.includes('rel="next"');
+    const period = previous ? partial ? "未找到上次提交，仅列出最近记录" : "自上次简报以来"
+      : partial ? "最近 24 小时（仅检查最新 100 条）" : "最近 24 小时";
+    const label = !previous && partial && commits.length===100 ? "最近 24 小时 · 仅概括最新 100 条提交"
+      : commits.length ? period+" · "+commits.length+" 条提交"
+      : period+(partial ? "，已读记录中没有匹配项。" : "没有新提交。");
+    return {sha,label,commits};
+  } catch (error) {
+    if (error instanceof Conflict) throw error;
+    throw new Conflict(incomplete);
+  }
+}
+
+// Never delay or lose delivery when a model is unavailable, out of budget
+// or unable to cite a supplied title. The underlying edition remains usable.
+export async function prepareDigest(database:MonitorDatabase, user:StoreScope, origin:string|undefined, key:string,
+    target:Target, previous?:string, read?:PluginFetch) {
+  const {sha,label,commits}=await readDigest(target,previous,read);
+  if (!commits.length) return {sha,body:label};
+  const points=origin ? await commitBrief(database,user,origin,key,commits.map(c=>c.title)).catch(()=>undefined) : undefined;
+  const summary=points?.map(p=>p.text).join("\n") ?? "未生成摘要，可直接查看提交标题。";
+  const selected=[...new Set([...(points ?? []).map(p=>p.source-1),...commits.keys()])].slice(0,8);
+  const sources=selected.map(i=>commits[i]!.title+" · "+commits[i]!.sha.slice(0,10));
+  return {sha,body:label+"\n"+summary+"\n\n"+sources.join("\n")};
+}
+
+async function digestProposal(tx:StoreTransaction, id:string) {
+  const row = (await tx.query<{id:string;chat_id:string;message:string;refs:ChatReference[];fresh:boolean}>(`
+    SELECT id,chat_id,message,refs,created_at>clock_timestamp()-interval '24 hours' AS fresh FROM monitor_chat_turns
+    WHERE ${scoped} AND status='READY' AND superseded_by IS NULL AND refs @> $4::jsonb
+    FOR UPDATE`,[...owner(tx),JSON.stringify([{kind:"digest",id}])])).rows[0];
+  const ref = row?.refs.find((r):r is Proposal=>r.kind==="digest" && r.id===id);
+  check(row && ref && (row.fresh || ref.taskId),"简报提议已过期，请重新提出。");
+  const target = {repo:ref.title,branch:ref.branch,at:ref.at};
+  check(validRepository(target.repo) && validBranch(target.branch) && validDailyTime(target.at));
+  if (!ref.taskId) check(await digestEnabled(tx,target),"这个分支的数据源未启用，请先在监控里核对。");
+  return {row,ref,target};
+}
+
+async function publish(tx:StoreTransaction, taskId:string, revision:number, digest:Digest, edition:Edition, now:number, first:boolean) {
+  const day = new Date(now+8*3_600_000).toISOString().slice(0,10);
+  const title = day+" · "+digest.repo+" · "+digest.branch+" 提交简报";
+  const key = ["digest",taskId,revision,first ? "initial" : day].join(":");
+  const saved = await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+    VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+    [randomUUID(),...owner(tx),key,taskId,revision,title.slice(0,300),edition.body]);
+  return !!saved.rowCount;
+}
+
+async function save(tx:StoreTransaction, taskId:string, state:WatchState, summary:string) {
+  await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,acceptance='PASSED',summary=$6 WHERE ${scoped} AND id=$4`,
+    [...owner(tx),taskId,JSON.stringify(state),summary]);
+}
+
+// First phase resolves retries without using GitHub or the model. Fetch outside
+// the transaction, then bind the result to the exact same proposal under lock.
+export async function confirmDigest(tx:StoreTransaction, id:string, prepared?:{turn:string;target:Target;edition:Edition}):
+    Promise<{taskId:string} | {turn:string;target:Target}> {
+  const {row,ref,target} = await digestProposal(tx,id);
+  if (ref.taskId) return {taskId:ref.taskId};
+  const {repo,branch,at}=target;
+  if (prepared) check(row.id===prepared.turn && repo===prepared.target.repo &&
+    branch===prepared.target.branch && at===prepared.target.at);
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify([...owner(tx),repo.toLowerCase(),branch])]);
+  const existing = (await tx.query<{id:string;at:string;parent_chat_id:string;status:string}>(`SELECT id,status,watch_state->'digest'->>'at' AS at,parent_chat_id
+    FROM monitor_tasks WHERE ${scoped} AND kind='monitor' AND status IN ('DONE','PAUSED')
+    AND lower(watch_state->'digest'->>'repo')=lower($4) AND watch_state->'digest'->>'branch'=$5 FOR UPDATE`,
+    [...owner(tx),repo,branch])).rows[0];
+  const now = new Date();
+  if (existing) {
+    check(existing.at===at && existing.parent_chat_id===row.chat_id,"已有这个分支的每日简报，请在任务中查看原安排。");
+    check(existing.status!=="PAUSED","这份简报已暂停，可在任务中继续。");
+    ref.taskId=existing.id;
+  } else {
+    if (!prepared) return {turn:row.id,target};
+    const {edition}=prepared;
+    const summary="每天 "+at+"（北京时间）发送提交简报";
+    const {task,replayed} = await acceptTask(tx,{requestId:"digest:"+ref.id,kind:"monitor",everyMinutes:1440,
+      sessionId:row.chat_id,title:branch+" 每日提交简报",message:row.message},null,undefined,
+      {run:{digestTurn:row.id,steps:[]},status:"DONE",summary,createdAt:now,updatedAt:now});
+    check(!replayed);
+    const digest = {...target,sha:edition.sha};
+    const next = nextDigestAt(at,now.getTime());
+    check(await publish(tx,task.id,1,digest,edition,now.getTime(),true));
+    await save(tx,task.id,{runs:1,digest,lastRunAt:now.toISOString(),lastOk:true,nextAt:new Date(next).toISOString()},summary);
+    await enqueueWatch(tx,{taskId:task.id,revision:1,attempt:1,holderSeq:0},next-now.getTime());
+    await appendAudit(tx,{action:"github.digest.start",objectType:"task",objectId:task.id,outcome:"SUCCEEDED",details:{...target,proposal:ref.id}});
+    ref.taskId=task.id;
+  }
+  await tx.query(`UPDATE monitor_chat_turns SET refs=$5::jsonb WHERE ${scoped} AND id=$4`,[...owner(tx),row.id,JSON.stringify(row.refs)]);
+  return {taskId:ref.taskId};
+}
+
+// Called under the same task lock and lease as the watch job. Keep the last
+// successful cursor on failure so the next edition can cover the gap.
+export async function settleDigest(tx:StoreTransaction, taskId:string, revision:number, state:WatchState,
+    result:Edition | {error:string}, now:number) {
+  const digest = state.digest!;
+  let next = nextDigestAt(digest.at,now);
+  const ok = "sha" in result && await digestEnabled(tx,digest);
+  const failures = ok ? 0 : (digest.failures ?? 0)+1;
+  const sent = ok && await publish(tx,taskId,revision,digest,result,now,false);
+  const summary = ok ? "每天 "+digest.at+"（北京时间）发送提交简报"
+    : ("error" in result ? result.error : "数据源已停用。");
+  if (!ok && failures<=2) next = Math.min(next,now+failures*15*60_000);
+  await save(tx,taskId,{runs:state.runs+1,digest:{...digest,sha:sent ? result.sha : digest.sha,failures},
+    lastRunAt:new Date(now).toISOString(),lastOk:ok,lastDetail:summary,nextAt:new Date(next).toISOString()},summary);
+  await appendAudit(tx,{action:"github.digest.check",objectType:"task",objectId:taskId,outcome:ok ? "SUCCEEDED" : "FAILED",
+    details:{revision,sent,failures}});
+  return next;
+}

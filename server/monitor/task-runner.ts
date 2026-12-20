@@ -567,9 +567,11 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     }),
     // D10 定法 22: code_write turned off is refused on the engine's write card; the task's owner gets 打开它 / 换个做法.
     refuse: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
-      const receipt = (await tx.query<{ receipt: string }>(`SELECT receipt FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-        AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId])).rows[0]?.receipt ?? null;
-      return nativeRefusal(tx, action, { id: p.taskId, receipt });
+      const current = (await tx.query<{ receipt: string | null }>(`SELECT receipt FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND id=$4 AND revision=$5 AND holder_seq=$6 AND attempt=$7 FOR UPDATE`,
+        [user.organizationId, user.projectId, user.userId, p.taskId,p.revision,p.holderSeq,p.attempt])).rows[0];
+      if (!current) return "任务已更新，原操作已停止";
+      return nativeRefusal(tx, action, { id: p.taskId, receipt: current.receipt });
     }) };
   const observed = await nativeInspect(origin!, call);
   const state = await nativeSettle(origin!, call, observed);

@@ -1,7 +1,7 @@
 // D8 说着改设置, D9 数据来源插件（含通知渠道）, D10「我的设置」 (roles plan), with 定法 14-23 and red lines 11-18.
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../config.ts";
 import { createMonitorApp } from "../main.ts";
 import { seedLocalFixture } from "./seed.ts";
@@ -1542,6 +1542,79 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(await q("SELECT status FROM monitor_setting_asks WHERE id=$1",[offer.askId])).toEqual([{status:"DECLINED"}]);
       expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='collector.poll'",[initial.watch.collectorId])).toHaveLength(0);
     } finally { reply=prior; }
+  });
+
+  it("binds a digest to one saved proposal and sends one new edition even without changes",async()=>{
+    const {claimJobs}=await import("./store/repositories.ts");
+    const {processManagedJob}=await import("./managed-bots/runner.ts");
+    const {commandTask}=await import("./tasks.ts");
+    const id=randomUUID(), branch="team/release", repo="example/daily", sha="a".repeat(40);
+    const duplicate=randomUUID();
+    const ref={kind:"digest",title:repo,branch,at:"09:00",id};
+    await q(`INSERT INTO monitor_chat_turns (organization_id,project_id,user_id,id,chat_id,request_id,request_digest,message,status,refs)
+      VALUES ($1,$2,$3,$4,$5,$6,'test','daily','READY',$7)`,[ORG,PROJECT,USER,randomUUID(),main,randomUUID(),JSON.stringify([ref,{...ref,id:duplicate}])]);
+    const path="/github-digests/"+id;
+    expect((await api("POST",path,{},{"x-monitor-internal":"yes"})).statusCode).toBe(403);
+    expect((await api("POST","/github-digests/"+randomUUID(),{})).statusCode).toBe(409);
+    const line=sha+" refs/heads/"+branch+"\n";
+    const refs="001e# service=git-upload-pack\n0000"+(line.length+4).toString(16).padStart(4,"0")+line+"0000";
+    const data=JSON.stringify([{sha,commit:{message:"调整列表\n内部正文",committer:{date:new Date().toISOString()}}}]);
+    const {trialFetch}=await import("./my-settings.ts");
+    try {
+      usePluginFetch(async()=>({status:429,text:async()=>""}));
+      expect((await api("POST",path,{})).statusCode).toBe(409);
+      expect(await q("SELECT id FROM monitor_tasks WHERE request_id=$1",["digest:"+id])).toHaveLength(0);
+      let reads=0;
+      usePluginFetch(async (url,init)=>{
+        expect(init.headers.authorization).toBeUndefined();
+        expect(init.redirect).toBe("error");
+        if (url==="https://github.com/"+repo+".git/info/refs?service=git-upload-pack") return {status:200,text:async()=>refs};
+        reads++;
+        expect(url).toBe("https://api.github.com/repos/"+repo+"/commits?sha="+sha+"&per_page=100");
+        return {status:200,text:async()=>data};
+      });
+      const [a,b]=await Promise.all([api("POST",path,{}),api("POST",path,{})]);
+      expect(a.statusCode,a.body).toBe(200);
+      const task=a.json().taskId;
+      expect(b.json()).toEqual({taskId:task});
+      expect(reads).toBe(1);
+      const messages=()=>q<{body:string}>("SELECT body FROM monitor_reminders WHERE task_id=$1 ORDER BY created_at",[task]);
+      expect(await messages()).toEqual([{body:expect.stringContaining("调整列表 · aaaaaaaaaa")}]);
+      const job=async()=>{
+        await q("UPDATE jobs SET available_at=now()-interval '1 minute' WHERE kind='task.watch' AND aggregate_id=$1 AND status='QUEUED'",[task]);
+        return (await database.transaction(worker,t=>claimJobs(t,{workerId:"daily",limit:20,leaseMs:60000,kinds:["task.watch"]})))
+          .find(j=>j.aggregate_id===task)!;
+      };
+      const run=(claimed:StoredJob)=>processManagedJob({database,origin,root:"/nonexistent",learning:false},worker,claimed);
+      const change=(kind:"pause"|"resume")=>tx(t=>commandTask(t,task,{kind,expectedRevision:1,requestId:randomUUID()}));
+      const retry=()=>api("POST","/github-digests/"+duplicate,{});
+      const stale=await job();
+      await change("pause");
+      expect((await retry()).statusCode).toBe(409);
+      await run(stale);
+      await change("resume");
+      expect((await retry()).json()).toEqual({taskId:task});
+      expect(reads).toBe(1);
+      const due=()=>q("UPDATE monitor_tasks SET watch_state=jsonb_set(watch_state,'{nextAt}',to_jsonb(now()-interval '1 minute')) WHERE id=$1",[task]);
+      await due();
+      vi.stubGlobal("fetch",async()=>new Response("",{status:429}));
+      await run(await job());
+      expect(await messages()).toHaveLength(1);
+      expect(await q("SELECT watch_state->>'lastOk' ok,watch_state->'digest'->>'sha' sha FROM monitor_tasks WHERE id=$1",[task]))
+        .toEqual([{ok:"false",sha}]);
+      vi.stubGlobal("fetch",async()=>new Response(refs));
+      await due();
+      await run(await job());
+      await due();
+      await run(await job());
+      const all=await messages();
+      expect(all).toHaveLength(2);
+      expect(all[1]!.body).toContain("没有新提交");
+      expect(await q("SELECT kind FROM jobs WHERE aggregate_id=$1 AND status='QUEUED'",[task])).toEqual([{kind:"task.watch"}]);
+    } finally {
+      vi.unstubAllGlobals();
+      usePluginFetch(trialFetch);
+    }
   });
 
   it("P2-3: the per-rule day is this computer's own day, and the count is taken under the rule's lock", async () => {

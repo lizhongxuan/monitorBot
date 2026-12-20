@@ -236,6 +236,7 @@ export interface TaskWorkView {
 export interface WorkLatest { actor: string; title: string; line: string; at: string; status: WorkStatus }
 
 export interface TaskMonitorView {
+  dailyAt?: string;
   everyMinutes: number;
   // True while the server keeps re-running the checks (passed and not paused).
   watching: boolean;

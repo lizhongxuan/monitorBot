@@ -159,7 +159,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
 
   // ----- group 3: execution (sub-Bots, every call names its task) -----
   { no: 22, name: "data_query", group: "exec", stage: 1, kind: "tool", roles: ["main", "sub"], risk: "read", effect: "none",
-    description: "Read events of a registered source (read only; time range and at most 100 rows). The result is evidence for a conclusion. 只读数据查询。",
+    description: "只查本机已采集的监控记录，source 是登记的数据源编号，不能填平台名。子任务必须已获 query 授权。GitHub 快照只有提交编号，不含提交内容，不能用于生成提交简报。",
     keywords: ["查数据", "查询数据", "数据源", "发版记录", "取数", "data query", "source events"],
     inputSchema: obj({ task_key: taskKey, source: str(200), objectRef: str(200), eventKey: str(200), from: str(40), to: str(40),
       limit: { type: "integer", minimum: 1, maximum: 100 } }, []) },

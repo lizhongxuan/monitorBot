@@ -1,3 +1,4 @@
+import { toolLabel } from "./tool-labels";
 import { SourceDetails } from "./SourceDetails";
 import { useEffect, useRef, useState } from "react";
 import { MonitorApiError, request } from "./api";
@@ -9,19 +10,7 @@ const pageSize = 10;
 const endpoint = "/api/monitor/chats/bot-tasks";
 const time = (at: number) => new Date(at).toLocaleString("zh-CN", {hour12:false});
 
-const toolNames: Record<string,string> = {
-  browser_agent_browser_open: "打开网页",
-  browser_agent_browser_snapshot: "获取网页快照",
-  browser_agent_browser_read: "读取网页",
-  "@browser/agent_browser_open": "打开网页",
-  "@browser/agent_browser_read": "读取网页",
-  "@browser/agent_browser_snapshot": "获取网页快照",
-  "Fetch URL": "获取网页",
-  kiro_fetch_url: "获取网页",
-  web_search: "搜索网页",
-  ask_user: "问你",
-};
-const describeTool = (tool: string) => Object.hasOwn(toolNames, tool) ? toolNames[tool] : tool;
+const describeTool = (tool: string) => toolLabel(tool) ?? tool;
 const shortTime = (at: number) => new Date(at).toLocaleString("zh-CN", {
   month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false,
 });

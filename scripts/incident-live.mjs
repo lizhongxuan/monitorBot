@@ -14,6 +14,63 @@ import { runPatrol, notifyFault } from "../server/monitor/patrol.ts";
 import { MonitorDatabase } from "../server/monitor/store/database.ts";
 import { seedWatch, watchFixture } from "./incident-fixture.mjs";
 
+// LIVE_GITHUB_DAILY=1 exercises a near-future wall-clock delivery with the worker running.
+const scheduled=process.env.LIVE_GITHUB_DAILY==="1";
+async function verifyDigest(ctx,repo,branch,head) {
+  const {page}=ctx;
+  const tasks=async()=> (await ctx.sql("SELECT count(*)::int n FROM monitor_tasks"))[0].n;
+  const at=scheduled ? new Date(Date.now()+8*3600_000+140_000).toISOString().slice(11,16) : "09:00";
+  const beforeDigest=await tasks();
+  const brief=await say(ctx,"你每天"+(scheduled ? at : "早上")+"帮我整理 "+repo+" "+branch+"分支的功能优化，给我写一个简报");
+  console.log("digest",await routed(ctx,brief));
+  const [proposal]=await ctx.sql("SELECT refs FROM monitor_chat_turns WHERE id=$1",[brief.id]);
+  const ref=proposal.refs[0];
+  assert.equal(ref?.kind,"digest");
+  assert.equal(ref.branch,branch);
+  assert.equal(ref.at,at);
+  assert.equal(await tasks(),beforeDigest);
+  const start=page.getByRole("button",{name:"开启每日简报"});
+  const response=page.waitForResponse(r=>r.url().endsWith("/github-digests/"+ref.id),{timeout:65_000});
+  await start.click();
+  const firstRead=await response;
+  assert.equal(firstRead.status(),200,await firstRead.text());
+  const {taskId}=await firstRead.json();
+  await page.locator(".github-edition").waitFor();
+  const replay=await ctx.api("github-digests/"+ref.id,{});
+  assert.equal(replay.body.taskId,taskId);
+  await page.reload();
+  await page.locator(".github-edition").waitFor();
+  assert.equal(await start.count(),0);
+  assert.equal(await page.locator(".github-edition").count(),1);
+  const [job]=await ctx.sql(`SELECT watch_state AS state,(SELECT count(*)::int FROM monitor_reminders WHERE task_id=$1) AS sent
+    FROM monitor_tasks WHERE id=$1`,[taskId]);
+  assert.equal(job.state.digest.sha,head);
+  assert.equal(job.sent,1);
+  assert.equal(await tasks(),beforeDigest+1);
+  assert.equal((await ctx.sql("SELECT id FROM monitor_tool_calls WHERE tool='data_query'")).length,0);
+  console.log("digest: one edition, next",job.state.nextAt,job.state.digest.sha);
+  await page.screenshot({path:dir+"/digest.png"});
+  const edition=page.locator(".github-edition").first();
+  const detail=edition.locator("summary");
+  if(await detail.count()) {
+    console.log("brief",await edition.innerText());
+    assert(!(await edition.innerText()).includes("未生成摘要"));
+    await detail.click();
+    assert((await edition.locator("ol li").count())>0);
+    assert((await edition.locator("ul li").count())>0);
+    await detail.click();
+  }
+  if(scheduled) {
+    assert.equal(new Date(Date.parse(job.state.nextAt)+8*3600_000).toISOString().slice(11,16),at);
+    await page.locator(".github-edition").nth(1).waitFor({timeout:170_000});
+    const editions=await ctx.sql("SELECT title,body FROM monitor_reminders WHERE task_id=$1 ORDER BY created_at",[taskId]);
+    assert.equal(editions.length,2);
+    assert(editions[1].body.includes("没有新提交") || editions[1].body.includes("条提交"));
+    assert.equal(await page.locator(".github-edition").count(),2);
+    console.log("PASS: clock delivery",at,editions[1].body.slice(0,50));
+  }
+}
+
 const dir=process.argv[2];
 assert(dir,"Pass a new local evidence directory");
 await withStack(dir, async ctx=>{
@@ -33,6 +90,14 @@ await withStack(dir, async ctx=>{
   const scope=chat, repo=live || "example/project", page=ctx.page, url=ctx.url, config={sessionSecret:randomUUID()};
   page.setDefaultTimeout(20000);
   try{
+    if(scheduled) {
+      assert(live);
+      const {trial}=await probeBranch(repo,branch);
+      assert(trial.ok,trial.reason);
+      await verifyDigest(ctx,repo,branch,trial.sample[0].sha);
+      assert.deepEqual(ctx.pageErrors,[]);
+      return;
+    }
     await seedWatch(database,scope,repo);
     // Use the scheduled GitHub watch if present, or review both independent
     // configurations on versions with separate rule and collector controls.
@@ -238,9 +303,11 @@ await withStack(dir, async ctx=>{
         assert.equal((await current()).branch,branch);
         assert.deepEqual((await api("events/"+changed)).event.github,receipt.event.github);
         console.log("other branch first check",otherHead,"duplicate switch",duplicate.status);
+        await verifyDigest(ctx,repo,branch,head);
+        assert.equal((await current()).branch,branch);
       }
     }
     assert.deepEqual(ctx.pageErrors,[]);
     console.log("PASS: baseline, commit change, recovered read failure and branch request in real MonitorBot, OpenMausBot and model");
   } finally {await database.close();}
-},{routingOnly:true});
+},{routingOnly:!scheduled});

@@ -43,6 +43,35 @@ describe("GitHub public branch source",()=>{
       expect(()=>headManifest(repo,raw)).toThrow();
     }
   });
+  it("delivers a daily edition from an exact public head, never a failed/partial read as an empty day",async()=>{
+    const {nextDigestAt,readDigest}=await import("./github-digest.ts");
+    const now=Date.parse("2026-12-20T00:59:00Z");
+    const at="09:00";
+    expect(nextDigestAt(at,now)).toBe(now+60000);
+    expect(nextDigestAt(at,now+60000)).toBe(now+60000+86400000);
+    const target={repo,branch,at};
+    const previous="e".repeat(40);
+    const row=(id:string)=>({sha:id,commit:{message:"标题\n正文",committer:{date:new Date(now).toISOString()}}});
+    const read=(rows:unknown)=>async (url:string)=>({status:200,text:async()=>url.startsWith("https://github.com/") ? refs : JSON.stringify(rows)});
+    expect(await readDigest(target,previous,read([row(sha),row(previous)]),now))
+      .toEqual({sha,label:"自上次简报以来 · 1 条提交",commits:[{sha,title:"标题"}]});
+    expect((await readDigest(target,sha,read(null),now)).label).toContain("没有新提交");
+    expect((await readDigest(target,previous,read([row(sha)]),now)).label).toContain("未找到上次提交");
+    expect((await readDigest(target,undefined,read([row(sha)]),now+86400001)).label).toContain("没有新提交");
+    for (const bad of [null,[],[{}],[row(previous)],[row(sha),row(sha)]])
+      await expect(readDigest(target,undefined,read(bad),now)).rejects.toThrow("没有读到完整");
+  });
+
+  it("requires a valid, bounded citation from the isolated summary model",async()=>{
+    const {readPoints}=await import("./managed-bots/commit-brief.ts");
+    const point={text:"简化查询权限审核",source:2};
+    expect(readPoints(JSON.stringify([point]),2)).toEqual([point]);
+    expect(readPoints(JSON.stringify([point]),1)).toBeUndefined();
+    expect(readPoints(JSON.stringify([{...point,source:0}]),2)).toBeUndefined();
+    expect(readPoints(JSON.stringify([{...point,text:"https://example.com"}]),2)).toBeUndefined();
+    expect(readPoints("[]",2)).toBeUndefined();
+  });
+
   it("keeps the model's selection grounded in the owner's branch name",()=>{
     const quote="盯 "+repo+" 的 "+branch+" 分支";
     const item={kind:"monitor" as const,quote,object:repo,githubRepo:repo,githubBranch:branch};
@@ -53,6 +82,9 @@ describe("GitHub public branch source",()=>{
     expect(plan({githubWatch:1,githubNew:true})).toBeUndefined();
     expect(plan({githubWatch:1,githubDefault:true,githubBranch:undefined})).toMatchObject({items:[{githubDefault:true}]});
     expect(plan({githubWatch:0})).toBeUndefined();
+    expect(plan({githubDailyAt:"09:00"})).toMatchObject({items:[{githubDailyAt:"09:00"}]});
+    for (const extra of [{githubWatch:1},{githubNew:true},{githubBranch:undefined},{githubDailyAt:"24:00"},{githubDailyAt:"09:60"}])
+      expect(plan({githubDailyAt:"09:00",...extra})).toBeUndefined();
     expect(bindWork([item],quote)).toBe(true);
     expect(bindWork([{...item,githubBranch:"invented"}],quote)).toBe(false);
   });

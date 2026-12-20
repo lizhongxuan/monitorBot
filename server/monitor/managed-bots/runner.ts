@@ -22,9 +22,10 @@ import {
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { briefPreferences } from "../memory/owner-memory.ts";
-import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
+import { askCardId, blockedRoute, reportRule, verifiedBlocker } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
+import { digestEnabled, prepareDigest, settleDigest } from "../github-digest.ts";
 import { TASK_WITHHELD, WATCH_ENDED, endWatchIfDue, taskFollow, sameGuard, watchReminder, type FollowBrief, type FollowBaseline } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
@@ -890,11 +891,29 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (!live(task)) return;
     // Liveliness v1 (review P0-2): past the time the owner wrote, the check stops before its commands run again.
     if (await endWatchIfDue(tx, p.taskId)) return;
+    const digest = task!.watch_state?.digest;
+    if (digest) return {task:task!, digest, enabled:await digestEnabled(tx,digest)};
     const criteria = (await tx.query<CriteriaRow>(`SELECT checks,workspace_path,task_revision,frozen_inputs,check_files FROM monitor_task_acceptance_criteria
       WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     return criteria && { task: task!, criteria };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
+  if (ctx.digest) {
+    const due = Date.parse(ctx.task.watch_state!.nextAt!);
+    const result = due>Date.now() ? undefined : !ctx.enabled ? {error:"数据源已停用。"} :
+      await prepareDigest(database,user,deps.origin,p.taskId+":"+due,ctx.digest,ctx.digest.sha).catch((e:unknown)=>({error:e instanceof Error ? e.message.slice(0,200) : "未能读取提交记录。"}));
+    return database.transaction(user, async tx=>{
+      const locked = await loadTask(tx,p.taskId,true);
+      const lease = {jobId:job.id,leaseToken:job.lease_token!};
+      const state = locked?.watch_state;
+      if (!live(locked) || locked?.attempt!==p.attempt || !state?.digest || state.runs!==ctx.task.watch_state?.runs) {
+        if (!await completeJob(tx,{...lease,result:{stale:true}})) throw new Error("LEASE_LOST");
+        return;
+      }
+      const next = result ? await settleDigest(tx,p.taskId,p.revision,state,result,Date.now()) : due;
+      if (!await rescheduleJob(tx,{...lease,delayMs:Math.max(1000,next-Date.now())})) throw new Error("LEASE_LOST");
+    });
+  }
   const every = ctx.task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
   // R6 P1-13: without a sandbox, code the sub-Bot wrote is not re-run on a timer
   // with this user's rights and network. The owner sees why and can run it by hand.
@@ -1429,6 +1448,8 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const task = await loadTask(tx, p.taskId);
     if (!current(task, p, "CHECKING")) return;
     if (task!.kind==="monitor" && await expireWatch(tx,p.taskId,deps.learning)) return;
+    const blocker = deps.ledger && await verifiedBlocker(tx, { ...p, attempt: task!.attempt });
+    if (blocker) return { blocker } as const;
     const criteria = (await tx.query<CriteriaRow & { rework_budget: number; rework_granted: number }>(
       `SELECT * FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     const v = task!.managed_bot_id && task!.managed_version ? await version(tx, task!.managed_bot_id, task!.managed_version) : undefined;
@@ -1441,6 +1462,9 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     return criteria && { task: task!, criteria, version: v, carried: carriedFiles(earlier.rows), inputs: existsSync(inputsDir(p.taskId, p.revision)) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
+  if ("blocker" in ctx) return failTask(deps, user, job, p, ctx.blocker === "budget" ?
+    "这项任务已达到用量上限，已停止重试。可在主对话中缩小任务范围后重新交办。" :
+    "未能读取监控记录，已停止重试。请让主助手申请对应数据源的只读权限后再继续。", "CHECKING");
   const { task, criteria } = ctx;
   if (hasCommands(criteria.checks)) {
     const gate = await unisolatedGate(deps, user, p.taskId);

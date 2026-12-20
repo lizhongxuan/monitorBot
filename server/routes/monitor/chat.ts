@@ -186,7 +186,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     filePreview: string | null;
     attached: {id:string;name:string}|null;
     eventId:string; isReply:boolean; inputIds:string[]|null;
-    requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT" | "ERROR";
+    requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT" | "DIGEST" | "ERROR";
     replyTo: ChatMessage["replyTo"] | null;
     quotedEvent: {id:string;title:string}|null; run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
   }>(`WITH activity AS NOT MATERIALIZED (
@@ -207,6 +207,14 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       JOIN monitor_events e ON e.id=t.event_id AND e.project_id=p.project_id AND e.organization_id=p.organization_id
       WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3 AND p.chat_id=$4
         AND n.channel='in-app' AND n.status<>'SILENCED' AND NOT ${readGapSql('e')}
+      UNION ALL
+      SELECT r.id,NULL,NULL,r.title||chr(10)||r.body,
+        jsonb_build_array(jsonb_build_object('kind','task','id',t.id,'title',t.title)),
+        r.created_at,r.created_at,NULL,NULL,NULL,'DIGEST',NULL,NULL,NULL
+      FROM monitor_reminders r JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
+        AND t.user_id=r.user_id AND t.id=r.task_id
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND t.parent_chat_id=$4
+        AND r.kind='RESULT' AND r.dedupe_key LIKE 'digest:%'
       UNION ALL
       SELECT v.result_id,NULL,NULL,
         -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after the pass is not told as done (verified-files-sql.ts).
@@ -260,6 +268,9 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     FROM page JOIN activity USING(id)
     ORDER BY page.at DESC,id DESC,is_reply DESC`, [...owner(tx), id, before]);
   const turns = result.rows.slice(0, 50).reverse();
+  for (const turn of turns) for (const ref of turn.refs ?? []) {
+    if (ref.kind==="digest" && !ref.taskId && Date.now()-Date.parse(turn.createdAt)>=86_400_000) ref.expired=true;
+  }
   const proposals=turns.flatMap(row=>row.refs ?? []).filter(ref=>ref.kind==="branch");
   if (proposals.length) {
     const current=await pairs(tx,{rules:proposals.map(ref=>ref.id)});
@@ -280,6 +291,12 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   if(!chat.superseded && chat.status==="WORKING" && chat.run && chat.botId?.startsWith("native:"))
     live.push({id:chat.turnId,...(chat.run.uncertain?{uncertain:true}:{}),queued:!!chat.run.queued || !chat.run.request,progress:chat.run.progress??""});
   for (const row of turns) {
+    if (row.noticeKind==="DIGEST") {
+      const [content,sources]=row.answer!.split("\n\n",2);
+      messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,content:content!,digestTask:row.refs[0]!.id,
+        ...(sources ? {digestSources:sources.split("\n")} : {})});
+      continue;
+    }
     if (row.noticeKind === "RESULT") {
       const d = row.delivery;
       // R3 merge (r20e S6): until the result is told (local-reminders.ts deliveryOf writes the snapshot) the judged

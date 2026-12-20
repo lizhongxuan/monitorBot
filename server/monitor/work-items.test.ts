@@ -243,7 +243,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     expect(starting.latest).toMatchObject({ title: "正在执行", status: "running" });
     expect(starting.steps).toHaveLength(0);
     const authorized = await project([success, receipt]);
-    expect(authorized.steps.map(i => [i.title, i.status])).toEqual([["调用工具", "done"], ["已授权本次调用", "done"]]);
+    expect(authorized.steps.map(i => [i.title, i.status])).toEqual([["查找监控规则和采集器", "done"], ["已授权本次调用", "done"]]);
     expect(authorized.current).toBe("正在执行");
     expect(authorized.latest).toMatchObject({ actor: "moni", title: authorized.current, status: "running" });
     expect((await project([success])).steps[0]?.status).toBe("done");
@@ -252,7 +252,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     const next = await project([receipt, { ...call, at: 1200 }]);
     expect(next.current).toBeUndefined();
     expect(next.steps.map(i => i.status)).toEqual(["done", "running"]);
-    expect(next.latest).toMatchObject({ title: "调用工具", status: "running" });
+    expect(next.latest).toMatchObject({ title: "查找监控规则和采集器", status: "running" });
     for (const state of ["NEEDS_CONFIRM", "PAUSING", "PAUSED", "UNKNOWN", "DONE"]) {
       const idle = await project([call], state);
       expect(idle.current).toBeUndefined();

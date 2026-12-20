@@ -253,7 +253,19 @@ export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; 
       details: task ? { taskId: task.id } : {} });
     return secret;
   }
-  const { permissionAction } = await import("./authorization.ts");
+  const { permissionAction, queryRefusal } = await import("./authorization.ts");
+  if (task && (card.tool === "data_query" || card.tool === "remote/data_query")) {
+    let source: unknown;
+    try { source = JSON.parse(card.input)?.source; } catch { /* cannot prove a restricted source */ }
+    const refusal = await queryRefusal(tx, task.id, source);
+    if (refusal) {
+      const current = (await tx.query<{ revision: number; attempt: number }>(
+        `SELECT revision,attempt FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), task.id])).rows[0];
+      if (current) await appendAudit(tx, { action: "task.query.denied", objectType: "task", objectId: task.id,
+        outcome: "DENIED", details: { revision: current.revision, attempt: current.attempt } });
+      return refusal;
+    }
+  }
   const action = permissionAction(card.tool, card.input);
   // Review #2/E (real base D16): a path the owner already denied on this task is refused without asking again, even
   // if the sub-Bot switches from Read File to cat / head / another read tool over the same file. Other paths still card.

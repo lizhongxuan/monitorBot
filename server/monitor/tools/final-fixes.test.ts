@@ -494,11 +494,42 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE outcome<>'DENIED' AND tool<>'moni_find'"))[0]!.n).toBe(before);
   });
 
+  it("stops ungrantable data reads before a user prompt, and only blocks retries on the same reported attempt", async () => {
+    const { nativeRefusal } = await import("../tool-prefs.ts");
+    const { verifiedBlocker } = await import("../ledger/report.ts");
+    const { t } = await subTask(["data_query"]);
+    const denied = (attempt: number) => database.transaction(user, tx => verifiedBlocker(tx, {taskId:t.id,revision:1,attempt}));
+    expect(await database.transaction(user, tx => nativeRefusal(tx, {tool:"data_query",input:'{"source":"github"}'}, t))).toContain("没有查数据的授权");
+    expect(await denied(1)).toBeUndefined();
+    await q(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source)
+      VALUES ($1,$2,$3,$4,1,1,'blocked','block'),($1,$2,$3,$4,1,2,'blocked','block')`, [ORG,PROJECT,USER,t.id]);
+    expect(await denied(1)).toBe("query");
+    expect(await denied(2)).toBeUndefined();
+    // Exercise the worker too. Even with no script or verifier on disk, the task
+    // must end with the confirmed permission issue and no new rework job.
+    const { enqueueManaged, processManagedJob } = await import("../managed-bots/runner.ts");
+    const { claimJobs } = await import("../store/repositories.ts");
+    const worker = {...user,userId:"system:monitor-worker"};
+    await database.transaction(user,async tx=>{
+      const row=await tx.query<{holder_seq:string}>("UPDATE monitor_tasks SET status='CHECKING' WHERE id=$1 RETURNING holder_seq",[t.id]);
+      await enqueueManaged(tx,"task.check",{taskId:t.id,revision:1,attempt:1,holderSeq:Number(row.rows[0]!.holder_seq)});
+    });
+    const jobs=await database.transaction(worker,tx=>claimJobs(tx,{workerId:"denied",limit:20,leaseMs:60000,kinds:["task.check"]}));
+    await processManagedJob({database,origin,root:"/nonexistent",learning:false,ledger:true},worker,jobs.find(j=>j.aggregate_id===t.id)!);
+    expect(await q("SELECT status,summary FROM monitor_tasks WHERE id=$1",[t.id]))
+      .toEqual([{status:"FAILED",summary:expect.stringContaining("只读权限")}]);
+    expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='task.improve'",[t.id])).toEqual([]);
+  });
+
   it("P2-8: a query grant that names its sources covers only those", async () => {
     const { t, sub } = await subTask(["data_query"]);
     const grant = JSON.parse(text(await moni("grant_issue", { task: t.receipt, kind: "action", scope: { action: "query", sources: ["release-events"] }, expiresHours: 1 })));
     expect(grant.target).toContain("只限数据源 release-events");
     await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, { behavior: "allow" });
+    const preflight = (source:string) => database.transaction(user, async tx =>
+      (await import("../tool-prefs.ts")).nativeRefusal(tx, { tool:"data_query", input:JSON.stringify({source}) }, t));
+    expect(await preflight("release-events")).toBeUndefined();
+    expect(await preflight("other")).toContain("只授权查这些数据源");
     expect(text(await sub("data_query", {}))).toContain("只授权查这些数据源");
     expect(text(await sub("data_query", { source: "other" }))).toContain("只授权查这些数据源");
     expect(JSON.parse(text(await sub("data_query", { source: "release-events" })))).toHaveProperty("rowCount");
@@ -687,6 +718,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       expect(text(refused)).toContain("预算 200000");
       expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 AND tool='data_query' ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
         .toBe("TOKEN_BUDGET_EXCEEDED");
+      const { verifiedBlocker } = await import("../ledger/report.ts");
+      const blocker = () => database.transaction(user, tx => verifiedBlocker(tx,{taskId:t.id,revision:1,attempt:1}));
+      expect(await blocker()).toBeUndefined();
+      await q(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source)
+        VALUES ($1,$2,$3,$4,1,1,'blocked','block')`, [ORG,PROJECT,USER,t.id]);
+      expect(await blocker()).toBe("budget");
       // P2-V4: task_progress and ledger_query are never blocked by the budget, so the sub-Bot can still read its
       // usage and report where it got to.
       expect((await sub("task_progress")).result!.isError).toBeUndefined();

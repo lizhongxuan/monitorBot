@@ -33,3 +33,10 @@
 .watch-branch summary, .branch-proposal a { padding-block:5px; }
 .branch-proposal button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .branch-proposal [role=alert] { flex-basis:100%; color:var(--red); }
+
+.github-edition { overflow-wrap: anywhere; line-height: 1.7; }
+.github-edition p { font-size: .9em; margin: .2rem 0; color: var(--muted); }
+.github-edition :is(ul, ol) { margin: .5rem 0; padding-inline-start: 1.35rem; }
+.github-edition li + li { margin-top: .35rem; }
+.github-edition li::marker { color: var(--muted); }
+.github-edition a { font-size: .9em; }

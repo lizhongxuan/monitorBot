@@ -7,7 +7,7 @@ import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, revokeTaskKeys, taskChanges, type CommandOptions } from "../tasks.ts";
 import { recordSources } from "../provenance.ts";
-import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
+import { listGrants, queryRefusal, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
 import { invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
@@ -753,17 +753,8 @@ const botConfigure: Handler = async (ctx, args) => {
 
 const dataQuery: Handler = async (ctx, args) => inTx(ctx, async tx => {
   if (ctx.task) {
-    // A sub-Bot reads data only with the owner's grant for this task (an action grant "query", PA-02).
-    const grants = (await listGrants(tx, ctx.task.id)).items.filter(g => g.state === "active" && "action" in g.scope && g.scope.action === "query");
-    if (!grants.length)
-      throw new ToolError("PERMISSION_DENIED", "这项任务没有查数据的授权：停下说明需要查哪些数据，由主 Bot 向主人申请（grant_issue action:query，可写 sources）。");
-    // Audit P2-8: a grant that names its sources covers only those.
-    const all = grants.some(g => !(g.scope as { sources?: string[] }).sources);
-    if (!all) {
-      const allowed = new Set(grants.flatMap(g => (g.scope as { sources?: string[] }).sources ?? []));
-      if (!args.source || !allowed.has(String(args.source)))
-        throw new ToolError("PERMISSION_DENIED", `这项任务只授权查这些数据源：${[...allowed].join("、")}。用 source 指定其中一个。`);
-    }
+    const refusal = await queryRefusal(tx, ctx.task.id, args.source);
+    if (refusal) throw new ToolError("PERMISSION_DENIED", refusal);
   }
   const limit = typeof args.limit === "number" ? args.limit : 20;
   const from = args.from ? Date.parse(String(args.from)) : Date.now() - 7 * 86_400_000;

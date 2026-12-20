@@ -95,7 +95,7 @@ export async function modelBudgetLeft(tx: StoreTransaction, given?: number): Pro
   const limit = given ?? await settingNumber(tx, "model.daily_limit");
   const used = Number((await tx.query<{ n: number }>(
     `SELECT count(*)::int + (SELECT count(*)::int FROM audit_log
-        WHERE organization_id=$1 AND project_id=$2 AND action='growth.model.request'
+        WHERE organization_id=$1 AND project_id=$2 AND action IN ('growth.model.request','github.digest.model')
           AND occurred_at >= date_trunc('day', clock_timestamp())) AS n FROM monitor_model_calls
       WHERE organization_id=$1 AND project_id=$2 AND created_at >= date_trunc('day', clock_timestamp())`,
     [tx.scope.organizationId, tx.scope.projectId],

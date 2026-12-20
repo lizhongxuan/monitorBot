@@ -8,9 +8,9 @@ export function displayArgs(input:string,tool:string) {
   const modeNames:Record<string,string>={selective:"按关键词提取",full:"读取全文",summary:"提取摘要"};
   try {
     const data=JSON.parse(input);
-    const labels:Record<string,string>={url:"网址",mode:"模式",query:"搜索词",searchPhrase:"检索词",command:"命令",path:"路径",cwd:"运行位置",workdir:"运行位置",working_directory:"运行位置"};
+    const labels:Record<string,string>={source:"数据源",objectRef:"监控对象",eventKey:"事件",from:"起始时间",to:"截止时间",limit:"最多条数",url:"网址",mode:"模式",query:"搜索词",searchPhrase:"检索词",command:"命令",path:"路径",cwd:"运行位置",workdir:"运行位置",working_directory:"运行位置"};
     if(data && typeof data==="object" && !Array.isArray(data) && Object.keys(data).length &&
-      Object.keys(data).every(key=>Object.hasOwn(labels,key) && typeof data[key]==="string")){
+      Object.keys(data).every(key=>Object.hasOwn(labels,key) && (typeof data[key]==="string" || (key==="limit" && Number.isInteger(data[key]))))){
       return <dl>{Object.entries<string>(data).map(([key,value])=>
         <div key={key}><dt>{labels[key]}</dt><dd dir="auto">{tool==="Fetch URL" && key==="mode" && Object.hasOwn(modeNames,value)
           ? modeNames[value]+" ("+value+")" : value}</dd></div>)}</dl>;

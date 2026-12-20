@@ -2,6 +2,8 @@
 // what, to which file or scope, and what allowing it does. The raw tool arguments stay folded.
 // Pure: the cards (ChatActionCard, TaskConfirmCard) render what this returns.
 
+import { toolLabel } from "./tool-labels.ts";
+
 export interface ActionText {
   /** "moni 想新建或改写一个文件" */
   headline: string;
@@ -75,7 +77,7 @@ export function describeAction(tool: string, input: string, who: string): Action
     const path = str(a.path) || str(a.file_path) || str(a.dir) || str(a.directory);
     return { headline: `${who} 想读取电脑上的文件`, target: path, facts: [], after: "允许：只读不改。" + deny };
   }
-  if (SHELL.test(t)) {
+  if (SHELL.test(t) || (tool && tool === a.command)) {
     const command = str(a.command) || (input.startsWith("{") ? "" : input);
     const where = str(a.cwd) || str(a.workdir) || str(a.working_directory);
     // Describe only this complete invocation. An arbitrary suffix, substitution,
@@ -94,6 +96,14 @@ export function describeAction(tool: string, input: string, who: string): Action
       facts: [...(first.length > 200 ? [`命令很长（${first.length} 字），中间省略了 ${first.length - 196} 字，完整内容见原始参数`] : []),
         ...(command.includes("\n") ? ["命令有多行，完整内容见原始参数"] : []), ...(where ? ["在这个文件夹里运行：" + where] : [])],
       after: "允许：只运行这一次。" + deny };
+  }
+  const label = toolLabel(tool);
+  if (label) {
+    const target = t === "data_query"
+      ? [str(a.objectRef) || str(a.source), Number.isInteger(a.limit) ? `最多 ${a.limit} 条` : ""].filter(Boolean).join(" · ")
+      : str(a.repo) || str(a.objectRef) || str(a.path);
+    return { headline: `${who} 想${label}`, target, facts: [],
+      after: t === "data_query" ? "本次只读已授权的监控记录。" : "" };
   }
   return { headline: `${who} 想使用工具「${tool}」`, target: "", facts: [], after: "" };
 }

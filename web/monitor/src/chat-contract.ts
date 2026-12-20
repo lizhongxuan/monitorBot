@@ -2,6 +2,14 @@
 export const ASSISTANT_NOT_CONNECTED = "本机助手服务未连接，消息尚未发出。请在「Bot 设置」检查连接后重试。";
 // Retain read access to previously persisted headline cards. New searches use the Bot thread.
 export type ChatReference = {
+  kind:"digest";
+  id:string;
+  title:string;
+  branch:string;
+  at:string;
+  taskId?:string;
+  expired?:boolean;
+} | {
   kind:"branch";
   id:string;
   title:string;
@@ -24,6 +32,8 @@ export interface MessageQuote { author: string; text: string; file?: { deliveryI
 export interface ChatMessage {
   /** Names in delivery order. The message id and index address the server-verified file. */
   files?: string[];
+  digestTask?: string;
+  digestSources?: string[];
   fileRevision?: number;
   attachment?: { id:string; name:string; missing:boolean };
   /** Local, inert text. Never copied into the next model turn or a message quote. */

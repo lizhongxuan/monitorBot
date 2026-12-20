@@ -5,7 +5,7 @@ import { SourceDetails } from "./SourceDetails";
 import { captureFrame, prepareAttachment } from "./composer-tools";
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Growth } from "./Growth";
-import { BranchProposal } from "./GithubWatch";
+import { BranchProposal, DigestProposal } from "./GithubWatch";
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply, QuotePreview } from "./MarkdownReply";
 import { readDraft, saveDraft, beginMessage, finishMessage, clearOutgoing, readOutgoing, readOutbox, saveOutgoing } from "./draft-storage";
@@ -614,8 +614,10 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
       : undefined);
   }
 
+  const [digestRevision, setDigestRevision] = useState(0);
   function refs(links: ChatReference[] = [], inline = false) {
     return links.length > 0 && <div className="mb-refs">{links.map((ref) =>
+      ref.kind === "digest" ? <DigestProposal key={ref.id} proposal={ref} done={()=>{ refresh(); setDigestRevision(n=>n+1); }}/> :
       ref.kind === "branch" ? <BranchProposal key={ref.id+ref.revision} proposal={ref}/> :
       ref.kind === "gap" ? <button key={ref.id} onClick={() => openGap(ref.id)}>查看监控缺口</button> :
       ref.kind === "request" ? <button key={ref.id} onClick={() => openRequest(ref.id)}>查看需求 · {ref.title}</button> :
@@ -1180,13 +1182,14 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
       try {
         const next = await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
+        if (digestRevision) setDigestRevision(0);
         if (JSON.stringify(next.streams)!==JSON.stringify(chat.streams) || next.updatedAt !== chat.updatedAt || next.lookingUp !== chat.lookingUp || next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id || next.messages.some(m => m.files && !chat.messages.some(old => old.id === m.id))) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
     };
-    if (missingDelivery) void pollHistory();
+    if (missingDelivery || digestRevision) void pollHistory();
     const timer = setInterval(pollHistory, paused ? 500 : chat.lookingUp ? 1500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [visible, chat, autoWaiting, busy, paused, isMain, readOnly, row?.status, outbound.length, missingDelivery]);
+  }, [visible, chat, autoWaiting, busy, paused, isMain, readOnly, row?.status, outbound.length, missingDelivery,digestRevision]);
   const polledTurn = useRef<string | undefined>(undefined);
   useEffect(() => {
     const hydrate = paused && chat?.nativeBot && !chat.pending;
@@ -1732,7 +1735,19 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                     : part === "连接设置" ? <a href={mineHash("bot")} key={i}>{part}</a>
                     : part === "「重试」" ? <span className="retry-word" key={i}>{part}</span> : part)}</div>
                   <SourceDetails label="错误详情"><code>{m.startIssue.detail}</code></SourceDetails>
-                </div> : m.role === "ASSISTANT" ? assistantReply(m.id, m.content) : m.attachment ? <>
+                </div> : m.digestTask ? <section className="github-edition" data-reminder={m.id}>
+                    <strong>{m.content.split("\n")[0]}</strong>
+                    <p>{m.content.split("\n")[1]}</p>
+                    {m.digestSources?.length ? <ul>{m.content.split("\n").slice(2).map((line,i)=><li key={i}>{line}</li>)}</ul> : null}
+                    {m.digestSources?.length ? <SourceDetails label="查看提交" openLabel="收起提交" onOpen={()=>{
+                      const item=notes.receipts.get(m.id);
+                      if (item) void notes.read(item);
+                    }}><ol>{m.digestSources.map((source,i)=><li key={i}>{source}</li>)}</ol></SourceDetails> : null}
+                    <a href={"#tasks/t/"+m.digestTask} onClick={()=>{
+                      const item=notes.receipts.get(m.id);
+                      if (item) void notes.read(item);
+                    }}>查看简报安排</a>
+                  </section> : m.role === "ASSISTANT" ? assistantReply(m.id, m.content) : m.attachment ? <>
                   <button className="chat-file" onClick={()=>openFile({id:m.attachment!.id,name:m.attachment!.name})}>
                     <Icon name="paperclip"/><span>{m.attachment.name}</span>{m.attachment.missing&&<small>仅有记录</small>}
                   </button>{m.content.replace("附件 · "+m.attachment.name+"\n","")}

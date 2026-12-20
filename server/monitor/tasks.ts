@@ -166,14 +166,14 @@ const GOAL_COLUMN = `,(SELECT jsonb_build_object('id',g.id,'title',g.title,'tota
 
 /** What the last watch run of a monitor found (monitor_tasks.watch_state). */
 // Liveliness v1: ended = the time the owner wrote has passed (follow-links.ts endWatchIfDue); the checks stopped for good.
-export interface WatchState { runs: number; changeRun?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
+export interface WatchState { digest?: import("./github-digest.ts").Digest; runs: number; changeRun?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
 
 function monitorView(row: Pick<TaskRow, "kind" | "watch_every_minutes" | "watch_state" | "status" | "acceptance">): TaskView["monitor"] {
   if (row.kind !== "monitor") return undefined;
   const w = row.watch_state ?? { runs: 0 };
   const watching = row.status === "DONE" && row.acceptance === "PASSED" && !w.paused && !w.ended;
   return { everyMinutes: row.watch_every_minutes ?? DEFAULT_WATCH_MINUTES,
-    watching, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}), ...(w.ended ? { ended: true } : {}),
+    ...(w.digest ? { dailyAt:w.digest.at } : {}), watching, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}), ...(w.ended ? { ended: true } : {}),
     ...(w.lastRunAt ? { lastRunAt: w.lastRunAt } : {}), ...(typeof w.lastOk === "boolean" ? { lastOk: w.lastOk } : {}),
     ...(w.lastDetail ? { lastDetail: w.lastDetail.slice(0, 300) } : {}),
     ...(w.nextAt && watching ? { nextAt: w.nextAt } : {}) };
@@ -453,7 +453,7 @@ export async function createGoal(tx: StoreTransaction, input: { requestId: strin
 
 // An in-thread lookup already has an executor. Record its receipt without a sub-session or dispatch job.
 interface MainQueryReceipt {
-  run: { mainTurn: string; steps: unknown[] };
+  run: { mainTurn: string; steps: unknown[] } | { digestTurn: string; steps: [] };
   status: "RUNNING" | "DONE" | "FAILED";
   summary: string;
   createdAt: Date;
@@ -921,6 +921,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE OF t`, [...keys, taskId, TASK_DISPATCH])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
   if ((task.native_run as { mainTurn?: string } | null)?.mainTurn) reject(409, "请在主对话里补充查询要求。");
+  if (body.kind==="revise" && task.watch_state?.digest) reject(409, "要更换简报安排，请先取消原简报，再确认新安排。");
   if (task.expired) reject(409, "这项检查已到截止时间。需要再次检查时，请新建一项检查。");
   if (task.status === "CANCELLED") reject(409, "任务已取消，不能再暂停、继续或修改；要做就新交代一件事。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
@@ -1003,8 +1004,10 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     // A passed monitor only stops re-running its checks; nothing runs upstream.
     await set(`status='PAUSED',summary='监控已暂停，不再定时检查',watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||'{"paused":true}'::jsonb`, []);
   } else if (body.kind === "resume" && task.kind === "monitor" && task.status === "PAUSED" && task.watch_state?.paused) {
-    await set(`status='DONE',summary='监控已继续，马上检查一次',watch_state=watch_state-'paused'`, []);
-    await enqueueWatch(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
+    const digest = task.watch_state.digest;
+    await set(`status='DONE',summary=$6,watch_state=watch_state-'paused'`, [digest ? "每天 "+digest.at+"（北京时间）发送提交简报" : "监控已继续，马上检查一次"]);
+    const delay = digest && task.watch_state.nextAt ? Math.max(0,Date.parse(task.watch_state.nextAt)-Date.now()) : 0;
+    await enqueueWatch(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt },delay);
   } else if (body.kind === "pause") {
     if ((task.status === "QUEUED" || task.status === "NEEDS_CONFIRM") && !dispatched) {
       // Concurrency round 1: moni's own question (nothing sent to a sub-Bot yet) pauses like a queued task; its card

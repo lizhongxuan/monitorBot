@@ -9,6 +9,16 @@ import { requestIntent } from "../../../server/routes/monitor/demo/request-inten
 import { missingSourceLine } from "../../../server/routes/monitor/demo/chat-demand.ts";
 import { doingLine, stepLine, taskStage } from "./sessions";
 
+it("describes a registered tool and its actual scope without displaying internal names", () => {
+  const read = describeAction("data_query", JSON.stringify({ objectRef:"example/project",limit:1 }), "助手");
+  expect(read.headline).toBe("助手 想查询监控记录");
+  expect(read.target).toBe("example/project · 最多 1 条");
+  expect(describeAction("asset_search","{}","助手").headline).toContain("查找监控规则");
+  expect(describeAction("toString","{}","助手").headline).toContain("toString");
+  const command="/bin/zsh -lc 'cat watch-config.json'";
+  expect(describeAction(command,JSON.stringify({command}),"助手").target).toBe(command);
+});
+
 it("only abbreviates the known check command, never a compound action or a cut command", () => {
   const show = (command:string) => describeAction("run_command", JSON.stringify({command}), "图片助手");
   const check = 'sandbox-exec -f /a/profile.sb node /work/task/../checks/check.mjs 2>&1; echo "EXIT:$?"';

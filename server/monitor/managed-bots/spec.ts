@@ -367,7 +367,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - capabilities：小写连字符标签，第一个是主能力，如 csv-export。
 - model：只能从“可用模型”里选。要读写文件或跑命令选 CLI 引擎；纯文字可选 API 模型。
 - tools：allow 写 ["native:*"]，本机工具只能整组开（多数 CLI 引擎不支持只开一部分），范围靠工作目录和权限卡片；agents 与 browser 工具服务端一律禁止。
-- moniTools（可选，不需要就不写）：子 Bot 要用的 MonitorBot 执行工具。test_run 交付前按验收检查自检；data_query 查已登记数据源（要主人授权）；api_call 调主人登记的接口；sandbox_exec 在沙箱里跑命令；pr_create 把仓库改动提交到评审分支；asset_search 找现成的规则和采集器。
+- moniTools（可选，不需要就不写）：子 Bot 要用的 MonitorBot 执行工具。test_run 交付前按验收检查自检；data_query 只查本机监控记录（需已有 query 授权，source 必须用登记编号，不能用平台名。GitHub 监控只记提交编号，不能取提交内容。缺权限先汇报受阻，禁止靠反复调用、写文件或改验收绕过）；api_call 调主人登记的接口；sandbox_exec 在沙箱里跑命令；pr_create 把仓库改动提交到评审分支；asset_search 找现成的规则和采集器。
 - folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
 - temporary（可选）：只为一件事临时用的子 Bot 写 {"ttlHours":N}（1-720），到期自动停用并收回全部授权；长期用的不写。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。

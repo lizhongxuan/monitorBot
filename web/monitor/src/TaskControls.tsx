@@ -145,11 +145,12 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const locked = busy || expired;
   const said = !question ? describeAction(a.tool, a.input, exec) : undefined;
   const check = !critical && !c.explain && said?.checkScript;
-  const headline = question ? a.title : c.explain?.what ?? (critical ? `允许这次${critical}吗？` : said!.headline);
+  const query = !critical && !question && !c.explain && (a.tool==="data_query" || a.tool==="remote/data_query");
+  const headline = question ? a.title : c.explain?.what ?? (critical ? `允许这次${critical}吗？` : said!.headline + (query && said!.target ? " · "+said!.target : ""));
   const scope = c.category === "expand_scope" && c.target ? scopePreview(c.target) : c.target;
   const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
     (check ? `我想核对${/生成.*(?:图片|插画|图像)/.test(task.title) ? "刚生成的图片" : "「"+task.title+"」的结果"}。脚本运行时可能读写文件。`
-      : critical && scope ? scope : said!.target);
+      : critical && scope ? scope : query ? "" : said!.target);
   const effect = question ? "" : c.explain?.impact ?? (critical ? "" : said!.after);
   function actionFacts() {
     if (a.kind === "question") return <div><dt>问题</dt><dd>
@@ -169,7 +170,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
         {a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}
         {said?.facts.map(f => <p key={f}>{f}</p>)}
       </dd></div>
-      {!c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
+      {query && effect && <div><dt>权限</dt><dd>{effect}</dd></div>}
+      {!query && !c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
     </>;
   }
   const disclosure = <SourceDetails className="card-raw" label={question ? "看原话" : "查看详情"}
@@ -199,7 +201,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     </small>
     <strong className="card-title">{headline}</strong>
     {sub && sub !== headline && <p className="card-said">{sub}</p>}
-    {effect && !expired && <p className="card-effect">{effect}</p>}
+    {effect && !query && !expired && <p className="card-effect">{effect}</p>}
     {!question && !a.canAllow && <small>这一步的参数不完整，没法核对，只能拒绝。</small>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
       : <div className={question ? "card-choices" : "review-decision"}>

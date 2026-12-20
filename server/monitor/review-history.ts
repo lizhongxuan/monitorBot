@@ -1,4 +1,5 @@
 import { confirmationTarget, type ConfirmationRequest } from "./authorization.ts";
+import { toolLabel } from "../../web/monitor/src/tool-labels.ts";
 import { describeAction, rawArgs } from "../../web/monitor/src/action-text.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import type { ReviewContent, TaskConfirmationBody, TaskConfirmationExplain, TaskReview } from "../../web/monitor/src/task-contract.ts";
@@ -65,13 +66,17 @@ export function reviewedCard(c: ReviewRow, topic: string | undefined,
     headline: question ? "任务提问" : "操作授权",
     detail: question ? "当时的问题原文未记录。" : "当时的操作参数未记录。",
   });
+  // Older receipts stored a raw, generated heading. Keep the actual tool and
+  // decision intact, and leave custom or authority-specific descriptions alone.
+  const label = c.action==="tool.permission" && content.tool && toolLabel(content.tool);
+  const headline = label && content.headline===`助手想使用工具「${content.tool}」` ? "助手想"+label : content.headline;
   const decided = d.answeredAt ? new Date(d.answeredAt) : c.decided_at;
   return { id: c.id, revision: c.task_revision, createdAt: c.created_at.toISOString(), decidedAt: decided?.toISOString() ?? null,
     ...reviewDelivery(d.outcome),
     behavior: d.behavior, ...(question ? { question: true } : {}),
     ...(c.action === "scope.expand" ? { scopeGrant: true } : {}),
     ...(d.behavior === "answer" && d.message ? { answer: reviewAnswer(d.message, !!d.grouped) } : {}),
-    headline: preview(content.headline), ...(content.target ? { target: preview(content.target, c.action === "scope.expand" ? 5000 : 1000) } : {}),
+    headline: preview(headline), ...(content.target ? { target: preview(content.target, c.action === "scope.expand" ? 5000 : 1000) } : {}),
     ...(content.tool ? { tool: preview(content.tool, 120) } : {}), ...(content.detail ? { detail: preview(content.detail, 2200) } : {}),
     ...(!d.review && c.action === "tool.permission" && c.content_digest ? { lookup: true } : {}),
     ...(note ? { note: preview(note) } : {}) };

@@ -158,6 +158,29 @@ export async function recordReport(tx: StoreTransaction, key: { taskId: string; 
 export const ASK_CARD = "moni-ask:";
 export const askCardId = (key: { taskId: string; revision: number; attempt: number }) => `${ASK_CARD}${key.taskId}:${key.revision}:${key.attempt}`;
 
+/** A missing grant or exhausted budget cannot be fixed by rewriting a file.
+ * Require both a blocked report and an independent receipt for this attempt.
+ * A later successful read supersedes a denial. Never classify the model's prose. */
+export async function verifiedBlocker(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }) {
+  const scope = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+  const attempt = scope+" AND task_id=$4 AND task_revision=$5 AND attempt=$6";
+  const result = await tx.query<{reason:"budget"|"query"|null}>(`WITH calls AS (
+      SELECT tool,outcome,error_code,at FROM monitor_tool_calls WHERE ${attempt}
+    )
+    SELECT CASE
+      WHEN EXISTS (SELECT 1 FROM calls denied WHERE denied.error_code='TOKEN_BUDGET_EXCEEDED'
+        AND NOT EXISTS (SELECT 1 FROM calls ok WHERE ok.tool=denied.tool AND ok.outcome='OK' AND ok.at>denied.at))
+        THEN 'budget'
+      WHEN NOT EXISTS (SELECT 1 FROM calls WHERE tool='data_query' AND outcome='OK') AND (
+        EXISTS (SELECT 1 FROM calls WHERE tool='data_query' AND error_code='PERMISSION_DENIED')
+        OR EXISTS (SELECT 1 FROM audit_log WHERE ${scope} AND action='task.query.denied' AND object_type='task'
+           AND object_id=$4::uuid::text AND outcome='DENIED' AND details @> jsonb_build_object('revision',$5::int,'attempt',$6::int))
+      ) THEN 'query' END AS reason
+    FROM monitor_task_reports WHERE ${attempt} AND status='blocked'`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.attempt]);
+  return result.rows[0]?.reason ?? undefined;
+}
+
 /** Keep the current reason. Stop a retry loop only with consecutive, independently verified file evidence. */
 export async function blockedRoute(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }, failed: CheckResult[]) {
   const [current, previous] = (await tx.query<{ attempt: number; why: string; why_clipped: number; checks: CheckResult[] }>(`

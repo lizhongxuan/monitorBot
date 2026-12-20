@@ -34,9 +34,14 @@ export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "å‘Šè­
 // slot. An alert and a later recovery can share the same event id.
 export function reminderTimeline(messages: readonly ChatMessage[], items: readonly ReminderView[]) {
   const notices = new Set(messages.filter(m => m.role === "NOTICE" && m.noticeKind).map(m => m.id));
+  const digests = new Set(messages.filter(m => m.digestTask).map(m => m.id));
   const receipts = new Map<string, ReminderView>();
   const separate = items.filter(item => {
     if (item.deliveryId) return false;
+    if (item.kind === "RESULT" && digests.has(item.id)) {
+      receipts.set(item.id,item);
+      return false;
+    }
     if (item.notificationId && notices.has(item.notificationId) && (item.kind === "ALERT" || item.kind === "RECOVERY")) {
       receipts.set(item.notificationId, item);
       return false;

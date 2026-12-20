@@ -7,6 +7,31 @@ import "./github-watch.css";
 
 export const branchName=(branch?:string|null)=>branch ? branch+" 分支" : "默认分支";
 
+export function DigestProposal({proposal:p,done}:{proposal:Extract<ChatReference,{kind:"digest"}>; done:()=>void}) {
+  const [task,setTask]=useState("");
+  const [sending,setSending]=useState(false);
+  const [error,setError]=useState("");
+  const start=async()=>{
+    setSending(true);
+    setError("");
+    try {
+      const result=await monitorApi.startDigest(p.id);
+      setTask(result.taskId);
+      done();
+    } catch(e) {
+      setError(e instanceof MonitorApiError ? e.message : "暂时无法核对结果，请重试。");
+    } finally { setSending(false); }
+  };
+  return <div className="branch-proposal" role="status">
+    {p.taskId || task ? "已确认" :
+      p.expired ? "简报提议已过期" :
+      <button type="button" className="button button-primary" disabled={sending} onClick={()=>void start()}>
+        {sending ? "正在核对分支…" : "开启每日简报"}
+      </button>}
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
 export function BranchProposal({proposal:p}:{proposal:Extract<ChatReference,{kind:"branch"}>}) {
   const [status,setStatus]=useState<"sending"|"done"|"idle">("idle");
   const [error,setError]=useState("");

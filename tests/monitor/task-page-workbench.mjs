@@ -592,7 +592,7 @@ try {
   const lastRow = executor.locator(".work-list > li:last-child");
   await lastRow.getByText("正在执行", { exact: true }).waitFor();
   assert.deepEqual(await executor.locator('.work-item[data-status="done"] strong').allTextContents().then(a => a.slice(-3)),
-    ["调用工具", "已授权本次调用", "操作授权"]);
+    ["查找监控规则和采集器", "已授权本次调用", "操作授权"]);
   assert.equal(await reader.locator('.work-state[data-status="running"]').count(), 1);
   assert.equal(await lastRow.locator('.work-state[data-status="running"]').count(), 1);
   assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 正在执行");

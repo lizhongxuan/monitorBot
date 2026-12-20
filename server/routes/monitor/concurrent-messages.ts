@@ -82,6 +82,9 @@ export function startIssueText(result: { answer?: string | null; run?: NativeRun
 function snapshot({id,revision,status,confirmation,watching}:Target) {
   return {id,revision,status,...(watching ? {watching:true} : {}),...(confirmation ? {confirmation} : {})};
 }
+// The structured proposal itself asks for consent. Give the planner and
+// reviewer the same boundary so they do not add a second confirmation turn.
+const dailyProposal = "公开 GitHub 分支每日提交简报用 work 的 monitor 项，githubDailyAt 为北京时间 HH:mm。仅指定每天早上就直接提议 09:00，指定了具体时刻就照原要求。仓库和分支明确时直接给开启卡，卡片已包含时间、范围、送达位置和用户确认，不能再用 ask 或 answer 口头确认。只有缺少必要信息或安排歧义才追问。";
 function watchMenu(watches:Routing["watches"]) {
   return watches?.map((w,i)=>({监控序号:i+1,仓库:w.repo,分支:w.branch ?? "默认分支",间隔秒:w.seconds,
     状态:w.active ? "已启用" : w.paused ? "已暂停" : "未启用",上次成功:w.checkedAt,最近提交:w.sha,最近失败:w.failedAt,检查超时:w.overdue}));
@@ -240,10 +243,11 @@ ${row.routing.files?.length ? `先区分用户要的成果和做这份成果用�
 {"kind":"monitor","quote":"原文","object":"监控对象"} 持续监测业务数据或条件触发提醒。object、可选 scope 须逐字来自该项。若用户正在回答上一条澄清，prior 字段逐字摘录上一条用户要求，缺失的字段可以取自该原话。只有明确起止日期时附 from 和 to 原文（YYYY-MM-DD 或含 HH:mm），不推断范围。条件或对象不清先问。
 新增或调整监控时，用一句话明确看什么、多久看一次、什么变化才提醒、在哪里提醒。只说已知事实，未启用就说明还缺什么。例行读取中断与恢复留在监控的检查记录，和用户订阅的业务变化分开。
 用户调整监控目标、分支或触发条件时，保留上文指向的对象和全部限定，走 monitor。即使同时有排查任务，也不能把调整监控改成交给排查助手写配置或证明文件。已有默认分支监控不代表指定分支已经生效。
-GitHub 公开仓库最新提交提醒用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名"}]}。仓库名、分支名保留大小写，不带引号或反引号。新建跟随默认分支时省略 githubBranch。跟进上文时 prior 可逐字摘录此前用户含仓库名的要求。新建需确认匿名试读和审核启用。还有指定频率、时间、其他过滤条件用普通 monitor 保留完整条件。
+${dailyProposal}每天整理功能、优化或提交用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名","githubDailyAt":"09:00"}]}。用真实提交标题和编号汇总，无变化也送达。独立于分支变化提醒，不填 githubWatch 或 githubNew，不交给子助手写脚本，不用 watch、task、update 或查本机监控记录。必须有仓库和分支，缺信息先问。若要求审查代码、文件、其他周期、渠道或筛选，不能用这个简报替代。
+GitHub 公开仓库最新提交提醒用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名"}]}。仓库名、分支名保留大小写，不带引号或反引号。新建跟随默认分支时省略 githubBranch。跟进上文时 prior 可逐字摘录此前用户含仓库名的要求。新建需确认匿名试读和审核启用。除每日简报外，还有指定频率、时间、其他过滤条件用普通 monitor 保留完整条件。
 修改已有 GitHub 监控的分支时必须在这同一个 monitor 项中加 "githubWatch":对应的监控序号，object 和 githubRepo 完整照抄下方该条监控的仓库，githubBranch 逐字取用户指定的新分支名。只有明确要求切回默认分支才省略 githubBranch 并填 "githubDefault":true。已有同仓库监控但明确要额外新增另一分支时才省略 githubWatch 并填 "githubNew":true。仓库或原监控有歧义先 ask。系统会发出一次切换确认，确认前继续原监控。不要走改设置的 chat、update 或文件任务。
 对编号任务的明确控制请求用 {"action":"pause"或"resume"或"cancel","target":序号,"evidence":"新消息中逐字操作要求"}。“先停一下”“暂停”“先别做”是 pause；“继续”“接着做”是 resume；“我来办”“我自己来”“你别管了”“不用你做了”“不要了”是主人接手或放弃这件，选 cancel。只是暂时停下不选 cancel。“忘掉我的称呼”“别记我的偏好”说的是你记住的事，用 forget，不是 cancel，也不是新任务。控制编号任务只能用这三个动作，不能用 chat 或 answer 回复。为特定活动临时设置的检查，活动明确取消且只对应一项检查时用 pause 保留恢复能力。指向不明时用 ask 核对，讨论和假设不执行。
-回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。改设置、改配置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
+回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。改设置、改配置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}除 GitHub 每日简报外，按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":记忆序号,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务，也不能说已改设置、已开工具、以后不问或不再弹卡。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 remember。" : ""}不得虚构操作和进度。
 ${extra.later ? '优先遵守本段。本轮只处理「新消息」这一条。「随后收到」是已经到达、会分别处理的后续原话，必须一起理解，但不可替它们执行或回复。若本条的请求已被随后某条撤销、更正、合并或补充而不能独立执行，用 {"action":"superseded","by":随后收到的序号从1起} 留给那条结合本条处理。不重复交办已撤销的事项。独立的要求照常处理。' : ""}
@@ -865,9 +869,10 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
       [...owner(tx),row.id,{...route,state:"sending"}]);
     // The reviewer must know the effect of this action before judging
     // whether a follow-up duplicates work or silently grants access.
-    const github = route.proposal.action==="work" && route.proposal.items.some(i=>i.kind==="monitor" && i.githubRepo);
+    const github = route.proposal.action==="ask" || (route.proposal.action==="work" &&
+      route.proposal.items.some(i=>i.kind==="monitor" || i.kind==="watch" || i.kind==="task"));
     return reviewPrompt(route.proposal,inputs, github ? {...context,GitHub提交监控:watchMenu(route.watches),
-      监控操作说明:"githubRepo 登记或复用公开仓库监控。githubBranch 是指定的分支名，省略代表跟随默认分支。修改现有监控必须有 githubWatch，切回默认需 githubDefault，额外新建另一分支需 githubNew，核对序号与仓库对应、分支忠于原话。引用已列出的仓库也有效。修改只发切换确认，保留间隔和应用内提醒，核准前不切换。新建仍需只读试读和审核启用。若遗漏用户条件或用文件代替监控，应拒绝。"
+      监控操作说明:dailyProposal+"仅当要求 GitHub 每日简报时，拒绝用 watch、代写脚本或重复询问建议时刻代替开启卡。简报不改变原有监控。githubRepo 登记或复用公开仓库监控。githubBranch 是指定的分支名，省略代表跟随默认分支。修改现有监控必须有 githubWatch，切回默认需 githubDefault，额外新建另一分支需 githubNew，核对序号与仓库对应、分支忠于原话。引用已列出的仓库也有效。修改只发切换确认，保留间隔和应用内提醒，核准前不切换。新建仍需只读试读和审核启用。若遗漏用户条件或用文件代替监控，应拒绝。"
     } : context, !!liveFacts);
   }
   // Persist exactly the target order and versions used in the prompt.

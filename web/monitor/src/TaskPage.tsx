@@ -79,7 +79,7 @@ function hasWorkDetail(item: WorkItem) {
 function Item({ item, card, taskId, open }: { item: WorkItem; card: ReactNode; taskId: string; open: (id: string) => void }) {
   const head = <>
     <Mark status={item.status} />
-    <span className="work-text-col"><strong title={item.title}>{item.title}</strong>{item.line && <span className="work-line" title={item.line}>{item.line}</span>}</span>
+    <span className="work-text-col"><strong title={item.title}>{item.title}</strong>{item.line && !(item.status === "ask" && card) && <span className="work-line" title={item.line}>{item.line}</span>}</span>
     <time dateTime={item.at}>{clock(item.at)}</time><span className="sr-only">，{STATUS_TEXT[item.status]}</span>
   </>;
   if (item.status === "ask") return <li className="work-item" data-status="ask" data-work={item.id} id={card ? askId(taskId) : undefined} tabIndex={card ? -1 : undefined}>
@@ -255,7 +255,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
 function moreFacts(task: TaskView, row: SubRow): [string, ReactNode][] {
   const m = task.monitor;
   return [
-    ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`], ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "没过"}` : "还没检查"],
+    ...(m ? [["监控", m.dailyAt ? "每天 "+m.dailyAt+"（北京时间）发送提交简报" : `每 ${m.everyMinutes} 分钟检查一次`], ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "没过"}` : "还没检查"],
       ...(m.nextAt ? [["下次检查", clock(m.nextAt)]] : [])] as [string, string][] : []),
     ...(row.receipt ? [["编号", <code key="receipt">{row.receipt}</code>]] as [string, ReactNode][] : []),
     ...(row.folder ? [["文件夹", <code key="f">{row.folder}</code>]] as [string, ReactNode][] : []),
@@ -418,7 +418,7 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
           {task && workId ? <WorkDetail task={task} work={work} error={error} itemId={workId} card={card} name={name} back={backToWork} reload={reload} /> : <>
           <div className="task-card">
             <div className="task-headline"><h1 tabIndex={-1} ref={detail}>{row.title}</h1>
-              <span className="task-links">{infoLink("goal", "目标")}{task && !task.mainQuery && infoLink("accept", "验收")}
+              <span className="task-links">{infoLink("goal", "目标")}{task && !task.mainQuery && !task.monitor?.dailyAt && infoLink("accept", "验收")}
                 {action?.button}
                 {task && (facts.length > 0 || task.tokens) && infoLink("more", "更多")}
                 {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>待回复</button>}</span></div>

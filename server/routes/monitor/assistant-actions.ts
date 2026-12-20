@@ -1,4 +1,5 @@
 import { taskPhaseSql } from "./task-list-reply.ts";
+import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { acceptTask, HANDOVER_CHARS, scheduleWatchEnd, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { QUOTE_BACKGROUND, tableLines, trimRequest } from "../../monitor/task-handoff.ts";
@@ -216,7 +217,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     }
     // Re-plan if a target was dropped. A branch change must not silently
     // become a second registration for a repository already in use.
-    if (m.githubRepo && !m.githubWatch && !m.githubNew) {
+    if (m.githubRepo && !m.githubWatch && !m.githubNew && !m.githubDailyAt) {
       const watches=await githubWatches(tx,m.githubRepo);
       if (watches.length && !watches.some(w=>w.branch===(m.githubBranch ?? null))) return;
     }
@@ -330,6 +331,11 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       const context=monitorContext(item,previous);
       const description=context ? context+"\n"+words[i]! : words[i]!;
       const title=description.length<=100 ? description.replace(/\s+/g," ") : item.object.slice(0,100);
+      if (item.githubDailyAt && item.githubRepo && item.githubBranch) {
+        refs.push({kind:"digest",id:randomUUID(),title:item.githubRepo,branch:item.githubBranch,at:item.githubDailyAt});
+        lines.push(no(i)+item.githubRepo+" · "+branchLabel(item.githubBranch)+"提交简报。开启后先看最近 24 小时，以后每天 "+item.githubDailyAt+"（北京时间）发到这里，没有新提交也会告诉你。只读公开提交，由当前模型整理标题。");
+        continue;
+      }
       const watch=proposals.get(item);
       if (watch) {
         const branch=item.githubBranch ?? null;

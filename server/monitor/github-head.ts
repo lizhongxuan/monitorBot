@@ -10,6 +10,9 @@ export const HEAD_INTERVAL = 300;
 export const HEAD_RESTRICTED = "GitHub 限制了本次公开读取，请稍后重试或核对仓库访问权限。";
 export const validSha = (value:string|null) => value && /^[0-9a-f]{40}$/i.test(value) ? value : null;
 
+export const validDailyTime = (v: unknown): v is string =>
+  typeof v === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);
+
 export function validRepository(value: unknown): value is string {
   return typeof value === "string" && /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(value)
     && ![".", ".."].includes(value.split("/")[1]!);

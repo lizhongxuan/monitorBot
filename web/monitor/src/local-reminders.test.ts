@@ -10,6 +10,12 @@ const item = (id: string, state: ReminderView["state"]): ReminderView => ({
 });
 
 describe("PA-15 local reminder display rules", () => {
+  it("attaches the delivery receipt to a persistent daily edition without a second bubble",()=>{
+    const result={...item("daily","GENERATED"),kind:"RESULT" as const};
+    const timeline=reminderTimeline([{id:result.id,role:"ASSISTANT",content:"提交简报",createdAt:result.createdAt,digestTask:"task"}],[result]);
+    expect(timeline.shown).toHaveLength(0);
+    expect(timeline.receipts.get(result.id)).toBe(result);
+  });
   it("2026-12-17: a result card stays where it was in time; a newer message goes after it, never under it", () => {
     const at = (iso: string) => ({ createdAt: iso });
     const card = { ...item("r", "SHOWN"), createdAt: "2026-12-17T03:57:40.000Z" };

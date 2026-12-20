@@ -216,11 +216,12 @@ try {
   const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
   assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
   const web = page.locator('.task-confirm[data-confirm="' + uid(7) + '"]');
-  assert.match(await web.innerText(), /想使用工具「data_query」/);
+  assert.match(await web.innerText(), /代码助手 想查询监控记录 · example/);
+  assert.doesNotMatch(await web.innerText(), /data_query/);
   assert.doesNotMatch(await web.innerText(), /只用这一次|它会换个做法/);
   assert.ok((await web.boundingBox()).height <= 112);
   await web.locator(".card-raw > summary").click();
-  assert.match(await web.locator(".card-raw").innerText(), /目标\s*后端未提供/);
+  assert.match(await web.locator(".card-raw").innerText(), /data_query[\s\S]*数据源\s*example[\s\S]*本次只读已授权/);
   const skip = page.locator('.task-confirm[data-confirm="' + uid(8) + '"]');
   const cal = page.locator('.task-confirm[data-confirm="' + uid(9) + '"]');
   assert.match(await skip.innerText(), /待回答[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);

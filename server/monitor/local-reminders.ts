@@ -207,7 +207,7 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
   const undelivered = ` AND NOT EXISTS (
     SELECT 1 FROM monitor_task_revisions v WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=monitor_tasks.id AND v.revision=monitor_tasks.revision AND v.reply_chat_id IS NOT NULL)
-    AND native_run->>'mainTurn' IS NULL AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
+    AND native_run->>'mainTurn' IS NULL AND native_run->>'digestTurn' IS NULL AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
     SELECT 1 FROM monitor_chat_turns c WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3
       AND c.chat_id=monitor_tasks.parent_chat_id AND c.routing->>'taskId'=monitor_tasks.id::text
       AND c.routing->>'action'='lookup' AND c.routing->>'published'='true'))`;

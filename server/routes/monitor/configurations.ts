@@ -179,8 +179,8 @@ async function managedConnection(tx: StoreTransaction, kind: "rule" | "collector
   return Boolean(result.rowCount);
 }
 
-export async function registerConfigurationRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
-  registerWatchActions(app, deps.database);
+export async function registerConfigurationRoutes(app: FastifyInstance, deps: { database: MonitorDatabase; config?:{localTaskOrigin?:string} }): Promise<void> {
+  registerWatchActions(app, deps.database, deps.config?.localTaskOrigin);
   app.get<{ Params: { id: string }; Querystring: { version?: string } }>("/api/monitor/rules/:id/preview", {
     schema: {
       params: idParams,

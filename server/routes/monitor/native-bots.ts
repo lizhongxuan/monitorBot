@@ -149,6 +149,7 @@ export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MC
   `动手的事（写文件、代码、跑命令、小工具）不自己做，用 moni_call 调 task_dispatch 交出去：message 写全（要做什么、关键背景和用户原话、产物放哪、怎么算做完、限制），title 不超过 16 字。`+
   // Review #1/A (real base N4/N6/N7/D7/R5/N10): a 改设置 goes through setting_change, never a plain answer; an alert
   // standard / threshold / recipient / merge / release is confirmed by the owner each time (ALWAYS_CONFIRM card).
+  "公开 GitHub 指定分支的每日提交简报由主会话通过 githubDailyAt 提议，确认后直接读取公开提交标题。data_query 只有本机历史监控记录，不能核实提交内容。"+
   "核对 GitHub 仓库的提交监控用 moni_call 调 github_watch_read，分支为空表示跟随默认分支。切换要在实际监控上由主人确认，不能交给助手写配置文件或把报告当作变更回执。"+
   "改设置（安静时段、巡检间隔、模型上限、频道等）用 moni_call 调 setting_change，调成了才说改好；告警标准、阈值、告警接收人、合并代码、上线发布每次都要主人确认，会出确认卡，没点头别说已改、已开、以后不问、不再弹卡。"+
   "确认和追问要接上前文。交办前用 task_progress 核对现有目标和要求，避免重复。"+

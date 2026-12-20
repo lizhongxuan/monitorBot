@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { scheduleCollectorPoll } from "../../monitor/collector-coverage.ts";
+import { confirmDigest, prepareDigest } from "../../monitor/github-digest.ts";
 import { HEAD_INTERVAL, validBranch } from "../../monitor/github-head.ts";
 import { branchProbeTarget, pairs, check, Conflict, probeBranch, switchGithubBranch } from "../../monitor/github-watch.ts";
 export { withWatches, withSourceWatches } from "../../monitor/github-watch.ts";
@@ -13,7 +14,41 @@ import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRole
 type Action = "confirmRule" | "start" | "pause" | "check" | "decline" | "switchBranch";
 interface Command { requestId:string; revision:string; action:Action; branch?:string|null }
 
-export function registerWatchActions(app:FastifyInstance, database:MonitorDatabase) {
+export function registerWatchActions(app:FastifyInstance, database:MonitorDatabase, origin?:string) {
+  // Repeated clicks share the same fetch and model reservation. The database
+  // lock and saved task id cover retries across restarts and other processes.
+  const starts=new Map<string,Promise<{taskId:string}>>();
+  // Only an owner click on the saved proposal can start a recurring read.
+  // No repository, clock, chat or URL is accepted from the caller.
+  app.post<{Params:{id:string}}>("/api/monitor/github-digests/:id", {
+    schema:{params:{type:"object",required:["id"],properties:{id:{type:"string",format:"uuid"}}}},
+  },async (request,reply)=>{
+    const actor=requestActor(request), {id}=request.params;
+    if (request.headers["x-monitor-internal"]!==undefined)
+      return reply.code(403).send(errorBody("FORBIDDEN","请在本机页面确认每日简报。"));
+    if (!requireRoles(actor,"admin")) return denyRole(database,actor,reply,{action:"digest.start",objectType:"proposal",objectId:id});
+    const scope=storeScope(actor);
+    const key=JSON.stringify([scope.organizationId,scope.projectId,scope.userId,id]);
+    try {
+      const pending=starts.get(key);
+      if (pending) return await pending;
+      const start=async()=>{
+        const proposal=await database.transaction(scope,tx=>confirmDigest(tx,id));
+        if ("taskId" in proposal) return proposal;
+        const edition=await prepareDigest(database,scope,origin,id,proposal.target,undefined,trialFetch);
+        const saved=await database.transaction(scope,tx=>confirmDigest(tx,id,{...proposal,edition}));
+        check("taskId" in saved);
+        return saved;
+      };
+      const result=start().finally(()=>starts.delete(key));
+      starts.set(key,result);
+      return await result;
+    } catch (e) {
+      if (e instanceof Conflict) return reply.code(409).send(errorBody("DIGEST_UNAVAILABLE",e.message));
+      throw e;
+    }
+  });
+
   app.post<{Params:{id:string};Body:Command}>("/api/monitor/rules/:id/watch", {
     schema:{
       params:{type:"object",required:["id"],properties:{id:{type:"string",format:"uuid"}}},

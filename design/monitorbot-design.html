@@ -3614,7 +3614,9 @@ const WORK_SEED={
     W('moni','10:49','failed','客户名为空时没有留空','已交回修正，其他检查通过',{text:'看到：测试看护跑出 2/3，「客户名为空时留空」没过，这一列写成了 undefined。\n要求：没有客户名的就留空（你的原话「没有客户名的就留空，别编」）。\n→ 让代码助手返工，这是第 1 次，最多 2 次。',
       checks:[{name:'导出测试全部通过',ok:false,note:'看到 2/3'},{name:'orders.csv 第二列是「客户名称」',ok:true}]}),
     W('moni','10:50','done','让「代码助手」返工（第 1 次）','空值写空字符串，不写 undefined',{text:'测试看护跑出来：客户名为空时这一列是 undefined。改成空字符串，再交回。返工最多 2 次，用完还不过，就来问你。'}),
-    W('B3','10:51','done','操作授权','你同意了',{answered:'已允许这次调用'}),
+    W('B3','10:51','done','查询监控记录','已允许这次查询',{answered:'已允许这次查询',tool:'data_query'}),
+    // 待审核时只显示一张卡。主标题「GitHub 监控助手想查询监控记录」，同一行写对象和条数，工具原名和参数放进详情。
+    // 查询范围未获授权时先报告缺口，不再申请无法执行的单次调用。
     W('B3','10:52','running','改空值的写法','src/export/orders.ts：空值写成空字符串',{tool:'write_file'})
   ],
   // G6、U7：做不下去的任务。返工 1 次后还是读不到日历，moni 停下问你；顶部那句和主会话那张卡是同一句。
@@ -5432,7 +5434,12 @@ function publicWatchExample(){
     <details><summary>切换分支</summary><label>分支名 <input value="feature/demo"></label>
       <p>留空跟随默认分支。确认后先核对分支，首次检查不提醒。无法读取时保留原监控。</p>
       <button>确认切换</button></details>
-    <details><summary>对话确认示例</summary>${branchProposalExample()}</details>
+    <details><summary>对话确认示例</summary>${branchProposalExample()}
+      <p>example/project · release 分支提交简报。现在看最近 24 小时，以后每天 09:00（北京时间）发到这里。只读公开提交，由当前模型整理标题。</p>
+      <button>开启每日简报</button><p>12 月 20 日 · release 分支 · 2 条提交</p>
+      <ul><li>导出更快了。</li><li>手机上也能看清列表。</li></ul>
+      <small>查看简报安排 · 目标 · 暂停 · 更多</small>
+      <details><summary>查看提交</summary>改进导出速度 · a91c3e2<br>优化移动端布局 · ce5ed02</details></details>
     <div class="between"><small>${esc(detail)}</small>${btn(label,'publicWatch:'+next,'compact')}</div>
     <details><summary>检查记录</summary>
       ${['live','paused','resuming'].includes(state)?'<p>14:05　最新提交 a91c3e2</p><p>13:55　默认分支读取中断，已切换分支。</p><p>13:15 至 13:25　读取中断，已恢复。期间的变化无法确认。</p>':''}
