@@ -161,10 +161,11 @@ export const askCardId = (key: { taskId: string; revision: number; attempt: numb
 /** A missing grant or exhausted budget cannot be fixed by rewriting a file.
  * Require both a blocked report and an independent receipt for this attempt.
  * A later successful read supersedes a denial. Never classify the model's prose. */
-export async function verifiedBlocker(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }) {
-  const scope = "organization_id=$1 AND project_id=$2 AND user_id=$3";
-  const attempt = scope+" AND task_id=$4 AND task_revision=$5 AND attempt=$6";
-  const result = await tx.query<{reason:"budget"|"query"|null}>(`WITH calls AS (
+// Shared by the live decision and the retrospective for pre-review attempts.
+// $1..$3 scope all sources. The caller binds a single row called subject.
+const scope = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+const attempt = scope+" AND task_id=subject.task_id AND task_revision=subject.task_revision AND attempt=subject.attempt";
+export const verifiedBlockerSql = `WITH calls AS (
       SELECT tool,outcome,error_code,at FROM monitor_tool_calls WHERE ${attempt}
     )
     SELECT CASE
@@ -174,9 +175,15 @@ export async function verifiedBlocker(tx: StoreTransaction, key: { taskId: strin
       WHEN NOT EXISTS (SELECT 1 FROM calls WHERE tool='data_query' AND outcome='OK') AND (
         EXISTS (SELECT 1 FROM calls WHERE tool='data_query' AND error_code='PERMISSION_DENIED')
         OR EXISTS (SELECT 1 FROM audit_log WHERE ${scope} AND action='task.query.denied' AND object_type='task'
-           AND object_id=$4::uuid::text AND outcome='DENIED' AND details @> jsonb_build_object('revision',$5::int,'attempt',$6::int))
+           AND object_id=subject.task_id::text AND outcome='DENIED'
+           AND details @> jsonb_build_object('revision',subject.task_revision,'attempt',subject.attempt))
       ) THEN 'query' END AS reason
-    FROM monitor_task_reports WHERE ${attempt} AND status='blocked'`,
+    FROM monitor_task_reports WHERE ${attempt} AND status='blocked'`;
+
+export async function verifiedBlocker(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }) {
+  const result = await tx.query<{reason:"budget"|"query"|null}>(`
+    SELECT reason FROM (SELECT $4::uuid AS task_id, $5::int AS task_revision, $6::int AS attempt) subject
+    CROSS JOIN LATERAL (${verifiedBlockerSql}) blocker`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.attempt]);
   return result.rows[0]?.reason ?? undefined;
 }

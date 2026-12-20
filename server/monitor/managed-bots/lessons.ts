@@ -122,6 +122,8 @@ export interface RequirementFacts {
   /** Dedupe by group: the comparison columns the requirement names, or null when it asks for a dedupe without one. */
   dedup?: { columns: string[] | null };
   csvHeader?: true;
+  jsonField?: true;
+  exitCode?: true;
 }
 
 // A dedupe asked in plain words, not one that is ruled out ("不用去重", "无需去重", "别去重").
@@ -154,6 +156,8 @@ export function requirementFacts(spec: string, checks: readonly Check[]): Requir
     if (last && !NEGATED.test(spec.slice(Math.max(0, at - 4), at))) facts.dedup = { columns: null };
   }
   if (checks.some(c => c.kind === "csv_header")) facts.csvHeader = true;
+  if (checks.some(c => c.kind === "json_field")) facts.jsonField = true;
+  if (checks.some(c => c.kind === "exit_code")) facts.exitCode = true;
   return facts;
 }
 
@@ -185,6 +189,16 @@ export const TEMPLATES: readonly LessonTemplate[] = [{
   fill: f => f.csvHeader ? { mode: "filled", text: "交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。" } : undefined,
   examples: { spec: "导出订单，表头为 订单号、金额。", checks: [{ kind: "csv_header", path: "out.csv", columns: ["订单号", "金额"] }],
     file: "out.csv", pass: "订单号,金额\nA1,10\n", fail: "订单号,更新时间\nA1,2026-01-01\n" },
+}, {
+  id: "json.value", version: 1, item: item("json_field"),
+  fill: f => f.jsonField ? { mode: "filled", text: "交付前重新读取实际生成的 JSON，按本次要求逐项核对字段路径、类型和值。涉及外部变更时，另核对真实回执。" } : undefined,
+  examples: { spec: "生成 out.json，count 为数值 3。", checks: [{ kind: "json_field", path: "out.json", field: "count", equals: 3 }],
+    file: "out.json", pass: '{"count":3}', fail: '{"count":"3"}' },
+}, {
+  id: "command.inputs", version: 1, item: item("exit_code"),
+  fill: f => f.exitCode ? { mode: "filled", text: "先核对本次检查需要的入口文件、输入和授权。发现缺少权限或用量不足时，保留进度并说明阻碍。不要改验收脚本或用本地样例代替真实结果。" } : undefined,
+  examples: { spec: "检查程序正常退出。", checks: [{ kind: "exit_code", command: ["node", "check.mjs"], expected: 0 }],
+    file: "check.mjs", pass: "process.exit(0)", fail: "process.exit(1)" },
 }];
 const templateFor = (key: string | null) => TEMPLATES.find(t => t.item === key);
 
@@ -317,22 +331,24 @@ async function recordHit(tx: StoreTransaction, h: Hit): Promise<LessonHit> {
 export interface ReworkMiss { capability: string; taskId: string; revision: number; attempt: number; operationId?: string; learning: boolean }
 
 /**
- * A rework of (task, revision, attempt) started: each failed item of that attempt's committed acceptance is one fact,
+ * Each failed item of an independently checked attempt is one fact,
  * whichever job or round reports it (several config rounds on one acceptance stay one failure). The main Bot's
  * rework letter is not read: it belongs to this rework only (P0-02).
  */
-export async function recordReworkLesson(tx: StoreTransaction, m: ReworkMiss): Promise<LessonHit[]> {
+export async function recordReworkLesson(tx: StoreTransaction, m: ReworkMiss): Promise<(LessonHit & { checkKey: string })[]> {
   if (!m.learning || !CAPABILITY.test(m.capability)) return [];
   const result = (await tx.query<{ id: string; checks: CheckResult[] }>(`SELECT id,checks FROM monitor_task_acceptance_results WHERE ${scoped}
     AND task_id=$4 AND task_revision=$5 AND attempt=$6 AND verdict='FAILED'`, [...owner(tx), m.taskId, m.revision, m.attempt])).rows[0];
   if (!result) return [];
   const criteria = (await tx.query<{ checks: Check[] }>(`SELECT checks FROM monitor_task_acceptance_criteria WHERE ${scoped} AND task_id=$4 AND task_revision=$5`,
     [...owner(tx), m.taskId, m.revision])).rows[0];
-  const out: LessonHit[] = [];
-  for (const key of failedItems(criteria?.checks ?? [], result.checks).sort())
-    out.push(await recordHit(tx, { capability: m.capability, taskId: m.taskId, revision: m.revision, attempt: m.attempt, operationId: m.operationId ?? null,
+  const out = [];
+  for (const key of failedItems(criteria?.checks ?? [], result.checks).sort()) {
+    const hit = await recordHit(tx, { capability: m.capability, taskId: m.taskId, revision: m.revision, attempt: m.attempt, operationId: m.operationId ?? null,
       factKey: `acc:${result.id}:${key}`, sourceKind: "acceptance", acceptanceResultId: result.id, checkKey: key, contentDigest: sha(`${result.id}\n${key}`),
-      record: { origin: "acceptance", checkKey: key }, by: "server" }));
+      record: { origin: "acceptance", checkKey: key }, by: "server" });
+    out.push({ ...hit, checkKey: key });
+  }
   return out;
 }
 

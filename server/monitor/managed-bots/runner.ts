@@ -45,7 +45,7 @@ import { selectionForTask, selectionRuleWords, selectionTable } from "./selectio
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf, routerOf } from "./planner.ts";
 import { inputInstructions, type TaskInput } from "../task-inputs.ts";
-import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
+import { failedItems, FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
   answerPrompt, guessedTexts, improvePrompt, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
@@ -780,13 +780,14 @@ async function finish(deps: ManagedDeps, scope: StoreScope, job: StoredJob, resu
  * End the task for this revision without dispatching. Conditional on (revision, holder).
  * summary is what the owner reads; detail (internal reasons) goes to the audit log only.
  */
-async function failTask(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload, summary: string, from: string, detail?: string) {
+async function failTask(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload, summary: string, from: string, detail?: string, blocker?: "query" | "budget") {
   await deps.database.transaction(user, async tx => {
     if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
     const r = await tx.query(`UPDATE monitor_tasks SET status='FAILED',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
       AND id=$4 AND revision=$6 AND holder_seq=$7 AND status=$8`, [...owner(tx), p.taskId, summary.slice(0, 500), p.revision, p.holderSeq, from]);
     if (r.rowCount) await appendAudit(tx, { action: "task.managed.failed", objectType: "task", objectId: p.taskId, outcome: "FAILED",
-      details: { revision: p.revision, reason: (detail ?? summary).slice(0, 300) } });
+      details: { revision: p.revision, reason: (detail ?? summary).slice(0, 300),
+        ...(deps.learning && blocker ? { reviewItems: [blocker], attempt: p.attempt } : {}) } });
     // 2026-12-17: a task that stopped before moni named it (the model was down) still gets a name from its content.
     if (r.rowCount) await armTitle(tx, p.taskId);
   });
@@ -1440,6 +1441,29 @@ export async function verifyFrozen(criteria: CriteriaRow, since: number, options
   return { verdict: await verifyArtifacts(criteria.workspace_path, checks, since, undefined, opts), ...(now ? { inputs: now } : {}) };
 }
 
+// Record the independently judged items once, before the owner or planner decides
+// on a retry. Keep the verdict and the developer evidence even if the Bot's
+// learning store is unavailable. A rollback of the attempt discards both.
+async function learnFromFailure(tx: StoreTransaction, task: TaskRow, operationId: string, checks: Check[], results: CheckResult[]) {
+  await tx.query("SAVEPOINT failed_items");
+  try {
+    const bot = task.managed_bot_id && (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), task.managed_bot_id])).rows[0];
+    if (bot) {
+      const hits = await recordReworkLesson(tx, { capability: bot.capability, taskId: task.id, revision: task.revision,
+        attempt: task.attempt, operationId, learning: true });
+      if (hits.length) return hits.map(h => h.checkKey);
+    }
+  } catch {
+    await tx.query("ROLLBACK TO SAVEPOINT failed_items");
+    process.stderr.write("Could not record failed checks. Keeping the acceptance verdict.\n");
+  } finally {
+    await tx.query("RELEASE SAVEPOINT failed_items");
+  }
+  // If there is no capability record, the review can still count the symptom.
+  try { return failedItems(checks, results); } catch { return []; }
+}
+
 async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;
   const p = payloadOf(job);
@@ -1464,7 +1488,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (!ctx) return finish(deps, scope, job, { stale: true });
   if ("blocker" in ctx) return failTask(deps, user, job, p, ctx.blocker === "budget" ?
     "这项任务已达到用量上限，已停止重试。可在主对话中缩小任务范围后重新交办。" :
-    "未能读取监控记录，已停止重试。请让主助手申请对应数据源的只读权限后再继续。", "CHECKING");
+    "未能读取监控记录，已停止重试。请让主助手申请对应数据源的只读权限后再继续。", "CHECKING", undefined, ctx.blocker);
   const { task, criteria } = ctx;
   if (hasCommands(criteria.checks)) {
     const gate = await unisolatedGate(deps, user, p.taskId);
@@ -1525,8 +1549,13 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const key = [...owner(tx), p.taskId, p.revision, p.holderSeq];
     await tx.query(`UPDATE monitor_task_revisions SET acceptance=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND revision=$5`,
       [...owner(tx), p.taskId, p.revision, recorded.verdict]);
+    // A closed set of check keys for the local engineering review. Never use
+    // the human-readable failed names below (they can contain task data).
+    const reviewItems = deps.learning && recorded.verdict === "FAILED"
+      ? await learnFromFailure(tx, task, job.id, criteria.checks, recorded.checks) : undefined;
     await appendAudit(tx, { action: "task.acceptance." + recorded.verdict.toLowerCase(), objectType: "task", objectId: p.taskId,
       outcome: recorded.verdict === "PASSED" ? "SUCCEEDED" : "FAILED", details: { revision: p.revision, attempt: task.attempt,
+        ...(reviewItems ? { reviewItems: reviewItems.length ? reviewItems : ["other"] } : {}),
         failed: recorded.checks.filter(c => !c.ok).map(c => c.name).slice(0, 8) } });
     if (over) await appendAudit(tx, { action: "task.tokens.over", objectType: "task", objectId: p.taskId, outcome: "FAILED",
       details: { revision: p.revision, attempt: task.attempt, used: over.used, cap: over.cap } });
@@ -2000,13 +2029,6 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (planned.state === "pending") return wait(deps, user, job, 2_000, "正在分析漏检并安排改进", p);
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
   const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
-  // D6 / 飞轮 P0-02: the rework letter stays with this rework (reworkNote below). The capability's record gets the failed
-  // items of this attempt's committed acceptance, once whatever round or job reports them. A learning fault never stops the rework.
-  await database.transaction(user, async tx => {
-    const cap = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0]?.capability;
-    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, revision: p.revision, attempt: task.attempt, operationId: job.id,
-      learning: deps.learning });
-  }).catch(e => { process.stderr.write(`lesson not recorded (the rework goes on): ${e instanceof Error ? e.message : String(e)}\n`); });
   if (fix.kind === "rework") return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `第 ${round} 次返工，交给子 Bot`, {
     attempt: task.attempt + 1, reason: "rework", note: reworkNote(fix.message, failedEvidence),
     ...(task.thread_id ? { continueThread: task.thread_id } : {}) });

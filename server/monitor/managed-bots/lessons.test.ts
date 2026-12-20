@@ -76,6 +76,19 @@ describe("D6 lessons: pure parts", () => {
     expect(requirementFacts("按客户去重。\n\n【第 2 版修改，与上文冲突时以此为准】\n不用去重了", [fileCheck])).toEqual({});
     expect(requirementFacts("导出订单", [headerCheck])).toEqual({ csvHeader: true });
   });
+  it("only carries JSON and command reminders for matching frozen checks, without filenames or command text", () => {
+    const rows = ["v1:json_field", "v1:exit_code"].map((check_key, i) => ({ id: String(i), check_key, content_version: 1, state_version: 1 }));
+    const json: Check = { kind: "json_field", path: "private.json", field: "unshared", equals: 42 };
+    const command: Check = { kind: "exit_code", command: ["node", "private.js"], expected: 0 };
+    const brief = (checks: Check[]) => fitTemplates(rows, requirementFacts("JSON exit_code private.js", checks));
+    expect(brief([]).lines).toEqual([]);
+    expect(brief([json]).manifest.carried.map(c => c.template)).toEqual(["json.value"]);
+    expect(brief([command]).manifest.carried.map(c => c.template)).toEqual(["command.inputs"]);
+    const both = brief([command, json]);
+    expect(both.lines).toHaveLength(2);
+    expect(both.lines.join("")).not.toMatch(/private|unshared|42/);
+  });
+
   it("a line goes whole or not at all: at most 5 lines and 600 characters, one per template, never cut", () => {
     const rows = [ITEMS.selectionKeep, "v1:csv_header", ITEMS.selectionKeep].map((k, i) => ({ id: "l" + i, check_key: k, content_version: 1, state_version: 1 }));
     const both = fitTemplates(rows, { dedup: { columns: ["下单时间"] }, csvHeader: true });

@@ -9,6 +9,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
+import { observations } from "../flywheel/mechanism-review.ts";
 import { seedLocalFixture } from "../seed.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { MonitorDatabase } from "../store/database.ts";
@@ -1942,6 +1943,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const end = await accept("[卡住到底] 导出订单");
       const [asked] = await settle([end.id]);
       expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", summary: expect.stringContaining("没有订单库的读权限") });
+      // A final failed check counts before the user decides whether to rework.
+      expect(await q("SELECT DISTINCT attempt FROM monitor_lesson_hits WHERE task_id=$1", [end.id]))
+        .toContainEqual({ attempt: asked!.attempt });
+      expect((await database.transaction(user, observations)).filter(row => row.task === end.id))
+        .toContainEqual(expect.objectContaining({ attempt: asked!.attempt, passed: false, retried: false }));
       const { pendingItems } = await import("../notice-reminders.ts");
       expect((await database.transaction(user, pendingItems)).some(item => item.taskId === end.id)).toBe(false);
       expect(asked!.confirmation!.action).toMatchObject({ kind: "question", title: "子 Bot 说做不下去" });
@@ -2006,6 +2012,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.sub = sub; }
   }, 60_000);
 
+  it("keeps the verdict, retry and developer evidence if the Bot lesson store rejects a write", async () => {
+    const sub = fake.hooks.sub;
+    let draft = 0;
+    await pool.query(`ALTER TABLE monitor_lesson_hits ADD CONSTRAINT test_no_hits CHECK (capability <> 'review-fault')`);
+    try {
+      plans.set("[记录故障]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "核对数量类型" }
+        : { capability: "review-fault", subBot: spec("review-fault"),
+            acceptance: { checks: [{ kind: "json_field", path: "report.json", field: "count", equals: 3 }] } });
+      fake.hooks.sub = (soul, text, ws) => text.includes("[记录故障]")
+        ? { files: { "report.json": JSON.stringify({ count: ++draft === 1 ? "3" : 3 }) }, reply: "已生成" }
+        : sub(soul, text, ws);
+      const t = await accept("[记录故障] 生成 report.json，count 为数值 3");
+      expect((await settle([t.id], 60))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      expect(await q("SELECT 1 FROM monitor_improvement_records WHERE capability='review-fault'")).toEqual([]);
+      expect((await database.transaction(user, observations)).filter(row => row.task === t.id))
+        .toEqual([expect.objectContaining({ items: ["v1:json_field"], passed: true, retried: true })]);
+    } finally {
+      fake.hooks.sub = sub;
+      plans.delete("[记录故障]");
+      await pool.query("ALTER TABLE monitor_lesson_hits DROP CONSTRAINT test_no_hits");
+    }
+  }, 60_000);
+
   it("D6/D7: the same miss in two reworks is one lesson with hits 2, the next task carries it, the page shows it with the capability's scorecard; 作废 takes it out", async () => {
     const sub = fake.hooks.sub;
     const seen = new Set<string>();
@@ -2028,6 +2057,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
       }
       expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "没通过：CSV 表头和需求不一致", hits: 2 }]);
+      const review = (await database.transaction(user, observations)).filter(row => ab.includes(row.task));
+      expect(review).toHaveLength(2);
+      for (const row of review) expect(row).toMatchObject({ revision: 1, attempt: 1, items: ["v1:csv_header"], retried: true, passed: true });
+      const others = await database.transaction({ ...user, userId: "fixture-admin" }, observations);
+      expect(others.some(row => ab.includes(row.task))).toBe(false);
       const c = await accept("[档案] C 导出订单");
       expect((await settle([c.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
       expect(carried).toContain("交付前按这次的要求自检：\n- 交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。");
@@ -2147,6 +2181,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       for (const which of ["A", "B"]) {
         const t = await accept(`[关学习] ${which} 导出订单`);
         expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+        expect((await database.transaction(user, observations)).some(row => row.task === t.id)).toBe(false);
       }
       expect(await q("SELECT 1 FROM monitor_improvement_records WHERE capability='off-flow'")).toEqual([]);
       expect(await q("SELECT 1 FROM monitor_lesson_hits WHERE capability='off-flow'")).toEqual([]);

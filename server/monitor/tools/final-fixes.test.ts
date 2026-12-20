@@ -515,7 +515,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       await enqueueManaged(tx,"task.check",{taskId:t.id,revision:1,attempt:1,holderSeq:Number(row.rows[0]!.holder_seq)});
     });
     const jobs=await database.transaction(worker,tx=>claimJobs(tx,{workerId:"denied",limit:20,leaseMs:60000,kinds:["task.check"]}));
-    await processManagedJob({database,origin,root:"/nonexistent",learning:false,ledger:true},worker,jobs.find(j=>j.aggregate_id===t.id)!);
+    await processManagedJob({database,origin,root:"/nonexistent",learning:true,ledger:true},worker,jobs.find(j=>j.aggregate_id===t.id)!);
+    const { observations } = await import("../flywheel/mechanism-review.ts");
+    expect((await database.transaction(user, observations)).filter(row => row.task === t.id))
+      .toEqual([expect.objectContaining({ items: ["query"], attempt: 1, retried: false, passed: false })]);
+    expect(await q("SELECT 1 FROM monitor_lesson_hits WHERE task_id=$1",[t.id])).toEqual([]);
     expect(await q("SELECT status,summary FROM monitor_tasks WHERE id=$1",[t.id]))
       .toEqual([{status:"FAILED",summary:expect.stringContaining("只读权限")}]);
     expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='task.improve'",[t.id])).toEqual([]);

@@ -12,7 +12,9 @@ import { acceptTask, ensureMainSession } from "../tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { recordLesson as noteLesson } from "../tools/handlers.ts";
 import { openRevokeCard, recentChanges, revokeChange } from "../revoke.ts";
-import { checkName, verify } from "./acceptance.ts";
+import { observations } from "../flywheel/mechanism-review.ts";
+import { sandboxAvailable, sandboxFallback } from "../sandbox.ts";
+import { checkName, judge, verify } from "./acceptance.ts";
 import { selectionName, selectionProblem, type SelectionCheck } from "./selection.ts";
 import { selectionForTask } from "./selection-input.ts";
 import { improvePrompt, parseImprovement, type Check, type SubBotSpec } from "./spec.ts";
@@ -57,6 +59,14 @@ describe("飞轮 B: reviewed templates and per-item counting (pure)", () => {
         expect(line).toMatchObject({ mode: "filled" });
         expect(line.text).toContain("「下单时间」");
         expect(line.text).not.toContain("更新时间");
+        continue;
+      }
+      const check = t.examples.checks[0];
+      if (check?.kind === "exit_code" && !sandboxAvailable() && !sandboxFallback()) {
+        // Never enable command execution just for a test on an unsupported host.
+        const accepts = (exitCode: number) => judge(check, checkName(check), { exitCode, stdout: "", stderr: "", timedOut: false, sandboxed: true }).ok;
+        expect([accepts(0), accepts(1)]).toEqual([true, false]);
+        expect(t.fill(requirementFacts("", [check]))?.mode).toBe("filled");
         continue;
       }
       const ws = await mkdtemp(join(tmpdir(), "flyb-template-"));
@@ -223,6 +233,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: lessons ne
     const t2 = await bound(id, "导出订单 2", [headerCheck]);
     await failed(t2.id, [{ name: checkName(headerCheck), ok: false }], 1, id);
     expect(await rework("void-test", t2.id)).toEqual([expect.objectContaining({ id: server!.id, hits: 2, counted: true, invalidated: true })]);
+    // Historical acceptance evidence is still counted when the owner disables
+    // the corresponding reminder. These tasks predate the audit projection.
+    expect((await tx(observations)).filter(row => [t1.id, t2.id].includes(row.task)).map(row => row.items))
+      .toEqual([["v1:csv_header"], ["v1:csv_header"]]);
     // An old task finishing (passed, or ended by the owner) does not touch it.
     await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1", [t1.id]);
     await tx(t => retireAfterEnd(t, t1.id));

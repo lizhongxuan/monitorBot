@@ -65,7 +65,7 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
                 </div>
               </div>}</div>
             {asking !== l.id && <button className="sbr-ghost" aria-label={"作废：" + l.lesson} onClick={() => { setStatus(""); setAsking(l.id); }}>作废</button>}
-          </li>)}</ul> : <small>还没有。验收没通过、要返工时，{main} 会记一条。</small>}
+          </li>)}</ul> : <small>还没有。验收发现问题时，{main} 会记下没通过的检查。</small>}
           <small>{lessonsFoot(record)}</small>
         </section>
       }

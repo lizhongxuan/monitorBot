@@ -3294,7 +3294,7 @@ function roleBotPage(name){
   const voided=(r.voided?.[name]||[]).length;
   modal('子 Bot · '+name,`<div class="stack tight"><small>由 ${n} 管理 · 只读</small><p>${esc(b.role)}</p></div>
     <section class="stack tight"><div class="between"><h3>改进档案 ·「${esc(b.cap)}」这类活</h3><small>审过的检查按新任务的要求带上，最多 5 条 · 共 ${lessons.length} 条</small></div>
-    ${lessons.length?`<div>${lessons.map(row).join('')}</div>`:`<small>还没有。验收没通过、要返工时，${n} 会记一条。</small>`}
+    ${lessons.length?`<div>${lessons.map(row).join('')}</div>`:`<small>还没有。验收发现问题时，${n} 会记下没通过的检查。</small>`}
     <small>犯得多的在前。换了子 Bot，档案还在。连续 30 个同类活没再犯，会自动去掉。${voided?`另有 ${voided} 条已作废，在主会话说「撤回」可以放回来。`:''}</small></section>`,
     roleHost.botLinks(name)+btn('完成','close','primary'));
 }

@@ -12,6 +12,8 @@
 
 ## 本地开发
 
+[机制复盘](docs/个人助理/MonitorBot机制复盘.md)记录反复返工的原因和回归方法，也说明如何查看本机自动汇总的失败分布。
+
 - Node.js 26 LTS
 - PostgreSQL 18
 - 启动仅绑定本机端口的 PostgreSQL 测试实例：

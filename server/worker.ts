@@ -24,13 +24,14 @@ import { inspectNotificationReceipt, type ReceiptLookup } from "./monitor/notifi
 import { recoveryNotificationEnabled } from "./monitor/notification-policy.ts";
 import { MAX_BOT_SKILL_GUIDANCE_CHARS, parseSkillSnapshot, type SkillSnapshot } from "./monitor/skill.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
+import { refreshReview } from "./monitor/flywheel/mechanism-review.ts";
 import { initializeLocal } from "./monitor/personal.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
-import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
+import { TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_DISPATCH, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
 import { toolSweep } from "./monitor/tools/sweeps.ts";
 import { openInvestigation } from "./monitor/investigations.ts";
@@ -4470,7 +4471,20 @@ async function run(): Promise<void> {
   if (config.personal) await initializeLocal(database,config.personal);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
   const scopes = resolveWorkerScopes(config);
+  // A derived developer report must never block or retry a user job. Rebuild
+  // from committed facts after restart, or on the next sweep if disk I/O failed.
+  let retryReview = false;
+  const review = coalesced(async () => {
+    try {
+      await refreshReview(database, config);
+      retryReview = false;
+    } catch {
+      retryReview = true;
+      process.stderr.write("Local mechanism review unavailable. Will retry on sweep.\n");
+    }
+  });
   const sweep = async () => {
+    if (retryReview) review();
     for (const scope of scopes) {
       await reconcileInterruptedSubmissions(database, scope, 60_000);
       await reconcileInterruptedNotifications(database, scope, 60_000);
@@ -4501,8 +4515,11 @@ async function run(): Promise<void> {
   process.once("SIGINT", () => { stopping = true; });
   process.once("SIGTERM", () => { stopping = true; });
   // Task jobs wait on a slow local Bot; monitoring jobs must not queue behind them.
-  const handle = (scope: StoreScope, job: StoredJob, signal: AbortSignal) =>
-    processJob(database, scope, job, pool, config, botAdapter, signal);
+  review();
+  const handle = async (scope: StoreScope, job: StoredJob, signal: AbortSignal) => {
+    await processJob(database, scope, job, pool, config, botAdapter, signal);
+    if (job.kind === TASK_CHECK || (job.kind === TASK_DISPATCH && record(job.payload).reason === "rework")) review();
+  };
   // PA-15: task results become local reminders within seconds (reads monitor_tasks only).
   let scanning = false;
   const reminders = setInterval(() => {

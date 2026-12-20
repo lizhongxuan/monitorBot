@@ -685,6 +685,13 @@ export const scenarios = [
 
     const versionsBefore = await versions();
     const a = await handover("LA", true);
+    // Verify the local developer view independently of the next Bot brief.
+    const review = await until("rework appears in the developer report", async () => {
+      const text = await readFile(join(ctx.tmp, "monitor-home", "growth", "local", "机制复盘.md"), "utf8").catch(() => "");
+      return /\| 表格选行未通过 \| 1 \| \d+ \| \d+ \| [1-9]\d* \| [1-9]\d* \|/.test(text) && text;
+    }, { timeout: 15_000, every: 300 });
+    for (const privateValue of [a.workspace, a.task.id, "result.json", "LA1"]) assert(!review.includes(privateValue));
+    await writeFile(join(ctx.out,"review.md"), review);
     const lessonsAfterA = await lessons();
     const lesson = lessonsAfterA.find(l => l.origin === "acceptance" && l.check_key?.startsWith("v1:row_selection"));
     const [repair] = await ctx.sql(`SELECT output->'value'->>'message' AS m FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve' AND status='DONE'
@@ -747,6 +754,11 @@ export const scenarios = [
     const [counts] = await ctx.sql(`SELECT (SELECT count(*)::int FROM monitor_improvement_records) AS lessons, (SELECT count(*)::int FROM monitor_lesson_hits) AS hits`);
     const briefs = await ctx.sql(`SELECT attempt,carry,manifest->>'learning' AS learning,jsonb_array_length(coalesce(manifest->'carried','[]'::jsonb)) AS carried
       FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [t.id]);
+    if (process.env.FLYA_LEARNING === "0") {
+      await assert.rejects(stat(join(ctx.tmp, "monitor-home", "growth", "local", "机制复盘.md")), { code: "ENOENT" });
+      assert.deepEqual(counts, { lessons: 0, hits: 0 });
+      assert(briefs.length && briefs.every(b => b.learning === "false" && b.carried === 0));
+    }
     return row(c, { turnId: turn.id, injected: true, injections: s.log, learningOff: process.env.FLYA_LEARNING === "0", lessons: counts.lessons, hits: counts.hits,
       briefs, expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"], sha_at_delivery: live?.sha256 ?? null,
       // R3 P3-3: the sha the last pass judged, as S6 records it.
