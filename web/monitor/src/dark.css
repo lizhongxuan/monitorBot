@@ -671,14 +671,6 @@
     background: #0e121b;
   }
   /* sessions.css */
-  :root .task-actions .task-buttons button {
-    background: #0e121b;
-  }
-  /* sessions.css */
-  :root .task-actions .task-buttons button.mb-primary {
-    color: #f3f4f7;
-  }
-  /* sessions.css */
   :root .work-avatar {
     color: #f3f4f7;
     background: linear-gradient(145deg,#2b2376,#4d3bd5);

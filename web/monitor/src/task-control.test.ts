@@ -20,7 +20,7 @@ const card = (id = "c1", expiresAt = at(30), extra: Partial<TaskConfirmation> = 
   ({ id, revision: 1, expiresAt, action: { id: "a-" + id, turnId: "u1", kind: "permission", tool: "shell", input: "git merge", canAllow: true }, ...extra });
 
 describe("按钮状态机", () => {
-  it("每个状态的暂停、继续、修改与服务端规则一致", () => {
+  it("每个状态的暂停和继续与服务端规则一致", () => {
     const expected: Record<TaskStatus, [string, boolean, string]> = {
       QUEUED: ["pause", true, "暂停这件"], RUNNING: ["pause", true, "暂停这件"], NEEDS_CONFIRM: ["pause", true, "暂停这件"],
       PAUSING: ["pause", false, "暂停中…"], PAUSED: ["resume", true, "继续这件"], UNKNOWN: ["pause", false, "暂停这件"],
@@ -31,13 +31,12 @@ describe("按钮状态机", () => {
     for (const s of TASK_STATUSES) {
       const c = taskControls({ status: s }, null);
       expect([c.primary.kind, c.primary.enabled, c.primary.label], s).toEqual(expected[s]);
-      expect(c.revise.enabled, s).toBe(s !== "CANCELLED");
+      expect(c).not.toHaveProperty("revise");
     }
   });
   it("命令进行中时全部按钮禁用，暂停显示正在暂停", () => {
     const c = taskControls({ status: "RUNNING" }, "pause");
     expect(c.primary).toMatchObject({ enabled: false, label: "暂停中…" });
-    expect(c.revise.enabled).toBe(false);
     // O6/P8: before the receipt the note says 暂停中, and never 执行端 (G1).
     expect(taskControls({ status: "PAUSING" }, null).note).toBe("暂停中，停下了告诉你。");
     expect(taskControls({ status: "PAUSED" }, "resume").primary).toMatchObject({ enabled: false, label: "正在继续…" });

@@ -1,4 +1,4 @@
-import { eventTitleSql, patrolTitleSql, quotedCheck } from "../../monitor/incident.ts";
+import { eventTitleSql, patrolTitleSql, quotedCheck, readGapSql } from "../../monitor/incident.ts";
 import { trimRequest } from "../../monitor/task-handoff.ts";
 import {stopRequest} from "./stop-request.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
@@ -205,7 +205,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       JOIN tickets t ON t.id=n.ticket_id AND t.project_id=p.project_id AND t.organization_id=p.organization_id
       JOIN monitor_events e ON e.id=t.event_id AND e.project_id=p.project_id AND e.organization_id=p.organization_id
       WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3 AND p.chat_id=$4
-        AND n.channel='in-app' AND n.status<>'SILENCED'
+        AND n.channel='in-app' AND n.status<>'SILENCED' AND NOT ${readGapSql('e')}
       UNION ALL
       SELECT v.result_id,NULL,NULL,
         -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after the pass is not told as done (verified-files-sql.ts).

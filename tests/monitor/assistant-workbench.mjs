@@ -337,7 +337,7 @@ try {
   // A task in the address that is not in the list is never swapped for another one (its controls would act on that one).
   await page.evaluate(() => { location.hash = "#tasks/t/00000000-0000-4000-8000-000000000999"; });
   await page.locator(".task-reader").getByText("列表中找不到这件任务").waitFor();
-  assert.equal(await page.locator(".task-reader .task-actions, .task-reader h1").count(),0);
+  assert.equal(await page.locator(".task-reader .task-command, .task-reader h1").count(),0);
   assert.equal(await page.locator(".task-dock").count(), 0);
   await page.locator(".task-reader").getByRole("button",{name:"返回任务列表"}).click();
   assert.equal(new URL(page.url()).hash, "#tasks");

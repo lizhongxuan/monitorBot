@@ -92,7 +92,7 @@ try {
   assert.deepEqual(first.event.github,{repo,sha:"a".repeat(40),previous:null,baseline:true});
   assert.equal(first.ticket,null);
   await state("监控中");
-  await card.getByText("采集说明与记录",{exact:true}).click();
+  await card.getByText("检查记录",{exact:true}).click();
   assert.equal(await card.getByRole("link").first().getAttribute("href"), "https://github.com/"+repo+"/commit/"+"a".repeat(40));
   await shot("live");
   await page.setViewportSize({width:360,height:780});

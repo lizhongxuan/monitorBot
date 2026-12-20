@@ -6,6 +6,7 @@
 // The block is data, never an instruction (plan v2 R1): it names no task (the
 // report is bound to the sendId's attempt by the caller), and it never changes
 // the verdict (R2). Anything wrong voids the whole block; nothing is half-read.
+import type { CheckResult } from "../managed-bots/acceptance.ts";
 import type { StoreTransaction } from "../store/types.ts";
 
 export const REPORT_INFO = "moni-report";
@@ -157,16 +158,18 @@ export async function recordReport(tx: StoreTransaction, key: { taskId: string; 
 export const ASK_CARD = "moni-ask:";
 export const askCardId = (key: { taskId: string; revision: number; attempt: number }) => `${ASK_CARD}${key.taskId}:${key.revision}:${key.attempt}`;
 
-/**
- * After a FAILED verdict only: should this attempt go to the owner instead of a
- * rework? Yes when the sub-Bot said it is blocked, the first time in this
- * revision; from the second blocked on, a failure is an ordinary failure, so a
- * sub-Bot cannot dodge reworks by always saying blocked.
- */
-export async function blockedRoute(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }): Promise<{ why: string } | undefined> {
-  const rows = (await tx.query<{ attempt: number; why: string; why_clipped: number }>(`SELECT attempt,why,why_clipped FROM monitor_task_reports
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND status='blocked' AND attempt<=$6 ORDER BY attempt`,
-    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.attempt])).rows;
-  // P1-1: a clipped reason says so on the card.
-  return rows.length === 1 && rows[0]!.attempt === key.attempt ? { why: rows[0]!.why + clippedNote(rows[0]!.why_clipped) } : undefined;
+/** Keep the current reason. Stop a retry loop only with consecutive, independently verified file evidence. */
+export async function blockedRoute(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }, failed: CheckResult[]) {
+  const [current, previous] = (await tx.query<{ attempt: number; why: string; why_clipped: number; checks: CheckResult[] }>(`
+    SELECT r.attempt,r.why,r.why_clipped,a.checks
+    FROM monitor_task_reports r JOIN monitor_task_acceptance_results a
+      USING (organization_id,project_id,user_id,task_id,task_revision,attempt)
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5
+      AND r.status='blocked' AND a.verdict='FAILED' AND r.attempt BETWEEN $6::integer-1 AND $6::integer
+    ORDER BY r.attempt DESC`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.attempt])).rows;
+  if (current?.attempt !== key.attempt) return;
+  const prior = previous?.checks.filter(c => !c.ok) ?? [];
+  const unchanged = failed.length > 0 && failed.length === prior.length && failed.every((c, i) =>
+    c.path && c.sha256 && c.name === prior[i]?.name && c.path === prior[i]?.path && c.sha256 === prior[i]?.sha256);
+  return { why: current.why + clippedNote(current.why_clipped), unchanged };
 }

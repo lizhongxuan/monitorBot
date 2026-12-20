@@ -1118,6 +1118,8 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .work-state[data-status=running]:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--blue);animation:work-pulse 1.4s ease-in-out infinite}
 @keyframes work-pulse{50%{opacity:.35}}
 .work-item[data-status=failed] .work-head strong{color:var(--red)}
+.work-item[data-status=failed] .work-head .grow{grid-template-rows:22px auto}
+.work-item[data-status=failed] .work-line{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .work-detail{margin:0 0 8px 40px;padding:10px 12px;border-radius:10px;background:var(--soft);display:grid;gap:8px;font-size:13px}
 .work-detail[hidden]{display:none}
 .work-item[data-status=ask] .work-detail{background:none;padding:2px 0 0}
@@ -1222,8 +1224,6 @@ details.source-details>summary:is(:hover,:focus-visible),details.source-details[
 .bot-conn h3{font-size:14px}
 .chat-main .chat-bubble.out:has(.answered-tag){flex-direction:column;align-items:flex-end}
 .chat-main .answered-tag{font-size:12px;color:var(--muted);text-align:right}
-.task-now-top{margin:0;font-size:13.5px;color:var(--text);line-height:1.6}
-.task-now-top b{color:var(--ink);font-weight:600}
 .work-tool-name{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;font-size:13px}
 .work-tool-name code{color:var(--muted)}
 .work-tool-name [data-ok=false]{color:var(--red);font-weight:550}
@@ -3557,7 +3557,7 @@ const taskSteps=j=>j.log||[];
 const taskStep=(r,j)=>{
   const w=taskNow(j);
   if(!w)return '还没开始';
-  return `${w.name} · ${['已完成','失败','已取消'].includes(jobStatus(j))?w.line||w.title:w.title}`;
+  return `${w.name} · ${['已完成','失败','已取消','未完成'].includes(jobStatus(j))?w.line||w.title:w.title}`;
 };
 function taskAccept(j){
   const known=roleHost.accept[j.id];
@@ -3611,7 +3611,7 @@ const WORK_SEED={
       io:{input:{text:'{"command": "npm test -- export", "cwd": "~/MonitorBot/workspace/JOB-2", "env": {"NPM_TOKEN": "npm_****9f2c", "DEEPSEEK_API_KEY": "sk-****abcd"}}'},
       output:{text:'> monitor-demo@1.4.0 test\n> vitest run export\n\n RUN  v3.2.4 ~/MonitorBot/workspace/JOB-2\n\n ✓ src/export/orders.test.ts > 导出订单号列 3ms\n ✓ src/export/orders.test.ts > 导出金额列 2ms\n ✗ src/export/orders.test.ts > 客户名为空时留空 4ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  src/export/orders.test.ts > 客户名为空时留空\nAssertionError: expected undefined to be \'\'\n\n- Expected\n+ Received\n\n- ""\n+ undefined\n\n ❯ src/export/orders.test.ts:41:28\n\n Test Files  1 failed (1)\n      Tests  1 failed | 2 passed (3)\n   Start at  10:48:02\n   Duration  8.37s'}}}),
     W('B4','10:49','done','交回结果','附上第一行报错：期望空字符串，实际 undefined',{self:true,text:'export.test.ts › 客户名为空时留空\nExpected: ""\nReceived: undefined'}),
-    W('moni','10:49','failed','验收：2 项里 1 项没过（第 1 次）','看到：客户名为空时这一列是 undefined。要求：留空',{text:'看到：测试看护跑出 2/3，「客户名为空时留空」没过，这一列写成了 undefined。\n要求：没有客户名的就留空（你的原话「没有客户名的就留空，别编」）。\n→ 让代码助手返工，这是第 1 次，最多 2 次。',
+    W('moni','10:49','failed','客户名为空时没有留空','已交回修正，其他检查通过',{text:'看到：测试看护跑出 2/3，「客户名为空时留空」没过，这一列写成了 undefined。\n要求：没有客户名的就留空（你的原话「没有客户名的就留空，别编」）。\n→ 让代码助手返工，这是第 1 次，最多 2 次。',
       checks:[{name:'导出测试全部通过',ok:false,note:'看到 2/3'},{name:'orders.csv 第二列是「客户名称」',ok:true}]}),
     W('moni','10:50','done','让「代码助手」返工（第 1 次）','空值写空字符串，不写 undefined',{text:'测试看护跑出来：客户名为空时这一列是 undefined。改成空字符串，再交回。返工最多 2 次，用完还不过，就来问你。'}),
     W('B3','10:51','done','操作授权','你同意了',{answered:'已允许这次调用'}),
@@ -3626,7 +3626,7 @@ const WORK_SEED={
     W('B6','09:32','failed','读日历 · 没有权限','系统拒绝：这台电脑没给日历访问权限',{tool:'calendar_read',ok:false,okNote:'系统拒绝访问日历',ms:'0.3 秒',
       io:{input:{text:'{"from": "2026-12-18T00:00", "to": "2026-12-18T23:59"}'},output:{text:'Error: 没有日历访问权限（系统设置 › 隐私与安全性 › 日历 里没有勾上本机助手服务）'}}}),
     W('B6','09:33','done','汇报：读不到日历','没写出待办文件',{self:true,text:'读不到日历：系统没给权限。没写出待办文件。'}),
-    W('moni','09:34','failed','验收：2 项都没过（第 1 次）','看到：待办文件不存在。要求：明天每个日程一条待办',{text:'看到：~/Documents/待办/2026-12-18.md 不存在。\n要求：明天每个日程一条待办。\n→ 让日常助手返工，换个读法：找下载文件夹里导出的 .ics 文件。这是第 1 次，最多 1 次。',
+    W('moni','09:34','failed','没有找到待办文件','还有 1 项需要核对，展开查看原因',{text:'看到：~/Documents/待办/2026-12-18.md 不存在。\n要求：明天每个日程一条待办。\n→ 让日常助手返工，换个读法：找下载文件夹里导出的 .ics 文件。这是第 1 次，最多 1 次。',
       checks:[{name:'~/Documents/待办/2026-12-18.md 存在',ok:false,note:'没有这个文件'},{name:'明天每个日程一条待办，带开始时间',ok:false,note:'0 条'}]}),
     W('moni','09:34','done','让「日常助手」返工（第 1 次）','换个读法：找下载文件夹里导出的 .ics',{text:'日历读不了，先找 ~/Downloads 里有没有导出的 .ics 文件，有就从它读明天的日程。'}),
     W('B6','09:36','failed','找导出的日历文件 · 没找到','~/Downloads 里没有 .ics 文件',{tool:'list_dir',ok:true,okNote:'找了，0 个文件',ms:'0.1 秒',
@@ -3796,18 +3796,9 @@ function workGroupHtml(j,g){
     ${hidden?`<button type="button" class="link work-more" data-do="roleWorkMore:${j.id}-${g.who}">前面还有 ${hidden} 项 · 展开</button>`:''}
     <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}${current}</ol></section>`;
 }
-// U2、U5、U7：任务头一句话说现在到哪。和列表第二行、moni 答「做到哪了」用同一个来源（taskStep）。
-// 做不下去的任务写那张卡的标题（主会话卡、这里、moni 的话是同一句）。
-function taskNowTop(r,j){
-  const blk=mainChat().messages.find(m=>m[2]==='blocked'&&m[3][0]===j.id)?.[3]?.[5];
-  if(blk&&r.status!=='运行中')return `<b>${esc(blk)}</b>`;
-  const s=r.status,lead=s==='已完成'?'结果':s==='失败'?'没做成':s==='已暂停'?'停在':s==='等你决定'?'在等你':'现在';
-  return `<b>${lead}：</b>${esc(taskStep(r,j))}`;
-}
 function taskDetail(t){
   const r=subInfo(t),j=jobFor(t.ref),groups=taskWork(j);
-  const control=j.agent&&['运行中','排队'].includes(j.state)?btn('暂停这件','roleTaskPause:'+j.id):j.agent&&j.state==='已暂停'?btn('继续这件','roleTaskPause:'+j.id):'';
-  const actions=control&&`<div class="actions">${control}<span class="dock-note" role="status" aria-live="polite"></span></div>`;
+  const control=j.agent&&['运行中','排队','等你决定','已暂停'].includes(j.state)?link(j.state==='已暂停'?'继续':'暂停','roleTaskPause:'+j.id):'';
   // 第三层：工作项详情（#tasks/all/<任务>/w/<项>）。找不到这一项（比如已不在了）就回到工作项列表。
   const item=workSel&&workDetailHtml(j,r,groups,workSel);
   if(item)return {body:item};
@@ -3816,9 +3807,8 @@ function taskDetail(t){
   const info=ui.taskInfo?.[j.id],ask=groups.some(g=>g.items.some(x=>x.status==='ask'));
   const tlink=(k,l)=>`<button type="button" class="link" data-do="roleTaskInfo:${j.id}.${k}" aria-expanded="${info===k}" aria-controls="task-info-${j.id}">${l}</button>`;
   return {body:`<div class="task-card">
-      <div class="task-headline"><h1 tabindex="-1">${esc(r.title)}</h1><span class="task-links">${tlink('goal','目标')}${j.mainQuery?'':tlink('accept','验收')}${ask?link('待回复','roleTaskAskJump:'+j.id,'task-ask-link'):''}</span></div>
-      <p class="task-now-top">${taskNowTop(r,j)}</p>${actions}
-      ${info?`<div class="task-info" id="task-info-${j.id}" role="region" aria-label="${info==='goal'?'目标':'验收'}">${info==='goal'?`<p class="task-goal">${esc(j.goal||t.brief||j.config?.condition||'（没写目标）')}</p>`:`<p>${esc(taskAccept(j))}</p>`}</div>`:''}</div>
+      <div class="task-headline"><h1 tabindex="-1">${esc(r.title)}</h1><span class="task-links">${tlink('goal','目标')}${j.mainQuery?'':tlink('accept','验收')}${control}${tlink('more','更多')}${ask?link('待回复','roleTaskAskJump:'+j.id,'task-ask-link'):''}</span></div>
+      ${info?`<div class="task-info" id="task-info-${j.id}" role="region" aria-label="${info==='goal'?'目标':info==='more'?'更多':'验收'}">${info==='more'?`<p>${esc(botLabel(j.bot))} · ${esc(jobStatus(j))}</p>`:info==='goal'?`<p class="task-goal">${esc(j.goal||t.brief||j.config?.condition||'（没写目标）')}</p>`:`<p>${esc(taskAccept(j))}</p>`}</div>`:''}</div>
     <div class="work">${groups.map(g=>workGroupHtml(j,g)).join('')}</div>`};
 }
 // 打开着的工作项（第三层）和进去前列表滚到的位置。地址 #tasks/all/<任务>/w/<项>，刷新不丢。
@@ -3860,7 +3850,7 @@ function taskPause(id){
   if(!j?.agent)return;
   const note=text=>{(j.controls??=[]).push([now(),text]);j.updatedAt=Date.now()};
   // O6/P8：发出暂停到收到停下的回执之间只写「暂停中」，仍在进行中组；回执到了才进已暂停组、写「停了」。
-  if(['运行中','排队'].includes(j.state)){j.state='暂停中';note('你让这件停一下，暂停中');
+  if(['运行中','排队','等你决定'].includes(j.state)){j.state='暂停中';note('你让这件停一下，暂停中');
     setTimeout(()=>{if(j.state!=='暂停中')return;j.state='已暂停';note(`停了：停在「${taskNow(j)?.title||'当前这一步'}」这一步。已有的东西在 ~/MonitorBot/workspace/${j.id}，点「继续这件」从这一步接着做，不用重做。`);save();render(true)},1200)}
   else if(j.state==='已暂停'){j.state='运行中';note('你让这件继续')}
   else return;
@@ -4661,13 +4651,6 @@ const _liveAction=roleAction;roleAction=(key,id,arg)=>key==='roleLiveSet'?liveSe
 // 任务详情：这次交办的两项（挑流程、新建的检查）。有截止时顶上写跟进到几点；到 10:00 检查停掉，
 // 摘要写「到了你说的时间，不再检查」；你在任务页停了检查也算结束。只停这次随关联新建的那条，别的任务不受影响。
 roleHost.accept[LIVE_JOB]='挑流程：退款、查单各跑一遍都通过才建议。检查：每 5 分钟跑一次，写明了截止就到点停';
-const _liveNowTop=taskNowTop;
-taskNowTop=(r,j)=>{
-  if(j?.id!==LIVE_JOB||db.live?.thu!=='ok')return _liveNowTop(r,j);
-  const end=db.live.end;
-  if(end==='before'&&db.live?.fri==='choice')return '<b>已改选：</b>以你的新选择为准，原检查仍按设置提醒';
-  return end==='before'?`<b>跟进中：</b>到明天 10:00 为止，每 5 分钟检查一次`:`<b>已结束：</b>${end==='stop'?'你停了检查，不再跟进':end==='off'?'检查停了，不再跟进':'到了你说的时间，不再检查'}`;
-};
 Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
   const L=db.live||{},late=L.fri==='late',mid=L.fri==='mid',linked=L.thu==='ok',ask=linked?LIVE_ASK:LIVE_ASK_NODL;
   const items=[
@@ -5360,7 +5343,7 @@ function expireSilence(time){
 // 站内提醒的标题直接打开对应记录，通知原文和排查过程按需展开。
 // 正常的首次检查只在监控记录中保留，旧链接可查看当时的提交。
 // 变化时在正文展示上次和本次提交，并提供 GitHub 对比。编号和投递过程折叠。
-// 读取中断和恢复分别即时提醒，标题点开对应检查。巡检报告在本机提醒的「看详情」里。
+// 读取中断和恢复按时段合并在监控记录中。订阅的业务变化仍即时提醒，授权和需处理的故障保留。
 // 引用后携带这次检查的证据，已处理的工具请求只在审核历史展示细节。
 function eventDetail(e,inChat=false){
   const c=e.version,s=specs[c.type],id=e.id;
@@ -5435,15 +5418,17 @@ function publicWatchExample(){
     draft:['尚未开始','还需确认提醒条件和定时读取。','ready','确认提醒条件'],
     ready:['尚未开始','提醒条件已确认，尚未定时读取。','first','允许采集并开始监控'],
     first:['等待首次检查','已安排首次检查，暂时没有读到提交编号。','live','模拟检查完成'],
-    live:['监控中','今天 14:05 读到 a91c3e2，和前一次相同。下次计划 14:10。','paused','暂停监控'],
+    live:['监控中','上次检查 14:05 · 下次 14:10','paused','暂停监控'],
     paused:['已暂停','暂停期间不再安排检查。恢复后与上次的提交编号比较。','resuming','恢复监控'],
     resuming:['等待恢复检查','已重新安排检查，尚未取得新的提交记录。','live','模拟检查完成']
   }[state];
   return `<article class="box stack"><div class="between"><strong>GitHub · example/project</strong>${pill(status,state==='live'?'green':'amber')}</div>
     <p>每 5 分钟检查默认分支，最新提交变化时在应用内提醒你。</p>
-    <p>${detail}</p><small>匿名读取公开仓库，只保留仓库名和提交编号。首次记录基准，不发提醒。电脑关机期间不检查。</small>
-    <div class="row">${btn(label,'publicWatch:'+next,'primary compact')}</div>
-    <details><summary>采集说明</summary>不下载代码，不保存作者或提交说明。两次检查之间的多次提交只比较最新一条。<details><summary>版本与高级设置</summary>提醒条件 · v1　采集方式 · v1</details></details></article>`;
+    <div class="between"><small>${esc(detail)}</small>${btn(label,'publicWatch:'+next,'compact')}</div>
+    <details><summary>检查记录</summary>
+      ${['live','paused','resuming'].includes(state)?'<p>14:05　最新提交 a91c3e2</p><p>13:15 至 13:25　读取中断，已恢复。期间的变化无法确认。</p>':''}
+      <p>匿名只读公开仓库，不下载代码。首次检查不提醒，后续只比较最近一条提交。电脑关机时不检查。</p>
+      <details><summary>版本与高级设置</summary>提醒条件 · v1　采集方式 · v1</details></details></article>`;
 }
 function library(){
   const nav=tabs([['rules','监控列表'],['requests','监控需求'],['gaps','监控缺口',db.gaps.filter(g=>!g.closed&&!g.rejected).length],['catalog','能力目录']]);

@@ -1878,12 +1878,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     }
   });
 
-  it("PA-21 L2 / R10: a blocked report never changes the verdict; after a FAILED check the main Bot reworks with the sub-Bot's words, the owner is asked only once the reworks are used up", async () => {
+  it("PA-21 L2 / R10: a blocked report never changes the verdict; after a FAILED check the main Bot reworks with the sub-Bot's words, stop early only for unchanged file evidence", async () => {
     ledger = true;
     const sub = fake.hooks.sub;
     let calls = 0;
     const said = "```moni-report\n{\"status\":\"blocked\",\"why\":\"没有订单库的读权限\"}\n```";
     const improvePrompts: string[] = [];
+    plans.set("[原件未变]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "核实分支来源" }
+      : text.includes("写一句给主人看的结论") ? { plain: "没有配置权限" }
+      : { title: "[原件未变] 核对分支", capability: "order-export", subBot: null,
+        acceptance: { checks: [{ kind: "json_field", path: "branch-update.json", field: "branch", equals: "release" }] } });
     plans.set("[卡住]", text => text.includes("没有通过服务端的独立验收") ? (improvePrompts.push(text), { kind: "rework", message: "再试一次" })
       : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } });
     // Design round 11: moni writes the card's one plain line ([卡住到底]); for [卡住白话坏] it never gives a usable one.
@@ -1896,6 +1900,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     plans.set("[说卡住但做完了]", () => ({ capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
     fake.hooks.sub = (soul, text, ws) => {
+      if (text.includes("[原件未变]") || text.includes("核实分支来源")) return {
+        files: { "branch-update.json": JSON.stringify({ branch: null }) },
+        reply: "无法确认。\n" + said.replace("没有订单库的读权限", text.includes("核实分支来源") ? "没有配置权限" : "无法读取分支") };
       if (text.includes("[说卡住但做完了]")) return { files: { "orders.csv": header(["订单号"]) }, reply: "做完了\n" + said };
       if (text.includes("[卡住到底]") || text.includes("[卡住白话坏]")) return { reply: "做不下去了。\n" + said };
       if (!text.includes("[卡住]") && !text.includes("再试一次")) return sub(soul, text, ws);
@@ -1904,6 +1911,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return calls >= 3 ? { files: { "orders.csv": header(["订单号"]) }, reply: "这次做完了" } : { reply: "做不下去了。\n" + said };
     };
     try {
+      const stuck = await accept("[原件未变] 导出 branch-update.json，字段 branch 为 release");
+      const [paused] = await settle([stuck.id]);
+      expect(paused).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", attempt: 2,
+        summary: expect.stringContaining("没有配置权限") });
+      expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [stuck.id])).toHaveLength(1);
+      expect((await api("POST", `/tasks/${stuck.id}/confirmations/${paused!.confirmation!.id}`,
+        { behavior: "answer", message: "再返工一次" })).statusCode).toBe(200);
+      expect((await settle([stuck.id]))[0]).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", attempt: 3 });
+      expect(await q("SELECT rework_granted FROM monitor_task_acceptance_criteria WHERE task_id=$1", [stuck.id]))
+        .toEqual([{ rework_granted: 0 }]);
       // Saying blocked while the evidence passes: the evidence wins.
       const ok = await accept("[说卡住但做完了] 导出订单");
       expect((await settle([ok.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });

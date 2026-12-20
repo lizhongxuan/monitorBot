@@ -1542,16 +1542,13 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       [...owner(tx), randomUUID(), task.managed_bot_id, samplePrefix + redactSecrets(scopedBrief((await assignmentFor(tx, p.taskId, p.revision))?.brief) ?? taskInstruction(task.spec)),
         JSON.stringify(criteria.checks), p.taskId, p.revision, ctx.inputs ? inputsDir(p.taskId, p.revision) : null, JSON.stringify(files),
         requestDigest(criteria.checks)]);
-    // PA-21 L2: only after a FAILED verdict, a sub-Bot that said it cannot go on goes to the owner
-    // (no rework spent), the first time per revision; later it is an ordinary failure (plan v2 R2).
-    const blocked = deps.ledger ? await blockedRoute(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }) : undefined;
+    // Give the main Bot a chance to fix a blocked attempt. Repeating the same failed artifact
+    // needs an owner's decision, even if the automatic retry budget has room left.
+    const blocked = deps.ledger ? await blockedRoute(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, failed) : undefined;
     const allowed = criteria.rework_budget + criteria.rework_granted;
-    // R10 (real base): a sub-Bot said "做不下去" after one failed check and the owner got the card at once, with the
-    // rework budget untouched. Its words now go to the main Bot with the verifier's reasons; only once the reworks are
-    // used up does the owner get "子 Bot 说做不下去".
-    if (blocked && rework >= allowed) {
+    if (blocked && (rework >= allowed || blocked.unchanged)) {
       await appendAudit(tx, { action: "task.blocked.routed", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
-        details: { revision: p.revision, attempt: task.attempt } });
+        details: { revision: p.revision, attempt: task.attempt, unchanged: blocked.unchanged } });
       return askOwner(tx, deps.root, task, where, key, rework, why, blocked.why);
     }
     if (rework < allowed) {
@@ -1692,9 +1689,12 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
       [...owner(tx), taskId, again ? "QUEUED" : "FAILED", JSON.stringify(rest), again ? "按你的决定再返工一次" : endSummary]);
     if (again) {
-      await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1 WHERE task_id=$1 AND task_revision=$2`, [taskId, task.revision]);
       const rounds = (await tx.query<{ n: number }>(`SELECT count(DISTINCT round)::int AS n FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose='improve'`,
         [taskId, task.revision])).rows[0]!.n;
+      // An unchanged artifact can pause us before the budget runs out. Use the
+      // existing round then, so "再返工一次" cannot silently grant an extra one.
+      await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1
+        WHERE task_id=$1 AND task_revision=$2 AND rework_budget+rework_granted<=$3`, [taskId, task.revision, rounds]);
       await enqueueManaged(tx, TASK_IMPROVE, { taskId, revision: task.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: task.attempt, round: rounds + 1 });
     }
     if (!again) await dropUnreachedSamples(tx, taskId, task.revision);

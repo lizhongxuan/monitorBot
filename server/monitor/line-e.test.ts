@@ -8,8 +8,9 @@ import type { AppConfig } from "../config.ts";
 import type { OpenMausBotAdapter } from "./adapters/openmausbot/index.ts";
 import { changeStrategy, linkRequestTask } from "./monitor-strategy.ts";
 import { MODEL_JOB_KINDS } from "./model-budget.ts";
+import { listReminders } from "./local-reminders.ts";
 import { eventFacts, quotedCheck } from "./incident.ts";
-import { PATROL_REMAP, PATROL_RUN, detectFieldChange, enqueuePatrol, ensureFixTask, runPatrol } from "./patrol.ts";
+import { PATROL_REMAP, PATROL_RUN, detectFieldChange, enqueuePatrol, ensureFixTask, notifyFault, runPatrol } from "./patrol.ts";
 import { createRemapGrant, isFieldRemapOnly, renameRuleFields, revokeRemapGrant, runFieldRemap } from "./field-remap.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { acceptTask } from "./tasks.ts";
@@ -188,7 +189,7 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(await f.database.transaction(f.scope, (tx) => enqueuePatrol(tx, new Date("2026-12-15T10:05:00Z")))).toBe(true);
   });
 
-  it("PA-16: silent stop is reported (impact, last trusted time, gap) before one repair task; merged later; recovery lists the missing span", async () => {
+  it("PA-16: silent stop stays on the monitor, merges, recovers and never starts a chat task", async () => {
     const s = await scenario("silent", [build("s-1", { durationMs: 10 })]);
     const task = await newTask("silent");
     await q("INSERT INTO monitor_task_monitors (organization_id, project_id, rule_id, user_id, task_id) VALUES ($1,$2,$3,$4,$5)",
@@ -209,28 +210,15 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
       trustedAt:fault.lastTrustedAt,failedAt:null,recoveredAt:null,missing:null,reason:"超过预定时间还没有读到新数据。",
     }});
     expect(fault.impact).toMatchObject({ rules: [{ ruleId: s.ruleIds[0] }], tasks: [{ taskId: task.id }] });
-    const report = (await q<{ reason: string; at: Date }>(`SELECT n.summary->>'reason' AS reason, n.created_at AS at FROM notifications n JOIN tickets t ON t.id=n.ticket_id
-       JOIN monitor_events e ON e.id=t.event_id WHERE e.event_key=$1`, [`patrol:${fault.id}`]))[0]!;
-    expect(report.reason).toMatch(/影响：规则「规则 silent 1」；T-\d+/);
-    expect(report.reason).toContain("最后可信时间：");
-    expect(report.reason).toContain("缺口：");
-    const fix = (await q<{ taskId: string; at: Date }>(`SELECT x.task_id AS "taskId", t.created_at AS at FROM monitor_fault_fix_tasks x
-       JOIN monitor_tasks t ON t.id=x.task_id WHERE x.fault_id=$1`, [fault.id]))[0]!;
-    // The patrol covers every collector of the project; earlier tests' collectors may add their own faults.
-    expect(first.fixTasks).toContain(fix.taskId);
-    expect(new Date(fix.at).getTime()).toBeGreaterThanOrEqual(new Date(report.at).getTime());
-    // The alert reaches the owner as a reminder naming the original task.
-    await drain(["notification.deliver"]);
-    expect(await q(`SELECT r.task_id AS "taskId" FROM monitor_reminders r JOIN notifications n ON n.id=r.notification_id
-       JOIN tickets t ON t.id=n.ticket_id JOIN monitor_events e ON e.id=t.event_id WHERE e.event_key=$1 AND r.user_id=$2`,
-    [`patrol:${fault.id}`, f.scope.userId])).toEqual([{ taskId: task.id }]);
-    // Same fault again: merged, no new report, no second repair task.
+    expect(await notices("采集 silent")).toBe(0);
+    expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [fault.id])).toHaveLength(0);
+    // Same fault again: merged, no new report or repair task.
     const before = await notices("采集 silent");
     const second = await runPatrol(f.database, f.scope);
     expect(second.merged).toContain(fault.id);
     expect((await details())?.faultCount).toBeGreaterThan(open!.faultCount!);
     expect(await notices("采集 silent")).toBe(before);
-    expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [fault.id])).toHaveLength(1);
+    expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [fault.id])).toHaveLength(0);
     // Reading again opens the coverage gap (no history to backfill) and the next patrol recovers.
     await poll(s.collectorId);
     const third = await runPatrol(f.database, f.scope);
@@ -243,13 +231,25 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(recovered.status).toBe("RECOVERED");
     expect(recovered.recovery.backfilled).toEqual([]);
     expect(recovered.recovery.missing).toHaveLength(1);
-    const recovery = (await q<{ reason: string }>(`SELECT n.summary->>'reason' AS reason FROM notifications n JOIN tickets t ON t.id=n.ticket_id
-       JOIN monitor_events e ON e.id=t.event_id WHERE e.event_key=$1 AND n.summary->>'notificationKind'='RECOVERY'`, [`patrol:${fault.id}`]))[0]!;
-    expect(recovery.reason).toContain("补查：无");
-    expect(recovery.reason).toMatch(/未补齐：\d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}/);
+    expect(await notices("采集 silent")).toBe(0);
+    // Upgrade: old receipts retain their original task link but cannot crowd out alerts or inflate unread counts.
+    const reminders = () => f.database.transaction(f.scope, tx => listReminders(tx));
+    await drain(["notification.deliver"]);
+    const inbox = await reminders();
+    for (const kind of ["ALERT", "RECOVERY"]) {
+      await f.database.transaction(f.scope, tx => notifyFault(tx, String(fault.id), kind,
+        { notificationKind: kind, summary: "旧记录", reason: "采集 silent" }));
+    }
+    await drain(["notification.deliver"]);
+    const receipts = await q(`SELECT task_id FROM monitor_reminders WHERE event_id=$1 AND user_id=$2`, [event.id, f.scope.userId]);
+    expect(receipts).toEqual([{ task_id: task.id }, { task_id: task.id }]);
+    expect((await reminders()).unread).toBe(inbox.unread);
+    expect((await reminders()).items.some(r => r.eventId === event.id)).toBe(false);
     expect(await q("SELECT 1 FROM monitor_model_calls")).toHaveLength(modelCalls);
     expect((await q<{ n: number }>("SELECT max(model_calls)::int AS n FROM monitor_patrol_runs"))[0]!.n).toBe(0);
-    // R6 P1-10: the same source failing again later that day is a new fault, but it joins the repair task already made.
+    // An explicitly started diagnosis still deduplicates later requests on the same source.
+    const fix = (await ensureFixTask(f.database, f.scope, String(fault.id)))!;
+    expect(fix.created).toBe(true);
     const again = randomUUID();
     await q(`INSERT INTO monitor_patrol_faults (id, organization_id, project_id, fault_key, collector_id, kind, started_at, detected_at, last_seen_at, detail, impact)
       SELECT $1, organization_id, project_id, fault_key || ':again', collector_id, kind, now(), now(), now(), detail, impact FROM monitor_patrol_faults WHERE id=$2`, [again, fault.id]);

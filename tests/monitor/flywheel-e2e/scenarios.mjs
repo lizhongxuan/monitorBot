@@ -215,19 +215,16 @@ function sabotage(ctx, taskId, text, when, stopWhen) {
   } };
 }
 /** The task page's own 修改, then the change typed into the main session's composer and submitted, as the owner does it. */
-// The task page's own controls: release 0c82440 moved them from the bottom dock (.task-dock) under the headline (.task-actions).
-const taskControls = ctx => ctx.page.locator(".task-actions, .task-dock");
-// R3 P1-2: which capability (kind of sub-Bot) a task was bound to.
+const taskControls = ctx => ctx.page.locator(".task-card");
 const capabilityOf = async (ctx, taskId) => (await ctx.sql(`SELECT b.capability FROM monitor_tasks t
   JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.id=$1`, [taskId]))[0]?.capability ?? null;
-async function reviseOnTaskPage(ctx, taskId, name, words = "改成按下单时间取最新") {
-  await ctx.page.goto(ctx.url + "/#tasks/t/" + taskId);
-  await taskControls(ctx).locator('button[data-command="revise"]').click({ timeout: 30_000 });
-  await ctx.page.locator(".revise-choice").waitFor({ timeout: 30_000 });
-  await ctx.page.getByLabel(/给 .+ 发消息/).fill(words);
+async function reviseInChat(ctx, taskId, name, words = "改成按下单时间取最新") {
+  const [task] = await ctx.sql("SELECT title FROM monitor_tasks WHERE id=$1", [taskId]);
+  await ctx.page.goto(ctx.url + "/#chat/main");
+  await ctx.page.getByLabel(/给 .+ 发消息/).fill("「" + task.title + "」" + words);
   const revisingShot = join(ctx.out, "shots", name + "-revising.png");
   await ctx.page.screenshot({ path: revisingShot });
-  await ctx.page.getByRole("button", { name: "提交修改", exact: true }).click();
+  await ctx.page.getByRole("button", { name: "发送", exact: true }).click();
   const rev2 = await until("revision 2 recorded", async () => (await ctx.sql(`SELECT revision,created_at FROM monitor_task_revisions WHERE task_id=$1 AND revision=2`, [taskId]))[0],
     { timeout: 60_000, every: 300 });
   return { rev2, revisingShot };
@@ -605,7 +602,7 @@ export const scenarios = [
     try {
       await until("revision 1's model call held", async () => hold.heldAt, { timeout: 10 * 60_000, every: 500 });
       const rev1File = await rev1Result(ctx, t.id);
-      const { rev2, revisingShot } = await reviseOnTaskPage(ctx, t.id, "S9a");
+      const { rev2, revisingShot } = await reviseInChat(ctx, t.id, "S9a");
       await ctx.log("S9a revision 2 at", new Date(rev2.created_at).toISOString(), "held since", hold.heldAt);
       await new Promise(r => setTimeout(r, 15_000));
       release();
@@ -634,7 +631,7 @@ export const scenarios = [
       }, { timeout: 10 * 60_000, every: 300 });
       const [seen] = await ctx.sql(`SELECT status,acceptance FROM monitor_tasks WHERE id=$1`, [t.id]);
       const rev1File = await rev1Result(ctx, t.id);
-      const { rev2, revisingShot } = await reviseOnTaskPage(ctx, t.id, "S9b");
+      const { rev2, revisingShot } = await reviseInChat(ctx, t.id, "S9b");
       await ctx.log("S9b revision 1 finished upstream at", new Date(finished.at).toISOString(), "revision 2 at", new Date(rev2.created_at).toISOString());
       await new Promise(r => setTimeout(r, 15_000));
       ctx.freeze = undefined;

@@ -1,5 +1,5 @@
 // Pure logic for the workbench task controls (PA-03b): which of pause,
-// resume and revise may be pressed, single-flight commands with a persisted
+// resume may be pressed, single-flight commands with a persisted
 // requestId, confirmation cards and the acceptance line.
 import { isChoiceCard, plainFallback } from "./ledger-contract";
 import { MonitorApiError } from "./api";
@@ -13,7 +13,6 @@ export interface Control { enabled: boolean; label: string }
 export interface Controls {
   // The first button: pause, or resume once the task is paused.
   primary: Control & { kind: "pause" | "resume" };
-  revise: Control;
   // One honest line about the stop state, when there is one.
   note?: string;
 }
@@ -21,36 +20,35 @@ export interface Controls {
 export const UNCONFIRMED_STOP = "未确认是否已停止";
 
 // Mirrors server/monitor/tasks.ts commandTask: pause from QUEUED, RUNNING,
-// NEEDS_CONFIRM or CHECKING; resume only from PAUSED; revise in any state.
+// NEEDS_CONFIRM or CHECKING; resume only from PAUSED.
 export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskView["monitor"] }, inFlight: TaskCommandKind | null,
   last?: Pick<TaskCommandView, "kind" | "status">): Controls {
   const s = task.status;
   const idle = !inFlight;
-  const revise = { enabled: idle, label: inFlight === "revise" ? "正在提交修改…" : "修改" };
   // R5 line U: a monitor that keeps watching pauses and resumes its checks only.
-  if (task.monitor?.watching) return { primary: { kind: "pause", enabled: idle, label: inFlight === "pause" ? "正在暂停…" : "暂停监控" }, revise,
+  if (task.monitor?.watching) return { primary: { kind: "pause", enabled: idle, label: inFlight === "pause" ? "正在暂停…" : "暂停监控" },
     note: `监控中，每 ${task.monitor.everyMinutes} 分钟检查一次，不调用模型。` };
   // R6 P2-10: only a monitor whose checks were already running resumes as "继续监控"; one paused before its first pass is re-done.
-  if (task.monitor?.paused && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" }, revise,
+  if (task.monitor?.paused && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" },
     note: "监控已暂停。继续后马上检查一次。" };
   // Tool final audit P1-7: a cancelled task is final; nothing resumes or revises it.
-  if (s === "CANCELLED") return { primary: { kind: "resume", enabled: false, label: "已取消" }, revise: { enabled: false, label: "修改" },
+  if (s === "CANCELLED") return { primary: { kind: "resume", enabled: false, label: "已取消" },
     note: "已取消，不能继续或修改；已有产物保留。要做就回主会话新交代一件事。" };
   if (s === "PAUSED")
-    return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续这件" }, revise,
+    return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续这件" },
       note: "已暂停，已有产物保留。继续就接着做。" };
-  if (inFlight === "pause") return { primary: { kind: "pause", enabled: false, label: "暂停中…" }, revise };
+  if (inFlight === "pause") return { primary: { kind: "pause", enabled: false, label: "暂停中…" } };
   // O6/P8 (X26): no receipt yet, so 暂停中; never 执行端.
-  if (s === "PAUSING") return { primary: { kind: "pause", enabled: false, label: "暂停中…" }, revise,
+  if (s === "PAUSING") return { primary: { kind: "pause", enabled: false, label: "暂停中…" },
     note: "暂停中，停下了告诉你。" };
-  if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停这件" }, revise,
+  if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停这件" },
     note: last?.kind === "pause" && last.status === "UNKNOWN" || last?.kind === "revise" && last.status === "UNKNOWN"
       ? UNCONFIRMED_STOP + "。还没收到回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
       : "执行状态待核对，核对前不能暂停或继续。" };
   // R6 P2-3: acceptance can be paused too; its result is then dropped and checked again after 继续.
   const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
   // Design (taskDetail dock): 「暂停这件」 / 「继续这件」.
-  return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停这件" }, revise,
+  return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停这件" },
     ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : {}) };
 }
 

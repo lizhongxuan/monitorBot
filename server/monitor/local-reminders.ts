@@ -1,4 +1,4 @@
-import { patrolTitleSql } from "./incident.ts";
+import { patrolTitleSql, readGapSql, reminderInChatSql } from "./incident.ts";
 import { verifiedFiles } from "./verified-files-sql.ts";
 // PA-15 (line B2): local reminders for alerts, recovery notices and task results.
 // A reminder is generated once per member (unique dedupe key), shown when an open window
@@ -331,7 +331,7 @@ const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id
 export async function listReminders(tx: StoreTransaction, limit = 50): Promise<ReminderList> {
   const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   const rows = (await tx.query<Row>(
-    `SELECT ${COLUMNS} FROM ${FROM} WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3
+    `SELECT ${COLUMNS} FROM ${FROM} WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND ${reminderInChatSql}
       ORDER BY r.created_at DESC, r.id DESC LIMIT $4`, [...owner, limit],
   )).rows;
   const unknown = (await tx.query<Row>(
@@ -343,7 +343,7 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
        FROM notifications n
        JOIN tickets tk ON tk.organization_id=n.organization_id AND tk.project_id=n.project_id AND tk.id=n.ticket_id
        JOIN monitor_events e ON e.organization_id=tk.organization_id AND e.project_id=tk.project_id AND e.id=tk.event_id
-      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.channel='in-app' AND n.status IN ('UNKNOWN','SENDING')
+      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.channel='in-app' AND n.status IN ('UNKNOWN','SENDING') AND NOT ${readGapSql('e')}
         AND NOT EXISTS (SELECT 1 FROM monitor_reminders r WHERE r.organization_id=n.organization_id AND r.project_id=n.project_id
           AND r.user_id=$3 AND r.notification_id=n.id)
       ORDER BY n.created_at DESC, n.id DESC LIMIT $4`, [...owner, limit],
@@ -372,7 +372,8 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
   // Liveliness v1: the owner's impact line on a check's newest failure, after the flywheel's file links (both kept).
   const items = await withImpact(tx, [...unknown, ...rows].map(r => byId.has(r.id) ? withFiles(view(r), r) : view(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit));
   const unread = Number((await tx.query<{ n: number }>(
-    "SELECT count(*)::int AS n FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND state<>'READ'", owner,
+    `SELECT count(*)::int AS n FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3
+      AND r.state<>'READ' AND ${reminderInChatSql}`, owner,
   )).rows[0]!.n) + unknown.length;
   return { items, unread };
 }

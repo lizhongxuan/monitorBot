@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readGapSql } from "../incident.ts";
 import type {
   ClaimJobsOptions,
   BotApiAttemptReservation,
@@ -2017,6 +2018,7 @@ export async function listNotifications(
           ORDER BY verdict_row.created_at DESC, verdict_row.id DESC LIMIT 1
        ) AS latest_verdict ON true
       WHERE notification_row.organization_id = $1 AND notification_row.project_id = $2
+        AND NOT ${readGapSql("event_row")}
         AND ($3::text IS NULL OR notification_row.status = $3)
       ORDER BY notification_row.created_at DESC, notification_row.id LIMIT $4`,
     [tx.scope.organizationId, tx.scope.projectId, options.status ?? null, limit],

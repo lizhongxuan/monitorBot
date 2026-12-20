@@ -195,9 +195,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
     expect(work.groups.map(g => g.actor.name)).toEqual(["moni", "导出助手"]);
     const [moni, sub] = work.groups;
-    expect(moni!.items.map(i => i.title)).toEqual(["接下这件事", "写好简报，交给「导出助手」（新建）", "验收没过（1/2 项没过）", "要你点头：合并代码"]);
+    expect(moni!.items.map(i => i.title)).toEqual(["接下这件事", "写好简报，交给「导出助手」（新建）", "还有 1 项未通过", "要你点头：合并代码"]);
     expect(moni!.items[1]!.line).toBe("在订单导出里加客户名称列");
+    expect(moni!.items[2]!.line).toContain("客户名称（orders.csv），缺少列");
     expect(moni!.items[2]!.detail?.checks).toHaveLength(2);
+    await run("UPDATE monitor_task_reports SET status='blocked',why='没有订单读取权限' WHERE task_id=$1 AND attempt=1", [id]);
+    const blocked = (await tx(t => workFor(t, [id], "moni"))).get(id)!.groups[0]!.items[2]!;
+    expect(blocked).toMatchObject({ title: "暂时无法完成", line: "没有订单读取权限", status: "failed" });
+    expect(blocked.detail?.checks).toHaveLength(2);
     expect(moni!.items[3]).toMatchObject({ status: "ask", line: "合并到 main", detail: { card: { state: "open" } } });
     expect(sub!.attempts).toEqual([{ attempt: 1, steps: 3, hidden: 0 }, { attempt: 2, steps: 2, hidden: 0 }]);
     expect(sub!.items.filter(i => i.kind === "step").map(i => `${i.attempt}:${i.title}:${i.status}`))

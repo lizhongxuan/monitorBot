@@ -16,6 +16,47 @@ function faultIdSql(event:EventAlias) {
   return `substring(${event}.event_key FROM '^patrol:([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$')::uuid`;
 }
 
+// Passive read gaps live with the monitor. Other faults (including lost access),
+// business alerts and their recoveries still need the normal notification path.
+export function readGapSql(event: EventAlias) {
+  return `EXISTS (SELECT 1 FROM monitor_patrol_faults f
+    WHERE ${event}.object_type='collector' AND f.organization_id=${event}.organization_id
+      AND f.project_id=${event}.project_id AND f.id=${faultIdSql(event)} AND f.kind='SILENT')`;
+}
+
+export const reminderInChatSql = `NOT EXISTS (SELECT 1 FROM monitor_events e
+  WHERE e.organization_id=r.organization_id AND e.project_id=r.project_id AND e.id=r.event_id
+    AND r.kind IN ('ALERT','RECOVERY') AND ${readGapSql("e")})`;
+
+// One bounded history per rule, across versions. Keep direct links to the original
+// evidence, even though these entries no longer surface as business incidents.
+export async function withReadGaps(tx: StoreTransaction, rules: Record<string, unknown>[]) {
+  if (!rules.length) return rules;
+  const history = await tx.query<{ ruleId: string; eventId: string; startedAt: Date; recoveredAt: Date | null; missing: boolean | null }>(
+    `SELECT * FROM (
+       SELECT rv.rule_id AS "ruleId", e.id AS "eventId", f.started_at AS "startedAt", f.recovered_at AS "recoveredAt",
+         CASE WHEN jsonb_typeof(f.recovery->'missing')='array' THEN jsonb_array_length(f.recovery->'missing')>0 END AS missing,
+         row_number() OVER (PARTITION BY rv.rule_id ORDER BY f.recovered_at IS NULL DESC, f.started_at DESC, e.id) AS n
+       FROM monitor_events e
+       JOIN rule_versions rv ON rv.organization_id=$1 AND rv.project_id=$2 AND rv.id=e.rule_version_id
+       JOIN monitor_patrol_faults f ON f.organization_id=$1 AND f.project_id=$2 AND f.id=${faultIdSql("e")}
+       WHERE e.organization_id=$1 AND e.project_id=$2 AND e.object_type='collector' AND f.kind='SILENT'
+         AND rv.rule_id=ANY($3::uuid[])
+     ) gaps WHERE n<=31 ORDER BY n`, [tx.scope.organizationId, tx.scope.projectId, rules.map(r => r.id)]);
+  const byRule = new Map<string, typeof history.rows>();
+  for (const row of history.rows) {
+    const list = byRule.get(row.ruleId) ?? [];
+    list.push(row);
+    byRule.set(row.ruleId, list);
+  }
+  return rules.map(rule => {
+    const list = byRule.get(String(rule.id));
+    if (!list) return rule;
+    const gaps = list.slice(0, 30).map(({ eventId, startedAt, recoveredAt, missing }) => ({ eventId, startedAt, recoveredAt, missing }));
+    return { ...rule, gaps, moreGaps: list.length > gaps.length };
+  });
+}
+
 // The notice's own kind is immutable. A later recovery cannot rewrite the original alert.
 export function patrolTitleSql(event:EventAlias,source?:"notification"|"reminder") {
   const recovered=source==="notification" ? "n.summary->>'notificationKind'='RECOVERY'" :

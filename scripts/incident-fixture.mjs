@@ -60,9 +60,9 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
     }
     return database.transaction(scope,async tx=>(await tx.query("SELECT id FROM monitor_events WHERE object_ref=$1 ORDER BY last_seen_at DESC",[repo])).rows[0].id);
   }
-  async function deliver() {
+  async function deliver(expected=1) {
     const notifications=await database.transaction(worker,tx=>claimJobs(tx,{workerId:"browser-test",kinds:["notification.deliver"],limit:10,leaseMs:30000}));
-    assert.equal(notifications.length,1);
+    assert.equal(notifications.length,expected);
     for(const job of notifications) {
       const result=await deliverNotification(database,worker,job);
       assert.equal(result.status,"DELIVERED");

@@ -200,17 +200,10 @@
 }
 .mb-chat-head button[aria-label="会话设置"] svg { stroke-width: 3.2; }
 
-/* PA-03b task controls, acceptance and confirmation cards. The design has no
-   such controls; they reuse its rail buttons, pills and the .mb-action card. */
-.task-panel { display: grid; gap: 10px; margin: 14px 4px 0; }
-.task-controls { display: grid; gap: 6px; }
-.task-buttons { gap: 8px; }
-.mb-workspace .task-buttons button, .mb-dialog .task-buttons button { flex: 1; border: 1px solid var(--edge); display: inline-flex; justify-content: center; align-items: center; gap: 6px; }
-.mb-workspace .task-buttons button.mb-primary, .mb-dialog .task-buttons button.mb-primary { border-color: transparent; }
+/* Task header, acceptance and confirmation cards. */
 .task-note { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 0; }
 .task-note[data-tone=amber] { color: var(--t-amber); background: var(--t-amber-bg); padding: 6px 9px; border-radius: 8px; }
-.task-last { font-size: 12px; color: var(--muted); }
-.task-panel .mb-error { margin: 0; font-size: 12.5px; }
+.task-card .mb-error { margin: 0; font-size: 12.5px; }
 .spin { width: 11px; height: 11px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: task-spin .8s linear infinite; }
 @keyframes task-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-right-color: currentColor; opacity: .5; } }
@@ -223,7 +216,6 @@
 .task-checks small, .task-none { color: var(--muted); font-size: 12px; }
 .task-archive summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
 .task-archive p { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.sub-readonly .task-panel { margin: 0; }
 
 /* Retest2 P2-1: a sub-Bot task's token use against its budget; theme vars carry dark mode, the grid carries 360/760/1024. */
 .task-tokens { border-top: 1px solid var(--edge); padding-top: 10px; display: grid; gap: 6px; }
@@ -373,11 +365,7 @@
 .task-intro h1 { font-size: 22px; font-weight: 650; color: var(--ink); line-height: 1.4; letter-spacing: -.2px; outline: none; }
 .task-more summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text); min-height: 28px; display: flex; align-items: center; }
 .task-more { border-top: 1px solid var(--edge); padding-top: 12px; }
-.task-actions { margin-top: 10px; }
-.task-actions .task-panel { margin: 0; flex: 1 1 260px; }
-.task-actions .task-buttons button { flex: 0 1 auto; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 14px; background: white; color: var(--text); cursor: pointer; min-height: 38px; }
-.task-actions .task-buttons button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
-.task-actions .task-buttons button:disabled { color: var(--subtle); cursor: default; }
+.task-card .task-command:disabled { color: var(--muted); cursor: default; }
 .task-empty { margin: auto; color: var(--muted); padding: 40px 16px; }
 /* 2026-12-17 (design taskWork): the task's work items, grouped by who did them; a dashed line ties a group's items. */
 .task-aim { color: var(--text); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -417,6 +405,8 @@
 .work-state[data-status=running]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--t-blue); animation: work-pulse 1.4s ease-in-out infinite; }
 @keyframes work-pulse { 50% { opacity: .35; } }
 .work-item[data-status=failed] .work-head strong { color: var(--t-red); }
+.work-item[data-status=failed] .work-text-col { grid-template-rows: 22px auto; }
+.work-item[data-status=failed] .work-line { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .work-detail { margin: 0 0 8px 40px; padding: 10px 12px; border-radius: 10px; background: var(--soft); display: grid; gap: 8px; font-size: 13px; }
 .work-item[data-status=ask] .work-detail { background: transparent; padding: 2px 0 0; }
 .task-main .work-text { color: var(--text); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 
+import { readGapSql } from "../../monitor/incident.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { getHealthSummary, listAudit, listNotifications, notificationKind } from "../../monitor/store/repositories.ts";
 import { reminderReceipts } from "../../monitor/local-reminders.ts";
@@ -360,7 +361,7 @@ async function latencyRows(tx: StoreTransaction): Promise<LatencyRow[]> {
        JOIN monitor_events e ON e.organization_id=k.organization_id AND e.project_id=k.project_id AND e.id=k.event_id
        LEFT JOIN source_events s ON s.organization_id=e.organization_id AND s.project_id=e.project_id AND s.id=e.source_event_id
        LEFT JOIN collector_versions cv ON cv.organization_id=e.organization_id AND cv.project_id=e.project_id AND cv.id=e.collector_version_id
-      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.kind<>'RECOVERY' AND n.created_at >= now() - interval '24 hours'
+      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.kind<>'RECOVERY' AND NOT ${readGapSql('e')} AND n.created_at >= now() - interval '24 hours'
       ORDER BY n.created_at DESC, n.id LIMIT 5`, [tx.scope.organizationId, tx.scope.projectId]);
   return result.rows.map(latencyRow);
 }

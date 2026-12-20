@@ -296,11 +296,20 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
           ...(files.length ? { files } : {}), selfReported: true } });
     }
     // 6. The server's verdict on each attempt, and a check running now.
+    let currentBlocker: string | undefined;
     for (const c of of(checks, t.id)) {
+      const passed = c.verdict === "PASSED";
       const failed = c.checks.filter(x => !x.ok);
+      const report = !passed && of(reports, t.id).find(r =>
+        r.task_revision === c.task_revision && r.attempt === c.attempt && r.status === "blocked");
+      const reason = report && report.why ? report.why + clippedNote(report.why_clipped) : "";
+      if (reason && c.task_revision === t.revision && c.attempt === t.attempt) currentBlocker = cut(reason, 120);
+      const gaps = failed.map(x => [x.name, firstLine(x.detail)].filter(Boolean).join("，")).join("；");
       moni.push({ id: `check:${c.task_revision}:${c.attempt}`, kind: "check", at: iso(c.checked_at), attempt: c.attempt,
-        status: c.verdict === "PASSED" ? "done" : "failed", title: c.verdict === "PASSED" ? `验收通过（${c.checks.length} 项）` : `验收没过（${failed.length}/${c.checks.length} 项没过）`,
-        line: c.verdict === "PASSED" ? "按验收标准逐项查了做出来的东西" : cut(failed.map(x => x.name).join("；"), 120), detail: { checks: c.checks } });
+        status: passed ? "done" : "failed",
+        title: passed ? `验收通过（${c.checks.length} 项）` : reason ? "暂时无法完成" : failed.length ? `还有 ${failed.length} 项未通过` : "验收未通过",
+        line: passed ? "已按要求逐项核对" : cut(reason || gaps, 120),
+        detail: { checks: c.checks, ...(reason ? { text: reason } : {}) } });
     }
     if (t.status === "CHECKING") moni.push({ id: "check:now", kind: "check", at: iso(t.updated_at), status: "running", title: "正在验收", line: "按验收标准查做出来的东西，不看子 Bot 自己怎么说" });
     // 7. moni's answers for the sub-Bot.
@@ -315,7 +324,8 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       const pending = open && t.pending && t.pending.id === c.action_digest ? t.pending : null;
       if (open && c.action === "rework.extend") {
         moni.push({ id: "card:" + c.id, kind: "card", at: iso(c.created_at), status: "failed",
-          title: "未完成", line: pending?.kind === "question" ? pending.plain || firstLine(pending.detail) || pending.title : "未通过验收" });
+          title: "已停止自动返工", line: pending?.kind === "question"
+            ? pending.plain || currentBlocker || firstLine(pending.detail) || pending.title : "未通过验收" });
         continue;
       }
       const state = open ? "open" : c.state === "REVOKED" ? "voided" : c.state === "EXPIRED" || (["PENDING", "APPROVED"].includes(c.state) && c.expires_at.getTime() <= now) ? "expired"

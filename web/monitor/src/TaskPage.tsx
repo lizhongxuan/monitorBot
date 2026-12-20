@@ -14,7 +14,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
 import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, briefView, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
+import { batchLabel, briefView, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
 import { AcceptanceBlock, ReviewRecord, TokensBlock } from "./TaskControls";
@@ -240,7 +240,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
       ? <Sec title="查询结果"><MarkdownReply content={d.text} /></Sec>
       : <Long text={d.text} />)}
     {d.hasCall && <StepIo key={item.id} taskId={task.id} itemId={item.id} />}
-    {!!d.checks?.length && <Sec title="验收依据"><ul className="work-checks">{d.checks.map((c, i) => <li key={i} data-ok={c.ok}>
+    {!!d.checks?.length && <Sec title="验收依据"><ul className="work-checks">{d.checks.slice().sort((a, b) => Number(a.ok) - Number(b.ok)).map((c, i) => <li key={i} data-ok={c.ok}>
       <span>{c.ok ? "通过" : "没过"}</span> · {c.name}{c.detail && <small> · {c.detail}</small>}</li>)}</ul></Sec>}
     {!!d.files?.length && <Sec title="相关文件"><dl className="work-files">{d.files.map(f => <div key={f.label + f.path}><dt>{f.label}</dt><dd><code>{f.path}</code></dd></div>)}</dl></Sec>}
     {d.card?.review ? <ReviewRecord key={d.card.review.id} review={d.card.review} title={task.title} receipt={task.receipt} taskId={task.id} />
@@ -274,8 +274,7 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
   openSession: (row: SubRow) => void;
   /** The task's own waiting card, answerable here (the same card as in the main session). */
   confirmCard: (task: TaskView) => ReactNode;
-  /** Pause / resume / revise for this task, as the sub-session had them. */
-  controls: (task: TaskView) => ReactNode;
+  controls: (task: TaskView) => { button: ReactNode; feedback: ReactNode };
 }) {
   const [q, setQ] = useState("");
   const [stage, setStage] = useState("");
@@ -373,6 +372,8 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
   const back = () => { setPicked(undefined); setWorkId(undefined); history.replaceState(null, "", taskHash()); };
   const batch = row?.goal ? goalBatches(data.taskEntries).find(b => b.id === row.goal?.id) : undefined;
   const aim = row && (row.brief ? briefView(row).line : task?.objective || row.request);
+  const action = task && !task.mainQuery && task.status !== "CANCELLED" &&
+    (task.monitor?.watching || !["DONE", "FAILED"].includes(task.status)) ? controls(task) : null;
   const card = task ? confirmCard(task) : null;
   const asking = !!card || !!work?.groups.some(g => g.items.some(i => i.status === "ask"));
   const facts = task && row ? moreFacts(task, row) : [];
@@ -418,13 +419,11 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
           <div className="task-card">
             <div className="task-headline"><h1 tabIndex={-1} ref={detail}>{row.title}</h1>
               <span className="task-links">{infoLink("goal", "目标")}{task && !task.mainQuery && infoLink("accept", "验收")}
+                {action?.button}
                 {task && (facts.length > 0 || task.tokens) && infoLink("more", "更多")}
                 {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>待回复</button>}</span></div>
-            <p className="task-now-top"><b>{row.stopped || row.status === "FAILED" ? "没做成" : asking ? "在等你"
-              : row.status === "DONE" ? "结果" : row.status === "PAUSED" ? "停在" : "现在"}：</b>{rowLine(row)}</p>
+            {action?.feedback}
             {task?.follow && <p className="task-follow">{followLine(task.follow)}</p>}
-            {task && !task.mainQuery && task.status !== "CANCELLED" && (task.monitor?.watching || !["DONE", "FAILED"].includes(task.status)) &&
-              <div className="task-actions">{controls(task)}</div>}
             {info && <div className="task-info" id="task-info" role="region" aria-label={{ goal: "目标", accept: "验收", more: "更多" }[info]}>
               {info === "goal" && <>{aim || "（没写目标）"}
                 {/* PA-21: one of several things handed over together; the left list then shows only that hand-over. */}

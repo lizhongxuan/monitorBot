@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { withStack, until } from "../tests/monitor/flywheel-e2e/stack.mjs";
 import { say, routed } from "../tests/monitor/flywheel-e2e/scenarios.mjs";
-import { runPatrol } from "../server/monitor/patrol.ts";
+import { runPatrol, notifyFault } from "../server/monitor/patrol.ts";
 import { MonitorDatabase } from "../server/monitor/store/database.ts";
 import { seedWatch, watchFixture } from "./incident-fixture.mjs";
 
@@ -65,32 +65,45 @@ await withStack(dir, async ctx=>{
     assert.equal((await poll(null,false,429)).status,"UNKNOWN");
     const patrol=await runPatrol(database,scope);
     assert.equal(patrol.opened.length,1);
-    await deliver();
-    const fault=(await api("events")).items.find(item=>item.objectType==="collector");
-    assert.equal(fault.title,"读取中断 · "+repo+" 默认分支");
-    assert.equal(fault.repository,null);
+    assert.deepEqual(patrol.fixTasks,[]);
+    await deliver(0);
+    const gaps=async()=> (await api("rules")).items.find(r=>r.watch?.repo===repo).gaps;
+    const [gap]=await gaps();
+    assert.equal(gap.recoveredAt,null);
+    const fault={id:gap.eventId};
+    assert(!(await api("events")).items.some(item=>item.id===fault.id));
     const open=(await api("events/"+fault.id)).event;
     assert.match(open.fault.reason,/GitHub 限制/);
     assert(open.fault.failedAt && open.fault.trustedAt && !open.fault.recoveredAt && !open.github);
     assert.equal((await poll("b".repeat(40))).status,"DONE");
     assert.deepEqual((await runPatrol(database,scope)).recovered,patrol.opened);
-    await deliver();
+    await deliver(0);
+    // Older installations already have notification records for these transitions.
+    for (const kind of ["ALERT","RECOVERY"]) {
+      await database.transaction(scope,tx=>notifyFault(tx,patrol.opened[0],kind,{
+        summary:"旧版读取状态",notificationKind:kind,reason:"检查记录"}));
+      await deliver();
+    }
     const reminders=(await api("reminders")).items.filter(item=>item.eventId===fault.id);
-    assert.deepEqual(reminders.map(item=>item.title),["监控已恢复 · "+repo+" 默认分支",fault.title]);
-    assert(reminders.every(item=>item.patrol && item.body));
+    assert.deepEqual(reminders,[]);
+    assert.equal((await gaps()).length,1);
+    assert((await gaps())[0].recoveredAt);
     const recovered=(await api("events/"+fault.id)).event;
     assert(recovered.fault.recoveredAt && recovered.fault.missing);
     assert.equal(recovered.fault.reason,open.fault.reason);
     const tasks=async()=> (await ctx.sql("select count(*)::int as n from monitor_tasks"))[0].n;
-    assert.equal(await tasks(),patrol.fixTasks.length);
+    assert.equal(await tasks(),0);
     await page.reload();
     for (const [id,question] of [[baseline,"这异常是什么意思？"],[change,"这次发生了什么，需要我做什么？"],[fault.id,"为什么读取失败？现在恢复了吗？"]]) {
       if (id===baseline) await page.goto(url+"/#desk/events/"+id);
       else if (id===fault.id) {
-        const notices=page.locator('.mb-chat-notice a[href="#desk/events/'+id+'"]');
-        await notices.last().waitFor();
-        assert.deepEqual(await notices.allTextContents(),[fault.title,"监控已恢复 · "+repo+" 默认分支"]);
-        await notices.last().click();
+        assert.equal(await page.locator('.mb-chat-notice a[href="#desk/events/'+id+'"]').count(),0);
+        await page.goto(url+"/#monitors/rules");
+        const card=page.getByRole("article",{name:repo,exact:true});
+        await card.getByText("检查记录",{exact:true}).click();
+        const history=card.locator(".watch-gaps");
+        assert.match(await history.innerText(),/已恢复，期间的变化无法确认/);
+        await history.locator('a[href="#desk/events/'+id+'"]').click();
       }
       else {
         const alert=page.locator('.mb-chat-notice a[href="#desk/events/'+id+'"]');
@@ -129,8 +142,17 @@ await withStack(dir, async ctx=>{
       await proof.waitFor();
       await page.getByRole("button",{name:"关闭详情"}).click();
     }
-    assert.equal(await tasks(),patrol.fixTasks.length);
+    assert.equal(await tasks(),0);
+    // A branch request registers the actual condition and leaves the live watch intact.
+    const request=await say(ctx,"请把 example/project 的提交监控改为只盯 release 分支。");
+    const route=await routed(ctx,request);
+    const [registered]=await ctx.sql("SELECT description FROM monitor_requests WHERE description LIKE '%release%'");
+    assert(registered?.description.includes("example/project"),JSON.stringify(route));
+    const tasksCreated=await ctx.sql(`SELECT status,native_run->>'mainTurn' AS origin,native_run->'steps'->0->>'label' AS step
+      FROM monitor_tasks`);
+    assert.deepEqual(tasksCreated,[{status:"DONE",origin:request.id,step:"登记监控需求"}]);
+    assert.equal((await api("rules")).items.filter(r=>r.watch?.repo===repo && r.watch.active).length,1);
     assert.deepEqual(ctx.pageErrors,[]);
-    console.log("PASS: baseline, commit change and recovered read failure in real MonitorBot, OpenMausBot and model");
+    console.log("PASS: baseline, commit change, recovered read failure and branch request in real MonitorBot, OpenMausBot and model");
   } finally {await database.close();}
 },{routingOnly:true});

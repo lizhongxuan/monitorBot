@@ -1,5 +1,5 @@
 import { HEAD_OBJECT } from "../../monitor/github-head.ts";
-import { eventFacts, eventTitleSql, incidentSql, viewed } from "../../monitor/incident.ts";
+import { eventFacts, eventTitleSql, incidentSql, readGapSql, viewed } from "../../monitor/incident.ts";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
@@ -250,7 +250,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
              ORDER BY t.created_at DESC LIMIT 1
            ) ticket ON true
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2
-            AND ${incidentSql("event_row","verdict")}
+            AND ${incidentSql("event_row","verdict")} AND NOT ${readGapSql("event_row")}
           GROUP BY event_row.id, rule_version.id, verdict.outcome, ticket.status, ticket.silenced_until, ticket.recovery_reported_at
           ORDER BY event_row.last_seen_at DESC, event_row.id DESC LIMIT 200`,
         [actor.organizationId, actor.projectId, requireRoles(actor,"admin","operator","reviewer"), actor.userId],

@@ -86,7 +86,7 @@ try {
   if (pause) {
     const t = (await call(owner, "tasks/" + pause)).body;
     // Design round 11: pause and resume are on the 任务 page's detail dock.
-    const rail = owner.locator(".task-actions");
+    const rail = owner.locator(".task-card");
     await owner.goto(url + "/#tasks/t/" + t.id);
     // The page shows that very task before its controls are used (a task not listed yet is never swapped for another).
     await owner.locator(".task-reader h1").getByText(t.title, { exact: true }).waitFor({ timeout: 20000 });

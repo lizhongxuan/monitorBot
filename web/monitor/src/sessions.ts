@@ -94,13 +94,13 @@ export interface SubRow {
 }
 
 /** 2026-12-17: a task row's second line: who did the newest work item and what it was; before any item, where it is. */
-export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps"> & Partial<Pick<SubRow, "changedAfterPass">>): string {
+export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps"> & Partial<Pick<SubRow, "changedAfterPass" | "stopped">>): string {
   // R3b P3-4 (design 07d49a1): a pass whose file changed since is not 独立验收通过 any more; moni asks which one to use.
   if (row.changedAfterPass) return `${row.work?.latest?.actor ?? row.exec} · 验收后被改过，问你用哪份`;
   // The server's latest is the item running now (or waiting for you), else the newest; an ended task says its result.
   const w = row.work?.latest;
   if (!w) return `${row.exec} · ${taskStepText(row)}`;
-  const ended = ["DONE", "FAILED", "CANCELLED"].includes(row.status ?? "");
+  const ended = row.stopped || ["DONE", "FAILED", "CANCELLED"].includes(row.status ?? "");
   return `${w.actor} · ${ended ? w.line || w.title : w.title}`;
 }
 

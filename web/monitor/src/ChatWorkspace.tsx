@@ -26,7 +26,7 @@ import { ProxyAnswers, useTriageCards, TriageLog } from "./RoleCards";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import { REVISE_TOO_LONG, type TaskCommandKind, type TaskCommandView, type TaskView } from "./task-contract";
-import { ReviewRecord, TaskConfirmCard, TaskControlBar, type CardDraft } from "./TaskControls";
+import { ReviewRecord, TaskConfirmCard, taskHeaderControls, type CardDraft } from "./TaskControls";
 import { eventLabel, noticeBrief } from "./monitor-notice";
 import { MonitorActivity, LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
@@ -960,15 +960,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     const el = field.current;
     if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
   });
-  // "修改" opens the main session with the task named above the composer;
-  // the text the user writes there becomes the new revision.
-  function startRevise(task: TaskView) {
-    const r = { taskId: task.id, title: task.title, receipt: task.receipt, revision: task.revision };
-    setReviewOpen(false);
-    setRevising(r);
-    saveDraft(scope + "revise", JSON.stringify(r));
-    void toMain().then(focusEnd);
-  }
+  // Older versions may still have an unsent revision draft. Keep it recoverable.
   function stopRevise() {
     setRevising(undefined);
     saveDraft(scope + "revise");
@@ -1315,13 +1307,11 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal} waiting={pending?.total ?? 0}
     onNew={() => void newSession()} creating={creating}
     settings={() => open("Bot 设置")} />;
-  // Pause / resume / revise, in the active task's header (the sub-session's old 任务详情 column is now the task list).
-  const taskPanel = (t: TaskView) => <div className="task-panel">
-    <TaskControlBar task={t} flying={flying[t.id] ?? null} last={lastCommand[t.id]} compact
-      run={kind => void command(t, kind)} revise={() => { toChat(); startRevise(t); }} />
-    {/* Success is already said by the control note and the status pill; only failures need a line. */}
-    {taskNote?.taskId === t.id && taskNote.error && <div className="mb-error" role="alert">{taskNote.text}</div>}
-  </div>;
+  const taskPanel = (t: TaskView) => taskHeaderControls({
+    task: t, flying: flying[t.id] ?? null, last: lastCommand[t.id],
+    run: kind => void command(t, kind),
+    error: taskNote?.taskId === t.id && taskNote.error ? taskNote.text : undefined,
+  });
   // The task page's 等你决定 section: the same card the main session shows, answered on the spot.
   const taskCard = (t: TaskView) => {
     const permission = t.toolBlocked && settings.find(a => a.id === t.toolBlocked?.askId && a.status === "OPEN");

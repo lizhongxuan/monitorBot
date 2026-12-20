@@ -186,7 +186,16 @@ export interface GithubWatch {
   observedAt: string | null;
 }
 
+export interface ReadGap {
+  eventId: string;
+  startedAt: string;
+  recoveredAt: string | null;
+  missing: boolean | null;
+}
+
 export interface ReviewedConfiguration {
+  gaps?: ReadGap[];
+  moreGaps?: boolean;
   watch?: GithubWatch;
   connectionManaged?: boolean;
   id: string;

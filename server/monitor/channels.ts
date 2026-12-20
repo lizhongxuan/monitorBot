@@ -3,6 +3,7 @@
 // Only this module writes the outbox and only the server sends it; there is no tool, route or token through which a
 // sub-Bot reaches it. In quiet hours a one-line notice is recorded as SKIPPED_QUIET and never sent later (no
 // catch-up: that would be a morning digest); alerts and cards are sent at once.
+import { reminderInChatSql } from "./incident.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
@@ -70,7 +71,7 @@ export function confirmLine(c: Record<string, unknown>): string {
 const toldRows = (window: string) => `
     SELECT 'reminder:' || r.id AS ref, CASE WHEN r.kind='ALERT' THEN 'alert' WHEN r.notice_event IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') THEN 'decision'
         WHEN r.kind='NOTICE' THEN 'notice' ELSE 'result' END AS tier, r.title, r.body, r.created_at AS at, CASE WHEN r.kind='NOTICE' THEN r.quiet END AS quiet
-      FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.created_at >= ${window}
+      FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.created_at >= ${window} AND ${reminderInChatSql}
         AND (r.kind='ALERT' OR (r.notice_event IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') AND r.read_at IS NULL)
           OR (coalesce(r.notice_event,'') NOT IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') AND r.created_at >= now()-interval '1 day'))
 

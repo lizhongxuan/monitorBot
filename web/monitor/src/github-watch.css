@@ -10,17 +10,19 @@
 .watch-state[data-state=error] { color:var(--red); }
 .repo-watch p { margin:10px 0 0; }
 .repo-watch p.watch-privacy, .repo-watch details p { color:var(--muted); font-size:13px; margin-top:5px; }
-.watch-times { display:flex; gap:12px 48px; flex-wrap:wrap; font-variant-numeric:tabular-nums; margin:18px 0 0; }
-.watch-times dt { color:var(--muted); font-size:12px; }
-.watch-times dd { margin:3px 0 0; }
-.watch-actions { margin:16px 0 12px; padding:12px 16px; border-radius:10px; background:var(--wash); }
-.watch-actions > div { margin-left:auto; }
-.watch-actions:not(:has(span)) { background:transparent; padding:0; }
+.repo-watch .watch-note { color:var(--text); font-size:13px; margin-top:4px; }
+.watch-actions { margin:10px 0 0; }
+.watch-actions .watch-times { gap:4px 20px; color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+.watch-buttons { margin-left:auto; }
+.watch-gaps h4 { font-size:13px; margin:14px 0 6px; }
+.watch-gaps ul { list-style:none; padding:0; margin:0; max-height:16rem; overflow:auto; }
+.watch-gaps li { display:flex; flex-wrap:wrap; gap:2px 16px; padding:7px 0; font-size:13px; color:var(--muted); border-bottom:1px solid var(--edge); }
+.watch-gaps time { font-variant-numeric:tabular-nums; }
 .watch-versions > div { margin-top:16px; }
 .repo-watch summary, .repo-watch a { color:var(--accent); font-size:13px; cursor:pointer; width:fit-content; text-underline-offset:3px; }
 .repo-watch details { margin-top:12px; }
 @container (max-width:550px) {
   .watch-heading h3 { font-size:16px; gap:6px; }
-  .watch-actions > div, .watch-actions button { width:100%; justify-content:center; }
+  .watch-buttons, .watch-actions button { width:100%; justify-content:center; }
   .watch-times { gap:12px 22px; }
 }

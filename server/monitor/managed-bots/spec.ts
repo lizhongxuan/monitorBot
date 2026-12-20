@@ -372,6 +372,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - temporary（可选）：只为一件事临时用的子 Bot 写 {"ttlHours":N}（1-720），到期自动停用并收回全部授权；长期用的不写。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
 - trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 只查 prompt 里写明要产出的文件和原样文字，不猜子 Bot 的措辞。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
+每项验收只核对一个用户需要的结果，已检查文件内容就不再单独检查它存在。不要为验收增加用户没要的报告、字段或固定措辞。修改监控等外部状态必须有授权的操作和独立读回依据，写入目标值的本地文件无法证明已生效。缺少这项能力时如实说明限制，不得把改配置改成写文件。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
 file_exists{path}、svg_image{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
@@ -869,6 +870,7 @@ export function improvePrompt(input: { assignment?: string; spec: string; revisi
   return [`你是主 Bot moni。子 Bot「${input.bot.name}」（第 ${input.version} 版配置）完成的任务没有通过服务端的独立验收。`,
     // P3 (docs/moni提示词-终版.md §2): the rework letter. Adapted from KiroCrew goal-conductor (Apache-2.0), modified.
     "先判断原因：只是这次漏了，就写 rework；做法本身会反复漏（例如自检步骤没覆盖这项），就写 config，服务端先用旧失败样本、正常样本试跑通过才启用。",
+    "先核对缺的是能力、授权还是产物本身。权限与能力不足时，只能尝试已有授权内确实可用的办法，不能通过改自检清单、伪造回执或把目标值填进文件来过关。仍受阻时让执行者报告缺少的条件。",
     "rework 的 message 只写四行，用你自己的话，不要抄子 Bot 的原话：",
     "没通过：<检查> 看到 <值>，要求 <期望>。",
     "要这样改：<具体动作>。",

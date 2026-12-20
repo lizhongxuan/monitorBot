@@ -58,7 +58,7 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
 
   // Real chats so every sub-session opens a transcript.
-  const csrf = (await (await page.request.get(url + "/api/monitor/session")).json()).csrfToken;
+  const { actor, csrfToken: csrf } = await (await page.request.get(url + "/api/monitor/session")).json();
   const chat = async message => (await (await page.request.post(url + "/api/monitor/chats/messages", { headers: { "x-csrf-token": csrf },
     data: { requestId: randomUUID(), message } })).json()).id;
   const chats = [];
@@ -327,7 +327,7 @@ try {
   // The right column's task row opens the task's detail on the 任务 page, where its controls are.
   await rail.locator(".task-row").filter({ hasText: "消息筛选" }).click();
   await detail.locator("h1").getByText("消息筛选", { exact: true }).waitFor();
-  const dock = page.locator(".task-actions");
+  const dock = page.locator(".task-card");
   await dock.getByRole("button", { name: "暂停这件", exact: true }).dblclick();
   await dock.getByRole("button", { name: "暂停中…" }).waitFor();
   assert.equal(commands.filter(c => c.kind === "pause").length, 1, "a double click sends one pause");
@@ -358,7 +358,7 @@ try {
   assert.equal(await field().inputValue(), "");
   await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].some(r => r.title === "消息筛选" && r.dataset.state === "排队"));
 
-  // Revise from the task page: the main session opens with the task named; a 409 is explained.
+  // The header has one action. Old revision drafts survive an upgrade, including conflict recovery.
   await openTask("订单导出");
   // Retest2 P2-1: the sub-Bot task's token use against its budget shows on the task (2026-12-17: under 更多 on the
   // task's head card, which stays the work list's head), and an estimated figure is labelled 估算.
@@ -367,7 +367,14 @@ try {
   const tokenText = await detail.locator(".task-tokens").innerText();
   assert.match(tokenText, /估算/);
   assert.match(tokenText, /已用 4[,，]?096 \/ 预算 5[,，]?000（剩 904）/);
-  await page.locator(".task-actions").getByRole("button", { name: "修改", exact: true }).click();
+  assert.equal(await dock.getByRole("button", { name: "修改", exact: true }).count(), 0);
+  assert.equal(await dock.locator(".task-now-top").count(), 0);
+  assert.equal(await dock.locator(".task-command + button").innerText(), "更多");
+  const { draftKey } = await import("../../web/monitor/src/draft-storage.ts");
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value),
+    [draftKey(actor) + "revise", JSON.stringify({ taskId: uid(1), title: "订单导出", receipt: "T-000001", revision: 1 })]);
+  await toChat();
+  await page.reload();
   await page.locator(".revise-choice").getByText("修改 T-000001「订单导出」 · 基于第 1 版").waitFor();
   assert.equal(new URL(page.url()).hash, "#chat/main");
   assert.equal(await field().getAttribute("placeholder"), "写下要怎么改，例如：加一列客户名称");
@@ -409,9 +416,9 @@ try {
 
   // An unconfirmed pause is shown as such, never as paused.
   await openTask("订单导出");
-  await page.locator(".task-actions").getByRole("button", { name: "暂停这件", exact: true }).click();
-  await page.locator(".task-actions").getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
-  assert.equal(await page.locator(".task-actions").getByRole("button", { name: "继续这件", exact: true }).count(), 0);
+  await page.locator(".task-card").getByRole("button", { name: "暂停这件", exact: true }).click();
+  await page.locator(".task-card").getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
+  assert.equal(await page.locator(".task-card").getByRole("button", { name: "继续这件", exact: true }).count(), 0);
   assert.equal(await stateOf("订单导出"), "待核对");
 
   // A query without a worker transcript belongs on the task rail only.
@@ -468,7 +475,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-main-confirm.png" });
   await openTask("消息筛选");
-  await page.locator(".task-actions .task-controls").waitFor();
+  await page.locator(".task-card .task-command").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-task-controls.png" });
   assert.deepEqual(errors, []);

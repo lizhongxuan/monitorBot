@@ -1,4 +1,4 @@
-import { GithubWatchCard } from "./GithubWatch";
+import { GithubWatchCard, ReadGaps } from "./GithubWatch";
 import { cadence, watchReceipt, watchState } from "./watch-state";
 import { PairingDialog, PairingPage } from "./BrowserPairing";
 import { SourceDetails } from "./SourceDetails";
@@ -138,12 +138,12 @@ function reviewItemKey(item: ReviewItem): string {
 const NOTICE_KIND: Record<NonNullable<Notification["kind"]>, string> = { RISK_ALERT: "异常提醒", REVIEW_REMINDER: "人工复核提醒", RECOVERY: "恢复通知" };
 
 // Design (library 触发条件): what makes it alert, in words: the rule's first RISK check (or its condition text).
-function configCondition(item: ReviewItem, kindLabel: string): string {
+function configCondition(item: ReviewItem): string {
   const d = currentReviewVersion(item)?.definition ?? {};
   if (typeof d.condition === "string" && d.condition) return d.condition;
   const checks = Array.isArray(d.checks) ? d.checks as Array<{ outcome?: string; reason?: string }> : [];
   const risk = checks.find(c => c.outcome === "RISK")?.reason;
-  return risk ? risk.replace(/。$/, "") : kindLabel;
+  return risk ? risk.replace(/。$/, "") : item.kind === "rules" ? "未说明提醒条件" : "按计划读取数据";
 }
 // Design (library 采集方式): how often the data is read, from the collector's cadence.
 function configCadence(item: ReviewItem | undefined): string {
@@ -854,8 +854,8 @@ export function App() {
   const canManagePairs = isAdmin && (actor.authMode==="fixture" || (data.session.state==="ready" && data.session.value.localSamples===true));
   const readOnlyPairs = canManagePairs ? [] : allConfigurations.filter(item => item.connectionManaged);
   const standalone = allConfigurations.filter(item => !item.connectionManaged);
-  const watches = standalone.flatMap(({id, watch}) =>
-    watch ? [{id, watch}] : []);
+  const watches = standalone.flatMap(({id, watch, gaps, moreGaps}) =>
+    watch ? [{id, watch, gaps, moreGaps}] : []);
   const grouped = new Set(watches.flatMap(({id, watch}) => [id, watch.collectorId]));
   const reviewItems = standalone.filter(item => !grouped.has(item.id));
   const activeEvents = eventList.filter(activeEvent);
@@ -1060,7 +1060,7 @@ export function App() {
         () => monitorApi.createConfigurationVersion(item.kind, item, draft), "新版本已保存，等待独立审核")} />;
     return (
       <>
-        {visibleWatches.map(({id,watch}) => <GithubWatchCard key={id} watch={watch} disabled={busyId !== null || refreshing}
+        {visibleWatches.map(({id,watch,gaps,moreGaps}) => <GithubWatchCard key={id} watch={watch} history={{gaps,moreGaps}} disabled={busyId !== null || refreshing}
           onAction={action=>void perform(id,()=>monitorApi.watchAction(id,watch.revision,action),watchReceipt[action])}
           versions={()=>standalone.filter(item=>item.id===id || item.id===watch.collectorId).map(item=><div key={item.id}>
             <strong>{item.kind==="rules" ? "提醒条件" : "采集方式"} · v{item.currentVersion} · {labelForStatus(reviewItemStatus(item))}</strong>
@@ -1139,12 +1139,13 @@ export function App() {
             <details className="config-record" key={reviewKey} open={focusConfig===item.id} data-waiting={waiting || undefined}>
               {/* Design (library): 监控 / 范围 · 触发条件 · 采集方式 · 状态 · 操作, one row per configuration. */}
               <summary><span className="config-name"><strong>{reviewName(item)}</strong><small>{boundCapability?.scope || display(reviewObjectType(item))}</small></span>
-                <span className="config-condition" data-label="触发条件">{configCondition(item, kindLabel)}<small>v{item.currentVersion}{waiting ? " · 新版本" : ""}</small></span>
+                <span className="config-condition" data-label="触发条件">{configCondition(item)}<small>v{item.currentVersion}{waiting ? " · 新版本" : ""}</small></span>
                 <span className="config-cadence" data-label="采集方式">{configCadence(item.kind === "collectors" ? item : association.peer)}</span>
                 <span className="config-state" data-label="状态"><StatusPill status={item.status === "ACTIVE" ? "ACTIVE" : reviewStatus}/></span><span className="config-toggle"/></summary>
             <article className="review-card">
               <div className="review-topline"><span className="eyebrow">{kindLabel}</span><StatusPill status={reviewStatus} /></div>
               <h3>{reviewName(item)}</h3>
+              {item.gaps?.length ? <details><summary>检查记录</summary><ReadGaps history={item} /></details> : null}
               <div className="review-version"><span>审核对象 · {display(reviewObjectType(item))}</span><strong>v{item.currentVersion}</strong></div>
               {version?.reuse && <ReuseEvidence version={version} collectors={standalone}
                 running={item.runningVersion} active={item.status === "ACTIVE"} />}

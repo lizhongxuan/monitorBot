@@ -1,6 +1,6 @@
 import { Glyph } from "./Navigation";
 import { SourceDetails } from "./SourceDetails";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Questions, displayArgs, type QuestionRows } from "./ChatActionCard";
 import { describeAction, rawArgs } from "./action-text";
 import { clock } from "./SessionNav";
@@ -8,29 +8,22 @@ import type { ReviewContent, ReviewReceipt, TaskCommandKind, TaskCommandView, Ta
 import { taskApi } from "./task-api";
 import { NOT_PROVIDED, acceptanceView, archiveReason, taskControls, type CardModel } from "./task-control";
 
-const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
 const archivedStatus: Record<string, string> = { DONE: "当时已完成", FAILED: "当时没做成", RUNNING: "当时在做", QUEUED: "当时在排队", PAUSED: "当时已暂停", CHECKING: "当时在验收" };
-const commandState: Record<TaskCommandView["status"], string> = {
-  ACCEPTED: "正在停下", APPLIED: "已生效", REJECTED: "未执行", UNKNOWN: "未确认结果", SUPERSEDED: "已被后来的修改取代",
-};
-
-// Pause / resume / revise for one task. Commands go through
-// POST /tasks/:id/commands; the user still talks only to the main Bot.
-export function TaskControlBar({ task, flying, last, run, revise, compact }: {
-  task: TaskView; flying: TaskCommandKind | null; last?: TaskCommandView | undefined; compact?: boolean;
-  run: (kind: "pause" | "resume") => void; revise: () => void;
+// Keep the action beside the task title and its receipt or error on a separate line.
+export function taskHeaderControls({ task, flying, last, run, error }: {
+  task: TaskView; flying: TaskCommandKind | null; last?: TaskCommandView | undefined; error?: ReactNode;
+  run: (kind: "pause" | "resume") => void;
 }) {
-  const c = taskControls(task, flying, last);
-  return <div className={"task-controls" + (compact ? " compact" : "")} role="group" aria-label="任务操作">
-    <div className="mb-line task-buttons">
-      <button className={c.primary.kind === "resume" ? "mb-primary" : ""} disabled={!c.primary.enabled} aria-busy={!!flying || task.status === "PAUSING"}
-        data-command={c.primary.kind} onClick={() => run(c.primary.kind)}>
-        {(flying === c.primary.kind || task.status === "PAUSING") && <span className="spin" aria-hidden="true" />}{c.primary.label}</button>
-      <button disabled={!c.revise.enabled} data-command="revise" title="回主会话写下要怎么改" onClick={revise}>{c.revise.label}</button>
-    </div>
-    {c.note && <p className="task-note" data-tone={task.status === "UNKNOWN" ? "amber" : undefined} role="status">{c.note}</p>}
-    {last && !compact && <small className="task-last">最近操作：{commandName[last.kind]} · {commandState[last.status]} · {clock(last.ackedAt ?? last.requestedAt)}</small>}
-  </div>;
+  const { primary, note } = taskControls(task, flying, last);
+  const busy = !!flying || task.status === "PAUSING";
+  return {
+    button: <button className="text-link task-command" type="button" disabled={!primary.enabled} aria-busy={busy}
+      data-command={primary.kind} aria-label={primary.label} onClick={() => run(primary.kind)}>
+      {busy && <span className="spin" aria-hidden="true" />}{primary.label.replace(/这件$/, "")}
+    </button>,
+    feedback: error ? <div className="mb-error" role="alert">{error}</div> :
+      note && <p className="task-note" data-tone={task.status === "UNKNOWN" ? "amber" : undefined} role="status">{note}</p>,
+  };
 }
 
 // Acceptance is separate from status: only a passed check of the current
@@ -39,7 +32,7 @@ export function AcceptanceBlock({ task }: { task: TaskView }) {
   const v = acceptanceView(task);
   return <section className="task-accept" aria-label="验收">
     <div className="mb-line"><h4>验收</h4><span className="pill" data-tone={v.tone}>{v.label}</span></div>
-    {v.evidence ? <ul className="task-checks">{v.evidence.checks.map((c, i) =>
+    {v.evidence ? <ul className="task-checks">{v.evidence.checks.slice().sort((a, b) => Number(a.ok) - Number(b.ok)).map((c, i) =>
       <li key={i} data-ok={c.ok}><span aria-label={c.ok ? "通过" : "未通过"}>{c.ok ? "✓" : "✕"}</span>{c.name}{c.detail && <small>{c.detail}</small>}</li>)}
       <small>第 {v.evidence.revision} 版 · {clock(v.evidence.checkedAt)}</small></ul>
       : <small className="task-none">{task.acceptance === "NONE" ? "还没有验收证据。" : "验收证据" + NOT_PROVIDED + "。"}</small>}

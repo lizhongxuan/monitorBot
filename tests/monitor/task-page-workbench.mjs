@@ -108,7 +108,7 @@ try {
   await page.locator('.task-reader .work-item[data-status="running"]').getByText(/正在安排怎么做/).waitFor();
   await page.getByLabel("筛选任务阶段").selectOption("done");
   await page.getByText("没有符合条件的任务",{exact:true}).first().waitFor();
-  assert.equal(await page.locator(".task-reader .task-actions").count(),0);
+  assert.equal(await page.locator(".task-reader .task-command").count(),0);
   await page.locator(".task-list-panel").getByRole("button",{name:"清除筛选"}).click();
   await page.locator(".task-reader h1").getByText(planning.title).waitFor();
   await page.keyboard.press("Control+k");
@@ -299,7 +299,7 @@ try {
   assert.equal(await list.locator(".task-row").filter({ hasText: "合并订单导出改动" }).count(), 1);
   const moniOrder = await reader.getByLabel("moni 做的").locator(".work-head strong").allInnerTexts();
   assert.deepEqual(moniOrder.slice(0, 2), ["接下这件事", "准备试跑「代码助手」"]);
-  assert.ok(moniOrder.includes("验收没过（1/2 项没过）"), moniOrder.join(" | "));
+  assert.ok(moniOrder.includes("还有 1 项未通过"), moniOrder.join(" | "));
   assert.ok(moniOrder.some(t => /交给「代码助手」/.test(t)), "the redesign names the second sub-Bot");
   const candidate = reader.getByLabel("未接手 · 代码助手 做的");
   await candidate.getByText("试跑没通过").waitFor();

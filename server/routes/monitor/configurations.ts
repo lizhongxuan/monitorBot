@@ -1,3 +1,4 @@
+import { withReadGaps } from "../../monitor/incident.ts";
 import { registerWatchActions, withWatches } from "./github-watch.ts";
 import { getPlugin } from "../../monitor/plugins.ts";
 import { randomUUID } from "node:crypto";
@@ -318,7 +319,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const actor = requestActor(request);
     const items = await deps.database.transaction(storeScope(actor), async tx => {
       const rules = await listRules(tx);
-      return hasRole(actor, "admin") ? withWatches(tx, rules) : rules;
+      const items = hasRole(actor, "admin") ? await withWatches(tx, rules) : rules;
+      return hasRole(actor, "admin", "operator", "reviewer") ? withReadGaps(tx, items) : items;
     });
     const canInspectReviewDetails = hasRole(actor, "admin", "operator", "reviewer");
     return {

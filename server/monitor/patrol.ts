@@ -1,10 +1,8 @@
 // PA-16 (line E): patrol and proactive reports. A patrol reads only the
 // database (authorization, heartbeat, field samples, cursor, a trial
-// evaluation, delivery) and never calls a model. A fault is reported first
-// (impact, last trusted time, gap) through the normal alert path, so the
-// reminder names the task the rule was set up for; then one repair task is
-// accepted for it. A fault still seen later is merged into its open row. On
-// recovery the report lists what was backfilled and what is still missing.
+// evaluation, delivery) and never calls a model. Read gaps stay in monitor
+// history while polling retries. Other faults also trigger an alert and repair.
+// Recovery records what was backfilled and what remains unknown.
 import { randomUUID } from "node:crypto";
 
 import { collectorCoverage, pollPausedByUser } from "./collector-coverage.ts";
@@ -274,7 +272,7 @@ export async function recordFault(tx: StoreTransaction, input: FaultInput, now: 
     await tx.query(`UPDATE tickets SET status = 'OPEN', resolved_at = NULL, updated_at = now(), version = version + 1
       WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status IN ('RESOLVED', 'CLOSED')`, [...scope, ticket.ticket.id]);
   }
-  await notifyFault(tx, fault.id, `open:${fault.version}`, {
+  if (input.kind !== "SILENT") await notifyFault(tx, fault.id, `open:${fault.version}`, {
     summary: `${FAULT_TITLE[input.kind]}：${input.collectorName}`.slice(0, 300), outcome: "UNKNOWN", reason: report,
     ...(input.lastTrustedAt ? { evidenceAt: input.lastTrustedAt.toISOString() } : {}),
   });
@@ -326,7 +324,7 @@ export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: D
         silenced_from_event_status = NULL, updated_at = now(), version = version + 1
       WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status NOT IN ('RESOLVED', 'CLOSED')`, [...scope, ticket.ticketId]);
   }
-  await notifyFault(tx, fault.id, `recovered:${updated.version}`, {
+  if (fault.kind !== "SILENT") await notifyFault(tx, fault.id, `recovered:${updated.version}`, {
     summary: `已恢复：${String(fault.detail.collectorName ?? "")}`.slice(0, 300), outcome: "PASS", notificationKind: "RECOVERY",
     reason: lines.join("\n").slice(0, 700), evidenceAt: now.toISOString(),
   });
@@ -538,7 +536,9 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
             continue;
           }
         }
-        reported.push(recorded.fault.id);
+        // Regular polling already retries a read gap. A separate diagnosis task would
+        // ask for permissions and publish results in chat for a monitor-only event.
+        if (fault.kind !== "SILENT") reported.push(recorded.fault.id);
       }
       const seen = new Set(found.map((fault) => fault.kind));
       const open = (await tx.query<FaultRow>(
