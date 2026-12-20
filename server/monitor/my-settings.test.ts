@@ -1392,13 +1392,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
           ["event:"+op!.result.results[0]!.eventId+":initial"]);
         expect(notification).toHaveLength(index ? 1 : 0);
         if (index) {
-          const { generateNoticeReminders, listReminders, markReminderShown } = await import("./local-reminders.ts");
+          const { generateNoticeReminders, listReminders, markReminderShown, markReminderRead } = await import("./local-reminders.ts");
           const nid = notification[0]!.id;
           await database.transaction(worker, t => generateNoticeReminders(t, nid));
           const notice = (await tx(t => listReminders(t))).items.find(i => i.notificationId === nid)!;
           const update = { repository: repo, branch: null, sha: event.payload.sha };
           expect(notice).toMatchObject({ kind: "ALERT", update });
+          const pinned = async () => (await api("GET", "/chats/" + main)).json<{messages: {id:string; updateState?:string}[]}>()
+            .messages.find(m => m.id === nid);
+          expect(await pinned()).toMatchObject({ update });
+          expect((await pinned())?.updateState).toBeUndefined();
           expect(await tx(t => markReminderShown(t, notice.id))).toMatchObject({ update, state: "SHOWN" });
+          expect(await pinned()).toMatchObject({ update, updateState: "SHOWN" });
+          await tx(t => markReminderRead(t, notice.id));
+          expect(await pinned()).toMatchObject({ update, updateState: "READ" });
         }
         distinctEvents.add(op!.result.results[0]!.eventId);
       }

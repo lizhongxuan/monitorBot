@@ -3136,7 +3136,7 @@ function roleTellData(id){
       undo:'撤回改名对应',undoNote:'重新连上不用撤回',
       merged:[['10:41:02','数据来源断开了一下，已重新连上'],['10:41:05','金额那一栏改了名，已对上'],['10:41:09','改完复查：最近 24 条记录用改前、改后各算一遍，结论和提醒对象都一样']],
       links:[['为什么说结果没变','roleWhy:repair'],['看监控','live:'+pay]]},
-    // 订阅的提交变化即时显示，只有连续更新才展开历史。保留真实异常的红色图标。
+    // 新提交按发生时间提醒一次。点开后或已展示再回到对话时收起，记录留在监控。真实异常照常显示。
     commit:{tone:'update',head:'GitHub 更新',time:'10:43',title:'demo/project · release 分支有新提交',sha:'9ab7c81'},
     risk:{tone:'alert',head:'监控通知 · 细查后告警',time:'10:50',title:'敏感报表访问异常 · demo-user-02',
       body:'规则判不了：设备记录缺 10:20–10:30 这一段，算不出风险分。\n又查了登录日志：同一台没登记的设备 10 分钟内认证失败 6 次，判为风险。',
@@ -4880,11 +4880,12 @@ function chatCard(t){
 function chatRuns(t,messages,start,end,tail){
   const head=`<div class="assistant">${tile('bot','purple')}<div class="stack tight grow"><h3>${esc(currentBot().name)}</h3>`;
   let out='',group='';
-  function close(){if(group)out+=group==='activity'?'</section>':'</div></div>';group=''}
+  function close(){if(group)out+=(group==='activity'||group==='update')?'</section>':'</div></div>';group=''}
   function put(html,next){
     if(!html)return;
     if(group!==next){
       close();group=next;
+      if(next==='update')out+='<section class="activity-log" aria-label="GitHub 更新">';
       if(next==='activity')out+='<section class="activity-log" aria-label="动态"><h4>动态</h4>';
       if(next==='reply')out+=head;
     }
@@ -4907,6 +4908,10 @@ function chatRuns(t,messages,start,end,tail){
       continue;
     }
     if(id==='toolon'&&kind==='mine'&&messages.slice(i+1).some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;
+    if(kind==='tell'&&roleTellData(id)?.tone==='update'){
+      if(!db.roles.seen?.[id])put(bubble(t,row,i),'update');
+      continue;
+    }
     const activity=kind==='tell'||kind==='mine'&&['quiet1','quiet2','quietAlert'].includes(id);
     // 'demo'：设计稿里的示例切换条，不归在 moni 的回复下面。
     put(bubble(t,row,i),who==='me'||who==='demo'||kind==='modelErr'?'':activity?'activity':'reply');

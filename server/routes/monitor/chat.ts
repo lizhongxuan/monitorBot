@@ -186,6 +186,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       workspace:string;passed:CheckResult[]|null} | null;
     filePreview: string | null;
     attached: {id:string;name:string}|null;
+    updateState: "SHOWN" | "READ" | null;
     eventId:string; isReply:boolean; inputIds:string[]|null;
     requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT" | "DIGEST" | "ERROR";
     replyTo: ChatMessage["replyTo"] | null;
@@ -261,6 +262,13 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       ORDER BY at DESC,id DESC,is_reply DESC LIMIT 51
     )
     SELECT event_id AS "eventId",is_reply AS "isReply",input_ids AS "inputIds",request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",delivery,file_preview AS "filePreview",reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",page.at AS "updatedAt",
+      -- Keep the history cursor intact. A receipt belongs to one member and one notification, never the whole event.
+      CASE WHEN notice_kind='ALERT' THEN (
+        SELECT r.state FROM monitor_reminders r
+         WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.notification_id=activity.id
+           AND r.kind='ALERT' AND r.state IN ('SHOWN','READ') AND r.notice_event IS DISTINCT FROM 'TRIAGE_LIMIT'
+         ORDER BY r.updated_at DESC LIMIT 1
+      ) END AS "updateState",
       (SELECT jsonb_build_object('id','a-'||f.id,'name',f.filename) FROM monitor_chat_turns ct
         JOIN monitor_chat_files f ON f.organization_id=$1 AND f.project_id=$2 AND f.user_id=$3 AND f.id=ct.attached_file_id
         WHERE ct.organization_id=$1 AND ct.project_id=$2 AND ct.user_id=$3 AND ct.chat_id=$4 AND ct.id=activity.id) AS attached,
@@ -313,7 +321,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     if (row.message===null) {
       if (row.noticeKind==="ERROR") continue;
       const update = updates.get(row.id);
-      messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,...(update && { update }),content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
+      messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,...(update && { update }),
+        ...(update && row.updateState && { updateState: row.updateState }),content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
       continue;
     }
     if (!row.isReply) messages.push({ id: row.id, role: "USER", ...(row.replyTo ? {replyTo: row.replyTo} : {}), ...(row.quotedEvent ? {quotedEvent:row.quotedEvent} : {}),

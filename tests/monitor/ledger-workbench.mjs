@@ -111,16 +111,23 @@ try {
     goal: { id: DONE_GOAL, title: "同步日历，整理周报" }, createdAt: iso(-5e3), shownAt: null, readAt: null, showAttempts: 0, lastShowError: null };
   // Both samples need the same clock. A scheduling delay must not reverse the pair.
   const sampleTime = Date.now();
-  const change = (n, sha) => ({ id:uid(n), kind:"ALERT", state:"SHOWN", title:"最新提交发生变化。",
+  const change = (n, sha) => ({ id:uid(n), kind:"ALERT", state:"GENERATED", title:"最新提交发生变化。",
     body:"最新提交发生变化。", eventId:uid(n+10), notificationId:uid(n+20), task:null, createdAt:new Date(sampleTime - 3000 + n).toISOString(),
     update:{repository:"demo/app",branch:"team/release",sha:sha.repeat(40)} });
-  const changes = [change(952,"a"), change(951,"b")];
+  const changes = [change(952,"a"), change(951,"b"), {...change(949,"c"), state:"SHOWN"}];
+  // A later task report must follow these changes even when all three
+  // insertions are after the latest regular message.
+  tasks.get(uid(7)).confirmation.createdAt = new Date(sampleTime).toISOString();
+  const displays = [];
   await page.route(/\/api\/monitor\/reminders(\/.*)?(\?.*)?$/, async route => {
     const req = route.request();
     const m = /\/reminders\/([^/]+)\/(shown|read)$/.exec(new URL(req.url()).pathname);
     if (m) {
-      if (m[2] === "read") { reads.push(m[1]); reminder.state = "READ"; } else if (reminder.state === "GENERATED") reminder.state = "SHOWN";
-      return route.fulfill({ json: reminder });
+      const item = [reminder, ...changes].find(r => r.id === m[1]);
+      assert.ok(item);
+      if (m[2] === "read") { reads.push(m[1]); item.state = "READ"; }
+      else if (item.state === "GENERATED") { displays.push(item.id); item.state = "SHOWN"; }
+      return route.fulfill({ json: item });
     }
     return route.fulfill({ json: { items: [...changes, reminder], unread: changes.length + Number(reminder.state !== "READ") } });
   });
@@ -139,13 +146,18 @@ try {
   await notice.waitFor();
   assert.match(await notice.innerText(), /这次交办的结果[\s\S]*2 件都有结果：1 件完成，1 件没完成[\s\S]*T-000004「同步日历」 · 没完成/);
   const update = page.locator("#chat-feed .activity-line[data-kind=update]").first();
-  await update.waitFor();
+  const older = update.locator(".commit-history code");
+  await older.waitFor({ state: "attached" });
+  await page.locator("#chat-feed [data-stopped]").waitFor();
+  assert.deepEqual(await page.locator("#chat-feed [data-reminder], #chat-feed [data-stopped]").evaluateAll(rows =>
+    rows.map(row => row.dataset.reminder ?? row.dataset.stopped)), [reminder.id, changes[0].id, uid(7)]);
   assert.equal(await update.getByRole("img", { name:"GitHub 更新" }).count(), 1);
   assert.match(await update.innerText(), /demo\/app · team\/release 分支有新提交\s*aaaaaaa/);
   assert.equal(await update.getByRole("link").getAttribute("href"), "#desk/events/" + uid(962));
-  const older = update.locator(".commit-history code");
-  await older.waitFor({ state: "attached" });
+  assert.equal(await update.locator(":scope > time, .message-tools time").count(), 1, "one timestamp, including message tools");
   assert.equal(await older.isVisible(), false);
+  assert.deepEqual(displays.filter(id => id !== reminder.id).sort(), [uid(951),uid(952)]);
+  assert.equal(await page.locator("#chat-feed .activity-line[data-kind=update]").count(), 1);
   const disclosure = update.locator("summary");
   await disclosure.focus();
   await page.keyboard.press("Enter");
@@ -159,6 +171,24 @@ try {
   await page.setViewportSize({ width:1440, height:900 });
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
 
+  // History may arrive without its original delivery in the latest reminders.
+  // A read commit must not be resurrected as a pinned message above the composer.
+  const past = change(948,"d");
+  await page.route(/\/api\/monitor\/chats\/[0-9a-f-]{36}(\?.*)?$/, async route => {
+    const response = await route.fetch();
+    const chat = await response.json();
+    chat.messages.push({id:past.notificationId, createdAt:past.createdAt, role:"NOTICE", noticeKind:"ALERT",
+      content:past.title, update:past.update, updateState:"READ"});
+    chat.messages.push({id:uid(947), createdAt:new Date(sampleTime).toISOString(), role:"NOTICE", noticeKind:"ALERT",
+      content:"订单同步失败"});
+    return route.fulfill({response,json:chat});
+  });
+  // Returning clears displayed branch updates, without reading them or hiding the hand-over.
+  await page.reload();
+  await notice.waitFor();
+  await page.locator('#chat-feed .activity-line[data-kind=alert]').getByText("订单同步失败").first().waitFor();
+  assert.equal(await page.locator("#chat-feed .activity-line[data-kind=update]").count(), 0);
+  assert.deepEqual(reads, []);
   // The notice opens its hand-over in the left list and marks itself read.
   assert.deepEqual(await notice.getByRole("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))), ["复制消息", "引用消息"]);
   await notice.getByRole("link").click();

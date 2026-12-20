@@ -183,9 +183,6 @@
 .mb-chat .activity-line .commit-history .source-body { padding: 2px 10px; max-width: 240px; }
 .commit-history .source-body > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; }
 .commit-history .source-body a { padding-block: 7px; }
-@media (hover:none), (max-width:540px) {
-  .activity-line .message-tools time:not([data-copied]) { display: none; }
-}
 .activity-line details summary { cursor: pointer; font-size: 12px; }
 .mb-reminder-failed, .mb-reminder-more { color: var(--muted); font-size: 13px; }
 .mb-chat .activity-line:hover .message-tools, .mb-chat .activity-line:focus-within .message-tools { opacity: 1; pointer-events: auto; }

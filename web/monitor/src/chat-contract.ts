@@ -43,6 +43,8 @@ export interface ChatMessage {
   id: string;
   role: "USER" | "ASSISTANT" | "NOTICE";
   update?: import("./reminder-contract").CommitUpdate;
+  /** This member's receipt for a verified commit, even outside the latest reminders page. */
+  updateState?: "SHOWN" | "READ";
   noticeKind?: "RECOVERY" | "ALERT";
   responseFailure?: string[];
   content: string;

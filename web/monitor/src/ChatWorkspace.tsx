@@ -182,7 +182,7 @@ function readReply(key: string): DraftReply | null {
 }
 
 function MessageTools({ content, at, onReply, onEdit, disabled, onError }: {
-  content: string; at: string; onReply: () => void; onEdit: (() => void) | undefined; disabled: boolean; onError: (msg: string) => void;
+  content: string; at: string | undefined; onReply: () => void; onEdit: (() => void) | undefined; disabled: boolean; onError: (msg: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -199,12 +199,12 @@ function MessageTools({ content, at, onReply, onEdit, disabled, onError }: {
   </MessageActions>;
 }
 
-type ActionProps = { at: string; onReply: () => void; disabled: boolean };
+type ActionProps = { at: string | undefined; onReply: () => void; disabled: boolean };
 function MessageActions({ at, onReply, disabled, children, copied, onEdit }: ActionProps & {
   children: ReactNode; copied?: boolean; onEdit?: (() => void) | undefined;
 }) {
   return <div className="message-tools">
-    <time dateTime={at} title={date(at)} aria-live="polite" data-copied={copied || undefined}>{copied ? "已复制" : clock(at)}</time>
+    {(at || copied) && <time dateTime={at} title={at && date(at)} aria-live="polite" data-copied={copied || undefined}>{copied ? "已复制" : at && clock(at)}</time>}
     {children}
     <button type="button" title="引用消息" aria-label="引用消息" disabled={disabled} onClick={onReply}><Icon name="quote" /></button>
     {onEdit && <button type="button" title="重新编辑" aria-label="重新编辑" disabled={disabled} onClick={onEdit}><Icon name="edit" /></button>}
@@ -330,7 +330,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e => e.id + ":" + e.status).join(","));
   const isMain = active === "main";
   // 2026-12-17: one reminder state; each reminder is drawn where it falls in the chat's time line.
-  const notes = useLocalReminders(isMain, transcript, chat?.messages);
+  const notes = useLocalReminders(isMain && visible && page === "chat", transcript, chat?.messages);
 
   function revoke(e: unknown) {
     if (e instanceof MonitorApiError && [401, 403].includes(e.status)) {
@@ -510,7 +510,12 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const active_ = reminder.selected || reminder.draft;
   const showReminder = isMain && active_;
   // A 「+」 session starts on the same welcome as the main session.
-  const empty = !(isMain && (notes.shown.length || incoming)) && !unplacedAccess.length && !chat?.pending && !stopped.length && (isMain ? mainResolved : !!row?.direct) && !chat?.messages.length && !showReminder && !outbound.length && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
+  // Preview only while the event has no notification. Consult unfiltered
+  // history too, so acknowledging a commit never restores a warning.
+  const previewEvent = isMain && incoming &&
+    !chat?.messages.some(m => m.noticeKind && m.references?.some(ref => ref.kind === "event" && ref.id === incoming.id)) &&
+    !notes.hasUpdate(incoming.id) && !notes.shown.some(item => item.eventId === incoming.id) ? incoming : undefined;
+  const empty = !(isMain && (notes.shown.length || previewEvent)) && !unplacedAccess.length && !chat?.pending && !stopped.length && (isMain ? mainResolved : !!row?.direct) && !notes.feed.length && !chat?.nextCursor && !showReminder && !outbound.length && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
   const paused = chat?.status === "WAITING_APPROVAL";
   const activeStreams = new Map((readOnly?[]:chat?.streams??[]).map(x=>[x.id,x]));
@@ -1357,7 +1362,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     if (readOnly) void toMain().then(focusEnd);
     else focusEnd();
   }
-  function messageTools(content: string, at: string, author = name, mine = false, confirmationId?: string, startIssueId?: string) {
+  function messageTools(content: string, at?: string, author = name, mine = false, confirmationId?: string, startIssueId?: string) {
     const onReply = () => quoteMessage(content, author, mine, {
       ...(confirmationId ? {confirmationId} : {}), ...(startIssueId ? {startIssueId} : {}),
     });
@@ -1478,7 +1483,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     const result = t.report?.summary || t.report?.why || (["DONE", "FAILED", "CANCELLED"].includes(t.status) ? t.summary : "");
     if (!t.resultSessionId && result && workerReportId) feedMessages.push({ id: workerReportId, role: "ASSISTANT", content: result, createdAt: t.report?.at || t.updatedAt });
   }
-  if (chat) feedMessages.push(...chat.messages);
+  feedMessages.push(...notes.feed);
   // Place a decision at the time it was asked. A refresh or an answer must
   // neither move it below unrelated turns nor create a second active form.
   const renderConfirmation = (m: CardModel) => {
@@ -1491,7 +1496,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   };
   const requestedAt = (m: CardModel) => m.kind === "reviewed" ? m.review.createdAt : m.kind === "live" ? m.confirmation.createdAt ?? m.task.updatedAt
     : m.confirmation?.createdAt ?? taskOf(m.taskId)?.updatedAt;
-  const decisions = placeReminders(feedMessages, !reviewing ? cards.flatMap(m => {
+  const decisions = !reviewing ? cards.flatMap(m => {
     if (m.kind === "ended" && m.unseen) return [];
     // Routine one-off tool approvals remain in 审核与提问. Keep questions,
     // denials, scope changes and unacknowledged decisions in the conversation.
@@ -1499,8 +1504,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
         !m.review.scopeGrant && !m.review.deliveryIssue && !m.review.note) return [];
     const createdAt = requestedAt(m);
     return createdAt ? [{createdAt, model:m}] : [];
-  }) : []);
-  const inlineDecision = ({model}: {model:CardModel}) => renderConfirmation(model);
+  }) : [];
   const chatReview = (review: NonNullable<ChatMessage["reviews"]>[number]) =>
     <ReviewRecord inList={reviewing} key={review.id} review={review} title={isMain ? name : row?.title ?? name} />;
   const settingReview = (a: typeof settings[number]) => {
@@ -1511,7 +1515,6 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
         headline: a.title, target: a.reason ?? (approved ? a.yes : a.no),
         detail: [a.said, ...a.lines.map(l => l.head + l.text)].filter(Boolean).join("\n").replaceAll("moni", name) }} />;
   };
-  const reports = placeReminders(feedMessages, stopped);
   const report = (item: typeof stopped[number]) => <article className="mb-reply" key={item.id} data-stopped={item.id}>
     <span className="mb-bot"><Icon name="bot" /></span>
     <div><b className="mb-who">{name}</b>「{item.title}」没完成。{item.reason}
@@ -1521,19 +1524,37 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   </article>;
   // A legacy result notification may have the old retry-limit text. Use the corrected outcome
   // only for the exact same task revision, never for a newer attempt or a merged batch.
-  const placed = isMain && chat ? placeReminders(chat.messages, notes.shown.map(item => {
+  const reminders = notes.shown.map(item => {
     if (item.kind !== "RESULT" || !item.task || item.goal || !/^(主 Bot )?6 次都没排出能执行的安排/.test(item.body)) return item;
     const task = data.tasks.find(task => task.id === item.task?.id && task.revision === item.task.revision);
     return task?.status === "FAILED" && task.summary ? { ...item, body: task.summary } : item;
-  })) : undefined;
-
-  const updates = pinnedUpdates(feedMessages, notes.receipts, i =>
-    !!(decisions.at[i]?.length || reports.at[i]?.length || placed?.at[i]?.length));
-  // Event polling may finish before either the reminder or the pinned message.
-  // A preview only bridges that gap. Never merge two actual notifications by event id.
-  const previewEvent = isMain && incoming &&
-    !feedMessages.some(m => m.noticeKind && m.references?.some(ref => ref.kind === "event" && ref.id === incoming.id)) &&
-    !notes.shown.some(item => item.eventId === incoming.id) ? incoming : undefined;
+  });
+  // Sort all insertions together, including the gap after the last message.
+  // A decision or a report also breaks a run of adjacent branch changes.
+  const placed = placeReminders(feedMessages, [
+    ...decisions,
+    ...stopped.map(item => ({createdAt: item.createdAt, stopped: item})),
+    ...reminders.map(item => ({createdAt: item.createdAt, reminder: item})),
+  ]);
+  const insertions = (rows: typeof placed.after) => {
+    const nodes: ReactNode[] = [];
+    let run: ReminderView[] = [];
+    const flush = () => {
+      if (!run.length) return;
+      nodes.push(<LocalReminders key={"notes-" + run[0]!.id} state={notes} items={run} {...reminderLinks} />);
+      run = [];
+    };
+    for (const row of rows) {
+      if ("reminder" in row) run.push(row.reminder);
+      else {
+        flush();
+        nodes.push("model" in row ? renderConfirmation(row.model) : report(row.stopped));
+      }
+    }
+    flush();
+    return nodes;
+  };
+  const updates = pinnedUpdates(feedMessages, notes.receipts, i => !!placed.at[i]?.length);
   const chatFeedback = <>
     {feedback}
     {problem ? <div role="alert" className="mb-error">{problem}
@@ -1690,10 +1711,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           {!isMain && row?.taskId && <ProxyAnswers taskId={row.taskId} name={name} exec={row.exec} revision={row.revision ?? 0} />}
           {chat?.nextCursor && <button className="history-load" disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {feedMessages.map((m, i, all) => <Fragment key={m.id}>
-            {/* 2026-12-17: a reminder made before this message sits here, in time order, and scrolls with the chat. */}
-            {decisions.at[i]!.map(inlineDecision)}
-            {reports.at[i]!.map(report)}
-            {placed && <LocalReminders state={notes} items={placed.at[i]!} {...reminderLinks} />}
+            {insertions(placed.at[i]!)}
             {m.responseFailure ? <div className="mb-progress" role="status">
               <span>{m.content}</span>{" "}
               {!!m.responseFailure.length && !text && !readOnly && !reply && !revising && !eventId && !tool?.attachment && !tool?.goal &&
@@ -1707,7 +1725,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
               <a className="text-link" href={mineHash("bot")}>检查 Bot 设置</a>
             </div> : m.role === "NOTICE" ?
             updates.folded.has(m.id) ? null : <section className="activity-log" aria-label="监控动态">
-              {!m.update && !notes.receipts.get(m.id)?.update && (all[i-1]?.role !== "NOTICE" || !!reports.at[i]?.length) && <h4>动态</h4>}
+              {!m.update && !notes.receipts.get(m.id)?.update && (all[i-1]?.role !== "NOTICE" || !!placed.at[i]?.length) && <h4>动态</h4>}
               {m.noticeKind ? <MonitorActivity kind={m.noticeKind} update={m.update} earlier={updates.earlier.get(m.id)} at={m.createdAt} content={m.content}
                 item={notes.receipts.get(m.id)} links={reminderLinks} read={notes.read}
                 eventId={m.references?.find(ref => ref.kind === "event")?.id}
@@ -1766,7 +1784,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                   </details>}
               </div>
               {messageTools(m.content, m.createdAt, authorOf(m), m.role === "USER" && m.id !== activeTask?.id, undefined, m.startIssue ? m.id : undefined)}
-            </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !decisions.at[i]?.length && !reports.at[i]?.length)}
+            </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed.at[i]?.length)}
             {!reviewing && m.reviews?.filter(r=>r.behavior!=="allow" || !r.tool || r.deliveryIssue || r.note).map(chatReview)}
             {m.files?.slice(0,expandedFiles[m.id]?undefined:3).map((file,index)=><DeliveredFile key={index} id={m.id} index={index}
               name={file} version={m.fileRevision} at={m.createdAt} disabled={locked}
@@ -1776,10 +1794,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
             {m.files&&m.files.length>3&&<button className="text-link" onClick={()=>expandFiles(prev=>({...prev,[m.id]:!prev[m.id]}))}>
               {expandedFiles[m.id]?"收起文件":"再看 "+(m.files.length-3)+" 个文件"}</button>}
           </Fragment>)}
-          {/* Reminders newer than every message come after the conversation (UI P2-6), and only until a newer message arrives. */}
-          {decisions.after.map(inlineDecision)}
-          {reports.after.map(report)}
-          {isMain && <LocalReminders state={notes} items={placed?.after ?? notes.shown} status {...reminderLinks} />}
+          {insertions(placed.after)}
+          {isMain && <LocalReminders state={notes} items={[]} status {...reminderLinks} />}
           {outbound.map(body => <article key={body.requestId} className="mb-mine" role="status"><div>{body.message}
             <small className="mb-receipt">{sending.current.has(body.requestId) ? "发送中…" : "还没确认发出"}</small>
             {!sending.current.has(body.requestId) && <><button onClick={() => postMessage(body, true)}>重试原消息</button>

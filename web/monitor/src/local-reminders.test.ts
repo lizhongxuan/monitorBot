@@ -45,6 +45,39 @@ describe("PA-15 local reminder display rules", () => {
     expect(pinnedUpdates(messages, receipts, () => false).folded.size).toBe(0);
   });
 
+  it("never replays an acknowledged commit as pinned history, even before receipts load or beyond the list limit", () => {
+    const update = { repository:"demo/app", branch:"release", sha:"c".repeat(40) };
+    const receipt = {...item("r", "SHOWN"), notificationId:"n", update};
+    const pin = {id:"n", role:"NOTICE" as const, noticeKind:"ALERT" as const, content:"提交变化", createdAt:receipt.createdAt, update};
+    const visit = new Set(["r"]);
+    expect(reminderTimeline([pin], []).feed).toEqual([pin]); // no proof of display
+    for (const state of ["SHOWN","READ"] as const) {
+      expect(reminderTimeline([{...pin,updateState:state}], []).feed).toEqual([]);
+      const seen = {...receipt, state};
+      expect(reminderTimeline([pin], [seen])).toMatchObject({ feed:[], shown:[], more:0 });
+      expect(reminderTimeline([], [seen]).shown).toEqual([]);
+    }
+    const arrived = {...pin,updateState:"SHOWN" as const};
+    expect(reminderTimeline([arrived], [receipt], visit).feed).toEqual([arrived]);
+    expect(reminderTimeline([], [receipt], visit).shown).toEqual([receipt]);
+    expect(reminderTimeline([arrived], [{...receipt, state:"READ"}], visit).feed).toEqual([]);
+    expect(reminderTimeline([{...pin,updateState:"READ"}], [receipt], visit).feed).toEqual([]);
+    expect(reminderTimeline([], [receipt, ...Array.from({length:5}, (_,i)=>item(String(i),"GENERATED"))]).more).toBe(0);
+  });
+
+  it("keeps actual alerts, unconfirmed deliveries, required reviews, and new commits for the same event", () => {
+    const update = { repository:"demo/app", branch:"release", sha:"a".repeat(40) };
+    const read = {...item("r","READ"), eventId:"event", notificationId:"n", update};
+    const pin = {id:"n", role:"NOTICE" as const, noticeKind:"ALERT" as const, content:"提交变化", createdAt:read.createdAt};
+    const next = {...read, id:"next", notificationId:"new", state:"GENERATED" as const};
+    expect(reminderTimeline([pin], [read,next])).toMatchObject({feed:[], shown:[next]});
+    for (const special of [{...read,reviewRequired:true as const}, {...read,problem:true as const},
+      {...read,state:"UNKNOWN" as const}, {...item("r","READ"),notificationId:"n"}])
+      expect(reminderTimeline([pin], [special]).feed).toEqual([pin]);
+    const recovery = {...pin,noticeKind:"RECOVERY" as const};
+    expect(reminderTimeline([recovery],[read]).feed).toEqual([recovery]);
+  });
+
   it("attaches the delivery receipt to a persistent daily edition without a second bubble",()=>{
     const result={...item("daily","GENERATED"),kind:"RESULT" as const};
     const timeline=reminderTimeline([{id:result.id,role:"ASSISTANT",content:"提交简报",createdAt:result.createdAt,digestTask:"task"}],[result]);

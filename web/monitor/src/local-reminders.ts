@@ -29,10 +29,21 @@ export const REMINDER_STATE_LABEL: Record<ReminderState, string> = {
 };
 export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "告警", RECOVERY: "恢复", RESULT: "结果", STALE: "可能卡住", NOTICE: "通知" };
 
+// A verified branch update stays clickable throughout its first visit. Opening it
+// dismisses it immediately. A later visit must not replay a previous display.
+// No receipt is changed here, and unknown delivery or a real issue stays visible.
+function pastUpdate(item: ReminderView | undefined, sent: ReadonlySet<string>, message?: ChatMessage) {
+  if (!(item?.update || message?.update) || item?.problem || item?.reviewRequired ||
+      (item && (item.kind !== "ALERT" || item.state === "UNKNOWN"))) return false;
+  if (message?.updateState === "READ" || item?.state === "READ") return true;
+  return (message?.updateState === "SHOWN" || item?.state === "SHOWN") && !(item && sent.has(item.id));
+}
+
 // A main-chat NOTICE uses notifications.id, not the id of its delivery receipt.
 // Keep that receipt on the persistent message without spending a second unread
 // slot. An alert and a later recovery can share the same event id.
-export function reminderTimeline(messages: readonly ChatMessage[], items: readonly ReminderView[]) {
+export function reminderTimeline(messages: readonly ChatMessage[], items: readonly ReminderView[],
+  sent: ReadonlySet<string> = new Set()) {
   const notices = new Set(messages.filter(m => m.role === "NOTICE" && m.noticeKind).map(m => m.id));
   const digests = new Set(messages.filter(m => m.digestTask).map(m => m.id));
   const receipts = new Map<string, ReminderView>();
@@ -46,9 +57,13 @@ export function reminderTimeline(messages: readonly ChatMessage[], items: readon
       receipts.set(item.notificationId, item);
       return false;
     }
-    return true;
+    return !pastUpdate(item, sent);
   });
-  return { receipts, ...visibleReminders(separate) };
+  // Match receipts before hiding history, or a hidden pin can reappear in the
+  // independent stack. Keep the original history for pagination and deduplication.
+  const feed = messages.filter(m => m.role !== "NOTICE" || m.noticeKind !== "ALERT" ||
+    !pastUpdate(receipts.get(m.id), sent, m));
+  return { feed, receipts, ...visibleReminders(separate) };
 }
 
 // A delayed list or "shown" response can arrive after the owner read a notice.
