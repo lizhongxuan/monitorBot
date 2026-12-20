@@ -9,3 +9,4 @@ coverage/
 .postgres-data/
 .growth-local/
 tests
+tmp

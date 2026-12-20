@@ -1,4 +1,5 @@
 // Local browser regression. Uses the compiled workbench and an isolated PostgreSQL schema.
+import { sessionTools } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -77,8 +78,7 @@ try {
     assert.equal(await header.locator("h1").count(),0);
     // One main Bot: no picker, new-chat, history or guide entries.
     assert.equal(await page.locator(".native-picker,.new-thread,.nav-guide,.mb-history-row").count(),0);
-    // Design round 11: the main head carries no moni pill and no count; they are on the left column's main entry.
-    assert.equal(await header.locator(".bot-pill,.head-pending").count(),0);
+      assert.equal(await header.locator(".bot-pill,.head-pending").count(),0);
     const toggle = header.locator(".rail-toggle");
     const box = await toggle.boundingBox();
     const column = await page.locator(".mb-chat").boundingBox();
@@ -111,8 +111,7 @@ try {
       await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-sessions.png"});
     if (width < 1160) await page.keyboard.press("Escape");
   };
-  await click("会话设置");
-  await page.locator("dialog[open]").getByRole("button",{name:"Bot 设置"}).click();
+  await (await sessionTools(page)).getByRole("button",{name:"Bot 设置"}).click();
   const settings=page.getByRole("dialog").filter({hasText:"Bot 设置"});
   await settings.waitFor();
   assert.doesNotMatch(await settings.innerText(),/发送方式|按 Enter 发送|对话指南|退出登录后重置/);

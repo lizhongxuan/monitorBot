@@ -60,6 +60,7 @@ export interface SubRow {
   exec: string;
   ownerKind: "main" | "sub" | "legacy";
   status: TaskStatus;
+  publicLookup?: boolean;
   stopped?: boolean;
   summary: string;
   updatedAt: string;
@@ -95,14 +96,14 @@ export interface SubRow {
 }
 
 /** 2026-12-17: a task row's second line: who did the newest work item and what it was; before any item, where it is. */
-export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps"> & Partial<Pick<SubRow, "changedAfterPass" | "stopped">>): string {
+export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps"> & Partial<Pick<SubRow, "changedAfterPass" | "stopped" | "publicLookup">>): string {
   // R3b P3-4 (design 07d49a1): a pass whose file changed since is not 独立验收通过 any more; moni asks which one to use.
   if (row.changedAfterPass) return `${row.work?.latest?.actor ?? row.exec} · 验收后被改过，问你用哪份`;
   // The server's latest is the item running now (or waiting for you), else the newest; an ended task says its result.
   const w = row.work?.latest;
   if (!w) return `${row.exec} · ${taskStepText(row)}`;
   const ended = row.stopped || ["DONE", "FAILED", "CANCELLED"].includes(row.status ?? "");
-  return `${w.actor} · ${ended ? w.line || w.title : w.title}`;
+  return `${row.publicLookup ? row.exec : w.actor} · ${ended ? w.line || w.title : w.title}`;
 }
 
 /**
@@ -316,7 +317,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     if (old && old.id !== key) rows.delete(old.id);
     const activity = t.work?.latest ? later(t.updatedAt, t.work.latest.at) : t.updatedAt;
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
-      exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: stop || t.summary, ...(stop ? { stopped:true } : {}),
+      exec: exec(t.owner, t.status), ownerKind: t.owner.kind, ...(t.publicLookup ? {publicLookup:true} : {}), status: t.status, summary: stop || t.summary, ...(stop ? { stopped:true } : {}),
       ...(t.progressAt ? {progressAt:t.work?.latest ? later(t.progressAt,t.work.latest.at) : t.progressAt} : {}),
       updatedAt: old ? later(activity, old.updatedAt) : activity, attempt: t.attempt, revision: t.revision,
       readOnly: t.owner.kind !== "sub" || !t.sessionId, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),

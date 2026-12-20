@@ -39,6 +39,17 @@ const WRITE = /^(?:write(?:_file)?|fs_write|create_file|edit(?:_file)?|multiedit
 const READ = /^(?:read(?:_file)?|fs_read|view|glob|grep|list|ls|list_directory|file_search|grep_search)$/;
 const SHELL = /^(?:bash|shell|execute_bash|run_command|terminal)$/;
 
+// Receipts can contain an invocation in place of an id, sometimes already truncated.
+// Never use unrecognized tool metadata as the visible label in a narrow list.
+export function reviewToolLabel(tool: string) {
+  const id = name(tool);
+  if (SHELL.test(id) || /^(?:\/(?:usr\/)?bin\/)?(?:ba|da|z)?sh(?:\s|$)/i.test(tool)) return "运行本机命令";
+  if (READ.test(id)) return "读取本机文件";
+  if (WRITE.test(id)) return "写入本机文件";
+  if (id === "save_file") return "保存文件";
+  return toolLabel(tool) ?? "使用工具";
+}
+
 /** The plain-words reading of one permission card. who: the Bot that asks. */
 export function describeAction(tool: string, input: string, who: string): ActionText {
   const t = name(tool);

@@ -44,6 +44,7 @@
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
     "remark-breaks": "4.0.0",
+    "remark-cjk-friendly": "^2.3.5",
     "remark-gfm": "4.0.1",
     "saxes": "6.0.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"

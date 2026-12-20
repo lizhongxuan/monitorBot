@@ -206,8 +206,8 @@ const magnifier = <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />;
 const cross = <path d="M6 6l12 12M18 6L6 18" />;
 
 /** The magnifier searches the active list. Esc clears the search and returns focus. */
-export function TaskListHead({ q, setQ, heading, alerts = false, files = false, onSearch }: {
-  alerts?: boolean; files?: boolean; onSearch?: () => void; q: string; setQ: (q: string) => void; heading: ReactNode
+export function TaskListHead({ q, setQ, heading, alerts = false, files = false, reviewing = false, onSearch }: {
+  alerts?: boolean; files?: boolean; reviewing?: boolean; onSearch?: () => void; q: string; setQ: (q: string) => void; heading: ReactNode
 }) {
   const label = files ? "搜索文件" : alerts ? "搜索异常" : "搜索任务";
   const [searching, setSearching] = useState(!!q);
@@ -224,10 +224,10 @@ export function TaskListHead({ q, setQ, heading, alerts = false, files = false, 
   const close = () => { setSearching(false); if (q) setQ(""); requestAnimationFrame(() => toggle.current?.focus()); };
   return <>
     <div className="mb-line rail-title task-head">{heading}
-      <button ref={toggle} type="button" className="icon-button task-search-toggle" aria-label={searching ? "收起搜索" : label} aria-expanded={searching}
-        onClick={() => { if (searching) close(); else { onSearch?.(); setSearching(true); } }}><svg aria-hidden="true" viewBox="0 0 24 24">{searching ? cross : magnifier}</svg></button>
+      {!reviewing && <button ref={toggle} type="button" className="icon-button task-search-toggle" aria-label={searching ? "收起搜索" : label} aria-expanded={searching}
+        onClick={() => { if (searching) close(); else { onSearch?.(); setSearching(true); } }}><svg aria-hidden="true" viewBox="0 0 24 24">{searching ? cross : magnifier}</svg></button>}
     </div>
-    {searching && <div className="task-search">
+    {!reviewing && searching && <div className="task-search">
       <input ref={box} type="search" placeholder={files ? "搜索文件名、显示名或任务" : alerts ? "搜索未查看的异常（Esc 收起）" : "搜索任务、子 Bot 或状态（Esc 收起）"} aria-label={label} value={q} maxLength={80}
         onChange={e => setQ(e.target.value)}
         onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} />
@@ -286,26 +286,28 @@ export function TaskList({ rows, q, currentTask, openRow, loaded }: {
 }
 
 /** Counts come from the unfiltered rows, including while searching. */
-export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unread, eventProblem, openEvent, files }: {
+export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unread, eventProblem, openEvent, showList, reviews, files }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; pending?: PendingView | undefined;
   currentTask?: string | undefined; openRow: (row: SubRow) => void;
   unread: readonly Entry[]; eventProblem: ReactNode; openEvent: (id: string) => void;
-  files: { selected: boolean; disabled: boolean; open: () => void; leave: () => void; content: (q: string, clear:()=>void) => ReactNode };
+  showList: () => void;
+  reviews: { available: boolean; selected: boolean; unread: number; open: () => void; content: ReactNode };
+  files: { selected: boolean; disabled: boolean; open: () => void; content: (q: string, clear:()=>void) => ReactNode };
 }) {
   const panel = useId();
   const [fileQuery, setFileQuery] = useState("");
   const tasks = taskRows(data.taskEntries, pending?.items);
   const running = data.loaded && !data.warning ? tasks.filter(r => rowMeta(r).running).length : null;
-  const alerts = !files.selected && !!ui.alerts;
+  const alerts = !reviews.selected && !files.selected && !!ui.alerts;
   const entries = alerts ? unread.filter(r => matchesEntry(r, ui.q)) : [];
   function tab(isAlerts: boolean, title: string, hint: string, count: number | null) {
-    const selected = !files.selected && alerts === isAlerts;
+    const selected = !reviews.selected && !files.selected && alerts === isAlerts;
     const description = hint + " " + (count ?? "未知");
-    return <button type="button" role="tab" aria-selected={selected} aria-controls={panel} tabIndex={selected ? 0 : -1}
+    return <button type="button" role="tab" aria-selected={selected} aria-controls={selected ? panel : undefined} tabIndex={selected ? 0 : -1}
       title={description} aria-label={title + "，" + description}
       onClick={() => {
         if (selected) return;
-        if (files.selected) files.leave();
+        if (files.selected || reviews.selected) showList();
         if (isAlerts !== !!ui.alerts) setUi({ alerts: isAlerts, q: "" });
       }}>
       {title}<span className="count">{count ?? "—"}</span>
@@ -321,16 +323,22 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
     next?.focus();
     next?.click();
   }
-  const heading = <div className="rail-tabs" role="tablist" aria-label="任务、异常与文件" onKeyDown={moveTab}>
+  const heading = <div className="rail-tabs" role="tablist" aria-label={reviews.available ? "任务、异常、审核与文件" : "任务、异常与文件"} onKeyDown={moveTab}>
     {tab(false, "任务", "运行中", running)}
     {tab(true, "异常", "未查看", eventProblem ? null : unread.length)}
-    <button type="button" role="tab" aria-selected={files.selected} aria-controls={panel} tabIndex={files.selected ? 0 : -1}
+    {reviews.available && <button type="button" role="tab" className="review-tab" aria-selected={reviews.selected}
+      aria-controls="chat-reviews" tabIndex={reviews.selected ? 0 : -1} onClick={reviews.open}>
+      审核{reviews.unread > 0 && <span className="count" aria-live="polite" title={reviews.unread + " 条未读"}>
+        {reviews.unread}<span className="sr-only"> 条未读</span></span>}
+    </button>}
+    <button type="button" role="tab" aria-selected={files.selected} aria-controls={files.selected ? panel : undefined} tabIndex={files.selected ? 0 : -1}
       disabled={files.disabled} onClick={files.open}>文件</button>
   </div>;
   return <section className="rail-group rail-tasks">
     <TaskListHead q={files.selected ? fileQuery : ui.q} setQ={q => files.selected ? setFileQuery(q) : setUi({ q })}
-      heading={heading} alerts={alerts} files={files.selected} onSearch={() => { if (files.selected) files.open(); }} />
-    {files.selected ? <div id={panel} role="tabpanel" aria-label="对话文件" className="file-panel">
+      heading={heading} alerts={alerts} files={files.selected} reviewing={reviews.selected} onSearch={() => { if (files.selected) files.open(); }} />
+    {reviews.content}
+    {reviews.selected ? null : files.selected ? <div id={panel} role="tabpanel" aria-label="对话文件" className="file-panel">
       {files.content(fileQuery,()=>setFileQuery(""))}
     </div> : <div id={panel} role="tabpanel" aria-label={alerts ? "未查看的异常" : "任务列表"} className="task-groups rail-groups">
       {alerts ? eventProblem || (entries.length
@@ -342,9 +350,9 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
   </section>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, settings, locked, stopGoal, waiting = 0, onNew, creating = false }: {
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, settings, records, locked, stopGoal, waiting = 0, onNew, creating = false }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
-  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; settings: () => void; locked: boolean;
+  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; settings: () => void; records: ReactNode; locked: boolean;
   /** 2026-12-17: the 「+」 that opens a new session with the main Bot (only in the 子会话 list). */
   onNew?: () => void; creating?: boolean;
   stopGoal?: (goalId: string) => Promise<string>;
@@ -404,6 +412,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       </div>
     </div>
     <div className="mb-session-tools">
+      <details className="session-records"><summary>会话记录</summary>{records}</details>
       <button onClick={settings}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></svg>Bot 设置</button>
     </div>
   </div>;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Dialog } from "./Navigation";
 import { MonitorApiError, request } from "./api";
 import type { BotConfig, BotEdit, BotOptions, SkillRow, UpkeepRun } from "./bot-config-contract";
-import { mineHash } from "./my-settings-contract";
 import "./bot-config.css";
 
 const base = "/api/monitor/bot-config";
@@ -13,8 +13,10 @@ const at = (iso: string) =>
     minute: "2-digit",
     hour12: false,
   });
-const problem = (e: unknown) => (e instanceof Error ? e.message : "操作未完成，请重试。");
-type Overview = { memories: number; sources: number; channels: number; total: number; on: number };
+const problem = (e: unknown) =>
+  e instanceof MonitorApiError && e.status === 404
+    ? "请更新并重启 MonitorBot 后重试。"
+    : e instanceof Error ? e.message : "操作未完成，请重试。";
 type Patch = Partial<Omit<BotOptions, "revision">>;
 type Edit =
   { action: "save"; patch: Patch; revision: number } | { action: "manual" } | { action: "undo"; runId: string };
@@ -59,27 +61,23 @@ function useConfigRead<T>(path: string, active: boolean, identity?: string) {
       setData(v);
       setError("");
     },
-    fallback: error ? "暂时读不到" : "读取中",
-    retry: error ? (
-      <p className="mb-error" role="alert">
-        {error}{" "}
-        <button className="text-link" onClick={refresh}>
-          重试
-        </button>
-      </p>
-    ) : null,
   };
+}
+
+function ReadError({ message, retry }: { message: string; retry: () => void }) {
+  return (
+    <div className="bc-error" role="alert">
+      <span>{message}</span>
+      <button type="button" className="text-link" onClick={retry}>重试</button>
+    </div>
+  );
 }
 
 const paths = {
   moon: "M20.7 14.2A9 9 0 0 1 9.8 3.3a9 9 0 1 0 10.9 10.9Z",
   hourglass: "M5 3h14M5 21h14M7 3v3c0 3 3 4 5 6-2 2-5 3-5 6v3M17 3v3c0 3-3 4-5 6 2 2 5 3 5 6v3",
   smile: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.01M15 9h.01",
-  brain:
-    "M12 5a3 3 0 0 0-6 0v1a4 4 0 0 0-2 6 4 4 0 0 0 2 6 3 3 0 0 0 6 1V5a3 3 0 0 1 6 0v1a4 4 0 0 1 2 6 4 4 0 0 1-2 6 3 3 0 0 1-6 1M6 6l2 1m10-1-2 1M4 12l2-1m14 1-2-1M6 18q0-3 2-3m10 3q0-3-2-3M12 12q-2 0-3-2m3 4q2 0 3-2",
-  plug: "M9 2v6m6-6v6M5 8h14m-1 0v4a6 6 0 0 1-12 0V8m6 10v4",
-  people: "M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-2a8 5 0 0 1 16 0v2M17 3.5a4 4 0 0 1 0 7.1M19 15q3 1 3 5",
-  wrench: "M21 7a6 6 0 0 1-7.8 6.9l-7.1 7a2.1 2.1 0 0 1-3-3l7-7A6 6 0 0 1 17 3l-4 4 4 4Z",
+  bots: "M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3H9M8 12v3m8-3v3",
   book: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15",
   right: "m9 5 7 7-7 7",
 };
@@ -103,9 +101,9 @@ const value = (text: string) => (
     {icon("right")}
   </>
 );
-const group = (name: string, body: ReactNode, cls = "") => (
-  <section className={"bc-section " + cls}>
-    <h3>{name}</h3>
+const group = (name: string, body: ReactNode) => (
+  <section className="bc-section">
+    <h2>{name}</h2>
     <div className="bc-group">{body}</div>
   </section>
 );
@@ -114,33 +112,111 @@ const receipt = (r: UpkeepRun) =>
     ? "本次整理失败，记忆仍可使用。"
     : `检查 ${r.checked} 条，${r.changed ? "更新 " + r.changed + " 处来源标记" : "记忆无变化"}${r.missing ? "，" + r.missing + " 条原记录缺失" : ""}`;
 
+// Keep drafts and request state in the panel. Mount the detail contents
+// only while visible, so opening settings never loads skills or sub-Bots.
+export function BotSetting({
+  active, title, trigger, children, feedback, toggle, profile = false,
+}: {
+  active: boolean;
+  title: string;
+  trigger: ReactNode;
+  children: ReactNode;
+  feedback?: ReactNode;
+  toggle?: ReactNode;
+  profile?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  useEffect(() => {
+    if (!active) setOpen(false);
+  }, [active]);
+  return (
+    <div className={profile ? "bc-identity" : toggle ? "bc-entry bc-schedule" : "bc-entry"}>
+      <button type="button" className={profile ? "bc-profile" : "bc-row"} aria-haspopup="dialog"
+        onClick={() => setOpen(true)}>
+        {trigger}
+      </button>
+      {toggle}
+      {open && active ? (
+        <Dialog title={title} busy={false} close={close} dismissOnBackdrop>
+          <header className="bc-dialog-head">
+            <h2>{title}</h2>
+            <button type="button" aria-label="关闭" onClick={close}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+          </header>
+          <div className="bc-dialog-body">
+            {children}
+            {feedback}
+          </div>
+        </Dialog>
+      ) : feedback}
+    </div>
+  );
+}
+
 export interface StyleDraft {
   text: string;
   original: string;
 }
 
+function SkillList({ active, botId }: { active: boolean; botId: string | undefined }) {
+  const daily = useConfigRead<Daily>("/daily", active, botId);
+  const checks = useConfigRead<SkillRow[]>("/skills", active);
+  const failed = daily.error && checks.error ? "技能" : daily.error ? "日常协助技能" : "监控核验技能";
+  const list = (rows: SkillRow[] | undefined) =>
+    rows?.length ? (
+      rows.map((item) => (
+        <div key={item.id} className="bc-skill">
+          <span className="bc-label">
+            <strong>
+              {item.name}
+              {item.version ? " · v" + item.version : ""}
+            </strong>
+            <small>
+              {item.origin} · {item.reason}
+            </small>
+            {item.description && <small>{item.description}</small>}
+          </span>
+        </div>
+      ))
+    ) : rows ? (
+      <small>暂无技能</small>
+    ) : null;
+  return (
+    <div className="bc-body">
+      {(daily.error || checks.error) && (
+        <ReadError message={`未能读取${failed}。${daily.error || checks.error}`} retry={() => {
+          if (daily.error) daily.refresh();
+          if (checks.error) checks.refresh();
+        }} />
+      )}
+      {!daily.error && <>
+        <strong>日常协助</strong>
+        {daily.data ? daily.data.note || list(daily.data.items) : <small role="status">正在读取…</small>}
+      </>}
+      {!checks.error && <>
+        <strong>监控核验</strong>
+        <p>技能说明不会授予工具权限。已有监控沿用原版本。</p>
+        {checks.data ? list(checks.data) : <small role="status">正在读取…</small>}
+      </>}
+    </div>
+  );
+}
+
 export function BotConfigPanel({
-  name,
-  active,
-  onLeave,
-  children,
-  botId,
-  styleDraft,
+  name, active, botId, styleDraft, children, subBots,
 }: {
   botId: string | undefined;
   styleDraft: { current: StyleDraft | undefined };
   name: string;
   active: boolean;
-  onLeave: () => void;
   children: ReactNode;
+  subBots: ReactNode;
 }) {
   const config = useConfigRead<BotConfig>("", active);
-  const overview = useConfigRead<Overview>("/overview", active);
-  const daily = useConfigRead<Daily>("/daily", active, botId);
-  const checks = useConfigRead<SkillRow[]>("/skills", active);
-  const state = config.data,
-    o = state?.options,
-    counts = overview.data;
+  const state = config.data;
+  const o = state?.options;
   const [input, setInput] = useState(styleDraft.current);
   const draft = input?.text;
   const stale = !!input && !!o && o.voice !== input.original;
@@ -149,7 +225,8 @@ export function BotConfigPanel({
     styleDraft.current = next;
     setInput(next);
   }
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState<Edit["action"]>();
+  const busy = !!saving;
   const [feedback, setFeedback] = useState<{
     area: string;
     text: string;
@@ -158,33 +235,11 @@ export function BotConfigPanel({
     error?: boolean;
   }>();
   const pending = useRef(false);
-  const returnTo = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    if (!active || !returnTo.current) return;
-    const frame = requestAnimationFrame(() => {
-      returnTo.current?.focus({ preventScroll: true });
-      returnTo.current?.scrollIntoView({ block: "nearest" });
-      returnTo.current = null;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [active]);
   const last = state?.runs[0];
-  const skills = [...(daily.data?.items ?? []), ...(checks.data ?? [])];
-  const unknown = skills.filter((x) => x.state === "unknown").length;
-  const skillLabel =
-    checks.error || daily.error || daily.data?.note
-      ? "部分未知"
-      : !checks.data || !daily.data
-        ? "读取中"
-        : !skills.length
-          ? "暂无"
-          : unknown
-            ? skills.length + " 项 · " + unknown + " 项待核对"
-            : "可用 " + skills.filter((s) => s.state === "ready").length + " / " + skills.length;
   async function change(area: string, edit: Edit, undo = false) {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true);
+    setSaving(edit.action);
     setFeedback(undefined);
     const body: BotEdit = { requestId: crypto.randomUUID(), ...edit };
     try {
@@ -215,7 +270,7 @@ export function BotConfigPanel({
                 : "已关闭标记。"
               : c.upkeep
                 ? (c.frequency === "night" ? "每天" : "每周一") + "凌晨 3 点整理。"
-                : "定时整理已关闭，现有记忆仍可用。";
+                : p.frequency ? "已保存频率，定时整理仍关闭。" : "定时整理已关闭，现有记忆仍可用。";
         setFeedback({
           area,
           text: (undo ? "已撤回。" : "") + note,
@@ -241,7 +296,7 @@ export function BotConfigPanel({
       setFeedback({ area, text: problem(e), error: true, ...(conflict ? {} : { retry: body }) });
     } finally {
       pending.current = false;
-      setBusy(false);
+      setSaving(undefined);
     }
   }
   const save = (area: string, patch: Patch) => o && void change(area, { action: "save", revision: o.revision, patch });
@@ -261,259 +316,161 @@ export function BotConfigPanel({
         )}
       </div>
     ) : null;
-  const jump = (glyph: keyof typeof paths, title: string, hint: string, status: string, tab: string) => (
-    <div className="bc-entry">
-      <a className="bc-row" onClick={onLeave} href={mineHash(tab)}>
-        {label(glyph, title, hint)}
-        {value(status)}
-      </a>
-    </div>
-  );
-  const list = (rows: SkillRow[] | undefined) =>
-    rows?.length ? (
-      rows.map((item) => (
-        <div key={item.id} className="bc-skill">
-          <span className="bc-label">
-            <strong>
-              {item.name}
-              {item.version ? " · v" + item.version : ""}
-            </strong>
-            <small>
-              {item.origin} · {item.reason}
-            </small>
-            {item.description && <small>{item.description}</small>}
-          </span>
-          {item.requirements.length > 0 && (
-            <a href={mineHash("tools", item.requirements[0])} onClick={onLeave}>
-              查看工具
-            </a>
-          )}
-        </div>
-      ))
-    ) : rows ? (
-      <small>暂无技能</small>
-    ) : null;
   return (
-    <div
-      className="bot-config"
-      onClickCapture={(event) => {
-        if (event.target instanceof Element) returnTo.current = event.target.closest("a");
-      }}
-    >
+    <div className="bot-config">
       {children}
-      {config.retry}
-      {overview.retry}
-      <div className="bc-columns">
-        <div className="bc-column">
-          {group(
-            "计划",
-            <div className="bc-entry bc-schedule">
-              <details>
-                <summary className="bc-row">
-                  {label(
-                    "moon",
-                    "记忆维护",
-                    !o
-                      ? config.fallback
-                      : last?.failed
-                        ? "上次整理失败，查看详情"
-                        : !o.upkeep
-                          ? "已停止定时整理，原有记忆保留"
-                          : last
-                            ? "上次整理 · " + at(last.at)
-                            : "尚未整理",
-                  )}
-                  {value(!o ? config.fallback : !o.upkeep ? "已关闭" : o.frequency === "night" ? "每晚" : "每周一")}
-                </summary>
-                <div className="bc-body">
-                  <label>
-                    整理频率
-                    <select
-                      value={o?.frequency ?? ""}
-                      disabled={!o || busy}
-                      onChange={(e) => save("plan", { frequency: e.target.value as BotOptions["frequency"] })}
-                    >
-                      {!o && <option value="">{config.fallback}</option>}
-                      <option value="night">每晚</option>
-                      <option value="week">每周一</option>
-                    </select>
-                  </label>
-                  <p>
-                    本机凌晨 3 点核对记忆来源，错过时开机后补一次。不读新对话，不调用模型。关闭计划后，忘记的内容仍按 7
-                    天期限清理。
-                  </p>
-                  <button disabled={!o || busy} onClick={() => void change("plan", { action: "manual" })}>
-                    {busy && pending.current ? "处理中…" : last?.failed ? "重新整理" : "立即整理"}
-                  </button>
-                  {last?.failed && state?.lastSuccess && <small>上次成功 · {at(state.lastSuccess.at)}</small>}
-                  {state?.runs.map((r) => (
-                    <div className="bc-receipt" key={r.id}>
-                      <small>
-                        {at(r.at)} · {r.manual ? "手动" : "定时"}
-                      </small>
-                      <span>{receipt(r)}</span>
-                      {r.reverted !== null ? (
-                        <small>
-                          已撤回 {r.reverted} 处，跳过 {r.skipped} 处
-                        </small>
-                      ) : r.changed > 0 ? (
-                        <button
-                          className="text-link"
-                          disabled={busy}
-                          onClick={() => void change("plan", { action: "undo", runId: r.id })}
-                        >
-                          撤回来源标记
-                        </button>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              </details>
-              {o && (
-                <button
-                  role="switch"
-                  aria-checked={o.upkeep}
-                  aria-label="记忆维护"
-                  className="mine-switch"
+      {config.error ? (
+        <ReadError message={`未能读取 Bot 设置。${config.error}`} retry={config.refresh} />
+      ) : !o ? (
+        <p role="status" className="bc-loading">正在读取 Bot 设置…</p>
+      ) : group(
+        "日常设置",
+        <>
+          <BotSetting active={active} title="协作风格" feedback={notice("voice")} trigger={<>
+            {label("smile", "协作风格", "语气、回答方式和做事习惯")}
+            {value(o.voice ? "自定义" : "默认风格")}
+          </>}>
+            <div className="bc-body">
+              <label>
+                希望 {name} 怎样协助你
+                <textarea
+                  maxLength={300}
+                  placeholder="像同事一样和我讨论，少用术语。把事实和推测分开说。"
                   disabled={busy}
-                  onClick={() => save("plan", { upkeep: !o.upkeep })}
+                  value={draft ?? o.voice}
+                  onChange={(e) => setDraft(e.target.value)}
                 />
-              )}
-              {notice("plan")}
-            </div>,
-          )}
-          {group(
-            "事项",
-            <div className="bc-entry">
-              <label className="bc-row">
-                {label("hourglass", "多久算长期无活动", "仅在任务列表标记，不暂停任务")}
-                <select
-                  aria-label="多久算长期无活动"
-                  disabled={!o || busy}
-                  value={o?.idleDays ?? ""}
-                  onChange={(e) => save("idle", { idleDays: Number(e.target.value) as BotOptions["idleDays"] })}
-                >
-                  {!o && <option value="">{config.fallback}</option>}
-                  {[3, 5, 7, 14, 0].map((d) => (
-                    <option key={d} value={d}>
-                      {d ? d + " 天" : "不标记"}
-                    </option>
-                  ))}
-                </select>
               </label>
-              {notice("idle")}
-            </div>,
-          )}
-          {group(
-            "灵魂与记忆",
-            <>
-              <div className="bc-entry">
-                <details open={!!input}>
-                  <summary className="bc-row">
-                    {label("smile", "灵魂", name + " 的角色、语气和做事风格")}
-                    {value(!o ? config.fallback : o.voice ? "自定义" : "默认风格")}
-                  </summary>
-                  <div className="bc-body">
-                    <label>
-                      希望 {name} 怎样协助你
-                      <textarea
-                        maxLength={300}
-                        placeholder="像同事一样和我讨论，少用术语。把事实和推测分开说。"
-                        disabled={!o || busy}
-                        value={draft ?? o?.voice ?? ""}
-                        onChange={(e) => setDraft(e.target.value)}
-                      />
-                    </label>
-                    <small>从下一轮主会话生效。不会更改权限、审批或告警规则。</small>
-                    {stale && o && (
-                      <div role="status">
-                        风格已在别处更改，你的输入仍保留。当前风格为「{o.voice || "默认风格"}」。
-                        <button className="text-link" onClick={() => setDraft()}>
-                          使用当前风格
-                        </button>
-                      </div>
-                    )}
-                    <div className="bc-actions">
-                      <button
-                        className="mb-primary"
-                        disabled={busy || !o || draft === undefined || draft.trim() === o.voice}
-                        onClick={() => save("voice", { voice: draft!.trim() })}
-                      >
-                        {stale ? "用我的输入覆盖" : "保存风格"}
-                      </button>
-                      {o?.voice && (
-                        <button className="text-link" disabled={busy} onClick={() => save("voice", { voice: "" })}>
-                          恢复默认
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </details>
-                {notice("voice")}
-              </div>
-              {jump(
-                "brain",
-                "记忆",
-                "称呼、偏好和关注的事",
-                counts ? counts.memories + " 条生效" : overview.fallback,
-                "prefs",
+              <small>从下一轮主会话生效。不会更改权限、审批或告警规则。</small>
+              {stale && (
+                <div role="status">
+                  风格已在别处更改，你的输入仍保留。当前风格为「{o.voice || "默认风格"}」。
+                  <button className="text-link" onClick={() => setDraft()}>
+                    使用当前风格
+                  </button>
+                </div>
               )}
-            </>,
+              <div className="bc-actions">
+                <button
+                  className="mb-primary"
+                  disabled={busy || draft === undefined || draft.trim() === o.voice}
+                  onClick={() => save("voice", { voice: draft!.trim() })}
+                >
+                  {stale ? "用我的输入覆盖" : "保存风格"}
+                </button>
+                {o.voice && (
+                  <button className="text-link" disabled={busy} onClick={() => save("voice", { voice: "" })}>
+                    恢复默认
+                  </button>
+                )}
+              </div>
+            </div>
+          </BotSetting>
+          <BotSetting active={active} title="记忆维护" feedback={notice("plan")}
+            trigger={<>
+              {label(
+                "moon",
+                "记忆维护",
+                last?.failed
+                  ? "上次整理失败，查看详情"
+                  : !o.upkeep
+                    ? "已停止定时整理，原有记忆保留"
+                    : last
+                      ? "上次整理 · " + at(last.at)
+                      : "尚未整理",
+              )}
+              {value(!o.upkeep ? "已关闭" : o.frequency === "night" ? "每晚" : "每周一")}
+            </>}
+            toggle={
+              <button
+                role="switch"
+                aria-checked={o.upkeep}
+                aria-label="记忆维护"
+                className="mine-switch"
+                disabled={busy}
+                onClick={() => save("plan", { upkeep: !o.upkeep })}
+              />
+            }
+          >
+            <div className="bc-body">
+              {o.upkeep && <>
+              <strong>整理频率</strong>
+              <div className="bc-choices" role="group" aria-label="整理频率">
+                {(["night", "week"] as const).map(frequency => (
+                  <button key={frequency} type="button" disabled={busy} aria-pressed={o.frequency === frequency}
+                    onClick={() => frequency !== o.frequency && save("plan", { frequency })}>
+                    {frequency === "night" ? "每晚" : "每周一"}
+                  </button>
+                ))}
+              </div>
+              <p>凌晨 3 点核对记忆来源，错过时开机后补一次。</p>
+              </>}
+              <p>{!o.upkeep && "定时整理已关闭。"}手动整理不读新对话，不调用模型。已删除的记忆仍保留 7 天。</p>
+              <button disabled={busy} onClick={() => void change("plan", { action: "manual" })}>
+                {saving === "manual" ? "整理中…" : last?.failed ? "重新整理" : "立即整理"}
+              </button>
+              {last?.failed && state?.lastSuccess && <small>上次成功 · {at(state.lastSuccess.at)}</small>}
+              {state?.runs.map((r) => (
+                <div className="bc-receipt" key={r.id}>
+                  <small>
+                    {at(r.at)} · {r.manual ? "手动" : "定时"}
+                  </small>
+                  <span>{receipt(r)}</span>
+                  {r.reverted !== null ? (
+                    <small>
+                      已撤回 {r.reverted} 处，跳过 {r.skipped} 处
+                    </small>
+                  ) : r.changed > 0 ? (
+                    <button
+                      className="text-link"
+                      disabled={busy}
+                      onClick={() => void change("plan", { action: "undo", runId: r.id })}
+                    >
+                      撤回来源标记
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </BotSetting>
+          <BotSetting active={active} title="长期无活动" feedback={notice("idle")} trigger={<>
+            {label("hourglass", "长期无活动", "只在任务列表标记，不会暂停任务")}
+            {value(o.idleDays ? o.idleDays + " 天" : "不标记")}
+          </>}>
+            <div className="bc-body">
+              <strong>多久算长期无活动</strong>
+              <div className="bc-choices" role="group" aria-label="多久算长期无活动">
+                {([3, 5, 7, 14, 0] as const).map(idleDays => (
+                  <button key={idleDays} type="button" disabled={busy} aria-pressed={o.idleDays === idleDays}
+                    onClick={() => idleDays !== o.idleDays && save("idle", { idleDays })}>
+                    {idleDays ? idleDays + " 天" : "不标记"}
+                  </button>
+                ))}
+              </div>
+              <p>只在任务列表标记，不会暂停任务。</p>
+            </div>
+          </BotSetting>
+        </>,
+      )}
+      {(state || subBots) && group(
+        "能力",
+        <>
+          {state && (
+            <BotSetting active={active} title="技能" trigger={<>
+              {label("book", "技能", "日常协助和监控核验")}
+              {icon("right")}
+            </>}>
+              <SkillList active={active} botId={botId} />
+            </BotSetting>
           )}
-        </div>
-        {group(
-          "访问权限",
-          <>
-            {jump(
-              "plug",
-              "连接器",
-              "管理数据来源和通知渠道",
-              counts ? counts.sources + " 个来源 · " + counts.channels + " 个渠道" : overview.fallback,
-              "sources",
-            )}
-            <details className="bc-entry">
-              <summary className="bc-row">
-                {label("people", "谁可以提问", "谁能向 " + name + " 提问或交办任务")}
-                {value(!state ? config.fallback : state.personal ? "仅你" : "按项目权限")}
-              </summary>
-              <div className="bc-body">
-                {state?.personal
-                  ? "仅限这台电脑上通过本机验证的本人。"
-                  : state
-                    ? "当前按项目成员身份及会话权限校验。"
-                    : "暂时无法确认提问权限。"}
-                <p>连接数据来源、接收通知都不会取得提问或授权权限。</p>
-              </div>
-            </details>
-            {jump(
-              "wrench",
-              "工具",
-              "管理可选工具，查看常驻工具",
-              counts ? `已开启 ${counts.on} / ${counts.total}` : overview.fallback,
-              "tools",
-            )}
-            <details className="bc-entry">
-              <summary className="bc-row">
-                {label("book", "技能", "查看日常协助和监控核验方法")}
-                {value(skillLabel)}
-              </summary>
-              <div className="bc-body">
-                <strong>日常协助</strong>
-                {daily.retry}
-                {daily.data?.note || list(daily.data?.items)}
-                <strong>监控核验</strong>
-                <p>技能说明不会授予工具权限。已有监控沿用原版本。</p>
-                {checks.retry}
-                {list(checks.data)}
-                <a href="#monitors/catalog" onClick={onLeave}>
-                  查看能力目录
-                </a>
-              </div>
-            </details>
-          </>,
-          "bc-access",
-        )}
-      </div>
+          {subBots && <BotSetting active={active} title="子 Bot" trigger={<>
+            {label("bots", "子 Bot", "查看分工、会话和改进档案")}
+            {icon("right")}
+          </>}>
+            <div className="bc-body">{subBots}</div>
+          </BotSetting>}
+        </>,
+      )}
     </div>
   );
 }

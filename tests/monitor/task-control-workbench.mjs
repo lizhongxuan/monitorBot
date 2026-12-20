@@ -3,6 +3,7 @@
 // cards (allow, deny, expiry, ALWAYS_CONFIRM), acceptance display and live counts.
 // The task routes are mocked in the browser with the contract shapes; the
 // server, login and chats are real.
+import { reviewTab, leaveReview, reviewDetails } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -184,7 +185,7 @@ try {
   if (shots) await page.screenshot({ path: shots + "/390-inline-check.png" });
   // A compact decision now fits on a single row. Only the first heading should be visible here.
   await page.setViewportSize({width:390,height:260});
-  const reviewsTab = page.getByRole("button", {name:/^审核与提问/});
+  const reviewsTab = await reviewTab(page);
   await reviewsTab.getByTitle("5 条未读").waitFor();
   await reviewsTab.click();
   await reviewsTab.getByTitle("4 条未读").waitFor();
@@ -193,7 +194,7 @@ try {
   assert.equal(answers.length, 0);
   assert.equal(await reviewPane.locator(".task-confirm.critical").evaluate(el => getComputedStyle(el).backgroundImage), "none");
   if (shots) await page.screenshot({ path: shots + "/unread-first.png" });
-  await page.getByRole("button", {name:"对话",exact:true}).click();
+  await leaveReview(page);
   await page.setViewportSize({width:1440,height:900});
   await page.emulateMedia({colorScheme:"light",reducedMotion:"no-preference"});
   await reviewsTab.getByTitle("4 条未读").waitFor();
@@ -201,6 +202,11 @@ try {
   for (const heading of await reviewPane.locator(".card-meta").all()) await heading.scrollIntoViewIfNeeded();
   await reviewsTab.locator(".count").waitFor({state:"detached"});
   assert.equal(answers.length, 0);
+  assert(await page.locator("#chat-feed").isVisible());
+  assert.equal(await page.locator(".mb-chat-head .conversation-tabs, .mb-chat-head [aria-label=会话设置]").count(), 0);
+  assert.equal(await page.locator("#chat-feed [data-confirm]").count(), 0);
+  assert.equal(await page.locator(".mb-rail #chat-reviews [data-confirm]").count(), 5);
+  assert(await reviewPane.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await reviewPane.evaluate(el => { el.scrollTop = 0; });
   // Confirmation cards in the main session: action, target, validity; ALWAYS_CONFIRM is loud.
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
@@ -212,9 +218,11 @@ try {
   // Design round 11: one title line and the choices in view; action, target and validity under 看原话.
   assert.match(await merge.innerText(), /审核 · 合并代码[\s\S]*合并 feat\/export/);
   assert.doesNotMatch(await merge.innerText(), /有效期/);
-  await merge.locator(".card-raw > summary").click();
+  const approvalDetails = await reviewDetails(page, merge);
+  assert.equal(await approvalDetails.locator("[data-answer]").count(), 0);
   assert.match(await merge.locator(".card-purpose").innerText(), /把导出功能合入发布分支/);
-  assert.match(await merge.locator(".card-raw").innerText(), /动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
+  assert.match(await approvalDetails.innerText(), /动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
+  await approvalDetails.getByRole("button", {name:"关闭审核详情"}).click();
   const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
   assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
   const web = page.locator('.task-confirm[data-confirm="' + uid(7) + '"]');
@@ -222,8 +230,9 @@ try {
   assert.doesNotMatch(await web.innerText(), /data_query/);
   assert.doesNotMatch(await web.innerText(), /只用这一次|它会换个做法/);
   assert.ok((await web.boundingBox()).height <= 112);
-  await web.locator(".card-raw > summary").click();
-  assert.match(await web.locator(".card-raw").innerText(), /data_query[\s\S]*数据源\s*example[\s\S]*本次只读已授权/);
+  const queryDialog = await reviewDetails(page, web);
+  assert.match(await queryDialog.innerText(), /data_query[\s\S]*数据源\s*example[\s\S]*本次只读已授权/);
+  await page.keyboard.press("Escape");
   const skip = page.locator('.task-confirm[data-confirm="' + uid(8) + '"]');
   const cal = page.locator('.task-confirm[data-confirm="' + uid(9) + '"]');
   assert.match(await skip.innerText(), /待回答[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
@@ -231,9 +240,10 @@ try {
   await merge.getByRole("button", { name: "查看子会话" }).waitFor();
   assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "其他回答"]);
   assert.equal(await skip.locator("[data-answer=deny]").count(), 0);
-  await skip.locator("summary").click();
-  assert.match(await skip.innerText(), /原始用例统计口径/);
-  await skip.locator("summary").press("Enter");
+  const questionDialog = await reviewDetails(page, skip, "看原话");
+  assert.match(await questionDialog.innerText(), /原始用例统计口径/);
+  await page.keyboard.press("Escape");
+  assert(await skip.getByRole("button", {name:"看原话"}).evaluate(el=>el===document.activeElement));
   // Older tasks with no presentation start with an inline field. A live edit
   // on that same confirmation keeps the draft and must not submit it.
   const action = tasks.get(uid(8)).confirmation.action;
@@ -265,19 +275,22 @@ try {
   // With no connected model the failed send leaves a draft. A separate card must not clear it.
   await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "同意");
 
-  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(page)).click();
   // Even a double click leaves one read-only receipt and no extra message.
-  const record = i => page.locator('[data-reviewed="' + uid(i) + '"]');
+  const record = i => reviewPane.locator('[data-reviewed="' + uid(i) + '"]');
+  const inlineReceipt = i => page.locator('#chat-feed [data-reviewed="' + uid(i) + '"]');
   await merge.getByRole("button", { name: "同意本次" }).dblclick();
   await record(103).getByText("已允许一次").waitFor();
-  assert.match(await record(103).innerText(), /合并 feat\/export[\s\S]*feat\/export → release/);
-  assert.equal(await record(103).locator("button,textarea").count(), 0);
+  const mergeReceipt = await reviewDetails(page, record(103));
+  assert.match(await mergeReceipt.innerText(), /合并 feat\/export[\s\S]*feat\/export → release/);
+  assert.equal(await mergeReceipt.locator(".review-dialog-body :is(button,textarea)").count(), 0);
+  await page.keyboard.press("Escape");
   assert.equal(answers.filter(a => a.id === uid(3)).length, 1);
   assert.deepEqual(answers[0], { id: uid(3), cid: uid(103), behavior: "allow" });
   // X25: no main-session line, no executor name, after a card is answered.
   assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
   // A decision in the conversation keeps its place in the review list.
-  await page.getByRole("button", {name:"对话",exact:true}).click();
+  await leaveReview(page);
   // The same decision belongs to the main feed, its originating sub-session and the task.
   // Opening a sibling or switching to the review tab must not duplicate it.
   await check.getByRole("button", { name:"查看子会话" }).click();
@@ -288,37 +301,44 @@ try {
   await reviewsTab.click();
   await reviewPane.locator('[data-confirm="' + uid(4) + '"]').waitFor();
   assert.equal(await page.locator("[data-confirm]").count(),1);
-  await page.getByRole("button",{name:"对话",exact:true}).click();
+  await leaveReview(page);
   await row("消息筛选").click();
   await check.waitFor({state:"detached"});
   await row("随机生成一张图片").click();
   await check.locator('[data-answer="deny"]').click();
-  await record(104).getByText("已拒绝").waitFor();
+  await inlineReceipt(104).getByText("已拒绝").waitFor();
   await side.locator(".mb-main-entry").click();
   await check.waitFor({state:"detached"});
   assert.equal(answers.filter(a=>a.cid===uid(104)).length,1);
-  await record(104).getByText("已拒绝").waitFor();
-  assert.match(await record(104).innerText(), /随机生成一张图片[\s\S]*运行检查脚本/);
+  await inlineReceipt(104).getByText("已拒绝").waitFor();
+  assert.match(await inlineReceipt(104).innerText(), /随机生成一张图片[\s\S]*运行检查脚本/);
   assert.equal(answers.at(-1).behavior, "deny");
-  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(page)).click();
   await plain.waitFor({state:"detached"});
   const storedReceipt = await record(104).innerText();
-  await record(104).locator("summary").click();
-  assert.match(await record(104).innerText(), /运行检查脚本[\s\S]*处理于[\s\S]*check\.mjs/);
-  await record(104).locator("summary").press("Enter");
+  assert.doesNotMatch(storedReceipt, /check\.mjs/);
+  const checkDetails = await reviewDetails(page, record(104));
+  assert.match(await checkDetails.innerText(), /运行检查脚本[\s\S]*处理于[\s\S]*check\.mjs/);
+  await page.keyboard.press("Escape");
   assert.equal(await record(104).innerText(), storedReceipt);
   // 「其他回答」 opens the answer box on the card; the written answer goes as the answer.
   await cal.getByRole("button", { name: "其他回答" }).click();
   const box = cal.getByLabel("自己写回答");
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "自己写回答");
   await box.fill("只要工作日历里的会议");
-  await page.getByRole("button", {name:"对话",exact:true}).click();
+  await page.locator(".rail-toggle").click();
+  assert.equal(await page.locator("#chat-feed").getByLabel("自己写回答").inputValue(), "只要工作日历里的会议");
+  await page.locator(".rail-toggle").click();
+  assert.equal(await reviewPane.getByLabel("自己写回答").inputValue(), "只要工作日历里的会议");
+  await leaveReview(page);
   assert.equal(await box.inputValue(), "只要工作日历里的会议");
-  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(page)).click();
   assert.equal(await box.inputValue(), "只要工作日历里的会议");
   await cal.getByRole("button", { name: "提交回答" }).click();
   await cal.waitFor({ state: "detached" });
-  assert.match(await record(109).innerText(), /已回答[\s\S]*同步哪个日历[\s\S]*只要工作日历里的会议/);
+  const answerDetails = await reviewDetails(page, record(109));
+  assert.match(await answerDetails.innerText(), /已回答[\s\S]*同步哪个日历[\s\S]*只要工作日历里的会议/);
+  await page.keyboard.press("Escape");
   assert.deepEqual(await page.locator("#chat-reviews .review-record").evaluateAll(els => els.map(el => el.dataset.reviewed)), [uid(103), uid(104), uid(109)]);
   assert.equal(await page.locator("#chat-reviews").getByText("已处理", { exact: true }).count(), 0);
   assert.deepEqual(await reviewOrder(), initialOrder);
@@ -354,6 +374,7 @@ try {
   // Pause one task: "暂停中…" until PAUSED; the other task keeps running.
   assert.equal(await stateOf("订单导出"), "运行中");
   // The right column's task row opens the task's detail on the 任务 page, where its controls are.
+  await leaveReview(page);
   await rail.locator(".task-row").filter({ hasText: "消息筛选" }).click();
   await detail.locator("h1").getByText("消息筛选", { exact: true }).waitFor();
   const dock = page.locator(".task-card");
@@ -470,7 +491,7 @@ try {
   await rail.locator(".task-row").filter({ hasText: "独立查询" }).waitFor();
   assert.equal(await row("独立查询").count(), 0);
   const receiptState = card => card.evaluate(el => [el.innerText,el.getAttribute("aria-label"),el.offsetHeight]);
-  const first = record(110), second = record(111);
+  const first = inlineReceipt(110), second = inlineReceipt(111);
   await first.waitFor();
   const before = await Promise.all([receiptState(first),receiptState(second)]);
   assert.deepEqual(requests, []);
@@ -512,7 +533,7 @@ try {
   await read.locator("summary").press("Enter");
   assert.match(await read.innerText(), /仅限本版任务.*最长 8 小时/);
   await read.getByRole("button", {name:"允许本任务读取"}).click();
-  await record(112).getByText("已允许本任务读取").waitFor();
+  await inlineReceipt(112).getByText("已允许本任务读取").waitFor();
   assert.deepEqual(answers.filter(a => a.cid === uid(112)), [{id: uid(12), cid: uid(112), behavior: "allow", readKey}]);
 
   // 390 px: the task page shows the list first, then one task with its controls; cards fit the width.

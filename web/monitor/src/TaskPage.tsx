@@ -102,7 +102,7 @@ function Group({ group, task, cardFor, open, record, openSession }: {
   const attempts = group.attempts ?? [];
   const many = attempts.length > 1;
   const serverHidden = attempts.reduce((n, a) => n + a.hidden, 0);
-  const current = sub && !!group.actor.botId && group.actor.botId === task.owner.botId;
+  const current = sub && task.owner.kind === "sub" && group.actor.botId === task.owner.botId;
   const candidate = sub && !current && !attempts.length && group.items.every(i => i.kind === "trial");
   const trialLabel = group.items.every(i => i.status === "failed") ? "未接手" : "试跑";
   const label = (candidate ? trialLabel + " · " : sub ? "子 Bot · " : "") + group.actor.name;
@@ -236,7 +236,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
       {d.outcome && !gist.startsWith("结果：") && <div><dt>调用结果</dt><dd>{d.outcome}</dd></div>}
     </dl>}
     {item.status === "ask" && card && <Sec title="待回复">{card}</Sec>}
-    {d.text && (task.mainQuery && item.kind === "result"
+    {d.text && ((task.mainQuery || task.publicLookup) && item.kind === "result"
       ? <Sec title="查询结果"><MarkdownReply content={d.text} /></Sec>
       : <Long text={d.text} />)}
     {d.hasCall && <StepIo key={item.id} taskId={task.id} itemId={item.id} />}
@@ -418,7 +418,7 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
           {task && workId ? <WorkDetail task={task} work={work} error={error} itemId={workId} card={card} name={name} back={backToWork} reload={reload} /> : <>
           <div className="task-card">
             <div className="task-headline"><h1 tabIndex={-1} ref={detail}>{row.title}</h1>
-              <span className="task-links">{infoLink("goal", "目标")}{task && !task.mainQuery && !task.monitor?.dailyAt && infoLink("accept", "验收")}
+              <span className="task-links">{infoLink("goal", "目标")}{task && !task.mainQuery && !task.publicLookup && !task.monitor?.dailyAt && infoLink("accept", "验收")}
                 {action?.button}
                 {task && (facts.length > 0 || task.tokens) && infoLink("more", "更多")}
                 {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>待回复</button>}</span></div>

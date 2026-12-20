@@ -1,3 +1,4 @@
+import { RESEARCH_NAME, researchTaskSql } from "./research-lookup.ts";
 import { BARE_REPLY, CHOICE_REPLY, taskGoal, HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, COMPLETE_TABLE, tableLines, taskInstruction, trimRequest } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
@@ -111,6 +112,18 @@ export async function renameAssistant(tx: StoreTransaction, raw: unknown): Promi
 
 /** R7: how many of the current attempt's newest steps a task view carries. */
 export const TASK_STEPS_MAX = 30;
+// Keep the original positions for step links and audit lookups. Count and limit
+// after removing transport receipts, including in already archived attempts.
+export type TimelineSteps = { count: number; items: { position: number; entry: unknown }[] };
+export function timelineStepsSql(column: string, limit: number) {
+  return `(SELECT jsonb_build_object('count',coalesce(max(total),0),'items',
+      coalesce(jsonb_agg(jsonb_build_object('position',pos,'entry',s) ORDER BY pos),'[]'::jsonb))
+    FROM (SELECT s,pos,count(*) OVER () AS total
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${column})='array' THEN ${column} ELSE '[]'::jsonb END)
+        WITH ORDINALITY AS x(s,pos)
+      WHERE coalesce(s->>'label','') NOT IN ('收到请求','已返回结果') OR s ?| array['tool','target','result','summary']
+      ORDER BY pos DESC LIMIT ${limit}) visible)`;
+}
 const text = (v: unknown, max: number) => typeof v === "string" && v.trim() ? v.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, max) : undefined;
 /** R7: a stored step (native-run sourceSteps) as TaskStepView; anything malformed is dropped. */
 export function stepView(raw: unknown): TaskStepView | undefined {
@@ -131,10 +144,10 @@ interface ConfirmationRow {
   id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: ConfirmationRequest | null;
 }
 interface TaskRow {
-  main_query: boolean;
+  research: boolean; main_query: boolean;
   progress_at: Date | null;
   changed_after_pass: boolean;
-  steps: unknown[] | null; step_count: number; workspace_path: string | null; approval: TaskConfirmationExplain | null;
+  timeline: TimelineSteps; workspace_path: string | null; approval: TaskConfirmationExplain | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
@@ -190,7 +203,7 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
     revision: e.revision, attempt: Number.isInteger(e.attempt) ? e.attempt! : 0, reason: e.kind as TaskArchiveEntry["reason"],
     ...(e.summary || e.status ? { summary: (e.summary || e.status)!.slice(0, 500) } : {}), at: new Date(e.at).toISOString() }));
 }
-const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
+const TASK_COLUMNS = `${researchTaskSql} AS research,t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,
   CASE WHEN t.status IN ('QUEUED','NEEDS_CONFIRM') AND t.kind NOT IN ('monitor','triage.run')
@@ -206,10 +219,7 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
   (SELECT jsonb_build_object('askId',a.id,'tool',a.payload->>'tool') FROM monitor_setting_asks a WHERE a.organization_id=t.organization_id
      AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.kind='tool.blocked' AND a.status='OPEN'
     ORDER BY a.created_at LIMIT 1) AS tool_blocked,
-  (SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.native_run->'steps')='array'
-     THEN t.native_run->'steps' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(s,o)
-    WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN t.native_run->'steps' ELSE '[]'::jsonb END)-${TASK_STEPS_MAX}) AS steps,
-  CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN jsonb_array_length(t.native_run->'steps') ELSE 0 END AS step_count,
+  ${timelineStepsSql("t.native_run->'steps'", TASK_STEPS_MAX)} AS timeline,
   coalesce((SELECT left(r.spec,1000) FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
      AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=t.revision),'') AS request,
   (SELECT r.result_chat_id FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
@@ -276,10 +286,10 @@ function taskView(row: TaskRow, mainName: string): TaskView {
   const request = taskInstruction(row.request);
   const objective = taskGoal(row.title, request);
   return {
-    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.research ? { publicLookup: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
-      : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
+      : { kind: "sub", botId: row.managed_bot_id, name: row.research ? RESEARCH_NAME : row.bot_name ?? "子 Bot" },
     sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.status==="DONE" && row.watch_state?.ended==="deadline" ? WATCH_ENDED : row.summary, request,
     ...(objective !== request ? { objective } : {}),
     ...(row.result_chat_id ? { resultSessionId: row.result_chat_id } : {}),
@@ -306,7 +316,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.report ? { report: { ...row.report, at: new Date(row.report.at).toISOString() } } : {}),
     ...(row.workspace_path ? { workspacePath: row.workspace_path } : {}),
     ...(row.tool_blocked ? { toolBlocked: row.tool_blocked } : {}),
-    ...(row.step_count ? { steps: (row.steps ?? []).flatMap(s => stepView(s) ?? []), stepCount: row.step_count } : {}),
+    ...(row.timeline.count ? { steps: row.timeline.items.flatMap(s => stepView(s.entry) ?? []), stepCount: row.timeline.count } : {}),
   };
 }
 
@@ -672,7 +682,8 @@ const SESSION_SQL = `SELECT c.id,c.kind,c.title,c.task_id,c.parent_chat_id,c.cre
     (c.kind='sub' AND c.task_id IS NULL AND c.legacy_at IS NULL AND c.owner_bot='main') AS direct,
     greatest(c.updated_at,coalesce(t.updated_at,c.updated_at)) AS activity,t.receipt,t.status AS task_status,
     t.owner_kind,t.managed_bot_id,
-    coalesce((SELECT m.name FROM monitor_managed_bots m WHERE m.organization_id=c.organization_id AND m.project_id=c.project_id
+    coalesce(CASE WHEN ${researchTaskSql} THEN '${RESEARCH_NAME}' END,
+     (SELECT m.name FROM monitor_managed_bots m WHERE m.organization_id=c.organization_id AND m.project_id=c.project_id
        AND m.user_id=c.user_id AND m.id::text=t.managed_bot_id),
      (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=c.organization_id
        AND b.project_id=c.project_id AND b.user_id=c.user_id

@@ -18,6 +18,7 @@ import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts"
 import { issueTaskKey } from "../../monitor/tools/gateway.ts";
 import { activeTargets, beginRouting, finishRouting, rejectProposal } from "./review-fixture.ts";
 import { readChoice, type Choice } from "./turn-decision.ts";
+import { writeBack } from "../../monitor/task-runner.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -71,6 +72,44 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   const commands = (id: string) => tx(async t => (await t.query<{ kind: string; status: string }>(
     "SELECT kind,status FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at", [id])).rows);
 
+  it("delegates a primary lookup once, attributes the work and publishes only a current receipt",async()=>{
+    const bot=randomUUID(), requestId=randomUUID(), message="帮我去看最近有什么新闻？";
+    const id=await tx(async t=>{
+      await t.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
+        VALUES ($1,$2,$3,$4,$5,$6)`,[ORG,PROJECT,user.userId,origin,bot,{id:bot,name:"moni",instanceId:"codex",model:"test",intensity:null}]);
+      return (await beginRouting(t,actor,{chat,bot,message,requestId,digest:"a".repeat(64),semantic:true,primary:true,targets:[]})).routingId;
+    });
+    const choice={action:"lookup" as const,ack:"我来核对相关新闻和出处。"};
+    await decide(id,choice);
+    await decide(id,choice);
+    const {routing,answer}=await turn(id);
+    expect(answer).toBe(choice.ack);
+    expect(routing).toMatchObject({state:"done",action:"lookup",research:{id:bot}});
+    const taskId=routing.taskId!;
+    await tx(async t=>{
+      const tasks=await t.query("SELECT bot_id,chat_id,parent_chat_id,holder_seq FROM monitor_tasks WHERE request_id=$1",["follow:"+id]);
+      expect(tasks.rowCount).toBe(1);
+      const task=tasks.rows[0]!;
+      expect(task.chat_id).toBeTruthy();
+      expect(task.parent_chat_id).toBe(chat);
+      expect(task.bot_id).not.toContain(bot);
+      expect(await getTask(t,taskId)).toMatchObject({owner:{name:"资料助手",kind:"sub"},publicLookup:true,sessionId:task.chat_id});
+      const holderSeq=Number(task.holder_seq);
+      expect(await writeBack(t,{taskId,revision:1,holderSeq:holderSeq+1},{status:"DONE",lookupAnswer:"过期结果"})).toBe(false);
+    });
+    expect((await turn(id)).answer).toBe(choice.ack);
+    const result="**周六｜**公开资料 [来源](https://example.org/)";
+    await tx(async t=>{
+      const held=await t.query("UPDATE monitor_tasks SET status='RUNNING' WHERE id=$1 RETURNING holder_seq",[taskId]);
+      const key={taskId,revision:1,holderSeq:Number(held.rows[0]!.holder_seq)};
+      expect(await writeBack(t,key,{status:"DONE",lookupAnswer:result,summary:"查询结果已返回主对话"})).toBe(true);
+      const work=await taskWork(t,taskId);
+      expect(work?.groups[1]?.actor).toEqual({kind:"sub",name:"资料助手",botId:null});
+      expect(work?.groups[0]?.items.find(i=>i.kind==="result")?.detail?.text).toBe(result);
+    });
+    expect((await turn(id)).answer).toBe(result);
+  });
+
   it("times the current phase, not previous planning and queue time", async () => {
     const id = await say("核对进度");
     await tx(async t => {
@@ -99,6 +138,44 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   };
   const verdict = (id:string,thread:string,valid:boolean) => tx(t=>
     submit(t,actor,origin,id,undefined,true,undefined,JSON.stringify({valid,covered:[1]}),thread));
+
+  it.each([true,false])("guards changing task state unless a reviewer confirms an independent answer (%s)",async independent=>{
+    const id=await say("另一个问题");
+    const thread=await stage(id,{action:"answer",text:"独立回复"});
+    await tx(async t=>{
+      await t.query(`UPDATE monitor_chat_turns SET routing=routing||'{"taskDigest":"changed"}'::jsonb WHERE id=$1`,[id]);
+      await submit(t,actor,origin,id,undefined,true,undefined,JSON.stringify({valid:true,covered:[1],independent}),thread);
+    });
+    const result=await turn(id);
+    if(independent) expect(result).toMatchObject({answer:"独立回复",routing:{state:"done"}});
+    else {
+      expect(result).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+      await tx(t=>t.query("DELETE FROM monitor_chat_turns WHERE id=$1",[id]));
+    }
+  });
+
+  it("reports two rejected plans without creating work or exposing the output in a follow-up",async()=>{
+    const id=await say("调整到一小时");
+    const count=()=>tx(async t=>(await t.query("SELECT id FROM monitor_tasks")).rowCount);
+    const before=await count();
+    for (const raw of ['{"action":"clarify","target":1,"text":"private field"}','{"action":"work","items":[]}']) {
+      const thread=randomUUID();
+      await tx(async t=>{
+        await t.query(`UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1`,[id,{state:"watch",thread}]);
+        await submit(t,actor,origin,id,readChoice(raw),true,undefined,raw,thread);
+      });
+    }
+    const failed=await turn(id);
+    expect(failed.routing).toMatchObject({action:"unavailable",state:"done",invalidPlan:true,rechecked:true});
+    expect(failed.answer).toContain("未创建任务，也未更改设置");
+    expect(await count()).toBe(before);
+    const next=await say("为什么失败了");
+    const {previousMessages}=await import("./assistant-actions.ts");
+    const recent=await tx(t=>previousMessages(t,chat,next));
+    expect(recent.at(-1)).toMatchObject({said:"调整到一小时",answer:null,系统回执:failed.answer});
+    expect(JSON.stringify(recent)).not.toContain("private field");
+    await decide(next,{action:"answer",text:"操作未执行。"});
+  });
 
   it("narrows a rejected script to a native digest and reuses one pending confirmation",async()=>{
     const repo="example/project";

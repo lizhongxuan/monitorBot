@@ -112,12 +112,6 @@
   .mb-chat-head > .mb-line:last-child {
     gap: 0;
   }
-  .mb-chat-head:has(.count) .growth-open {
-    max-width: 56px;
-    white-space: normal;
-    line-height: 1.3;
-    text-wrap: balance;
-  }
 }
 @media (prefers-color-scheme: dark) {
   .mb-chat .growth-sheet {

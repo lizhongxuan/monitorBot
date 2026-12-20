@@ -15,7 +15,7 @@ import { callable, REGISTRY, residentTools, type RegistryEntry } from "./registr
 import { searchTools } from "./search.ts";
 import { TOOL_QUERIES } from "./tool-queries.ts";
 import { callTool, gatewayEnv, issueTaskKey, issueToken, revokeTaskKeys, revokeTokens, visibleTools, type GatewayEnv } from "./gateway.ts";
-import { HANDLERS, versionTools } from "./handlers.ts";
+import { HANDLERS, ToolError, versionTools } from "./handlers.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -176,6 +176,60 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
       const r = await moni(name, {});
       expect(r.result!.isError, name).toBe(true);
     }
+  });
+
+  it("runs independent reads together, keeps result order and records individual failures", async () => {
+    const saved = env.handlers;
+    const calls = ["asset_health", "monitor_status", "task_progress"].map(name => ({ name, arguments: {} }));
+    let entered = 0;
+    let release!: () => void;
+    const all = new Promise<void>(resolve => { release = resolve; });
+    const read = async (value: string) => {
+      if (++entered === calls.length) release();
+      await all;
+      if (value === "second") throw new ToolError("FAILED", "simulated read failure");
+      return { text: value };
+    };
+    env.handlers = { ...HANDLERS, asset_health: () => read("first"), monitor_status: () => read("second"), task_progress: () => read("third") };
+    try {
+      const r = await call(mainToken, "moni_call", { calls });
+      expect(r.result?.isError).toBeFalsy();
+      expect(JSON.parse(text(r))).toEqual({
+        reads: [{name:"asset_health",ok:true}, {name:"monitor_status",ok:false}, {name:"task_progress",ok:true}],
+        results: ["first", "simulated read failure", "third"],
+      });
+      expect(entered).toBe(3);
+      const rows = await q("SELECT tool,outcome FROM monitor_tool_calls WHERE via='moni_call' AND tool=ANY($1) ORDER BY at DESC LIMIT 3",
+        [calls.map(c => c.name)]);
+      expect(rows).toEqual(expect.arrayContaining([{tool:"asset_health",outcome:"OK"}, {tool:"monitor_status",outcome:"FAILED"}, {tool:"task_progress",outcome:"OK"}]));
+    } finally {
+      release();
+      if (saved) env.handlers = saved; else delete env.handlers;
+    }
+  });
+
+  it("blocks a whole malformed, oversized, nested or mutating batch before launching any sibling", async () => {
+    const read = { name: "monitor_status", arguments: {} };
+    const before = await q("SELECT id FROM monitor_tool_calls WHERE tool='monitor_status'");
+    for (const args of [
+      { calls: [read, {name:"task_dispatch", arguments:{message:"不要派发"}}] },
+      { calls: [read, {name:"moni_call", arguments:read}] },
+      { calls: [read, {...read,arguments:{invalid:true}}] },
+      { calls: [read] }, { calls: Array(4).fill(read) }, { ...read, calls:[read,read] },
+    ]) expect((await call(mainToken, "moni_call", args)).result?.isError).toBe(true);
+    expect(await q("SELECT id FROM monitor_tool_calls WHERE tool='monitor_status'")).toHaveLength(before.length);
+  });
+
+  it("bounds JSON after escaping, leaving room for the last read and preserving original audit results", async () => {
+    const calls = ["asset_health", "monitor_status"].map(name => ({name, arguments:{}}));
+    const large = '"\n'.repeat(3500);
+    const batch = await callTool(database, { ...env, handlers: {
+      asset_health: async () => ({ text: large }), monitor_status: async () => ({ text: "last" }),
+    } }, mainToken, "moni_call", {calls});
+    const result = batch!.result.text;
+    expect(Buffer.byteLength(result)).toBeLessThanOrEqual(8192);
+    expect(JSON.parse(result).results).toEqual([expect.stringContaining("已截断"),"last"]);
+    expect(await q("SELECT result FROM monitor_tool_calls WHERE tool='asset_health' ORDER BY at DESC LIMIT 1")).toEqual([{result:large}]);
   });
 
   it("ALWAYS_CONFIRM: the call opens MonitorBot's own card on a task; denied it never runs, approved it runs exactly once", async () => {

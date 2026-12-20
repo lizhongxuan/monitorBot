@@ -2158,7 +2158,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
-  it.each(["main", "manual"])("tracks one streamed lookup through revision in a %s chat, ignores stale polls and recovers only actual searches", async kind => {
+  it.each(["main", "manual"])("recovers a pre-upgrade streamed lookup through revision in a %s chat, ignores stale polls and recovers only actual searches", async kind => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     await database.transaction(user, async tx => {
       await tx.query("SAVEPOINT main_query");
@@ -2168,8 +2168,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       await tx.query("UPDATE monitor_chats SET bot_id=$2,thread_id=$3 WHERE id=$1",[chat,"native:"+origin+"/bots/dev",randomUUID()]);
       const begin = async (message: string, original?: string) => (await beginRouting(tx,actor,{message,chat,bot:"dev",...(original ? {original} : {}),
         primary:!original,semantic:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
-      const first = await begin("What happened this week?");
-      await finishRouting(tx,actor,origin,first,{action:"lookup"});
+      // Already-running main-thread queries from before research delegation still finish in place.
+      const legacyStart = async (message:string) => {
+        const id = await begin(message);
+        await tx.query(`UPDATE monitor_chat_turns SET status='WORKING', routing='{"action":"search","state":"done"}' WHERE id=$1`,[id]);
+        await syncMainQuery(tx,id);
+        return id;
+      };
+      const first = await legacyStart("What happened this week?");
       const receipt = async (turn: string) => (await tx.query<{id:string;status:string;revision:number;chat_id:string|null}>(
         "SELECT id,status,revision,chat_id FROM monitor_tasks WHERE native_run->>'mainTurn'=$1",[turn])).rows;
       const [task] = await receipt(first);
@@ -2208,8 +2214,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       expect(await receipt(plain)).toHaveLength(0);
       expect(await receipt(edit)).toHaveLength(1);
 
-      const failed = await begin("Find the latest release");
-      await finishRouting(tx,actor,origin,failed,{action:"lookup"});
+      const failed = await legacyStart("Find the latest release");
       await tx.query("UPDATE monitor_chat_turns SET status='FAILED',answer='连接中断',native_run=NULL WHERE id=$1",[failed]);
       await syncMainQuery(tx, failed);
       expect(await receipt(failed)).toMatchObject([{status:"FAILED",revision:1}]);

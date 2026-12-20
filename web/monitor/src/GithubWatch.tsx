@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { GithubWatch, WatchAction, ReadGap } from "./types";
 import { cadence, startAction, watchState } from "./watch-state";
 import { monitorApi, MonitorApiError } from "./api";
-import type { ChatReference } from "./chat-contract";
+import type { ChatReference, DigestAlternative } from "./chat-contract";
 import "./github-watch.css";
 
 export const branchName=(branch?:string|null)=>branch ? branch+" 分支" : "默认分支";
@@ -11,23 +11,42 @@ export function DigestProposal({proposal:p,done}:{proposal:Extract<ChatReference
   const [task,setTask]=useState("");
   const [sending,setSending]=useState(false);
   const [error,setError]=useState("");
-  const start=async()=>{
+  const [offer,setOffer]=useState<DigestAlternative|"dismissed">();
+  const first=offer ?? (p.declined ? "dismissed" : p.limited?.first);
+  const alternative=first==="snapshot" || first==="scheduled" ? first : undefined;
+  const start=async(decline=false)=>{
     setSending(true);
     setError("");
     try {
-      const result=await monitorApi.startDigest(p.id);
-      setTask(result.taskId);
+      const result=await monitorApi.startDigest(p.id,decline ? "decline" : alternative);
+      if ("declined" in result) setOffer("dismissed");
+      else setTask(result.taskId);
       done();
     } catch(e) {
-      setError(e instanceof MonitorApiError ? e.message : "暂时无法核对结果，请重试。");
+      if (e instanceof MonitorApiError && (e.code==="DIGEST_OFFER_SNAPSHOT" || e.code==="DIGEST_OFFER_SCHEDULE")) {
+        setOffer(e.code==="DIGEST_OFFER_SNAPSHOT" ? "snapshot" : "scheduled");
+        done();
+      } else setError(e instanceof MonitorApiError ? e.message : "暂时无法核对结果，请重试。");
     } finally { setSending(false); }
   };
-  return <div className="branch-proposal" role="status">
-    {p.taskId || task ? "已确认" :
-      p.expired ? "简报提议已过期" :
-      <button type="button" className="button button-primary" disabled={sending} onClick={()=>void start()}>
-        {sending ? "正在核对分支…" : "开启每日简报"}
-      </button>}
+  const taskId=p.taskId || task;
+  if (taskId) return <div className="branch-proposal" role="status">已确认<a href={"#tasks/t/"+taskId}>查看简报任务</a></div>;
+  if (p.expired) return <div className="branch-proposal" role="status">简报提议已过期</div>;
+  const label=alternative==="snapshot" ? "用分支记录开启" : alternative==="scheduled" ? "先安排定时读取" :
+    first==="dismissed" ? "重新读取并开启" : "开启每日简报";
+  return <div className="branch-proposal digest-proposal" data-limited={alternative ? true : undefined} role="status">
+    {alternative && <div className="digest-options">
+      <strong>GitHub 读取受限，简报任务还没创建。</strong>
+      <p>{alternative==="snapshot"
+        ? `已核实分支，但暂时读不到提交详情。要先开启简报，首期只显示提交编号吗？下次 ${p.at}（北京时间）再读最近 24 小时的提交。`
+        : `要先安排定时读取吗？首次检查在下一个 ${p.at}（北京时间），届时再核实分支和最近 24 小时的提交。`}</p>
+    </div>}
+    {first==="dismissed" && <span>简报未开启</span>}
+    <button key={first ?? "start"} type="button" className="mb-primary" disabled={sending} onClick={()=>void start()}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      {sending ? (alternative ? "正在保存…" : "正在核对分支…") : label}
+    </button>
+    {alternative && <button type="button" disabled={sending} onClick={()=>void start(true)}>暂不开启</button>}
     {error && <span role="alert">{error}</span>}
   </div>;
 }
@@ -80,13 +99,13 @@ type History = { gaps?: ReadGap[] | undefined; moreGaps?: boolean | undefined };
 export function ReadGaps({ history }: { history: History }) {
   if (!history.gaps?.length) return null;
   return <div className="watch-gaps">
-    <h4>中断与恢复{history.moreGaps && "（仅显示最近 30 次）"}</h4>
     <ul>{history.gaps.map(gap => <li key={gap.eventId}>
       <a href={"#desk/events/" + gap.eventId}>
         {when(gap.startedAt)}{gap.switchedAt || gap.recoveredAt ? <> 至 {when((gap.switchedAt ?? gap.recoveredAt)!)}</> : " 起"}
       </a>
       <span>{gap.switchedAt ? "已切换分支，原分支的变化无法确认" : !gap.recoveredAt ? "读取中断" : gap.missing ? "已恢复，期间的变化无法确认" : "已恢复"}</span>
     </li>)}</ul>
+    {history.moreGaps && <small>仅显示最近 {history.gaps.length} 次</small>}
   </div>;
 }
 

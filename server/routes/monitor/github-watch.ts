@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { scheduleCollectorPoll } from "../../monitor/collector-coverage.ts";
-import { confirmDigest, prepareDigest } from "../../monitor/github-digest.ts";
+import type { DigestDecision } from "../../../web/monitor/src/chat-contract.ts";
+import { confirmDigest, prepareDigest, RestrictedRead, type DigestResult } from "../../monitor/github-digest.ts";
 import { HEAD_INTERVAL, validBranch } from "../../monitor/github-head.ts";
 import { branchProbeTarget, pairs, check, Conflict, probeBranch, switchGithubBranch } from "../../monitor/github-watch.ts";
 export { withWatches, withSourceWatches } from "../../monitor/github-watch.ts";
@@ -17,32 +18,41 @@ interface Command { requestId:string; revision:string; action:Action; branch?:st
 export function registerWatchActions(app:FastifyInstance, database:MonitorDatabase, origin?:string) {
   // Repeated clicks share the same fetch and model reservation. The database
   // lock and saved task id cover retries across restarts and other processes.
-  const starts=new Map<string,Promise<{taskId:string}>>();
+  const starts=new Map<string,Promise<DigestResult>>();
   // Only an owner click on the saved proposal can start a recurring read.
   // No repository, clock, chat or URL is accepted from the caller.
-  app.post<{Params:{id:string}}>("/api/monitor/github-digests/:id", {
-    schema:{params:{type:"object",required:["id"],properties:{id:{type:"string",format:"uuid"}}}},
+  app.post<{Params:{id:string};Body:{first?:DigestDecision}}>("/api/monitor/github-digests/:id", {
+    schema:{
+      params:{type:"object",required:["id"],properties:{id:{type:"string",format:"uuid"}}},
+      body:{type:"object",additionalProperties:false,properties:{first:{type:"string",enum:["snapshot","scheduled","decline"]}}},
+    },
   },async (request,reply)=>{
     const actor=requestActor(request), {id}=request.params;
     if (request.headers["x-monitor-internal"]!==undefined)
       return reply.code(403).send(errorBody("FORBIDDEN","请在本机页面确认每日简报。"));
     if (!requireRoles(actor,"admin")) return denyRole(database,actor,reply,{action:"digest.start",objectType:"proposal",objectId:id});
     const scope=storeScope(actor);
-    const key=JSON.stringify([scope.organizationId,scope.projectId,scope.userId,id]);
+    const {first}=request.body;
+    const key=JSON.stringify([scope.organizationId,scope.projectId,scope.userId,id,first]);
     try {
-      const pending=starts.get(key);
-      if (pending) return await pending;
-      const start=async()=>{
-        const proposal=await database.transaction(scope,tx=>confirmDigest(tx,id));
-        if ("taskId" in proposal) return proposal;
-        const edition=await prepareDigest(database,scope,origin,id,proposal.target,undefined,trialFetch);
+      const start=async():Promise<DigestResult>=>{
+        const proposal=await database.transaction(scope,tx=>confirmDigest(tx,id,first ? {first} : undefined));
+        if (!("turn" in proposal)) return proposal;
+        const edition=await prepareDigest(database,scope,origin,id,proposal.target,undefined,trialFetch).catch((e:unknown)=>{
+          if (e instanceof RestrictedRead) return e;
+          throw e;
+        });
         const saved=await database.transaction(scope,tx=>confirmDigest(tx,id,{...proposal,edition}));
-        check("taskId" in saved);
+        check(!("turn" in saved));
         return saved;
       };
-      const result=start().finally(()=>starts.delete(key));
-      starts.set(key,result);
-      return await result;
+      const pending=starts.get(key) ?? start().finally(()=>starts.delete(key));
+      starts.set(key,pending);
+      const result=await pending;
+      if ("alternative" in result) return reply.code(409).send(errorBody(
+        result.alternative==="snapshot" ? "DIGEST_OFFER_SNAPSHOT" : "DIGEST_OFFER_SCHEDULE",
+        "GitHub 读取受限，简报任务还没创建。"));
+      return result;
     } catch (e) {
       if (e instanceof Conflict) return reply.code(409).send(errorBody("DIGEST_UNAVAILABLE",e.message));
       throw e;

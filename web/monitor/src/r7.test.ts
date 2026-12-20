@@ -4,10 +4,19 @@ import { splitDelegation, workRequest } from "../../../server/routes/monitor/dem
 import { PREVIEW_CUT, permissionAction, previewWritePath } from "../../../server/monitor/authorization.ts";
 import { currentAction, nativeTurn, unfinishedAfter } from "../../../server/routes/monitor/native-run.ts";
 import { stepView } from "../../../server/monitor/tasks.ts";
-import { describeAction, rawArgs } from "./action-text";
+import { describeAction, rawArgs, reviewToolLabel } from "./action-text";
 import { requestIntent } from "../../../server/routes/monitor/demo/request-intent.ts";
 import { missingSourceLine } from "../../../server/routes/monitor/demo/chat-demand.ts";
 import { doingLine, stepLine, taskStage } from "./sessions";
+
+it("keeps full and truncated legacy tool invocations out of the review list", () => {
+  expect(reviewToolLabel("/bin/zsh -lc 'cat /tmp/test.mjs'")).toBe("运行本机命令");
+  expect(reviewToolLabel("/bin/zsh -lc 'sandbox-exec -f /tmp/…（已截断）")).toBe("运行本机命令");
+  expect(reviewToolLabel("run_command")).toBe("运行本机命令");
+  expect(reviewToolLabel("remote/data_query")).toBe("查询监控记录");
+  expect(reviewToolLabel("Read File")).toBe("读取本机文件");
+  expect(reviewToolLabel("/tmp/importer --arg=example")).toBe("使用工具");
+});
 
 it("describes a registered tool and its actual scope without displaying internal names", () => {
   const read = describeAction("data_query", JSON.stringify({ objectRef:"example/project",limit:1 }), "助手");

@@ -1583,12 +1583,12 @@ export function App() {
           ...found.bots.map(b=>({id:"bot:"+b,title:b,kind:"Bot",detail:"子 Bot 信息",target:openBotSettings})),
           {id:"open:main",title:"主会话",kind:"会话",detail:assistantName,target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_MAIN));}},
           {id:"open:subs",title:"子会话",kind:"会话",detail:"查看全部子会话",target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_SESSIONS));}},
-          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"主 Bot 配置 · 记忆维护、多久算长期无活动、灵魂与记忆、连接器、谁可以提问、工具、技能",target:openBotSettings},
+          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"名称与模型、协作风格、记忆维护、长期无活动、技能与子 Bot",target:openBotSettings},
         ] : []),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「设置」.
         ...(canChat ? [
           {id:"mine-settings",title:"设置 · 通用",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、系统通知、每日上限",target:()=>{location.hash=mineHash("settings");}},
-          {id:"mine-sources",title:"设置 · 数据来源和通知渠道",kind:"设置",detail:"GitHub、插件、飞书、密钥",target:()=>{location.hash=mineHash("sources");}},
+          {id:"mine-sources",title:"设置 · 来源与通知",kind:"设置",detail:"数据来源、通知渠道、GitHub、插件、飞书、密钥",target:()=>{location.hash=mineHash("sources");}},
           {id:"mine-tools",title:"设置 · 工具",kind:"设置",detail:"工具权限、子 Bot 可调的接口、登记接口",target:(query?:string)=>{location.hash=mineHash("tools",query && "子 Bot 可调的接口、登记接口".includes(query) ? "endpoints" : undefined);}},
           {id:"mine-prefs",title:"设置 · 偏好",kind:"设置",detail:"记忆与偏好、称呼、关注、习惯决定、最近删除",target:(query?:string)=>{location.hash=mineHash("prefs",query && "习惯决定".includes(query) ? "habits" : undefined);}},
         ] : []),

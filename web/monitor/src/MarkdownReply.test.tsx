@@ -16,6 +16,17 @@ it("formats the historical CLI answer and preserves field line breaks", () => {
   expect(html).toContain("</a>（本轮未核验）");
 });
 
+it("parses CJK punctuation next to bold labels without editing code, links or quotes", () => {
+  const line = "**2026-12-19｜**世卫组织发布消息";
+  const html = render("- " + line + " [来源](https://example.org/report)\n- **来源（摘要）**已核对\n\n`" + line + "`");
+  expect(html).toContain("<li><strong>2026-12-19｜</strong>世卫组织发布消息");
+  expect(html).toContain("<strong>来源（摘要）</strong>已核对");
+  expect(html).toContain('href="https://example.org/report"');
+  expect(html).toContain("<code>" + line + "</code>");
+  expect(renderToStaticMarkup(<QuotePreview author="moni" text={line} />)).toBe("2026-12-19｜世卫组织发布消息");
+  expect(render("\\*\\*字面量\\*\\*")).toContain("**字面量**");
+});
+
 it("renders GFM tables, quotes, nested lists and literal code", () => {
   const html = render([
     "> 说明", "", "1. 步骤", "   - 检查", "", "| 项目 | 值 |", "|---|---|", "| 命令 | cli |",

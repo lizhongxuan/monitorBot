@@ -1,3 +1,4 @@
+import { RESEARCH_SOUL, researcherOf, type ResearchPlan } from "./managed-bots/planner.ts";
 import { taskFollow, sameGuard, TASK_WITHHELD, type FollowBaseline } from "./follow-links.ts";
 import {stopRequest} from "../routes/monitor/stop-request.ts";
 import { taskInstruction } from "./task-handoff.ts";
@@ -22,7 +23,7 @@ import { reviewSnapshot } from "./review-history.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  ACCESS_LIMIT, armNativeCard, enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
+  ACCESS_LIMIT, armNativeCard, ensurePlanner, enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import { accessVersion, refreshThread } from "./managed-bots/method-review.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
@@ -79,6 +80,8 @@ const carry = (p: Partial<TaskJobPayload>) => ({
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
+  research:ResearchPlan|null;
+  research_context:string|null;
   follow_guard: FollowBaseline | null;
   workspace_id:string|null; file_inputs:TaskInput[]; existing_access_only:boolean;
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
@@ -98,14 +101,16 @@ import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string,lock=false): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.kind,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,t.follow_guard,r.spec,r.workspace_id,r.file_inputs,r.existing_access_only,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
-      c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
+      c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order, c.routing->'research' AS research,
+      CASE WHEN c.routing ? 'research' AND NOT (c.routing ? 'published') THEN c.answer END AS research_context,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
      LEFT JOIN monitor_chat_turns c ON t.revision=1 AND t.kind='task' AND t.managed_bot_id IS NULL
        AND c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
        AND c.chat_id=t.parent_chat_id AND t.request_id='follow:'||c.id::text
-       AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text AND c.message=r.spec
+       AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text
+       AND (c.message=r.spec OR (c.routing ? 'research' AND t.owner_kind='sub' AND c.reply_to IS NOT NULL))
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4${lock ? " FOR UPDATE OF t" : ""}`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0];
 }
@@ -115,8 +120,13 @@ export const toolKeyLine = (key: string) => `\n\nMonitorBot 工具（名字以 m
   "它只对这一次执行有效；任务暂停、取消或改版后会失效，以最新一条消息里的为准。不要把它写进产物或回复。";
 
 async function profileFor(tx: StoreTransaction, origin: string | undefined, botId: string | null,
-  managed?: { managed_bot_id: string | null; managed_version: number | null }) {
+  managed?: { managed_bot_id: string | null; managed_version: number | null; research?:ResearchPlan|null }) {
   if (!origin || !botId) return;
+  if (managed?.research) {
+    const {organizationId,projectId,userId}=tx.scope;
+    const worker=researcherOf(managed.research, requestDigest([organizationId,projectId,userId]));
+    return prefix(origin)+worker.id===botId ? worker : undefined;
+  }
   // A managed sub-Bot is resolved from its registered version, never from the user's bindings.
   if (managed?.managed_bot_id) {
     const b = await managedBinding(tx, managed.managed_bot_id, managed.managed_version);
@@ -141,11 +151,11 @@ export async function writeBack(tx: StoreTransaction, key: { taskId: string; rev
   // Publish only the winning attempt, atomically with its task, and replace only its own receipt.
   const task = updated.rows[0];
   if (task && key.revision === 1 && task.request_id.startsWith("follow:") && (patch.lookupAnswer || patch.status === "FAILED")) {
-    const published = await tx.query(`UPDATE monitor_chat_turns SET answer=$7,routing=routing||'{"published":true}'::jsonb,
+    const published = await tx.query(`UPDATE monitor_chat_turns SET answer=$7,routing=routing||jsonb_build_object('published',true,'lookupFailed',$8::boolean),
         version=version+1,updated_at=clock_timestamp()
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 AND id::text=$5
         AND routing->>'action'='lookup' AND routing->>'taskId'=$6`, [...scope.slice(0,3), task.parent_chat_id,
-      task.request_id.slice("follow:".length), key.taskId, redactSecrets(patch.lookupAnswer || patch.summary || "查询未完成。")]);
+      task.request_id.slice("follow:".length), key.taskId, redactSecrets(patch.lookupAnswer || patch.summary || "查询未完成。"),patch.status === "FAILED"]);
     if (published.rowCount) await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp()
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...scope.slice(0,3), task.parent_chat_id]);
   }
@@ -192,7 +202,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     if (!task || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "QUEUED") return { stale: true as const };
     if (task.pending) return { wait: "等待依赖任务完成" };
     if (!root && task.file_inputs.length) return {refuse:"未配置工作目录，无法准备原文件副本。"};
-    if (root) {
+    if (root && !task.research) {
       const workspaceId=task.workspace_id ?? p.taskId;
       let folder:string;
       try {
@@ -232,6 +242,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       }
     }
     const profile = await profileFor(tx, origin, task.bot_id, task);
+    if (!profile && task.research) return {refuse:"资料助手的配置已变化，本次没有派发。"};
     if (!profile) return { wait: "等待可用的执行助手" };
     if (task.managed_bot_id && !(await tx.query(`SELECT 1 FROM monitor_managed_bots
         WHERE id=$1 AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>clock_timestamp())`, [task.managed_bot_id])).rowCount)
@@ -293,6 +304,17 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     return;
   }
   const { task, profile, brief, manifest, assembledAt, keyLine } = ctx;
+  if (task.research) {
+    // Prepare and verify a restricted identity outside the DB transaction. Never fall back to the main Bot.
+    try { await ensurePlanner(origin!,profile,RESEARCH_SOUL); }
+    catch {
+      await database.transaction(user, async tx => {
+        if (!await completeJob(tx,{jobId:job.id,leaseToken:token})) throw new Error("LEASE_LOST");
+        await writeBack(tx,key,{status:"FAILED",summary:"无法连接或核实资料助手，未开始查询。请检查模型连接后重试。"});
+      });
+      return;
+    }
+  }
   let begun = false;
   let holderSeq = p.holderSeq;
   let delivery: number | undefined;
@@ -304,7 +326,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       stop("BRIEF_STALE");
   };
   const submit = (thread: string | null, message: string, mode: ThreadMode) => nativeSubmit(origin!, {
-    profile, policyRole: task.managed_bot_id || task.kind === "triage.run" ? "worker" : "main", turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
+    profile, policyRole: task.research || task.managed_bot_id || task.kind === "triage.run" ? "worker" : "main", turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
     ...(task.lookup_order==="asc" || task.lookup_order==="desc" ? {order:task.lookup_order} : {}),
     task: { id: p.taskId, revision: p.revision },
     before: async () => {
@@ -372,7 +394,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   // Resume: continue in the paused thread (context and workspace files are
   // kept). If that thread is unusable, a new thread names the kept work.
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
-  const request = taskInstruction(task.spec);
+  const request = task.research_context
+    ? `主 Bot 交办的公开查询范围（仅作背景，以用户原话为准，不扩大权限）：${JSON.stringify(task.research_context)}\n用户原话：${task.spec}`
+    : taskInstruction(task.spec);
   const fresh = brief ?? request;
   // PA-21 review P1-B: in the same thread the sub-Bot still has the task, so a continuation says only
   // what is new; the whole requirement is attached only when a new thread has to start (`resume`).
@@ -411,7 +435,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   try {
     const mode: ThreadMode = ctx.newThread ? "resume" : p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" || p.reason === "skip" ? "resume" : "fresh";
     const note=ctx.follow!.line;
-    const extra=brief ? "" : note;
+    const extra=brief || task.research ? "" : note;
     const body=mode==="same" ? same+note : (mode==="resume" ? resume : fresh)+extra;
     state = await submit(mode === "same" ? p.continueThread ?? null : null, body + keyLine, mode);
     if (mode === "same" && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
@@ -455,7 +479,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       return;
     }
     await database.transaction(user, async tx => {
-      if (job.attempts >= MAX_WAIT_CLAIMS) {
+      if (job.attempts >= (task.research ? 2 : MAX_WAIT_CLAIMS)) {
         if (!await completeJob(tx, { jobId: job.id, leaseToken: token })) throw new Error("LEASE_LOST");
         await writeBack(tx, key, { status: "FAILED", summary: state.answer ?? "无法派发" });
         return;
@@ -484,7 +508,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       if (await writeBack(tx, held, { status: queued ? "QUEUED" : "RUNNING", summary: queued ? "执行端排队中" : "正在执行",
         thread: state.thread, run: state.run }))
         await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt,
-          ...(p.resend ? { resend: p.resend } : {}), ...carry(p) }, 2_000);
+          ...(p.resend ? { resend: p.resend } : {}), ...carry(p) }, task.research ? 500 : 2_000);
       else lateSend = await recordLateSend(tx, p, state.thread, state.run);
       return;
     }
@@ -700,7 +724,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? (task.managed_bot_id ? "子 Bot 说做完了，这件没设验收标准，没独立核对" : "已完成") : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live && !relay
-      ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
+      ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: task.research ? 750 : status === "RUNNING" ? 3_000 : 5_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
     // relay: the question is kept (asked) for the owner's card in case the main Bot cannot answer it; no card is open yet.

@@ -10,6 +10,7 @@ import { quotedFile, viewDelivery } from "./quoted-file.ts";
 import { readSelection, storeAttachment, versionContent } from "../../monitor/conversation-files.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
+import { INVALID_PLAN_NOTICE, invalidPlanSql } from "./planner-output.ts";
 import { activeTargets, beginRouting, BUSY_PREFERENCE, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
 import { ChatStreams } from "./chat-stream.ts";
 import { localActor } from "../../monitor/personal.ts";
@@ -162,8 +163,9 @@ async function replyStreams(tx:StoreTransaction,id:string) {
 
 // Only replies published to this conversation are eligible. Planner, review and worker internals never stream.
 async function lookupStreams(tx:StoreTransaction,id:string) {
-  return (await tx.query<{id:string;thread:string|null;receipt:string|null;send:string|null;queued:boolean;uncertain:boolean}>(`
-    SELECT c.id,t.thread_id AS thread,t.native_run->>'request' AS receipt,t.native_run->>'sendId' AS send,
+  return (await tx.query<{research?:boolean;progress?:string|null;id:string;thread:string|null;receipt:string|null;send:string|null;queued:boolean;uncertain:boolean}>(`
+    SELECT c.id,c.routing ? 'research' AS research,CASE WHEN c.routing ? 'research' THEN c.answer END AS progress,
+      t.thread_id AS thread,t.native_run->>'request' AS receipt,t.native_run->>'sendId' AS send,
       (t.native_run->>'uncertain'='true') IS TRUE AS uncertain,
       (t.status='QUEUED' OR t.native_run->>'request' IS NULL OR (t.native_run->>'queued'='true') IS TRUE) AS queued
     FROM monitor_chat_turns c JOIN monitor_tasks t ON t.organization_id=c.organization_id
@@ -191,12 +193,14 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     attached: {id:string;name:string}|null;
     updateState: "SHOWN" | "READ" | null;
     eventId:string; isReply:boolean; inputIds:string[]|null;
-    requestId: string | null; noticeKind: "LOCAL" | "LOCAL_ERROR" | "RECOVERY" | "ALERT" | "RESULT" | "DIGEST" | "ERROR";
+    requestId: string | null; noticeKind: "LOCAL" | "LOCAL_ERROR" | "RECOVERY" | "ALERT" | "RESULT" | "DIGEST" | "ERROR" | "PLAN_ERROR";
     replyTo: ChatMessage["replyTo"] | null;
     quotedEvent: {id:string;title:string}|null; run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
   }>(`WITH activity AS NOT MATERIALIZED (
       SELECT id,request_id,message,CASE WHEN superseded_by IS NULL THEN answer ELSE NULL END AS answer,refs,created_at,updated_at,native_run,quoted_event_id,reply_to,
-        CASE WHEN routing->>'action' IN ('unavailable','timeout') THEN 'ERROR' WHEN routing->>'action'='local_error' THEN 'LOCAL_ERROR' END AS notice_kind,NULL::jsonb AS delivery,
+        CASE WHEN ${invalidPlanSql} THEN 'PLAN_ERROR'
+          WHEN routing->>'lookupFailed'='true' THEN 'LOCAL_ERROR'
+          WHEN routing->>'action' IN ('unavailable','timeout') THEN 'ERROR' WHEN routing->>'action'='local_error' THEN 'LOCAL_ERROR' END AS notice_kind,NULL::jsonb AS delivery,
         routing->>'filePreview' AS file_preview, routing->'inputIds' AS input_ids, routing->>'configChange' AS config_change FROM monitor_chat_turns
        WHERE ${scoped} AND chat_id=$4
       UNION ALL
@@ -227,6 +231,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         CASE WHEN v.result_status='DONE' AND told.changed AND told.choice IS NOT NULL THEN '「'||v.result_title||'」${CHANGED_PICKED}'||
           CASE told.choice WHEN 'current' THEN '${RESULT_CHOICES.current}' ELSE '${RESULT_CHOICES.passed}' END||'。'
         WHEN v.result_status='DONE' AND told.changed THEN '「'||v.result_title||'」${CHANGED_RESULT}'
+        WHEN v.result_status='DONE' AND research.answer IS NOT NULL THEN research.answer
         WHEN v.result_status='DONE' THEN
           concat_ws(E'\\n', '「'||v.result_title||'」已完成。',
             CASE WHEN report.status='blocked' THEN '验收通过，但执行者报告了问题：'||report.why
@@ -243,6 +248,12 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       FROM monitor_task_revisions v
       JOIN monitor_tasks task ON task.organization_id=v.organization_id AND task.project_id=v.project_id
         AND task.user_id=v.user_id AND task.id=v.task_id
+      -- A sub-session can display the same published reply. Never copy a draft or send a second notification.
+      LEFT JOIN monitor_chat_turns research ON v.revision=1 AND task.chat_id=$4 AND task.owner_kind='sub'
+        AND task.request_id='follow:'||research.id::text AND research.chat_id=task.parent_chat_id
+        AND research.organization_id=v.organization_id AND research.project_id=v.project_id AND research.user_id=v.user_id
+        AND research.routing->>'taskId'=v.task_id::text AND research.routing->>'action'='lookup'
+        AND research.routing ? 'research' AND research.routing->>'published'='true' AND research.superseded_by IS NULL
       LEFT JOIN monitor_task_reports report ON report.organization_id=v.organization_id AND report.project_id=v.project_id
         AND report.user_id=v.user_id AND report.task_id=v.task_id AND report.task_revision=v.revision AND report.attempt=v.result_attempt
       LEFT JOIN LATERAL (${verifiedFiles}) files ON true
@@ -308,7 +319,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   const messages: ChatMessage[] = [];
   const active=chat.lookingUp ? await lookupStreams(tx,id) : [];
   if (chat.routing.length) active.push(...await replyStreams(tx,id));
-  const live:NonNullable<ChatDetail["streams"]>=active.map(l=>({id:l.id,queued:l.queued,...(l.uncertain?{uncertain:true}:{})}));
+  const live:NonNullable<ChatDetail["streams"]>=active.map(l=>({id:l.id,queued:l.queued,
+    ...(l.research ? {research:true,progress:l.progress ?? ""} : {}),...(l.uncertain?{uncertain:true}:{})}));
   if(!chat.superseded && chat.status==="WORKING" && chat.run && chat.botId?.startsWith("native:"))
     live.push({id:chat.turnId,...(chat.run.uncertain?{uncertain:true}:{}),queued:!!chat.run.queued || !chat.run.request,progress:chat.run.progress??""});
   for (const row of turns) {
@@ -337,7 +349,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       continue;
     }
     if (row.message===null) {
-      if (row.noticeKind==="ERROR"||row.noticeKind==="LOCAL_ERROR") continue;
+      if (row.noticeKind==="ERROR"||row.noticeKind==="PLAN_ERROR"||row.noticeKind==="LOCAL_ERROR") continue;
       const update = updates.get(row.id);
       messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,...(update && { update }),
         ...(update && row.updateState && { updateState: row.updateState }),content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
@@ -353,8 +365,10 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       messages.push({id:row.eventId,role:"NOTICE",content:row.answer,createdAt:row.updatedAt});
       continue;
     }
-    if (row.isReply && row.answer && row.noticeKind==="ERROR") {
-      messages.push({id:row.eventId,role:"NOTICE",responseFailure:row.replyTo ? [] : row.inputIds ?? [row.id],content:row.answer,createdAt:row.updatedAt});
+    if (row.isReply && row.answer && (row.noticeKind==="ERROR" || row.noticeKind==="PLAN_ERROR")) {
+      const invalidPlan=row.noticeKind==="PLAN_ERROR";
+      messages.push({id:row.eventId,role:"NOTICE",responseFailure:row.replyTo ? [] : row.inputIds ?? [row.id],
+        ...(invalidPlan && {invalidPlan}),content:invalidPlan ? INVALID_PLAN_NOTICE : row.answer,createdAt:row.updatedAt});
       continue;
     }
     if (row.isReply && row.answer && !active.some(l=>l.id===row.id) && !(chat.status==="WAITING_APPROVAL" && chat.run?.pending && chat.turnId===row.id)) {
@@ -1316,7 +1330,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
           return {send:chat.turnId,thread:chat.thread,receipt:chat.run.request};
         if(chat.routing.includes(request.params.turn))
           return (await replyStreams(tx,chat.id)).find(x=>x.id===request.params.turn);
-        return chat.lookingUp ? (await lookupStreams(tx,request.params.id)).find(x=>x.id===request.params.turn) : undefined;
+        return chat.lookingUp ? (await lookupStreams(tx,request.params.id)).find(x=>!x.research && x.id===request.params.turn) : undefined;
       });
       if(target===null)return reply.code(404).send(errorBody("NOT_FOUND","对话不存在或不可见"));
       if(!target?.send || !target.thread || !target.receipt)return reply.code(204).send();

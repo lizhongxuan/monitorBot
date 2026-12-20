@@ -106,11 +106,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
       (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
       VALUES ($1,$2,$3,$4,$5,$6,$7,'查最近的新闻','READY','已查到')`, [ORG, PROJECT, USER, chat, turn, randomUUID(), "x".repeat(64)]);
     await run(`UPDATE monitor_tasks SET attempt=1,parent_chat_id=$2,native_run=$3::jsonb WHERE id=$1`, [id, chat,
-      JSON.stringify({mainTurn: turn, steps: [step(1, "收到请求"), { ...step(2, "搜索网页", "新闻"), tool: "web_search", id: line, result: "成功" }]})]);
+      JSON.stringify({mainTurn: turn, steps: [step(1, "收到请求"), { ...step(2, "搜索网页", "新闻"), tool: "web_search", id: line, result: "成功" },
+        step(3, "回复进度"), step(4, "已返回结果")]})]);
     const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
     const items = work.groups.flatMap(g => g.items).filter(i => i.kind === "step");
-    expect(items[0]?.detail?.hasCall).toBeUndefined();
-    expect(items[1]?.detail).toMatchObject({hasCall: true, outcome: "成功"});
+    expect(items.map(i => i.id)).toEqual(["step:1:1:2","step:1:1:3"]);
+    const list = (await tx(t => workFor(t, [id], "moni", false))).get(id)!;
+    expect(list.total).toBe(work.total);
+    expect(list.latest).toEqual(work.latest);
+    expect(items[0]?.detail).toMatchObject({hasCall: true, outcome: "成功"});
     expect(await tx(t => stepRecord(t, id, "step:1:1:2"))).toEqual({thread: "source-thread", line});
     await run(`UPDATE monitor_tasks SET native_run=jsonb_set(native_run,'{mainTurn}',to_jsonb($2::text)) WHERE id=$1`, [id,randomUUID()]);
     expect((await tx(t => stepRecord(t, id, "step:1:1:2")))?.thread).toBeNull();

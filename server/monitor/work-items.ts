@@ -1,3 +1,4 @@
+import { RESEARCH_NAME, researchOriginSql, researchTaskSql } from "./research-lookup.ts";
 import { toolLabel } from "../../web/monitor/src/tool-labels.ts";
 import { describeAction } from "../../web/monitor/src/action-text.ts";
 import { reviewedCard, type ReviewRow } from "./review-history.ts";
@@ -17,7 +18,7 @@ import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import type {
   TaskConfirmationExplain, TaskStepView, TaskWorkView, WorkGroup, WorkItem, WorkLatest, WorkStatus,
 } from "../../web/monitor/src/task-contract.ts";
-import { stepView } from "./tasks.ts";
+import { stepView, timelineStepsSql, type TimelineSteps } from "./tasks.ts";
 
 /** How many steps of one attempt the task page lists (the newest); the rest are counted as hidden. */
 export const WORK_STEPS_MAX = 200;
@@ -71,14 +72,14 @@ const COMMAND_STATE: Record<string, [string, WorkStatus]> = {
 };
 
 type TaskRow = {
-  main_query: boolean; query_result: string | null;
+  researched: boolean; main_query: boolean; query_result: string | null;
   id: string; title: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
   owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
   watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; digest?: { at: string } } | null;
-  pending: ChatAction | null; steps: unknown[] | null; step_count: number; ended_at: Date | null;
+  pending: ChatAction | null; timeline: TimelineSteps; ended_at: Date | null;
   approval: TaskConfirmationExplain | null;
 };
-type StepsRow = { task_id: string; task_revision: number; attempt: number; managed_bot_id: string | null; steps: unknown[] | null; step_count: number; ended_at: Date };
+type StepsRow = { task_id: string; task_revision: number; attempt: number; managed_bot_id: string | null; timeline: TimelineSteps; ended_at: Date };
 
 /**
  * Work items of these tasks (the member's own; RLS and the owner columns both scope it). full=false (the task list)
@@ -90,20 +91,18 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, [...taskIds]];
   const own = "organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=ANY($4::uuid[])";
   // The steps of one attempt: all of them (up to WORK_STEPS_MAX newest) on the task page, the last one in the list.
-  const stepsOf = (col: string) => full
-    ? `(SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${col})='array' THEN ${col} ELSE '[]'::jsonb END)
-         WITH ORDINALITY AS x(s,o) WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(${col})='array' THEN ${col} ELSE '[]'::jsonb END)-${WORK_STEPS_MAX})`
-    : `CASE WHEN jsonb_typeof(${col})='array' AND jsonb_array_length(${col})>0 THEN jsonb_build_array(${col}->-1) END`;
-  const count = (col: string) => `CASE WHEN jsonb_typeof(${col})='array' THEN jsonb_array_length(${col}) ELSE 0 END`;
+  const limit = full ? WORK_STEPS_MAX : 1;
   const q = <T extends QueryResultRow>(sql: string) => tx.query<T>(sql, keys).then(r => r.rows);
   // One after another: a transaction is one connection (pg warns on queued concurrent queries).
   const tasks = await q<TaskRow>(`SELECT t.id,t.title,t.created_at,t.updated_at,t.status,t.summary,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,t.kind,t.workspace_path,
         t.native_run->'approval' AS approval,
-        t.watch_state,t.native_run->'pending' AS pending,${stepsOf("t.native_run->'steps'")} AS steps,${count("t.native_run->'steps'")} AS step_count,
-        t.native_run->>'mainTurn' IS NOT NULL AS main_query,
+        t.watch_state,t.native_run->'pending' AS pending,${timelineStepsSql("t.native_run->'steps'", limit)} AS timeline,
+        ${researchOriginSql} AS researched,t.native_run->>'mainTurn' IS NOT NULL AS main_query,
         ${full ? `(SELECT c.answer FROM monitor_chat_turns c WHERE c.organization_id=t.organization_id
           AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.chat_id=t.parent_chat_id
-          AND c.id=(t.native_run->>'mainTurn')::uuid)` : "NULL"} AS query_result,
+          AND (c.id=(t.native_run->>'mainTurn')::uuid OR (${researchTaskSql}
+            AND t.request_id='follow:'||c.id::text AND c.routing->>'action'='lookup'
+            AND c.routing->>'taskId'=t.id::text AND c.routing->>'published'='true')))` : "NULL"} AS query_result,
         NULL::timestamptz AS ended_at
       FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=ANY($4::uuid[])`);
   const revisions = await q<{ task_id: string; revision: number; spec: string; created_at: Date }>(`SELECT task_id,revision,left(spec,2000) AS spec,created_at
@@ -112,7 +111,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         offline: boolean; error: string | null; created_at: Date; updated_at: Date }>(`SELECT task_id,id,task_revision,purpose,round,seq,status,offline_since IS NOT NULL AS offline,
         CASE WHEN status='DONE' THEN output END AS output,error,created_at,updated_at
       FROM monitor_task_plans WHERE ${own} AND purpose IN ('assign','improve','title') ORDER BY created_at,seq`);
-  const attempts = await q<StepsRow>(`SELECT task_id,task_revision,attempt,managed_bot_id,${stepsOf("steps")} AS steps,${count("steps")} AS step_count,ended_at
+  const attempts = await q<StepsRow>(`SELECT task_id,task_revision,attempt,managed_bot_id,${timelineStepsSql("steps", limit)} AS timeline,ended_at
       FROM monitor_task_attempt_steps WHERE ${own} ORDER BY task_revision,attempt`);
   const reports = await q<{ task_id: string; task_revision: number; attempt: number; status: string; source: string; why: string; why_clipped: number; summary: string; clipped: number; artifacts: Record<string, string>; created_at: Date }>(
       `SELECT task_id,task_revision,attempt,status,source,why,why_clipped,summary,clipped,artifacts,created_at FROM monitor_task_reports WHERE ${own} AND source='block'`);
@@ -156,12 +155,14 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
 
   for (const t of tasks) {
     const moni: WorkItem[] = [];
+    // A built-in worker has its own session and steps, but no managed Bot archive.
+    const researchKey = "research";
     const subs = new Map<string, { group: WorkGroup }>();
     const sub = (botId: string | null) => {
       // A task the main Bot runs itself (a concurrent session) has its steps under moni.
       if (!botId) return undefined;
       let g = subs.get(botId);
-      if (!g) { g = { group: { actor: { kind: "sub", name: botName(botId), botId }, items: [], attempts: [] } }; subs.set(botId, g); }
+      if (!g) { g = { group: { actor: { kind: "sub", name: botId === researchKey ? RESEARCH_NAME : botName(botId), botId: botId === researchKey ? null : botId }, items: [], attempts: [] } }; subs.set(botId, g); }
       return g.group;
     };
     const into = (botId: string | null) => sub(botId)?.items ?? moni;
@@ -170,6 +171,10 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     const first = rev.find(r => r.revision === 1);
     moni.push({ id: "accept", kind: "accept", at: iso(t.created_at), title: "接下这件事", line: cut(firstLine(first?.spec && taskGoal(t.title, first.spec)) || "（没有原话）", 120), status: "done",
       ...(first?.spec ? { detail: { text: first.spec } } : {}) });
+    if (t.researched) {
+      moni.push({ id: "research", kind: "plan", at: iso(t.created_at), title: `交给${RESEARCH_NAME}`, line: "查询公开资料，核对来源后回到原对话", status: "done" });
+      sub(researchKey);
+    }
     for (const r of rev.filter(r => r.revision > 1)) moni.push({ id: "revision:" + r.revision, kind: "revise", at: iso(r.created_at),
       title: `按你改的要求重做（第 ${r.revision} 版）`, line: cut(firstLine(r.spec), 120), status: "done", detail: { text: r.spec } });
     // 2. Planning: each try is one item; a refused one says why in plain words, its raw problems folded.
@@ -263,25 +268,25 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         ...(r.evidence?.length ? { detail: { checks: r.evidence } } : {}) });
     }
     // 4. Steps of every attempt: earlier ones as recorded when they ended, the current one live.
-    const executor = t.owner_kind === "sub" ? t.managed_bot_id : null;
+    const executor = t.researched && t.revision===1 && !t.managed_bot_id ? researchKey : t.owner_kind === "sub" ? t.managed_bot_id : null;
     const runs: StepsRow[] = [...of(attempts, t.id),
-      ...(t.step_count ? [{ task_id: t.id, task_revision: t.revision, attempt: t.attempt, managed_bot_id: executor,
-        steps: t.steps, step_count: t.step_count, ended_at: t.updated_at }] : [])];
+      ...(t.timeline.count ? [{ task_id: t.id, task_revision: t.revision, attempt: t.attempt, managed_bot_id: executor,
+        timeline: t.timeline, ended_at: t.updated_at }] : [])];
     const live = t.status === "RUNNING" && !t.pending;
     if (live) sub(executor); // The executor may have started but not reported its first step yet.
     for (const a of runs) {
-      const steps = a.steps ?? [];
-      const g = sub(a.managed_bot_id);
-      g?.attempts!.push({ attempt: a.attempt, steps: a.step_count, hidden: Math.max(0, a.step_count - steps.length) });
+      const { items: steps, count } = a.timeline;
+      if (!count) continue;
+      const g = sub(a.managed_bot_id ?? (a.task_revision === 1 && t.researched ? researchKey : null));
+      g?.attempts!.push({ attempt: a.attempt, steps: count, hidden: count - steps.length });
       const current = a.task_revision === t.revision && a.attempt === t.attempt;
-      steps.forEach((raw, i) => {
+      steps.forEach(({ entry: raw, position: index }, i) => {
         const s = stepView(raw);
         if (!s) return;
-        const index = a.step_count - steps.length + i + 1;
         // Only an unfinished operation can be live. Receipts and progress messages are already recorded facts.
         const running = current && live && i === steps.length - 1 && (s.tool || s.target) && (!s.result || s.result === "未记录结果");
-        const status = s.result === "失败" ? "failed" : running ? "running" : "done";
-        into(a.managed_bot_id).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, !!stepLineId(raw), status));
+        const status = s.result === "失败" || s.result === "部分失败" ? "failed" : running ? "running" : "done";
+        (g?.items ?? moni).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, !!stepLineId(raw), status));
       });
     }
     // 5. What the sub-Bot said about an attempt (its word, not the verdict).
@@ -376,7 +381,8 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     const groups: WorkGroup[] = [{ actor: { kind: "main", name: mainName, botId: null }, items: moni.sort(order) },
       ...[...subs.values()].map(s => ({ ...s.group, items: s.group.items.sort(order) }))];
     // A step past WORK_STEPS_MAX (or not read for the list) still counts: the same number the sub-session shows.
-    const hidden = groups.flatMap(g => g.attempts ?? []).reduce((n, a) => n + a.hidden, 0);
+    // The main Bot's own runs have no sub-session attempt headers.
+    const hidden = runs.reduce((n, a) => n + a.timeline.count - a.timeline.items.length, 0);
     const total = groups.reduce((n, g) => n + g.items.length, 0) + hidden;
     // The list row's middle line: the item running now (or waiting for you), else the newest item; on a tie
     // (same millisecond) the one listed later, which is the later step of the record.
@@ -391,7 +397,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     let latest: WorkLatest | undefined = newest && { actor: newest.g.actor.name, title: newest.i.title, line: newest.i.line, at: newest.i.at, status: newest.i.status };
     // Between calls, show the executor's state after the history without inventing a step or changing counts.
     if (live && !active) {
-      const owner = groups.find(g => g.actor.botId === executor)!;
+      const owner = executor ? groups.find(g => g.actor.kind === "sub" && g.actor.botId === (executor === researchKey ? null : executor))! : groups[0]!;
       owner.current = "正在执行";
       latest = { actor: owner.actor.name, title: owner.current, line: "", at: iso(t.updated_at), status: "running" };
     }

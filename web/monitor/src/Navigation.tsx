@@ -44,6 +44,10 @@ const lines = {
   plus:"M5 12h14M12 5v14",
   right:"m9 5 7 7-7 7",
   edit:"M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
+  plug:"M9 2v6m6-6v6M5 8h14m-1 0v4a6 6 0 0 1-12 0V8m6 10v4",
+  wrench:"M21 7a6 6 0 0 1-7.8 6.9l-7.1 7a2.1 2.1 0 0 1-3-3l7-7A6 6 0 0 1 17 3l-4 4 4 4Z",
+  heart:"M12 21 3 12a5.5 5.5 0 0 1 9-7 5.5 5.5 0 0 1 9 7Z",
+  spark:"M10 3q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5",
   gear:"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
 };
 export function Glyph({name}:{name:keyof typeof lines}) {
@@ -129,8 +133,8 @@ export function SectionTabs({view,navigate,canAudit,count=0}:Nav & {canAudit:boo
 }
 
 // Native dialogs manage focus, keyboard traversal, Escape and focus restoration.
-export function Dialog({title, busy, close, children, side=false}:{
-  title:string;busy:boolean;close:()=>void;children:ReactNode;side?:boolean;
+export function Dialog({title, busy, close, children, side=false, dismissOnBackdrop=false}:{
+  title:string;busy:boolean;close:()=>void;children:ReactNode;side?:boolean;dismissOnBackdrop?:boolean;
 }) {
   const ref=useRef<HTMLDialogElement>(null);
   useLayoutEffect(()=>{
@@ -139,7 +143,12 @@ export function Dialog({title, busy, close, children, side=false}:{
     return ()=>el.close();
   },[]);
   return <dialog ref={ref} aria-label={title} className={side?"detail-drawer":"edit-dialog"}
-    onCancel={e=>{ e.preventDefault();if(!busy)close(); }}
+    onCancel={e=>{ e.preventDefault();e.stopPropagation();if(!busy)close(); }}
+    onClick={e=>{
+      if(!dismissOnBackdrop || busy || e.target!==e.currentTarget)return;
+      const r=e.currentTarget.getBoundingClientRect();
+      if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();
+    }}
     onMouseDown={e=>{ if(side && e.target===ref.current && !busy) {
       const r=ref.current!.getBoundingClientRect();
       if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) close();

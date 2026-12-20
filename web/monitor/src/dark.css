@@ -144,6 +144,16 @@
     color: #f3f4f7;
   }
   /* chat.css */
+  :root .mb-workspace .digest-proposal button.mb-primary:enabled {
+    color: #fff;
+    background: #594fcf;
+  }
+  :root .mb-workspace .digest-proposal button.mb-primary:enabled:hover {
+    background: #493dc1;
+  }
+  :root .mb-workspace .digest-proposal button:not(.mb-primary) {
+    color: #b8b1ff;
+  }
   :root .mb-workspace button.mb-primary:enabled:hover {
     background: #4036bc;
     color: #f3f4f7;
@@ -561,10 +571,6 @@
   /* sessions.css */
   :root .mb-dialog button.mb-primary:disabled {
     background: #1a1d24;
-  }
-  /* sessions.css */
-  :root .bot-tabs button[role=tab][aria-selected=true] {
-    box-shadow: 0 1px 4px rgba(5, 9, 15, 0.149);
   }
   /* sessions.css */
   :root .bot-saved {

@@ -1478,6 +1478,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       await runPatrol(database,user);
       const openGap=(await rule()).gaps[0];
       expect(openGap.recoveredAt).toBeNull();
+      const {changeWatchCadence}=await import("./settings.ts");
+      const propose=(seconds:number,stamp=revision)=>tx(t=>changeWatchCadence(t,{id,revision:stamp},seconds,"调整检查间隔",{turnId:randomUUID()}));
+      const answer=(askId:string,yes:boolean)=>api("POST","/setting-asks/"+askId+"/answer",{yes});
+      const beforeSwitch=await propose(3600);
+      if (beforeSwitch.kind!=="card") throw Error("missing cadence consent");
+      expect((await rule()).watch.seconds).toBe(300);
       const body={action:"switchBranch",revision,branch:"release",requestId:randomUUID()};
       expect((await api("POST",path,body,{"x-monitor-internal":"1"})).statusCode).toBe(403);
       expect((await api("POST",path,body)).statusCode).toBe(409);
@@ -1494,6 +1500,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       const won=race.find(({res})=>res.statusCode===200)!;
       expect((await api("POST",path,won.cmd)).json()).toEqual(won.res.json());
       expect((await rule()).watch).toMatchObject({collectorId,branch:"release",active:true,collectorVersion:2,sha:null});
+      expect((await answer(beforeSwitch.askId,true)).statusCode).toBe(409);
+      expect((await propose(3600)).kind).toBe("refused");
+      expect((await answer(beforeSwitch.askId,false)).statusCode).toBe(200);
       expect((await rule()).gaps[0]).toMatchObject({switchedAt:expect.any(String),recoveredAt:null});
       const fault=(await api("GET","/events/"+openGap.eventId)).json().event.fault;
       expect(fault).toMatchObject({switchedAt:expect.any(String),recoveredAt:null});
@@ -1507,6 +1516,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(await tx(t=>collectorCoverage(t,collectorId))).toMatchObject({current:"OK",lastAttemptOutcome:"SUCCEEDED"});
       const info=JSON.parse(text(await moni("github_watch_read",{repo,branch:"release"})));
       expect(info).toMatchObject({total:1,items:[{repo,branch:"release",sha:"b".repeat(40),active:true}]});
+      // If the Git service itself is restricted, only a matching active
+      // watch can supply a snapshot. Never borrow the prior branch's head.
+      const refId=randomUUID(), otherId=randomUUID();
+      const digest={kind:"digest",title:repo,at:"09:00",id:refId,branch:"release"};
+      await q(`INSERT INTO monitor_chat_turns (organization_id,project_id,user_id,id,chat_id,request_id,request_digest,message,status,refs)
+        VALUES ($1,$2,$3,$4,$5,$6,'test','daily','READY',$7)`,[ORG,PROJECT,USER,randomUUID(),main,randomUUID(),
+          JSON.stringify([digest,{...digest,id:otherId,branch:"different"}])]);
+      reply={status:429,body:""};
+      expect((await api("POST","/github-digests/"+refId,{})).json().error.code).toBe("DIGEST_OFFER_SNAPSHOT");
+      expect((await api("POST","/github-digests/"+otherId,{})).json().error.code).toBe("DIGEST_OFFER_SCHEDULE");
+      expect(await q("SELECT refs->0->'limited'->>'sha' AS sha FROM monitor_chat_turns WHERE refs->0->>'id'=$1",[refId]))
+        .toEqual([{sha:"b".repeat(40)}]);
+      reply={status:200,body:advertise("release","b")};
       const {planWork}=await import("../routes/monitor/assistant-actions.ts");
       const message="监控 "+repo+" 的 release 分支";
       const existing=await tx(t=>planWork(t,{...user,displayName:"owner",roles:["super_admin"],authMode:"fixture",csrfToken:""},
@@ -1528,6 +1550,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       const reset=await change(null);
       expect(reset.statusCode,reset.body).toBe(200);
       expect((await rule()).watch).toMatchObject({active:true,branch:null,collectorId,collectorVersion:4});
+      const stamp=(await rule()).watch.revision;
+      expect((await propose(60,stamp)).kind).toBe("refused");
+      expect((await propose(300,stamp)).kind).toBe("unchanged");
+      const first=await propose(3600,stamp);
+      if(first.kind!=="card")throw Error("missing confirmation");
+      expect(await propose(3600,stamp)).toMatchObject({kind:"card",askId:first.askId});
+      const second=await propose(1800,stamp);
+      if(second.kind!=="card")throw Error("missing updated confirmation");
+      expect(second.askId).not.toBe(first.askId);
+      expect((await answer(first.askId,true)).statusCode).toBe(409);
+      expect((await answer(second.askId,false)).statusCode).toBe(200);
+      expect((await rule()).watch).toMatchObject({seconds:300,collectorVersion:4});
+      const last=await propose(3600,stamp);
+      if(last.kind!=="card")throw Error("missing final confirmation");
+      expect((await answer(last.askId,true)).statusCode).toBe(200);
+      expect((await answer(last.askId,true)).statusCode).toBe(409);
+      expect((await rule()).watch).toMatchObject({seconds:3600,ready:true,active:true,collectorId,collectorVersion:5});
     } finally {reply=before;}
   });
 
@@ -1564,6 +1603,70 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(await q("SELECT status FROM monitor_setting_asks WHERE id=$1",[offer.askId])).toEqual([{status:"DECLINED"}]);
       expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='collector.poll'",[initial.watch.collectorId])).toHaveLength(0);
     } finally { reply=prior; }
+  });
+
+  it.each(["snapshot","scheduled"] as const)("offers %s only after a restricted read, then starts once on consent",async first=>{
+    const {trialFetch}=await import("./my-settings.ts");
+    const {prepareDigest,settleDigest}=await import("./github-digest.ts");
+    const id=randomUUID(), repo="example/"+first, branch="release", sha="b".repeat(40), at="09:00";
+    const target={repo,branch,at};
+    const ref={kind:"digest",title:repo,branch,at,id};
+    const turn=randomUUID(), path="/github-digests/"+id;
+    await q(`INSERT INTO monitor_chat_turns (organization_id,project_id,user_id,id,chat_id,request_id,request_digest,message,status,refs)
+      VALUES ($1,$2,$3,$4,$5,$6,'test','daily','READY',$7)`,[ORG,PROJECT,USER,turn,main,randomUUID(),JSON.stringify([ref])]);
+    const line=sha+" refs/heads/"+branch+"\n";
+    const refs="001e# service=git-upload-pack\n0000"+(line.length+4).toString(16).padStart(4,"0")+line+"0000";
+    const tasks=()=>q("SELECT id FROM monitor_tasks WHERE request_id=$1",["digest:"+id]);
+    let reads=0;
+    const start=()=>api("POST",path,{first});
+    try {
+      usePluginFetch(async url=>{
+        reads++;
+        if (first==="snapshot" && url.startsWith("https://github.com/")) return {status:200,text:async()=>refs};
+        return {status:first==="snapshot" ? 403 : 429,text:async()=>""};
+      });
+      expect((await start()).statusCode).toBe(409);
+      expect(reads).toBe(0);
+      const denied=await api("POST",path,{});
+      expect(denied.statusCode).toBe(409);
+      expect(denied.json().error.code).toBe(first==="snapshot" ? "DIGEST_OFFER_SNAPSHOT" : "DIGEST_OFFER_SCHEDULE");
+      expect(await q("SELECT refs->0->'limited'->>'first' AS choice FROM monitor_chat_turns WHERE id=$1",[turn])).toEqual([{choice:first}]);
+      expect((await api("POST",path,{first:first==="snapshot" ? "scheduled" : "snapshot"})).statusCode).toBe(409);
+      const {confirmDigest}=await import("./github-digest.ts");
+      const pending=await tx(t=>confirmDigest(t,id));
+      if (!("turn" in pending)) throw Error("Expected pending confirmation");
+      expect((await api("POST",path,{first:"decline"})).json()).toEqual({declined:true});
+      expect((await api("POST",path,{first:"decline"})).json()).toEqual({declined:true});
+      expect((await start()).statusCode).toBe(409);
+      await expect(tx(t=>confirmDigest(t,id,{...pending,edition:{sha,body:"late reply"}}))).rejects.toThrow();
+      expect(await tasks()).toHaveLength(0);
+      expect((await api("POST",path,{})).json().error.code).toBe(denied.json().error.code);
+      expect(await tasks()).toHaveLength(0);
+      const [a,b]=await Promise.all([start(),start()]);
+      expect(a.statusCode,a.body).toBe(200);
+      const task=a.json().taskId;
+      expect(b.json()).toEqual({taskId:task});
+      expect((await api("POST",path,{})).json()).toEqual({taskId:task});
+      expect(reads).toBe(first==="snapshot" ? 4 : 2);
+      expect(await tasks()).toEqual([{id:task}]);
+      expect(await q("SELECT kind FROM jobs WHERE aggregate_id=$1 AND status='QUEUED'",[task])).toEqual([{kind:"task.watch"}]);
+      expect(await q("SELECT refs->0->>'taskId' AS id, refs->0 ? 'limited' AS limited FROM monitor_chat_turns WHERE id=$1",[turn]))
+        .toEqual([{id:task,limited:false}]);
+      const messages=()=>q<{body:string}>("SELECT body FROM monitor_reminders WHERE task_id=$1 ORDER BY created_at",[task]);
+      expect(await messages()).toEqual(first==="snapshot" ? [{body:expect.stringContaining(sha.slice(0,10))}] : []);
+      const [saved]=await q<{state:import("./tasks.ts").WatchState}>("SELECT watch_state AS state FROM monitor_tasks WHERE id=$1",[task]);
+      const state=saved!.state;
+      expect(state.runs).toBe(0);
+      expect(state.lastOk).toBeUndefined();
+      expect(state.digest).toEqual(target);
+      const edition=await prepareDigest(database,user,undefined,id,target,state.digest!.sha,async url=>({
+        status:200,text:async()=>url.startsWith("https://github.com/") ? refs : JSON.stringify([
+          {sha,commit:{message:"恢复读取",committer:{date:new Date().toISOString()}}}]),
+      }));
+      await tx(t=>settleDigest(t,task,1,state,edition,Date.parse(state.nextAt!)));
+      expect((await messages()).at(-1)?.body).toContain("恢复读取");
+      expect(await q("SELECT watch_state->'digest'->>'sha' sha FROM monitor_tasks WHERE id=$1",[task])).toEqual([{sha}]);
+    } finally { usePluginFetch(trialFetch); }
   });
 
   it("binds a digest to one saved proposal and sends one new edition even without changes",async()=>{
@@ -1641,6 +1744,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       vi.unstubAllGlobals();
       usePluginFetch(trialFetch);
     }
+  });
+
+  it("direct edits are scoped owner actions, reject stale writes and never silently raise a budget", async () => {
+    const post = (body: object, extra?: Record<string, string>) => api("POST", "/my-settings/change", body, extra);
+    const field = async (key: string) => (await page()).settings.find(s => s.key === key)!;
+    const key = "patrol.interval_seconds", original = (await field(key)).control!.value;
+    const body = { key, original, value: original === 480 ? 490 : 480 };
+    expect((await post(body, { "x-monitor-internal": "1" })).statusCode).toBe(403);
+    expect((await post({ ...body, by: "agreed" })).statusCode).toBe(400);
+    for (const value of [null, false, 0, "480", 1.5, {start: "12:15", end: "13:00"}]) {
+      expect((await post({ ...body, value })).statusCode).toBe(400);
+    }
+    expect((await post({ ...body, key: "monitor.cadence_seconds:" + randomUUID() })).statusCode).toBe(409);
+    const clicks = await Promise.all([post(body), post(body)]);
+    expect(clicks.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect(await field(key)).toMatchObject({control:{value: body.value}, last:{by:"owner"}});
+    const budget = "triage.per_rule_day", previous = (await field(budget)).control!.value;
+    if (previous !== 0) expect((await post({key:budget, original:previous, value:0})).statusCode).toBe(200);
+    const raise = {key:budget, original:0, value:3};
+    const response = await post(raise);
+    expect(response.json()).toMatchObject({kind:"card"});
+    const {askId} = response.json();
+    expect((await post(raise)).statusCode).toBe(409);
+    expect(await field(budget)).toMatchObject({control:{value:0}, waiting:askId});
+    expect((await api("POST", `/setting-asks/${askId}/answer`, {yes:true})).statusCode).toBe(200);
+    expect(await field(budget)).toMatchObject({control:{value:3}, waiting:null});
   });
 
   it("P2-3: the per-rule day is this computer's own day, and the count is taken under the rule's lock", async () => {

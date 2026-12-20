@@ -202,7 +202,7 @@ try {
     const chat=el.parentElement.querySelector(".mb-chat");
     return [el.offsetWidth,chat.offsetWidth,el.querySelector(".rail-title").offsetHeight];
   });
-  assert.equal(await tabs.count(),3);
+  assert.equal(await tabs.count(),4);
   assert.equal(await page.locator(".mb-chat-head").getByText("文件",{exact:true}).count(),0);
   // A previously running desktop service can still be serving the old API.
   const unavailable=/\/api\/monitor\/files(?:\/resolve\/versions)?\?/;
@@ -252,6 +252,11 @@ try {
     await tabs.nth(1).click();
     assert.deepEqual(await geometry(),expected);
     await tabs.nth(1).press("ArrowRight");
+    const review = rail.getByRole("tab", { name: /^审核/ });
+    assert.equal(await review.getAttribute("aria-selected"), "true");
+    await rail.getByRole("tabpanel", { name: "审核" }).waitFor();
+    assert(await page.locator("#chat-feed").isVisible());
+    await review.press("ArrowRight");
     assert.equal(await fileTab.getAttribute("aria-selected"),"true");
     assert.deepEqual(await geometry(),expected);
     await list.locator(".fp-item").first().waitFor();
@@ -479,7 +484,7 @@ try {
   await details.getByRole("tab",{name:"文件",exact:true}).click();
   assert.equal(await list.evaluate(el=>!!el.closest("dialog:modal")),true);
   assert.equal((await details.boundingBox()).width,mobileWidth);
-  assert.equal(await details.getByRole("tab").count(),3);
+  assert.equal(await details.getByRole("tab").count(),4);
   await checkFilters();
   await list.getByLabel("文件来源").selectOption("mine");
   const missing=list.locator(".fp-item").filter({hasText:"旧附件.csv"});

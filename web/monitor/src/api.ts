@@ -28,10 +28,13 @@ export class MonitorConnectionError extends Error {}
 export class MonitorApiError extends Error {
   status: number;
 
-  constructor(status: number, message: string) {
+  readonly code: string | undefined;
+
+  constructor(status: number, message: string, code?:string) {
     super(message);
     this.name = "MonitorApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -130,7 +133,8 @@ export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
 
   if (response.status === 401 && revision === authRevision) csrfToken = undefined;
   if (!response.ok) {
-    throw new MonitorApiError(response.status, errorDetail(body, response.status));
+    const code=(body as {error?:{code?:unknown}}|null)?.error?.code;
+    throw new MonitorApiError(response.status, errorDetail(body, response.status), typeof code==="string" ? code : undefined);
   }
   if (bodyText && body === undefined) throw new Error("服务返回的数据格式不正确。");
 
@@ -319,8 +323,8 @@ export const monitorApi = {
     }),
   }),
 
-  startDigest: (id:string) => request<{taskId:string}>("/api/monitor/github-digests/"+encodeURIComponent(id), {
-    method:"POST",body:JSON.stringify({}),
+  startDigest: (id:string, first?:DigestDecision) => request<{taskId:string}|{declined:true}>("/api/monitor/github-digests/"+encodeURIComponent(id), {
+    method:"POST",body:JSON.stringify({first}),
   }),
   switchBranch: (id:string, revision:string, branch:string|null) =>
     request<{repo:string;branch:string|null;revision:string}>("/api/monitor/rules/"+encodeURIComponent(id)+"/watch", {
@@ -358,7 +362,7 @@ export const monitorApi = {
   operation: (id: string, options?: MonitorRequestOptions) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id), options),
 };
 
-import type { ChatDecision, ChatDetail, ChatPage, ChatSummary, ChatTask, SendChatBody } from "./chat-contract";
+import type { DigestDecision, ChatDecision, ChatDetail, ChatPage, ChatSummary, ChatTask, SendChatBody } from "./chat-contract";
 
 const chatPath = "/api/monitor/chats";
 const cursor = (before?: string) => before ? "?before=" + encodeURIComponent(before) : "";

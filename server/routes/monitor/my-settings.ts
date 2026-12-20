@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { mySettings, tryPlugin } from "../../monitor/my-settings.ts";
+import { changeMySetting, mySettings, tryPlugin } from "../../monitor/my-settings.ts";
 import { answerAsk, listAsks, openAsk, requestInstall } from "../../monitor/setting-asks.ts";
 import { disablePlugin, enablePlugin, getPlugin, pluginMonitors, saveCredentials } from "../../monitor/plugins.ts";
 import { turnOff, turnOn } from "../../monitor/tool-prefs.ts";
@@ -63,6 +63,29 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
       if (!requireRoles(requestActor(request), "admin")) return settings;
       return { ...settings, plugins: await withSourceWatches(t, settings.plugins) };
     }));
+    // Only an explicit owner edit. Never accept an actor, a range, or an approval flag from the page.
+    // Check the union before AJV can coerce null to 0, e.g. when clearing quiet hours.
+    const validSetting = (v: unknown) => v === null || Number.isSafeInteger(v) ||
+      (!!v && typeof v === "object" && Object.keys(v).length === 2 &&
+        "start" in v && typeof v.start === "string" && v.start.length === 5 &&
+        "end" in v && typeof v.end === "string" && v.end.length === 5);
+    routes.post<{ Body: { key: string; original: unknown; value: unknown } }>("/api/monitor/my-settings/change", {
+      preValidation: [strictKeys(["key", "original", "value"]), async (request, reply) => {
+        const body = request.body;
+        if (!body || typeof body.key !== "string" || !validSetting(body.original) || !validSetting(body.value))
+          return reply.code(400).send(errorBody("INVALID_REQUEST", "请核对设置值。"));
+      }],
+      schema: { body: { type: "object", additionalProperties: false, required: ["key", "original", "value"],
+        properties: { key: { type: "string", minLength: 1, maxLength: 120 }, original: {}, value: {} } } },
+    }, async (request, reply) => {
+      const { key, original, value } = request.body;
+      const result = await tx(request, t => changeMySetting(t, key, original, value));
+      if (!result || result.kind === "ask")
+        return reply.code(409).send(errorBody("STALE_SETTING", "这项设置已变化，请核对最新状态后再改。"));
+      if (result.kind === "refused") return reply.code(400).send(errorBody("INVALID_REQUEST", result.reason));
+      return result;
+    });
+
     routes.get("/api/monitor/setting-asks", async request => tx(request, async t => ({ items: await listAsks(t, { history: true }) })));
 
     routes.post<{ Params: { id: string }; Body: { yes: boolean } }>("/api/monitor/setting-asks/:id/answer", {

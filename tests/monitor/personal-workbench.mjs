@@ -1,4 +1,8 @@
 // A clean personal install, production build, real local DB and stub model runtime.
+import { processTaskJob } from "../../server/monitor/task-runner.ts";
+import { TASK_JOB_KINDS } from "../../server/monitor/tasks.ts";
+import { claimJobs } from "../../server/monitor/store/repositories.ts";
+import { sessionTools } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -125,12 +129,19 @@ try{
   assert.equal(mainSession.status,200,await mainSession.clone().text());
   const started=await post("/messages",{requestId:randomUUID(),chatId:(await mainSession.json()).id,message:"查一下今天的 AI 新闻"});
   const poll=()=>post("/"+started.id+"/refresh",{});
-  // turn-decision (31e42a0): the turn is first classified by the planner, then the public lookup runs. Both are driven
-  // in the background, so a single poll races the classification. Drive to settle: the lookup goes WORKING, its public
-  // read is auto-allowed, and the turn ends READY.
+  // A lookup now runs on the research sub-Bot. This fixture starts only the app, so drive its worker too.
+  const worker={organizationId:actor.organizationId,projectId:actor.projectId,userId:"system:monitor-worker"};
   let settled, sawWorking=false;
-  for(let i=0;i<120;i++){ settled=await poll(); if(settled.status==="WORKING")sawWorking=true; if(settled.status==="READY"&&decisions.length)break; await new Promise(r=>setTimeout(r,200)); }
-  assert.ok(sawWorking,"the lookup turn should go WORKING");
+  for(let i=0;i<120;i++){
+    settled=await poll();
+    if(settled.lookingUp || settled.status==="WORKING") sawWorking=true;
+    if(!settled.lookingUp && settled.status==="READY" && decisions.length) break;
+    const [job]=await database.transaction(worker,t=>claimJobs(t,{workerId:"personal-test",limit:1,leaseMs:30_000,kinds:[...TASK_JOB_KINDS]}));
+    if(job) await processTaskJob({database,config},worker,job);
+    else await new Promise(r=>setTimeout(r,200));
+  }
+  assert.ok(sawWorking,"the lookup must be in progress before the result appears");
+  assert.ok(!settled.lookingUp);
   assert.equal(settled.status,"READY");
   assert.deepEqual(decisions,[{behavior:"allow",requestId:"only-once"}]);
   await app.close();
@@ -139,13 +150,19 @@ try{
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   // The member talks to one main Bot (moni); there is no Bot picker or direct chat.
   assert.equal(await page.locator(".native-picker,.new-thread").count(),0);
-  // Design round 11: the main head has no moni pill; Bot 设置 is under 会话设置 (and the left column's foot).
-  await page.getByRole("button",{name:"会话设置"}).click();
-  await page.locator("dialog[open]").getByRole("button",{name:"Bot 设置"}).click();
-  const settings=page.locator("dialog[open]");
+  await (await sessionTools(page)).getByRole("button",{name:"Bot 设置"}).click();
+  const settings=page.locator('.mb-dialog[data-view="Bot 设置"][open]');
+  await settings.locator(".bc-profile").click();
+  const editor=page.getByRole("dialog", {name:"编辑主 Bot"});
+  await editor.waitFor();
   assert.equal(await settings.getByLabel("主 Bot 名称").inputValue(),"moni");
-  await settings.getByText("模型服务",{exact:true}).waitFor();
+  await editor.locator(".bot-model-fields").waitFor();
+  assert.equal(await editor.getByRole("button",{name:"保存模型"}).count(),0);
+  for (const control of await editor.locator(".bot-model-fields select").all())
+    assert.ok(await control.locator("option").count()>1);
   assert.doesNotMatch(await settings.innerText(),/新建助手|切换|绑定并使用/);
+  await page.keyboard.press("Escape");
+  await editor.waitFor({state:"hidden"});
   await settings.getByLabel("关闭").click();
   // A local model runtime can be added later. A clean PC can still use monitoring.
   await app.close();
@@ -178,7 +195,9 @@ try{
   await page.getByRole("alert").filter({hasText:"本机助手服务未连接"}).waitFor();
   assert.equal(await composer.inputValue(),"现在有哪些未关闭的告警？");
   await page.getByRole("link",{name:"检查 Bot 设置"}).click();
-  await page.getByLabel("主 Bot 名称").first().waitFor();
+  await page.locator("#mine-panel-bot .bc-profile").click();
+  await page.getByLabel("主 Bot 名称").waitFor();
+  await page.keyboard.press("Escape");
   await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"异常"}).click();
   await page.getByText("还没有异常",{exact:true}).first().waitFor();
   await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"Bot 对话"}).click();

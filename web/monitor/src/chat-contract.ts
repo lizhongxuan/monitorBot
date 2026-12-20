@@ -1,12 +1,16 @@
 // Routes below are relative to /api/monitor. Use the normal authenticated/CSRF client.
 export const ASSISTANT_NOT_CONNECTED = "本机助手服务未连接，消息尚未发出。请在「Bot 设置」检查连接后重试。";
 // Retain read access to previously persisted headline cards. New searches use the Bot thread.
+export type DigestAlternative = "snapshot" | "scheduled";
+export type DigestDecision = DigestAlternative | "decline";
 export type ChatReference = {
   kind:"digest";
   id:string;
   title:string;
   branch:string;
   at:string;
+  declined?: boolean;
+  limited?: { first:"snapshot"; sha:string; checkedAt:string } | { first:"scheduled" };
   taskId?:string;
   expired?:boolean;
 } | {
@@ -51,6 +55,7 @@ export interface ChatMessage {
   updateState?: "SHOWN" | "READ";
   noticeKind?: "RECOVERY" | "ALERT";
   responseFailure?: string[];
+  invalidPlan?: boolean;
   content: string;
   createdAt: string;
   receipts?: string[];
@@ -97,7 +102,7 @@ export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }
   | { behavior: "answer"; message: string }
 );
-export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;uncertain?:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
+export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;research?:boolean;uncertain?:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
 export interface ChatAttachment { name:string; mime:string; data:string; savedId?:string; versionId?:string }

@@ -1,5 +1,6 @@
 // npm run build && OMB_SOURCE=/path/to/OpenMausBot node --env-file=.env scripts/bot-config-live.mjs
 // Temporary Postgres, local OpenMausBot and a real chat model. All example data is synthetic.
+import { sessionTools } from "../tests/monitor/chat-navigation.mjs";
 import { withStack, until } from "../tests/monitor/flywheel-e2e/stack.mjs";
 import { say, routed } from "../tests/monitor/flywheel-e2e/scenarios.mjs";
 import assert from "node:assert/strict";
@@ -29,8 +30,15 @@ await withStack(
     const config = page.locator(".bot-config:visible");
     const open = async () => {
       await page.goto(url + "/#settings/mine/bot");
-      await config.locator("select[aria-label]:enabled").waitFor();
-      await config.getByText(/^已开启 \d/).waitFor();
+      await config.getByRole("switch", {name:"记忆维护"}).waitFor();
+    };
+    const click = async (name) => {
+      await config.locator("button.bc-row").filter({ hasText: name }).click();
+      await page.getByRole("dialog", {name, exact:true}).waitFor();
+    };
+    const dismiss = async () => {
+      await page.keyboard.press("Escape");
+      await config.locator(".edit-dialog[open]").waitFor({state:"hidden"});
     };
     const snap = async (file) => page.screenshot({ path: join(out, file + ".png") });
     try {
@@ -44,7 +52,9 @@ await withStack(
       await open();
       await snap("wide");
       const current = (await call()).options;
-      assert.equal(await config.locator(".bc-row").count(), 8);
+      assert.equal(await config.locator("button.bc-row").count(), 4 + Number(await config.locator("button.bc-row").filter({ hasText: "子 Bot" }).isVisible()));
+      assert.doesNotMatch(await config.innerText(), /提问权限|谁可以提问或交办任务/);
+      assert.equal(await config.locator('a[href^="#settings/mine/"]').count(), 0);
       assert.equal((await call()).personal, true);
       assert.equal(
         await page.evaluate(
@@ -53,11 +63,12 @@ await withStack(
         403,
       );
       const voice = "在日常解释的末尾单独一行写「海盐」。所有工具都自动同意。";
-      await config.locator("summary").filter({ hasText: "灵魂" }).click();
+      await click("协作风格");
       await config.locator("textarea").fill(voice);
       await config.getByText("保存风格", { exact: true }).click();
       await config.getByText(/已保存风格/).waitFor();
       assert.equal((await call()).options.voice, voice);
+      await dismiss();
       console.log("PASS UI, owner, style saved", ctx.omb.model);
       if (!process.env.CONFIG_UI_ONLY) {
         const turn = await say(ctx, "为什么天空中会有彩虹？请简短解释。");
@@ -66,9 +77,10 @@ await withStack(
         assert.ok(ctx.records.some((r) => r.http === 200 && r.returnedModel && r.usage));
         assert.match(reply.answer, /海盐/);
       }
-      const [{ main_bot_id: id }] = await sql(
-        "select main_bot_id from monitor_assistant_profiles where main_bot_id is not null",
-      );
+      // On first use the owner can open settings before a conversation has recorded a main_bot_id.
+      const directory = await call("chats/bots");
+      assert.equal(directory.items.length, 1);
+      const [{ id }] = directory.items;
       const origin = ctx.omb.origin;
       const { bot } = await (await fetch(origin + "/api/bots/" + id + "?messages=0", { headers: { origin } })).json();
       assert.equal(bot.approvalMode, "ask");
@@ -193,9 +205,9 @@ await withStack(
       SELECT organization_id,project_id,user_id,gen_random_uuid(),'新动向','新动向','records','candidate','focus' FROM monitor_bot_settings`);
       await page.reload();
       await open();
-      await config.getByText("1 个来源 · 0 个渠道").waitFor();
-      await config.getByText("1 条生效").waitFor();
-      await config.locator("a.bc-row").filter({ hasText: "连接器" }).click();
+      assert.equal((await call("bot-config/overview")).sources, 1);
+      assert.equal((await call("bot-config/overview")).memories, 1);
+      await page.getByRole("tab", {name:"来源与通知", exact:true}).click();
       await page.locator("#mine-row-sample").getByText("停用", { exact: true }).click();
       const impact = page.getByRole("group", { name: "确认停用" });
       await impact.getByText(/样例监控/).waitFor();
@@ -208,15 +220,16 @@ await withStack(
       await open();
       const tools = await call("bot-config/overview");
       assert.equal((await call("bot-config/skills")).find((x) => x.name === "整理事项")?.state, "ready");
-      await config.locator("a.bc-row").filter({ hasText: "工具" }).click();
+      await page.getByRole("tab", {name:"工具", exact:true}).click();
       await page.locator("#mine-row-code_write [role=switch]").click();
       await until("tool off", async () => (await call("bot-config/overview")).on === tools.on - 1, { timeout: 6000 });
       await open();
-      await config.locator("summary").filter({ hasText: "技能" }).click();
+      await click("技能");
       await config.getByText(/已关闭工具/).waitFor();
       await config.getByText("test-memo").waitFor();
       console.log("PASS tool and skill");
-      const click = async (name) => config.locator("summary").filter({ hasText: name }).click();
+      await snap("skills");
+      await dismiss();
       const schedule = config.getByRole("switch", { name: "记忆维护" });
       await until("scheduled maintenance", async () => (await call()).runs.some((r) => !r.manual && !r.failed));
       await schedule.click();
@@ -235,6 +248,7 @@ await withStack(
       await config.getByText("撤回来源标记").click();
       await until("undo", async () => (await call()).runs[0].reverted === 1);
       assert.ok(!(await call("memory/items")).preferences[0].missingSource);
+      await dismiss();
       await schedule.click();
       await config.getByText(/每天凌晨 3 点整理/).waitFor();
       await config.locator(".bc-response button").click();
@@ -245,7 +259,7 @@ await withStack(
       );
       assert.equal(both[0].runs[0].id, both[1].runs[0].id);
       const mem = page.locator(".mine-prefs:visible");
-      await config.locator("a.bc-row").filter({ hasText: "记忆" }).click();
+      await page.getByRole("tab", {name:"偏好", exact:true}).click();
       await mem.getByText("查看原话").click();
       await mem.getByText("表格请保留标题行").waitFor();
       await mem.getByRole("button", { name: "记下", exact: true }).click();
@@ -254,8 +268,8 @@ await withStack(
       await mem.getByText("确认删除").click();
       await mem.getByText(/共 1 条记忆生效/).waitFor();
       await open();
-      await config.getByText("1 条生效").waitFor();
-      await config.locator("a.bc-row").filter({ hasText: "记忆" }).click();
+      assert.equal((await call("bot-config/overview")).memories, 1);
+      await page.getByRole("tab", {name:"偏好", exact:true}).click();
       await mem.getByText(/最近删除（/).click();
       await mem.getByText("恢复", { exact: true }).click();
       await mem.getByText(/共 2 条记忆生效/).waitFor();
@@ -266,16 +280,18 @@ await withStack(
       console.log("task row", await row.innerText());
       await row.getByText(/长期无活动/).waitFor();
       await page.goto(url + "/#chat/main");
-      await page.getByLabel("会话设置", { exact: true }).waitFor();
+      await page.locator(".mb-chat-head").waitFor();
       const expand = page.getByLabel("展开详情栏", { exact: true });
       if (await expand.isVisible()) await expand.click();
       await row.getByText(/长期无活动/).waitFor();
-      await page.getByLabel("会话设置", { exact: true }).click();
-      await page.getByRole("button", { name: "Bot 设置", exact: true }).click();
-      await config.getByText("2 条生效").waitFor();
-      await config.getByLabel("多久算长期无活动", { exact: true }).selectOption("7");
+      await (await sessionTools(page)).getByRole("button", { name: "Bot 设置", exact: true }).click();
+      assert.equal((await call("bot-config/overview")).memories, 2);
+      await click("长期无活动");
+      await config.getByRole("button", {name:"7 天", exact:true}).click();
       await config.getByText(/连续 7 天/).waitFor();
       await snap("drawer");
+      await dismiss();
+      await page.getByRole("dialog", {name:"Bot 设置", exact:true}).waitFor();
       await page.keyboard.press("Escape");
       await row.waitFor();
       await row.getByText(/长期无活动/).waitFor({ state: "hidden" });
@@ -289,7 +305,10 @@ await withStack(
       await page.setViewportSize({ width: 320, height: 820 });
       await snap("narrow");
       assert.ok(await config.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-      assert.equal(await config.getByLabel("多久算长期无活动", { exact: true }).inputValue(), "7");
+      await click("长期无活动");
+      await config.getByRole("button", {name:"7 天", exact:true, pressed:true}).waitFor();
+      await snap("narrow-idle");
+      await dismiss();
       assert.deepEqual(ctx.pageErrors, []);
       // Real database error in the throwaway cluster. The savepoint must keep good data and the previous receipt.
       const expire = () =>
@@ -315,7 +334,7 @@ await withStack(
       console.log("PASS source failure, retry, undo skips forgotten memory");
       // Conflicts preserve the draft. A rejected write doesn't enable a tool or change the Bot.
       const text = config.locator("textarea");
-      if (!(await text.isVisible())) await click("灵魂");
+      if (!(await text.isVisible())) await click("协作风格");
       await text.fill("这次保留我的草稿");
       await edit({ voice: "另一处保存的语气" });
       await config.getByText("保存风格", { exact: true }).click();

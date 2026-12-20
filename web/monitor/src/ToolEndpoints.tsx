@@ -41,15 +41,19 @@ export function ToolEndpoints() {
     return () => controller.abort();
   }, [revision]);
   const problems = endpointProblems(draft);
-  const touched = draft.name || draft.url;
+  const [submitted, setSubmitted] = useState(false);
+  const duplicate = items?.find(item => item.name === draft.name.trim());
   async function save() {
-    if (busy || problems.length) return;
+    if (busy || !items) return;
+    setSubmitted(true);
+    if (problems.length) return;
     setBusy(true); setNote(""); setError("");
     try {
       await request("/api/monitor/tool-endpoints", { method: "POST", body: JSON.stringify({ name: draft.name.trim(), url: draft.url.trim(),
         params: splitParams(draft.params), perMinute: Number(draft.perMinute) }) });
       setNote(`已登记「${draft.name.trim()}」。调用仍需相应工具权限。`);
       setDraft(empty);
+      setSubmitted(false);
       setRevision(n => n + 1);
     } catch (e) { setError(e instanceof Error && e.message ? e.message : "没有登记上，稍后再试"); }
     finally { setBusy(false); }
@@ -74,20 +78,22 @@ export function ToolEndpoints() {
           <button className="compact" disabled={busy} aria-label={`收回接口 ${e.name}`} onClick={() => void revoke(e)}>收回</button>
         </li>)}
       </ul> : items && <small>还没有登记接口。</small>}
-    <form className="tool-endpoint-form" onSubmit={e => { e.preventDefault(); void save(); }}>
+    {items && <form className="tool-endpoint-form" noValidate onChange={()=>{ setNote(""); setError(""); }} onSubmit={e => { e.preventDefault(); void save(); }}>
       <label>名字<input name="endpointName" value={draft.name} maxLength={40} placeholder="release-status" disabled={busy}
         onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
       <label>地址<input name="endpointUrl" value={draft.url} maxLength={500} placeholder="https://ci.example.com/api/status" disabled={busy}
         inputMode="url" onChange={e => setDraft({ ...draft, url: e.target.value })} /></label>
+      <details><summary>参数与频率 · {draft.params.trim() ? "已限定参数" : "不带参数"}，每分钟最多 {draft.perMinute || "—"} 次</summary>
       <label>允许的参数<input name="endpointParams" value={draft.params} placeholder="env, branch（逗号或空格分隔，可不填）" disabled={busy}
         onChange={e => setDraft({ ...draft, params: e.target.value })} /></label>
       <label>每分钟最多<input name="endpointPerMinute" type="number" min={1} max={60} value={draft.perMinute} disabled={busy}
-        onChange={e => setDraft({ ...draft, perMinute: e.target.value })} /></label>
-      {touched && problems.length > 0 && <ul className="mb-error" role="alert">{problems.map(p => <li key={p}>{p}</li>)}</ul>}
-      <button className="compact mb-primary" disabled={busy || !!problems.length}>{busy ? "正在保存…" : "登记接口"}</button>
-      <small>同名的接口会被替换。地址里不要放密码或令牌。</small>
-    </form>
-    {error && <p className="mb-error" role="alert">{error}</p>}
+        onChange={e => setDraft({ ...draft, perMinute: e.target.value })} /></label></details>
+      {submitted && problems.length > 0 && <ul className="mb-error" role="alert">{problems.map(p => <li key={p}>{p}</li>)}</ul>}
+      <small>地址里不要放密码或令牌。</small>
+      {duplicate && <small role="status">将替换「{duplicate.name}」的地址和调用限制。当前地址为 {duplicate.url}</small>}
+      <button className="compact mb-primary" disabled={busy}>{busy ? "正在保存…" : duplicate ? "替换接口" : "登记接口"}</button>
+    </form>}
+    {error && <p className="mb-error" role="alert">{error} {!items && <button className="text-link" onClick={() => { setError(""); setRevision(n => n + 1); }}>重试</button>}</p>}
     {note && <p className="bot-saved" role="status">{note}</p>}
   </section>;
 }

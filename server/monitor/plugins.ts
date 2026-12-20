@@ -273,7 +273,7 @@ export async function writeApproved(tx: StoreTransaction, m: Manifest, by: Chang
   return (await getPlugin(tx, m.id))!;
 }
 
-export interface TrialResult { observedAt?: string; pages?: number; incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
+export interface TrialResult { githubRestricted?: boolean; observedAt?: string; pages?: number; incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
 export type PluginFetch = (url: string, init: { method: "GET"; headers: Record<string, string>; redirect: "error"; signal: AbortSignal }) =>
   Promise<{ status: number; headers?: { get(name: string): string | null }; body?: ReadableStream<Uint8Array> | null; text(): Promise<string> }>;
 
@@ -337,7 +337,7 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
         signal });
     } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
     if (repository && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
-    if (repository && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: HEAD_RESTRICTED, sample: [] };
+    if (repository && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, githubRestricted: true, reason: HEAD_RESTRICTED, sample: [] };
     if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
     if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
     let body: unknown;

@@ -5,6 +5,14 @@
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { redactSecrets } from "./shared.ts";
 
+export const INVALID_PLAN_NOTICE="模型返回的操作格式有误，未创建任务，也未更改设置。原消息已保留。";
+export const invalidPlanSql=`(routing->>'action'='unavailable' AND (
+          routing->>'invalidPlan'='true' OR (
+            -- Older turns have no durable failure type. Only use the final
+            -- rejection after two recorded attempts, never the model text.
+            routing->>'rechecked'='true' AND split_part(routing->'planner'->1->>'verdict',':',1)
+              IN ('bad_field','extra_field','unknown_action','several_actions','not_json')
+          )))`;
 export interface PlannerOutput { raw: string; verdict: string }
 const KEPT = 2, RAW = 4000;
 

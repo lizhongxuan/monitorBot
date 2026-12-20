@@ -10,6 +10,7 @@
 //   attempt with the same counts as the sub-session.
 // - A task waiting for you shows its card inside the item that asks you, once.
 // - 360 / 760 / 1024, light and dark: nothing overflows, no light block on the dark page; reduced motion stops the pulse.
+import { reviewTab as revealReviewTab, reviewDetails } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -154,7 +155,7 @@ try {
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [order.id, workerChat, second]);
   await run(`UPDATE monitor_tasks SET title='订单导出加客户名称列',chat_id=$7,status='RUNNING',owner_kind='sub',managed_bot_id=$5,attempt=1,native_run=$6::jsonb
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [order.id, second,
-    JSON.stringify({ since: 1, steps: [step(9, "读取文件", "src/export/orders.ts"), step(8, "写入文件", "src/export/orders.ts"), step(7, "运行命令", "npm test -- export")] }), workerChat]);
+    JSON.stringify({ since: 1, steps: [step(9, "请求工具授权"), step(8, "写入文件", "src/export/orders.ts"), step(7, "运行命令", "npm test -- export"), step(6, "已返回结果")] }), workerChat]);
   await run(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
     VALUES ($1,$2,$3,$4,1,'[{"kind":"file_exists","path":"orders.csv"}]'::jsonb,2,'/tmp/x')`, [order.id]);
   await run(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)
@@ -315,15 +316,14 @@ try {
   await archive.getByRole("button", { name: "看它的子会话" }).waitFor();
   await archive.getByRole("button", { name: "完成" }).click();
   await archive.waitFor({ state: "hidden" });
-  // 3 + 9 steps: the group folds the older ones and says how many; the newest step of the running attempt is 进行中.
-  await coder.getByRole("button", { name: /前面还有 6 项 · 展开/ }).click();
-  assert.deepEqual(await coder.locator(".work-attempt").allInnerTexts(), ["第 1 次执行 · 3 步", "第 2 次执行 · 9 步"]);
-  assert.equal(await coder.locator(".work-item[data-kind=step]").count(), 12);
+  // 3 + 8 steps: the group folds the older ones and says how many; the newest step of the running attempt is 进行中.
+  await coder.getByRole("button", { name: /前面还有 5 项 · 展开/ }).click();
+  assert.deepEqual(await coder.locator(".work-attempt").allInnerTexts(), ["第 1 次执行 · 3 步", "第 2 次执行 · 8 步"]);
+  assert.equal(await coder.locator(".work-item[data-kind=step]").count(), 11);
   assert.equal(await coder.locator(".work-item").last().getAttribute("data-status"), "running");
   assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 写入文件", "a running task names who runs which item now");
-  const empty = coder.locator('[data-work="step:1:2:1"]');
-  await empty.getByText("收到请求").waitFor();
-  assert.equal(await empty.locator("button, .work-go").count(), 0);
+  assert.doesNotMatch(await coder.innerText(), /收到请求|已返回结果/);
+  assert.equal(await coder.locator('[data-work="step:1:2:1"]').count(), 0);
   const alignment = await reader.locator(".work-head").evaluateAll(rows => rows.map(el => ({
     height: el.getBoundingClientRect().height,
     right: el.querySelector("time").getBoundingClientRect().right,
@@ -344,7 +344,7 @@ try {
   await coder.waitFor();
   // Execution stays in task details. The worker link opens an editable conversation.
   const view = await (await page.request.get(url + "/api/monitor/tasks/" + order.id)).json();
-  assert.equal(view.stepCount, 9);
+  assert.equal(view.stepCount, 8);
   assert.equal(view.work.total, (await (await page.request.get(url + "/api/monitor/tasks/" + order.id + "/work")).json()).total);
 
   await coder.locator(".work-session").press("Enter");
@@ -422,7 +422,7 @@ try {
   config.localTaskOrigin = url;
   await page.goto(url + "/#chat/main");
   await page.reload();
-  const reviewTab = page.getByRole("button", { name: /^审核与提问/ });
+  const reviewTab = await revealReviewTab(page);
   const badge = reviewTab.locator(".count");
   const review = page.locator("#chat-reviews");
   const live = target => review.locator("[data-confirm]").filter({hasText: target});
@@ -430,7 +430,7 @@ try {
   await reviewTab.getByTitle("1 条未读").waitFor();
   const sibling = await context.newPage();
   await sibling.goto(url + "/#chat/main");
-  const siblingBadge = sibling.locator('[aria-controls="chat-reviews"] .count');
+  const siblingBadge = (await revealReviewTab(sibling)).locator(".count");
   await siblingBadge.waitFor();
   await page.bringToFront();
   await reviewTab.click();
@@ -475,19 +475,31 @@ try {
   await record(firstCard.id).waitFor();
   assert.deepEqual(await reviewOrder(), beforeDecision);
   assert.deepEqual(await review.locator("[data-reviewed]").evaluateAll(els => els.map(el => el.dataset.reviewed)), [secondCard.id,firstCard.id]);
-  assert.match(await record(firstCard.id).innerText(), /已允许一次[\s\S]*feat\/export/);
-  assert.match(await record(secondCard.id).innerText(), /已拒绝[\s\S]*feat\/customer/);
-  assert.equal(await review.locator("[data-reviewed] button,[data-reviewed] textarea,[data-confirm]").count(), 0);
-  await record(firstCard.id).locator("summary").press("Enter");
-  await record(firstCard.id).getByText(/处理于/).waitFor();
+  const firstDetails = await reviewDetails(page, record(firstCard.id));
+  assert.match(await firstDetails.innerText(), /已允许一次[\s\S]*feat\/export/);
+  await firstDetails.getByText(/处理于/).waitFor();
+  await page.keyboard.press("Escape");
+  const secondDetails = await reviewDetails(page, record(secondCard.id));
+  assert.match(await secondDetails.innerText(), /已拒绝[\s\S]*feat\/customer/);
+  await secondDetails.getByRole("button", {name:"关闭审核详情"}).click();
+  assert.equal(await review.locator("[data-reviewed] button:not([aria-haspopup=dialog]),[data-reviewed] textarea,[data-confirm]").count(), 0);
   for (const [width, scheme] of [[1440,"light"],[360,"dark"]]) {
     await page.emulateMedia({colorScheme:scheme});
     await page.setViewportSize({width,height:860});
+    if (width <= 760) await (await revealReviewTab(page)).click();
     await page.waitForFunction(() => {
       const pane = document.querySelector("#chat-reviews");
       return pane && pane.clientWidth > 0 && pane.scrollWidth <= pane.clientWidth + 1;
     });
     if (shots) await page.screenshot({ path: shots + "/review-history-" + width + ".png" });
+    const trigger = record(firstCard.id).getByRole("button",{name:"查看详情"});
+    const before = await review.evaluate(el=>el.scrollTop);
+    const details = await reviewDetails(page, record(firstCard.id));
+    assert(await details.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+    await page.keyboard.press("Escape");
+    await details.waitFor({state:"detached"});
+    assert(await trigger.evaluate(el=>el===document.activeElement));
+    assert.equal(await review.evaluate(el=>el.scrollTop),before);
     const sizes = await review.evaluate(el => [el.scrollWidth, el.clientWidth]);
     assert.ok(sizes[0] <= sizes[1] + 1, "history fits the panel " + sizes);
   }

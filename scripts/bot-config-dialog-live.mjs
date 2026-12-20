@@ -81,10 +81,10 @@ await withStack(
       await snap("receipt");
       await edit.click();
       const config = page.locator(".bot-config:visible");
-      const days = config.getByLabel("多久算长期无活动");
-      await days.waitFor();
-      await until("7 days", async () => (await days.inputValue()) === "7");
+      await config.locator("button.bc-row").filter({hasText:"长期无活动"}).click();
+      await config.getByRole("button", {name:"7 天", exact:true, pressed:true}).waitFor();
       await snap("edit");
+      await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
       await page.goto(url + "/#chat/main");
       await page.reload();

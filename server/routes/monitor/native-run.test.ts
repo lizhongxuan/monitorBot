@@ -13,6 +13,19 @@ const card={...ask,card:permission};
 
 describe("Kiro ACP integration",()=>{
   afterEach(()=>vi.restoreAllMocks());
+  it("checks each guest read against a successful navigation in the same request, never its predecessor's permission",()=>{
+    const guest={...profile,instanceId:"openaiCompat",managed:{guestRead:true}};
+    const go={...parent,tool:{name:"browser_agent_browser_open",input:'{"url":"https://example.org/"}',ok:true}};
+    const read={...ask,card:{...permission,tool:"mcp__browser__agent_browser_read",subtitle:"This tool has no arguments."}};
+    const check=(previous:unknown,next:unknown=read)=>currentAction([previous,next] as never,"t","th",guest as never);
+    expect(check(go)).toMatchObject({kind:"permission",canAllow:true,tool:read.card.tool});
+    expect(currentAction([go,read] as never,"t","th",profile as never)).toBeUndefined();
+    for(const tool of [{ok:false},{clipped:true},{input:'{"url":"file:///private"}'}])
+      expect(check({...go,tool:{...go.tool,...tool}})).toMatchObject({canAllow:false});
+    expect(check({...go,requestMessageId:"other"})).toMatchObject({canAllow:false});
+    expect(check(go,{...read,card:{...read.card,subtitle:'{"url":"https://example.org/"}'}})).toMatchObject({canAllow:false});
+    expect(check(go,{...read,card:{...read.card,answered:"deny"}})).toBeUndefined();
+  });
   it("never reopens a settled options message even when the request id and choices remain",()=>{
     for(const flags of [{answered:"allow"},{answered:"deny"},{answered:"unavailable"},{dismissed:true},
       {expired:true},{stopped:true},{autoApplied:true},{undone:true},{answeredText:"CSV"}]){
@@ -199,6 +212,13 @@ describe("Kiro ACP integration",()=>{
     const named={...ask,card:{...permission,tool:"web_search",subtitle:"web_search"}};
     const search={...parent,tool:{name:"web_search",input:JSON.stringify({query:"天气"})}};
     expect(browserPermission([search,named],false)).toBe(true);
+    const sibling={...search,id:"other",tool:{name:"web_search",input:JSON.stringify({query:"气温"})}};
+    expect(browserPermission([search,named,sibling],true,true)).toBe(true);
+    expect(browserPermission([search,named,{...sibling,requestMessageId:"another"}],true,true)).toBe(false);
+    expect(browserPermission([search,named,{...sibling,id:search.id}],true,true)).toBe(false);
+    expect(browserPermission([search,named,{...sibling,tool:{name:"shell"}}],true,true)).toBe(false);
+    expect(browserPermission([{...search,tool:{...search.tool,clipped:true}},named,sibling],true,true)).toBe(false);
+    expect(browserPermission([search,named,sibling,{...named,parentId:"other"}],true,true)).toBe(false);
     const feed = {url:"https://example.org/feed",mode:"selective",searchPhrase:"<published>"};
     expect(accepts("Fetch URL","Fetch URL",feed,true)).toBe(true);
     expect(accepts("Fetch URL","Fetch URL",feed)).toBe(false);
@@ -335,6 +355,28 @@ describe("Kiro ACP integration",()=>{
     expect(sent).toBe(2);
   });
 
+  it("settles overlapping search calls individually and never reuses a sibling's permission",async()=>{
+    const writes:unknown[]=[];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async (url,init)=>{
+      expect(String(url)).toBe(origin+"/api/threads/thread/respond");
+      const body=JSON.parse(String(init?.body));
+      writes.push(body);
+      return Response.json({ok:true,outcome:body.behavior==="allow"?"allowed-once":"rejected"});
+    });
+    const input={id:"q",role:"user",kind:"text",at:1,sendId:send.turnId};
+    const a={...parent,at:2,tool:{name:"web_search",input:'{"query":"W3C WAI"}'}};
+    const open={...ask,at:3,card:{...permission,subtitle:"remote/web_search"}};
+    const b={...a,at:4,id:"b",tool:{...a.tool,input:'{"query":"secret"}'}};
+    const job={threadId:send.thread,state:"needs-input",nodes:[],roots:[]};
+    const observation={thread:send.thread,job,run:{since:1,steps:[],publicLookup:true},ordered:[input,a,open,b]};
+    const first=await nativeSettle(origin,send,observation);
+    expect(first.status).toBe("WORKING");
+    await nativeSettle(origin,send,{...observation,run:first.run!,ordered:[input,a,
+      {...open,card:{...open.card,answered:"allow"}},b,
+      {...open,id:"card2",at:5,parentId:b.id,card:{...open.card,requestId:"r2"}}]});
+    expect(writes).toEqual([{requestId:"r",behavior:"allow"},{requestId:"r2",behavior:"deny"}]);
+  });
+
   it.each(["lost","unavailable","denied"] as const)("never replays the same decision after a %s response",async mode=>{
     const urlTool={name:"Fetch URL",input:JSON.stringify({url:"https://example.org/news",mode:"selective",searchPhrase:"AI"})};
     const live={...permission,subtitle:"Fetch URL",requestId:"unique"};
@@ -416,6 +458,15 @@ describe("Kiro ACP integration",()=>{
     expect(gatewayAction(call({name:"rule_manage",arguments:{action:"list"}}),main)).toEqual({tool:"rule_manage",always:false});
     expect(gatewayAction(call({name:"sandbox_exec",arguments:{}}),main)).toBe(false);
     expect(gatewayAction(call({name:"moni_call",arguments:{}}),main)).toBe(false);
+    const calls=["asset_health","monitor_status"].map(name=>({name,arguments:{}}));
+    expect(gatewayAction(call({calls}),main)).toEqual({tool:"moni_call",always:false});
+    expect(gatewayAction(call({calls:[calls[0],{name:"task_dispatch",arguments:{}}]}),main)).toBe(false);
+    const batch={name:"moni0a1b2c3d_moni_call",input:JSON.stringify({calls}),ok:true};
+    const reads=calls.map(({name},i)=>({name,ok:i===0}));
+    const output=JSON.stringify({ok:true,result:{reads,results:["one","two"]}},null,2).slice(0,-12);
+    expect(sourceSteps([{...parent,tool:{...batch,output}}]))
+      .toMatchObject([{label:"并行查询",summary:"查健康状况、查持续监控（失败）",result:"部分失败"}]);
+    expect(sourceSteps([{...parent,tool:batch}])).toMatchObject([{label:"并行查询",result:"已返回"}]);
     expect(gatewayAction(call("@moni0a1b2c3d/moni_call"),main)).toEqual({tool:"moni_call",always:false});
     // A sub-Bot version's own gateway: only its role's tools.
     const sub={...profile,managed:{toolScope:{allow:[],deny:[]},cwd:"/x",soulHash:"h",server:"moni0a1b2c3d"}};

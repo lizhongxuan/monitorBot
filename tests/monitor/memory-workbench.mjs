@@ -80,7 +80,7 @@ try {
   const bot = page.locator("#mine-panel-bot");
   const tab = name => page.getByRole("tab", { name, exact: true });
   await page.goto(url + "/#settings/mine/bot");
-  await bot.getByLabel("主 Bot 名称").waitFor();
+  await bot.locator(".bc-profile").waitFor();
   assert.equal(await bot.locator(".memory-settings").count(), 0);
   assert.doesNotMatch(await bot.innerText(), /记忆与偏好|习惯决定|设置 · 偏好/);
   assert.equal(reads.length, 0);
@@ -124,6 +124,8 @@ try {
   assert.equal(await prefs.getByText(/撤回/).count(), 0);
   await prefs.getByRole("button", { name: "修改", exact: true }).click();
   await mine.getByLabel("内容").fill("Excel");
+  assert.equal(await mine.getByLabel("适用项目").isVisible(), false);
+  await mine.locator(".memory-scope summary").click();
   await mine.getByLabel("适用项目").fill("orders");
   await mine.getByRole("button", { name: "保存", exact: true }).click();
   await prefs.getByText("Excel").waitFor();

@@ -167,8 +167,10 @@ type Decision =
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
   | { action:"task_access"; target:number; mode:"existing"|"ask"; evidence:string; ack:string }
   | { action:"task_card_edit"; target:number; slot?:number; card:QuestionCard }
+  | { action:"github_cadence"; target:number; seconds:number; quote:string; questionTurn?:number }
   | { action:"clarify"; target:number; option?:number }
-  | { action:"lookup" | "refine"; order?:TimelineOrder }
+  | { action:"lookup"; order?:TimelineOrder; ack?:string }
+  | { action:"refine"; order?:TimelineOrder }
   | { action:"new" | "amend" }
   // X20 (S4): when a revise would push the task's accumulated requirement past the cap, the model also returns
   // `consolidated` — the whole requirement rewritten to fit, losing nothing. The server replaces the spec with it.
@@ -199,6 +201,13 @@ export function readChoice(raw: string): Choice | undefined {
     const answer=readDecision({action:"answer",text},warning);
     if (answer?.action!=="answer") return;
     return {...answer,follow:{target,...(action==="choose" ? {choice:quote} : {detach:quote}),...(input ? {input}:{})}};
+  }
+  if (record.action==="github_cadence") {
+    const {target,seconds,quote,questionTurn}=record;
+    if (questionTurn!==undefined && (typeof questionTurn!=="number" || !Number.isSafeInteger(questionTurn) || questionTurn<1)) return;
+    if (Object.keys(record).length!==4+Number(questionTurn!==undefined) || typeof target!=="number" || !Number.isSafeInteger(target) || target<1 ||
+        typeof seconds!=="number" || !Number.isSafeInteger(seconds) || seconds<1 || !string(quote,20000)) return;
+    return {action:"github_cadence",target,seconds,quote,...(questionTurn ? {questionTurn} : {})};
   }
   const {follow,track,...rawDecision}=record;
   if (track!=null && rawDecision.action!=="work") return;
@@ -275,9 +284,11 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
     return workOrForget(items,forgetField==null ? [] : [forgetField]);
   if (size===2 && action==="access" && typeof tool==="string" && canSwitch(tool)) return {action,tool};
   if (action==="lookup" || action==="refine") {
-    if (size===1) return {action};
-    if (size===2 && (order==="asc" || order==="desc")) return {action,order};
-    return;
+    const ack=value.ack;
+    if (size!==1+Number(order!=null)+Number(ack!=null)) return;
+    if (order!=null && order!=="asc" && order!=="desc") return;
+    if (ack!=null && (action!=="lookup" || !string(ack,140) || SECRET.test(ack))) return;
+    return {action,...(order==="asc" || order==="desc" ? {order} : {}),...(ack ? {ack} : {})};
   }
   if (typeof target==="number" && Number.isSafeInteger(target) && target>=1) {
     if (size===4 && action==="cancel" && string(evidence,2000)) {
@@ -323,11 +334,12 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
   local_files:["method","options","target","ack","track"],
+  github_cadence:["target","seconds","quote","questionTurn"],
   configure:["patch","quote","ack"],config_read:[],source_off:["source","quote"],tool_off:["tool","quote","ack"],
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
   superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
-  cancel:["target","evidence"], task_access:["target","mode","evidence","ack"], clarify:["target","option"], task_card_edit:["target","slot","card"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
+  cancel:["target","evidence"], task_access:["target","mode","evidence","ack"], clarify:["target","option"], task_card_edit:["target","slot","card"], lookup:["order","ack"], refine:["order"], update:["target","delta","consolidated"],
   same:["target","evidence"], progress:["target","text"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
 };
 /**

@@ -1,10 +1,11 @@
 import { memo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkGfm from "remark-gfm";
 import "./markdown-reply.css";
 
-const plugins = [remarkGfm, remarkBreaks];
+const plugins = [remarkGfm, remarkCjkFriendly, remarkBreaks];
 // Retest I P2: URL.parse is missing in older browsers (Safari < 18); a reply with a link then failed to show at all.
 const parseUrl = (text: string) => { try { return new URL(text); } catch { return null; } };
 const components: Components = {

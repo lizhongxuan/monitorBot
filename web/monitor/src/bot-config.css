@@ -1,383 +1,144 @@
-/* 主 Bot 设置与对话侧栏用同一组配置。窄抽屉与窄屏都按四组顺序阅读。 */
+/* The same content fits the settings page and the narrower chat dialog. */
 .bot-config {
   container: bot-config / inline-size;
-}
-.bc-profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 18px;
-  border-radius: 14px;
-  background: var(--soft);
-}
-.bc-profile .bc-avatar {
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
-  color: var(--accent);
-  width: 42px;
-  height: 42px;
-}
-.bc-profile .bc-avatar svg {
-  width: 24px;
-  height: 24px;
-}
-.bc-profile strong,
-.bc-profile small {
-  display: block;
-}
-.bc-profile strong {
-  font-size: 17px;
-}
-.bc-profile small {
-  font-size: 13px;
-}
-.bc-profile .bc-action {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 13px;
-}
-.bc-profile .bc-action a {
-  color: var(--accent);
-  text-decoration: none;
-}
-.bc-profile .bc-action a:hover {
-  text-decoration: underline;
-}
-.bc-columns,
-.bc-column {
-  display: grid;
-  align-items: start;
-  gap: 18px;
-}
-.bc-columns {
-  margin-top: 18px;
-}
-.bc-section > h3 {
-  margin: 0 0 7px 3px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 550;
-}
-.bc-group {
-  background: var(--panel);
-  border: 1px solid var(--edge);
-  border-radius: 14px;
-}
-.bc-entry {
-  position: relative;
-}
-.bc-entry + .bc-entry:before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 49px;
-  height: 1px;
-  background: var(--edge);
-}
-.bot-config .bc-row {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 12px;
-  padding: 11px 16px;
-  min-height: 68px;
-  text-align: left;
-  list-style: none;
-  font-size: 14px;
-  font-weight: 400;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
   line-height: 1.5;
-  color: var(--ink);
-  border-radius: 13px;
-  margin: 0;
-}
-.bc-row::-webkit-details-marker {
-  display: none;
-}
-.bc-row > svg:first-child {
-  color: var(--text);
-  width: 20px;
-  height: 20px;
-  stroke-width: 1.65;
-}
-.bc-row > svg:last-child {
-  color: var(--muted);
-  width: 15px;
-}
-.bc-row strong,
-.bc-row small {
-  display: block;
-}
-.bc-row strong {
-  font-size: 15px;
-  font-weight: 550;
-}
-.bc-row small,
-.bc-body small {
-  font-size: 12.5px;
-  color: var(--muted);
-  margin-top: 3px;
-  font-weight: 400;
-}
-.bc-row .bc-value {
-  font-size: 13px;
-  color: var(--text);
-  white-space: nowrap;
-}
-.bot-config :is(button, summary).bc-row:hover,
-.bc-entry[open] .bc-row,
-.bc-entry details[open] .bc-row {
-  background: var(--soft);
-}
-.bc-entry[open] > .bc-row > svg:last-child,
-.bc-entry details[open] > .bc-row > svg:last-child {
-  transform: rotate(90deg);
-}
-.bot-config .bc-schedule .bc-row {
-  padding-right: 66px;
-}
-.bc-schedule .mine-switch {
-  position: absolute;
-  top: 13px;
-  right: 8px;
-  min-height: 42px;
-  min-width: 46px;
-}
-.bc-row select,
-.bc-body select {
-  flex: none;
-  padding: 5px 9px;
-  font-size: 14px;
-  color: var(--ink);
-  border: 1px solid var(--edge);
-  border-radius: 8px;
-  background-color: var(--panel);
-}
-.bc-body,
-.bc-response:not(:empty) {
-  display: grid;
-  gap: 10px;
-  padding: 12px 16px 16px 48px;
-  font-size: 13px;
-  color: var(--text);
-  line-height: 1.6;
-}
-.bc-body textarea {
-  min-height: 86px;
-  line-height: 1.65;
-}
-.bot-config [hidden] {
-  display: none;
-}
-.bc-actions {
-  justify-content: start;
-}
-.bc-response:not(:empty) {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  color: var(--green);
-  padding-top: 0;
-}
-.bc-response .link {
-  flex: none;
-}
-.bc-skill {
-  padding-block: 8px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  border-top: 1px solid var(--edge);
-}
-.bc-skill small {
-  display: block;
-  margin: 0;
-}
-@container bot-config (min-width:800px) {
-  .bc-columns {
-    grid-template-columns: 1fr 1fr;
-    column-gap: 26px;
-  }
-  .bot-config .bc-access .bc-row {
-    min-height: 91px;
-  }
-}
-@container bot-config (max-width:540px) {
-  .bc-columns,
-  .bc-column {
-    gap: 10px;
-  }
-  .bc-columns {
-    margin-top: 10px;
-  }
-  .bc-section > h3 {
-    margin-bottom: 4px;
-  }
-  .bc-profile {
-    gap: 9px;
-    padding: 9px 12px;
-  }
-  .bc-profile .bc-avatar {
-    width: 34px;
-    height: 34px;
-  }
-  .bc-profile small {
-    font-size: 12px;
-  }
-  .bc-profile .bc-action {
-    flex: none;
-    display: grid;
-    gap: 3px;
-    justify-items: end;
-  }
-  .bot-config .bc-row {
-    padding: 6px 12px;
-    gap: 9px;
-    min-height: 46px;
-  }
-  .bc-row strong {
-    font-size: 14px;
-  }
-  .bc-row small {
-    display: none;
-  }
-  .bc-row select {
-    padding: 5px;
-  }
-  .bc-entry + .bc-entry:before {
-    left: 41px;
-  }
-  .bc-body,
-  .bc-response:not(:empty) {
-    padding-inline: 14px;
-  }
-  .bc-schedule .mine-switch {
-    top: 2px;
-  }
-}
-@container bot-config (max-width:340px) {
-  .bc-columns, .bc-column {
-    gap: 7px;
-  }
-  .bot-config .bc-profile .bc-avatar {
-    display: none;
-  }
-  .bc-row .bc-value {
-    font-size: 12px;
-  }
-  .bot-config .bc-row {
-    gap: 6px;
-  }
-}
-
-.mine-main .mine-wrap:has(#mine-panel-bot:not([hidden])) {
-  max-width: 1080px;
-  margin-inline: auto;
 }
 .bot-config svg {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
-.bot-config .bc-avatar {
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  flex: none;
+.bot-config button:is(.bc-profile, .bc-row) {
+  width: 100%; text-align: left; white-space: normal; border: 0; background: transparent;
 }
-.bc-editor {
-  display: grid;
-  gap: 12px;
-  padding: 18px 6px;
-  grid-template-columns: minmax(0, 1fr);
+.bot-config :is(a, button, select, input, textarea):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
 }
+.bot-config button:disabled { opacity: .55; cursor: default; }
 .bot-config .bc-profile {
-  cursor: pointer;
-  list-style: none;
+  display: flex; align-items: center; gap: 16px; padding: 0; margin: 0;
+  border-radius: 12px; color: inherit;
+}
+.bc-profile .bc-avatar {
+  flex: none; display: grid; place-items: center; width: 54px; height: 54px; border-radius: 16px;
+  color: white; background: linear-gradient(145deg, #8879ff, #5146cf 82%);
+  box-shadow: inset 0 1px 1px #ffffff40, 0 3px 8px #4236b01c;
+}
+.bc-profile .bc-avatar svg { width: 30px; height: 30px; }
+.bc-label { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.bc-profile strong { font-size: 22px; font-weight: 650; line-height: 1.25; }
+.bc-profile small, .bc-row small, .bc-body small, .bc-editor small {
+  font-size: 13px; color: var(--muted); font-weight: 400;
 }
 .bc-action {
-  color: var(--accent);
-  font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 0 14px;
+  min-height: 36px; border: 1px solid var(--edge); border-radius: 9px;
+  font-size: 13px; font-weight: 550; color: var(--ink); background: var(--panel);
 }
-.bc-label {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.bc-action svg { width: 15px; height: 15px; }
+.bc-profile:hover .bc-action { color: var(--accent); border-color: currentColor; }
+.bc-editor, .bc-body {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; font-size: 14px;
 }
-.bot-config a.bc-row {
-  text-decoration: none;
-}
-.bot-config a.bc-row:hover {
-  background: var(--soft);
-}
-.bot-config .bc-schedule button.mine-switch {
-  padding: 3px;
-  border: 0;
-  background: transparent;
-  justify-content: center;
-}
-.bc-body p {
-  margin: 0;
-}
-.bc-body label,
-.bc-receipt {
-  display: grid;
-  gap: 6px;
-}
-.bc-body label:has(select),
-.bc-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.bc-body button {
-  justify-self: start;
-}
-.bc-actions button.mb-primary {
-  color: white;
-  background: var(--accent);
-}
-.bc-receipt {
-  border-top: 1px solid var(--edge);
-  padding-top: 9px;
-}
-.bc-body textarea {
-  width: 100%;
-  border: 1px solid var(--edge);
-  color: var(--ink);
-  background: var(--panel);
-  font: inherit;
-  border-radius: 9px;
-  padding: 9px;
-  resize: vertical;
-}
-.bot-config .bc-response[data-error="true"] {
-  color: var(--red);
-}
-.bot-config :is(summary, a, button, select):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-.bot-config :is(a, summary, select) {
-  cursor: pointer;
-}
-@container bot-config (max-width:540px) {
-  .bc-editor .bot-model-fields {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .bot-config .bc-profile .bc-avatar {
-    width: 32px;
-    height: 32px;
-  }
-}
+.bc-editor :is(input, select, label, .bot-model) { min-width: 0; max-width: 100%; }
+.bc-connection { justify-self: start; color: var(--accent); text-decoration: none; font-size: 13px; }
+.bc-connection:hover { text-decoration: underline; }
 
-.bc-receipt {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin-top: 4px;
+.bc-section { margin-top: 28px; }
+.bc-section > h2 { margin: 0 0 10px; font-size: 14px; line-height: 22px; font-weight: 600; color: var(--ink); }
+.bc-group { border: 1px solid var(--edge); border-radius: 14px; background: var(--panel); }
+.bc-entry { position: relative; }
+.bc-entry + .bc-entry::before { content: ""; position: absolute; inset: 0 0 auto 54px; height: 1px; background: var(--edge); }
+.bot-config .bc-row {
+  display: flex; width: 100%; min-height: 76px; align-items: center; gap: 14px; padding: 12px 20px;
+  text-align: left; font-size: 14px; font-weight: 400; line-height: 1.5; color: var(--ink);
+  border-radius: 13px; margin: 0;
+}
+.bc-row > svg:first-child { width: 20px; height: 20px; color: var(--muted); }
+.bc-row > svg:last-child { width: 16px; height: 16px; color: var(--muted); }
+.bc-row strong { font-size: 15px; font-weight: 550; }
+.bc-row .bc-value { font-size: 14px; color: var(--muted); white-space: nowrap; }
+.bot-config button.bc-row:hover { background: var(--soft); }
+.bot-config button.bc-row:hover > svg { color: var(--accent); }
+.bot-config .bc-schedule .bc-row { padding-right: 78px; }
+.bot-config .bc-schedule button.mine-switch {
+  position: absolute; top: 16px; right: 14px; width: 46px; height: 44px;
+  padding: 0; justify-content: center; border: 0; background: transparent;
+}
+.bot-config .edit-dialog {
+  padding: 0; width: min(576px, 100vw - 24px); max-width: calc(100vw - 24px); max-height: 88dvh;
+  overflow: hidden; border: 1px solid var(--edge); border-radius: 18px;
+  color: var(--ink); background: var(--panel);
+}
+.bot-config .edit-dialog[open] { display: flex; flex-direction: column; }
+.bc-dialog-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px 12px 22px; border-bottom: 1px solid var(--edge);
+}
+.bc-dialog-head h2 { margin: 0; font-size: 17px; }
+.bot-config .bc-dialog-head button {
+  display: grid; place-items: center; width: 36px; height: 36px;
+  border: 0; padding: 0; color: var(--muted); background: transparent;
+}
+.bot-config .bc-dialog-head button:hover { color: var(--ink); background: var(--soft); }
+.bc-dialog-body { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 20px 22px 22px; font-size: 14px; line-height: 1.6; }
+.bc-choices { display: flex; gap: 8px; flex-wrap: wrap; }
+.bot-config .bc-choices button { min-height: 36px; color: var(--ink); background: var(--panel); }
+.bot-config .bc-choices button:is(:hover, [aria-pressed="true"]) { color: var(--accent); border-color: var(--accent); }
+.bot-config .bc-choices button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 9%, var(--panel)); font-weight: 600; }
+.bot-config select:enabled { cursor: pointer; }
+.bot-config select:enabled:hover { border-color: var(--accent); }
+.bc-response { padding: 4px 20px 18px 54px; font-size: 13px; line-height: 1.65; }
+.bc-dialog-body > .bc-response { padding: 0; margin-top: 12px; }
+.bc-body p { margin: 0; }
+.bc-body label { display: grid; gap: 6px; }
+.bc-actions, .bc-response, .bc-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+}
+.bc-body button { justify-self: start; }
+.bc-body textarea {
+  width: 100%; min-height: 94px; padding: 9px 12px; font: inherit; font-size: 14px; resize: vertical;
+  border: 1px solid var(--edge); color: var(--ink); background: var(--panel); border-radius: 9px;
+}
+.bc-response { color: var(--green); }
+.bc-response[data-error="true"] { color: var(--red); }
+.bc-loading, .bc-error { margin: 20px 0 0; padding: 14px 18px; background: var(--soft); border-radius: 10px; font-size: 14px; }
+.bc-error { flex-wrap: nowrap; justify-content: space-between; }
+.bc-error button { flex: none; min-height: 32px; }
+.bc-body .bc-error { margin: 0; }
+.bc-loading { color: var(--muted); }
+.bc-skill, .bc-receipt { display: flex; flex-wrap: wrap; gap: 4px 16px; border-top: 1px solid var(--edge); padding-top: 10px; }
+.bc-receipt { margin-top: 4px; }
+.bc-skill .bc-label { gap: 0; }
+
+@media (max-width: 540px) {
+  .bc-dialog-head { padding: 9px 12px 9px 16px; }
+  .bc-dialog-body { padding: 16px; }
+}
+@media (max-width: 400px) {
+  .bc-choices { gap: 5px; }
+  .bot-config .bc-choices button { padding-inline: 6px; font-size: 13px; flex: auto; }
+}
+@container bot-config (max-width: 540px) {
+  .bc-profile .bc-avatar { width: 42px; height: 42px; border-radius: 13px; }
+  .bc-profile .bc-avatar svg { width: 24px; height: 24px; }
+  .bot-config .bc-profile { gap: 11px; }
+  .bc-profile strong { font-size: 19px; }
+  .bc-profile small, .bc-row small, .bc-row .bc-value { font-size: 12px; }
+  .bc-action { padding-inline: 10px; }
+  .bc-editor .bot-model-fields { grid-template-columns: minmax(0, 1fr); }
+  .bc-section { margin-top: 20px; }
+  .bc-section > h2 { margin-bottom: 7px; }
+  .bot-config .bc-row { gap: 9px; min-height: 68px; padding: 11px 12px; }
+  .bc-row strong { font-size: 14px; }
+  .bc-entry + .bc-entry::before { left: 41px; }
+  .bc-response { padding-inline: 14px; }
+  .bot-config .bc-schedule .bc-row { padding-right: 60px; }
+  .bot-config .bc-schedule button.mine-switch { right: 6px; top: 12px; }
+}
+@container bot-config (max-width: 340px) {
+  .bc-action svg, .bc-row > svg:first-child { display: none; }
+  .bc-entry + .bc-entry::before { left: 12px; }
 }

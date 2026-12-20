@@ -7,6 +7,7 @@
 //   MONITOR_LIVE_URL=http://127.0.0.1:4184 MONITOR_LIVE_LAUNCH=<token from the start-up link> \
 //     node tests/monitor/task-control-live-workbench.mjs
 // Optional: MONITOR_LIVE_PAUSE=<task id of a RUNNING task> to also pause and resume it.
+import { reviewTab, reviewDetails } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -55,13 +56,14 @@ try {
   assert.equal(asked.status, 202, JSON.stringify(asked.body));
   // Every task here has ended, so the page is not polling: open it again to pick the request up.
   await owner.reload();
-  await owner.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(owner)).click();
   const card = owner.locator('.task-confirm[data-confirm="' + target.id + '"]');
   await card.waitFor({ timeout: 20000 });
   // Design round 11: what exactly is widened is under 看原话.
-  await card.locator(".card-raw > summary").click();
-  assert.match(await card.innerText(), new RegExp("只读 \\S*" + folder + "，1 分钟"));
+  const details = await reviewDetails(owner, card);
+  assert.match(await details.innerText(), new RegExp("只读 \\S*" + folder + "，1 分钟"));
 
+  await owner.keyboard.press("Escape");
   // A second browser profile opened WITHOUT the start-up link: same UI, the answer is refused.
   const stranger = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
   stranger.setDefaultTimeout(15000);

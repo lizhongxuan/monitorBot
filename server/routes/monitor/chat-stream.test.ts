@@ -92,6 +92,41 @@ describe("active reply feed", () => {
     expect(streams.subscribe("send","other","receipt")).toBeUndefined();
   });
 
+  it("wakes the private inspector once for its own terminal receipt and never exposes a plan", async () => {
+    let enqueue!: (s: Uint8Array) => void;
+    const body = new ReadableStream<Uint8Array>({ start(c) { enqueue = x => c.enqueue(x); } });
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, {
+      headers: { "content-type": "text/event-stream" }
+    }));
+    const wake = vi.fn();
+    streams.watchTerminal(origin, "send", "thread", "receipt", wake);
+    streams.watchTerminal(origin, "send", "thread", "receipt", wake);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(streams.subscribe("send", "thread", "receipt")).toBeUndefined();
+    const terminal = {kind:"message",threadId:"thread",message:{role:"bot", requestMessageId:"receipt",turnTerminal:true}};
+    const emit = (frame: object) => enqueue(Buffer.from("data: "+JSON.stringify(frame)+"\n\n"));
+    emit(delta("1","private plan"));
+    emit({...terminal, threadId:"other"});
+    emit({...terminal, message:{...terminal.message, requestMessageId:"other"}});
+    emit({...terminal, message:{...terminal.message, turnTerminal:false}});
+    await new Promise(resolve=>setImmediate(resolve));
+    expect(wake).not.toHaveBeenCalled();
+    emit(terminal);
+    emit(terminal);
+    await vi.waitFor(()=>expect(wake).toHaveBeenCalledExactlyOnceWith());
+    expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await body.cancel().catch(()=>{});
+  });
+
+  it("stops listening on settlement without a terminal frame", async () => {
+    const request=vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("disconnected"));
+    const wake=vi.fn();
+    streams.watchTerminal(origin,"send","thread","request",wake);
+    streams.finish("send");
+    expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    expect(wake).not.toHaveBeenCalled();
+  });
+
   it("does not fail the chat when an older executor lacks the feed",async()=>{
     vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("offline"));
     await streams.start(origin,"thread","bot","send");

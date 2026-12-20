@@ -2,11 +2,12 @@
 // who changed it last (you / moni / 你同意的), when and the owner's own words, all from monitor_setting_changes, the
 // same rows the D5 revoke card lists, so the page and the card never disagree. Asks still waiting (raise a limit,
 // install a plugin, add a channel) are the same rows the main session shows as cards.
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingRowView, ToolRowView } from "../../web/monitor/src/my-settings-contract.ts";
-import { CADENCE, SETTINGS, SETTING_KEYS, quietNow, pollMonitors, range, settingValue, showSeconds } from "./settings.ts";
+import { CADENCE, CADENCE_MAX, SETTINGS, SETTING_KEYS, changeSetting, quietNow, pollMonitors, range, settingValue, showSeconds } from "./settings.ts";
 import { branchLabel, headRepository } from "./github-head.ts";
 import { getPlugin, listPlugins, pluginMonitors, readCredentials, readSource, settleTrial, type PluginFetch, type TrialResult } from "./plugins.ts";
 import { listAsks, settleAskTrial } from "./setting-asks.ts";
@@ -35,21 +36,42 @@ async function liveKeys(tx: StoreTransaction): Promise<Map<string, string>> {
   return new Map((await revocableMine(tx)).map(c => [`${c.type}:${c.objectId}`, c.key]));
 }
 
+/** Serialize edits to one member's field. A stale browser must not replace a newer edit or an open proposal. */
+export async function changeMySetting(tx: StoreTransaction, key: string, original: unknown, value: unknown) {
+  const setting = SETTING_KEYS.find(k => k === key);
+  const monitor = key.startsWith(CADENCE) ? key.slice(CADENCE.length) : null;
+  if (!setting && !monitor) return null;
+  const scope = [...owner(tx), key];
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify(["settings-edit", ...scope])]);
+  const pending = await tx.query(`SELECT 1 FROM monitor_setting_asks WHERE ${scoped}
+    AND object_key=$4 AND status='OPEN' AND kind IN ('budget.raise','cadence.change') LIMIT 1`, scope);
+  if (pending.rowCount) return null;
+  const current = setting ? await settingValue(tx, setting) :
+    (await pollMonitors(tx)).find(m => m.mode === "POLL" && m.id === monitor)?.cadence;
+  if (current === undefined || !isDeepStrictEqual(current, original)) return null;
+  return changeSetting(tx, {key: setting ?? "monitor.cadence_seconds", monitor, value, by: "owner"});
+}
+
 export async function mySettings(tx: StoreTransaction): Promise<MySettingsView> {
   const changes = await lastChanges(tx);
   const asks = await listAsks(tx);
   const open = asks.filter(a => a.status === "OPEN");
-  const waitingOn = (key: string) => open.find(a => a.objectKey === key)?.id ?? null;
+  const waitingOn = (key: string) => open.find(a => a.objectKey === key && a.kind !== "tool.blocked")?.id ?? null;
   const settings: SettingRowView[] = [];
   for (const key of SETTING_KEYS) {
     const def = SETTINGS[key], v = await settingValue(tx, key), d = def.fallback(process.env);
-    settings.push({ key, name: def.name, value: def.show(v), isDefault: JSON.stringify(v) === JSON.stringify(d), defaultText: def.show(d), range: range(key),
+    const bounds = { min: def.min ?? 0, max: def.max?.(process.env) ?? 0 };
+    settings.push({ key, control: typeof v !== "number" ? { kind: "quiet", value: v }
+      : def.spend ? { kind: "limit", value: v, ...bounds, unit: key === "task.daily_limit" ? "个" : "次", zero: def.zero ?? "" }
+      : { kind: "interval", value: v, ...bounds }, name: def.name, value: def.show(v), isDefault: JSON.stringify(v) === JSON.stringify(d), defaultText: def.show(d), range: range(key),
       last: changes.get(`setting:${key}`) ?? null, waiting: waitingOn(key) });
   }
   for (const m of await pollMonitors(tx)) {
     const key = CADENCE + m.id;
-    settings.push({ key, name: `「${m.name}」多久查一次`, value: m.mode === "SUBSCRIBE" ? "对方推送" : `${showSeconds(m.cadence)}`,
-      isDefault: !changes.has(`setting:${key}`), defaultText: "建监控时定", range: m.mode === "SUBSCRIBE" ? "对方一有变化就推过来，不用调" : `能设 ${showSeconds(m.floor).slice(1)}到 1 天`,
+    settings.push({ key, name: `「${m.name}」多久查一次`,
+      ...(m.mode === "POLL" ? { control: { kind: "interval" as const, value: m.cadence, min: m.floor, max: CADENCE_MAX } } : {}),
+      value: m.mode === "SUBSCRIBE" ? "对方推送" : m.mode === "UNAVAILABLE" ? "来源暂不可用" : showSeconds(m.cadence),
+      isDefault: !changes.has(`setting:${key}`), defaultText: "建监控时定", range: m.mode === "SUBSCRIBE" ? "对方一有变化就推过来，不用调" : `${showSeconds(m.floor).slice(1).trim()}到 1 天`,
       last: changes.get(`setting:${key}`) ?? null, ...(m.mode === "SUBSCRIBE" ? { pushed: true } : {}), waiting: waitingOn(key) });
   }
   const plugins: PluginRowView[] = [];

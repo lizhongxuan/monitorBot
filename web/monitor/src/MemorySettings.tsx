@@ -95,8 +95,10 @@ export function MemorySettings({ name, revoke, active = true }: { name: string; 
     <label>{isPreference ? "内容" : current && itemName(current)}<input autoFocus={!isPreference} name="prefValue" maxLength={500}
       value={draft.value} disabled={busy} placeholder={isPreference ? "例如用 CSV，带表头" : undefined}
       onChange={e => setDraft({ ...draft, value: e.target.value })} /></label>
-    {isPreference && <label>适用项目<input name="prefProject" maxLength={200} value={draft.project} disabled={busy} placeholder="留空表示全部项目"
-      onChange={e => setDraft({ ...draft, project: e.target.value })} /></label>}
+    {isPreference && <details className="memory-scope" open={!!current?.project}>
+      <summary>{draft.project.trim() ? "仅用于「" + draft.project.trim() + "」" : "适用于全部项目 · 限定项目"}</summary>
+      <label>适用项目<input name="prefProject" maxLength={200} value={draft.project} disabled={busy} placeholder="留空表示全部项目"
+      onChange={e => setDraft({ ...draft, project: e.target.value })} /></label></details>}
     <div className="mb-line memory-actions">
       <button className="compact" type="button" onClick={() => setEditing(undefined)} disabled={busy}>取消</button>
       <button className="compact mb-primary" disabled={busy || (isPreference && !draft.topic.trim()) || !draft.value.trim()}>{busy ? "保存中…" : "保存"}</button>
@@ -127,12 +129,12 @@ export function MemorySettings({ name, revoke, active = true }: { name: string; 
 
   return <div className="memory-settings mine-prefs">
     <section aria-label="我的偏好">
-      <div className="mb-line"><h2>我的偏好</h2>{data && <small>共 {data.counts.active} 条记忆生效</small>}
+      <div className="mb-line"><h2>我的偏好</h2>{!!data?.counts.active && <small>共 {data.counts.active} 条记忆生效</small>}
         {!editing && <button className="compact" onClick={() => startEdit()} disabled={busy || !data}>新增偏好</button>}
       </div>
       {feedback || (notice && <p className="mine-note" role="status">{notice}</p>)}
       {editing === "new" && form}
-      {data && !data.preferences.length && !editing && <p className="memory-empty">还没有记下偏好。可以在这里新增，也可以告诉 {name}「以后先说结论」。</p>}
+      {data && !data.preferences.length && !editing && <p className="memory-empty">还没有记下偏好。试着告诉 {name}「以后先说结论」。</p>}
       <ul className="memory-list" aria-label="偏好列表">{data?.preferences.map(renderItem)}</ul>
     </section>
     {data && (data.name || data.focus.length > 0) && <section aria-label="称呼与关注">
@@ -149,7 +151,7 @@ export function MemorySettings({ name, revoke, active = true }: { name: string; 
         </span>
       </li>)}</ul>
     </section>}
-    <DecisionHabits name={name} />
+    <DecisionHabits name={name} active={active} />
     {data && data.forgotten.length > 0 && <details className="memory-group">
       <summary>最近删除（{data.forgotten.length}）</summary>
       <ul className="memory-list">{data.forgotten.map(p => <li key={p.id}>
@@ -161,8 +163,8 @@ export function MemorySettings({ name, revoke, active = true }: { name: string; 
   </div>;
 }
 
-function DecisionHabits({ name }: { name: string }) {
-  const { data, busy, run, feedback, error } = useMemoryData<{ items: DecisionPatternView[] }>("/decisions");
+function DecisionHabits({ name, active }: { name: string; active: boolean }) {
+  const { data, busy, run, feedback, error } = useMemoryData<{ items: DecisionPatternView[] }>("/decisions", active);
   const patterns = data?.items;
   const [confirmForget, setConfirmForget] = useState<string>();
   const [openBasis, setOpenBasis] = useState<string>();
@@ -182,7 +184,7 @@ function DecisionHabits({ name }: { name: string }) {
   </li>;
 
   return <details className="memory-group">
-    <summary id="mine-row-habits">习惯决定{patterns && `（${patterns.length}）`}{!patterns && (error ? " · 读取失败" : " · 正在读取…")}</summary>
+    <summary id="mine-row-habits">习惯决定{!!patterns?.length && `（${patterns.length}）`}{!patterns && (error ? " · 读取失败" : " · 正在读取…")}</summary>
     <p className="mine-note">同类事情连续 3 次选择相同，第 4 次起 {name} 会在授权范围内沿用。</p>
     <details className="memory-rules">
       <summary>哪些情况会再问我？</summary>

@@ -8,9 +8,9 @@ import type { StoreTransaction } from "./store/types.ts";
 import { headRepository, headScope, HEAD_OBJECT, headTarget, quotesRepository } from "./github-head.ts";
 import { prepareRequest } from "./request-analysis.ts";
 import { appendAudit, listGaps, listMonitorRequests } from "./store/repositories.ts";
-import { changeSetting, SETTINGS, showSeconds, type SettingKey } from "./settings.ts";
+import { changeSetting, changeWatchCadence, SETTINGS, showSeconds, type SettingKey } from "./settings.ts";
 import { disablePlugin, enablePlugin, fieldsReadOnSource, getPlugin, manifestHash, pluginFacts, pluginMonitors, upgradeCategories, validateManifest, writeApproved, type Manifest } from "./plugins.ts";
-import { canSwitch, TOOL_LABELS, toolLabel, turnOn } from "./tool-prefs.ts";
+import { canSwitch, isOff, TOOL_LABELS, toolLabel, turnOn } from "./tool-prefs.ts";
 import type { SettingAskView } from "../../web/monitor/src/my-settings-contract.ts";
 
 export type AskKind = SettingAskView["kind"];
@@ -72,6 +72,11 @@ function view(r: AskRow): SettingAskView {
     case "cadence.change":
       said = `${r.source_words ? `你说「${r.source_words}」。` : ""}「${p.name}」现在${p.fromText}查一次，改成${p.toText}。`;
       facts = [["现在", `${p.fromText}查一次`], ["改成", `${p.toText}查一次`], ["来源多久更新", showSeconds(Number(p.freshness))]];
+      if (p.watch) {
+        said = `从${p.fromText}改为${p.toText}检查一次，可能错过中间的提交。`;
+        lines.length = 0;
+        facts = facts.slice(0, 2);
+      }
       yes = `同意改成${p.toText}`;
       break;
     case "plugin.install": case "plugin.upgrade": case "channel.add": case "channel.enable": {
@@ -206,7 +211,11 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
   }
   switch (r.kind) {
     case "budget.raise": case "cadence.change": {
-      const out = await changeSetting(tx, { key: r.kind === "cadence.change" ? "monitor.cadence_seconds" : String(p.key), value: p.to, by: "agreed",
+      const watch = r.kind === "cadence.change" && p.watch ? record(p.watch) : undefined;
+      if (watch && await isOff(tx, "setting_change")) fail(409, "修改设置的权限已关闭，未调整间隔。");
+      const out = watch ? await changeWatchCadence(tx, { id: String(watch.id), revision: String(watch.revision) },
+        Number(p.to), r.source_words, { approvedCollector: String(p.monitor) }) :
+        await changeSetting(tx, { key: r.kind === "cadence.change" ? "monitor.cadence_seconds" : String(p.key), value: p.to, by: "agreed",
         words: r.source_words, ...(r.kind === "cadence.change" ? { monitor: String(p.monitor) } : {}) });
       if (out.kind === "refused") fail(409, out.reason);
       await close(tx, id, "APPROVED");

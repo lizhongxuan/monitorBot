@@ -599,8 +599,8 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
 }
 
 /**
- * Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict.
- * soul: PLANNER_SOUL for dispatch plans (plannerOf), ROUTER_SOUL for routing (routerOf); it must be the profile's own.
+ * Concurrent attempts may create the same scoped Bot. Never take over an existing, changed Bot on a conflict.
+ * The planning, review and public research roles must each use their own verified profile.
  */
 export async function ensurePlanner(origin: string, p: Binding, soul: string = PLANNER_SOUL) {
   // A soul the profile does not expect would make a Bot verify refuses on every turn: refuse it before creating anything.
@@ -609,7 +609,8 @@ export async function ensurePlanner(origin: string, p: Binding, soul: string = P
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
-  const settings = { name: p.name, soul, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
+  const settings = { name: p.name, soul, approvalMode: "ask", toolScope: p.managed!.toolScope,
+    ...(p.managed!.guestRead ? { browser:true, browserProfile:"guest", computer:"browser" } : { browser:false }) };
   try {
     // Memory line L3: memoryEnabled is not a create setting (OpenMausBot answers 400); it is PATCHed off once made.
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });

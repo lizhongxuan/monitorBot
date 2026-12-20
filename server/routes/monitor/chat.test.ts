@@ -357,6 +357,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       [last,{state:"done",action:"unavailable",inputIds:[last]}]));
     const failed=(await get("/"+first.id)).json<ChatDetail>();
     expect(failed.messages.at(-1)).toMatchObject({role:"NOTICE",responseFailure:[last],content:"服务暂时不可用"});
+    expect(failed.messages.at(-1)?.invalidPlan).toBeUndefined();
+    for (const detail of [
+      {invalidPlan:true}, // still explains the failure after the diagnostic retention window
+      {rechecked:true,planner:[{verdict:"extra_field:text"},{verdict:"bad_field",raw:"private output"}]},
+    ]) {
+      await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET routing=$2 WHERE id=$1",
+        [last,{state:"done",action:"unavailable",inputIds:[last],...detail}]));
+      const notice=(await get("/"+first.id)).json<ChatDetail>().messages.at(-1);
+      expect(notice).toMatchObject({role:"NOTICE",invalidPlan:true,responseFailure:[last],
+        content:"模型返回的操作格式有误，未创建任务，也未更改设置。原消息已保留。"});
+      expect(JSON.stringify(notice)).not.toContain("private output");
+    }
   });
 
   it("keeps ordinary questions with the assistant and explicit local requests on the device", async () => {

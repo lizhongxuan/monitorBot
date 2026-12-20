@@ -35,7 +35,15 @@ export interface SettingAskView {
 /** Who changed a row, when, and the owner's own words (from the same changes the revoke card lists). */
 export interface ChangeMeta { by: SettingBy; at: string; words: string | null; what: string; changeKey: string | null; revoked: boolean }
 
+export type GeneralValue = number | { start: string; end: string } | null;
+export type GeneralControl =
+  | { kind: "quiet"; value: Exclude<GeneralValue, number> }
+  | { kind: "interval"; value: number; min: number; max: number }
+  | { kind: "limit"; value: number; min: number; max: number; unit: string; zero: string };
+
 export interface SettingRowView {
+  /** Server-owned units and bounds. A read-only row has no editor. */
+  control?: GeneralControl;
   key: string;
   name: string;
   value: string;

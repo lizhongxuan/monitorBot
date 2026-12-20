@@ -3,7 +3,7 @@ import { Glyph } from "./Navigation";
 import { SourceDetails } from "./SourceDetails";
 import { useRef, useState, type ReactNode } from "react";
 import { Questions, displayArgs, type QuestionRows } from "./ChatActionCard";
-import { describeAction, rawArgs } from "./action-text";
+import { describeAction, rawArgs, reviewToolLabel } from "./action-text";
 import { clock } from "./SessionNav";
 import type { ReviewContent, ReviewReceipt, TaskCommandKind, TaskCommandView, TaskReview, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
@@ -87,7 +87,7 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, i
       const result = await taskApi.review(taskId, r.id);
       if ("content" in result) { setOriginal(result.content); setLookup(""); }
       else setLookup(result.reason);
-    } catch { setLookup("暂时读不到原始记录，请收起后重新展开。"); }
+    } catch { setLookup(inList ? "暂时读不到原始记录，请关闭后再打开。" : "暂时读不到原始记录，请收起后重新展开。"); }
   }
   const denied = r.behavior === "deny";
   const issue = r.deliveryIssue;
@@ -97,24 +97,37 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, i
   const when = (at: string) => new Date(at).toLocaleString("zh-CN", { hour12: false });
   const at = inList ? r.createdAt : r.decidedAt;
   const target = r.target && "scopeGrant" in r && r.scopeGrant ? scopePreview(r.target) : r.target;
-  return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + r.headline}>
-    <div className="card-meta">
-      <span className="pill" data-tone={denied || issue || r.note ? "gray" : "green"}>{status}</span>
-      <span>{title}</span>
-      {at && <time dateTime={at} title={(inList ? "提出于 " : "处理于 ") + when(at)}>{clock(at)}</time>}
-    </div>
+  const summary = statusLabel && target ? target : r.tool ? reviewToolLabel(r.tool) : r.headline;
+  // Some old receipts store a shortened duplicate of the command in the tool field.
+  // Keep the field whenever its value isn't already available in the displayed request.
+  const toolText = details.tool?.replace(/…（已截断）$/, "");
+  const duplicateTool = inList && toolText?.startsWith("/") && (target?.includes(toolText) || r.headline.includes(toolText));
+  const badge = <span className="pill" data-tone={denied || issue || r.note ? "gray" : "green"}>{status}</span>;
+  const request = <>
     <strong className="card-title">{r.headline}</strong>
     {target && target !== r.headline && <p>{target}</p>}
     {r.answer && <p className="review-answer">你的回答 · {r.answer}</p>}
     {issue && !r.answer && <small>你选择了{denied ? (r.question ? "不回答" : "拒绝") : "允许一次"}。</small>}
     {r.note && <small>{r.note}</small>}
+  </>;
+  return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + (inList ? summary : r.headline)}>
+    <div className="card-meta">
+      {badge}
+      <span title={title}>{title}</span>
+      {at && <time dateTime={at} title={(inList ? "提出于 " : "处理于 ") + when(at)}>{clock(at)}</time>}
+    </div>
+    {inList ? <strong className="card-title">{summary}</strong> : request}
     <SourceDetails label="查看详情" openLabel="收起详情" scrollOnOpen={false} onOpen={showOriginal}>
+      {inList && <div className="review-request">
+        <div className="card-meta">{badge}<span>{title}</span></div>
+        {request}
+      </div>}
       <dl className="task-confirm-facts">
         {original && original.headline !== r.headline && <div><dt>原请求</dt><dd>{original.headline}</dd></div>}
         {details.target && details.target !== target && details.target !== details.headline &&
           !details.detail?.includes(details.target) && <div><dt>完整范围</dt><dd>{details.target}</dd></div>}
         {receipt && "revision" in r && <div><dt>任务</dt><dd>{receipt} · 第 {r.revision} 版</dd></div>}
-        {details.tool && <div><dt>工具</dt><dd><code>{details.tool}</code></dd></div>}
+        {details.tool && !duplicateTool && <div><dt>工具</dt><dd><code>{details.tool}</code></dd></div>}
         <div><dt>提出于</dt><dd>{when(r.createdAt)}</dd></div>
         <div><dt>处理于</dt><dd>{r.decidedAt ? when(r.decidedAt) : "未记录"}</dd></div>
         {lookup ? <div><dt>原记录</dt><dd role="status">{lookup}</dd></div> : details.detail &&
@@ -122,6 +135,7 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, i
             ? <div className="mb-arguments">{displayArgs(details.detail, details.tool)}</div> : <p>{details.detail}</p>}</dd></div>}
       </dl>
     </SourceDetails>
+    {inList && r.note && <small className="review-note">{r.note}</small>}
   </section>;
 }
 
@@ -191,6 +205,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   }
   const disclosure = <SourceDetails className="card-raw" label={question ? "看原话" : "查看详情"}
     openLabel={question ? "收起原话" : "收起详情"}>
+    {inList && <div className="review-request"><small>{task.title}</small><strong>{headline}</strong></div>}
     <dl className="task-confirm-facts">
       {actionFacts()}
       <div><dt>执行者</dt><dd>{exec}</dd></div>

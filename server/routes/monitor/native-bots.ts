@@ -77,6 +77,10 @@ export const kiroUnavailable=(reason?:string)=>"读不到 Kiro 的模型列表"+
  * waitKiroMs: how long a caller may wait for a first Kiro read (0: never).
  */
 const kinds=new Map<string,string>();
+const lightModels=new Map<string,Set<string>>();
+export function supportsLowEffort(origin:string, instanceId:string, model:string) {
+  return lightModels.get(origin+"\n"+instanceId)?.has(model) === true;
+}
 /**
  * Tool final audit P2-5: an instance's engine kind, as the executor reports it (GET /api/instances driverKind).
  * The last kind read is kept, so an executor that is briefly unreachable does not flip what the planner expects.
@@ -84,7 +88,11 @@ const kinds=new Map<string,string>();
 export async function driverKindOf(origin:string,instanceId:string):Promise<string|undefined> {
   try {
     const {instances}=await native<{instances:Instance[]}>(origin,"instances");
-    for(const i of instances)if(typeof i.driverKind==="string")kinds.set(origin+"\n"+i.instanceId,i.driverKind);
+    for(const i of instances)if(typeof i.driverKind==="string") {
+      const key=origin+"\n"+i.instanceId;
+      kinds.set(key,i.driverKind);
+      lightModels.set(key,new Set(i.models?.options?.filter(m=>m.effortLevels?.includes("low")).map(m=>m.id)));
+    }
   } catch { /* keep the last kind read */ }
   return kinds.get(origin+"\n"+instanceId);
 }
@@ -111,7 +119,7 @@ export async function engines(origin:string,{waitKiroMs=0,refreshKiro=false}={})
 export interface Upstream {
   mainThreadId?:string;
   id:string; name:string; approvalMode:string; soul?:string; computer?:string; browser?:boolean; browserProfile?:string;
-  busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]}; cwd?:string|null; memoryEnabled?:boolean;
+  mcpServers?:unknown[]; busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]}; cwd?:string|null; memoryEnabled?:boolean;
   modelSelection:{instanceId:string;model:string;effort?:string;variant?:string};
   tasks:{threadId:string;busy?:boolean;modelSelection?:Upstream["modelSelection"]}[];
 }
@@ -142,6 +150,7 @@ export const MONI_VOICE="称呼用主人档案里的称呼，偶尔用，不每�
 // at the start, so shippedMainPrompt still finds every earlier version and replaces it.
 export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MCP 服务 ${server}）。`+
   `进度和监控先查 task_progress、ledger_query、monitor_status、asset_health，不凭记忆、不翻本机文件。其余先 moni_find 再 moni_call。不可见就按 id 加载，如 tool::${server}::moni_find。`+
+  "多项独立只读查询用 moni_call 的 calls 数组并行，按需取用。依赖前项、写入或需确认的操作逐项执行。"+
   "交办前查 task_progress 避免重复。文件、代码和命令用 task_dispatch，message 写全目标、背景、原话、产物位置、验收和限制，title 最多16字。"+
   "主动查 task_cards，按 version 用 task_card_edit 理清问题和选项，审核只补用途。"+
   "GitHub 每日简报用 githubDailyAt，确认后读公开提交标题。data_query 仅查本机。github_watch_read 查监控，空分支跟随默认分支。切换须本人确认并读回。"+
@@ -175,13 +184,16 @@ function projectBot(b:Upstream,allowLegacy=false):BotProfile|undefined {
 // apply; instead the upstream Bot must match the registered version exactly.
 // cwd null: the planning Bot (tool registry L1) has no folder.
 // server: the sub-Bot version's own tool gateway entry (tool registry full line), when its spec has moniTools.
-export interface ManagedExpect { toolScope:{allow:string[];deny:string[]}; cwd:string|null; soulHash:string; server?:string }
+export interface ManagedExpect { guestRead?:true; toolScope:{allow:string[];deny:string[]}; cwd:string|null; soulHash:string; server?:string }
 const sorted=(a?:string[])=>[...(a??[])].sort();
 const sameScope=(b:Upstream["toolScope"],m:{allow:string[];deny:string[]})=>Array.isArray(b?.allow) &&
   JSON.stringify(sorted(b.allow))===JSON.stringify(sorted(m.allow)) && JSON.stringify(sorted(b?.deny))===JSON.stringify(sorted(m.deny));
 function managedBot(b:Upstream,m:ManagedExpect):BotProfile|undefined {
   if(!validId(b.id)||!b.modelSelection||b.approvalMode!=="ask"||b.autoApprove||b.alwaysAllow?.length)return;
-  if(b.browser!==false||b.computer!=null||(b.cwd??null)!==m.cwd)return;
+  if((b.cwd??null)!==m.cwd)return;
+  if(m.guestRead) {
+    if(b.browser!==true || b.browserProfile!=="guest" || b.computer!=="browser" || b.mcpServers?.length)return;
+  } else if(b.browser!==false||b.computer!=null)return;
   // An absent scope is every tool, never the same as an empty allow list.
   if(!sameScope(b.toolScope,m.toolScope))return;
   if(!b.soul||createHash("sha256").update(b.soul).digest("hex")!==m.soulHash)return;

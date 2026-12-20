@@ -55,6 +55,8 @@ const uuid = { type: "string", pattern: "^[0-9a-fA-F-]{36}$" };
 const pauseHours = { type: "number", minimum: 0.25, maximum: 168, description: "pause: how long at most, in hours (default 24, max 168); resumed automatically then." };
 const obj = (properties: Record<string, unknown>, required: string[] = []) =>
   ({ type: "object", ...(required.length ? { required } : {}), properties, additionalProperties: false });
+export const READ_BATCH_LIMIT = 3;
+const invocation = { name: str(48), arguments: { type: "object" } };
 
 export const REGISTRY: readonly RegistryEntry[] = [
   // ----- group 1: management (main Bot only) -----
@@ -296,11 +298,31 @@ export const REGISTRY: readonly RegistryEntry[] = [
       "Returns at most 3 tools with full input schema; run one with moni_call. 找不在上面的 MonitorBot 工具。",
     keywords: [], inputSchema: obj({ query: str(120, "What you want to do, in the owner's words or English.") }, ["query"]) },
   { no: 0, name: "moni_call", group: "meta", stage: 1, kind: "tool", roles: ["main"], risk: "read", effect: "none", resident: true,
-    description: "Run a MonitorBot tool that moni_find returned, by name, with arguments matching its input schema. 调用找到的工具。",
-    keywords: [], inputSchema: obj({ name: { type: "string", minLength: 1, maxLength: 48 }, arguments: { type: "object" } }, ["name", "arguments"]) },
+    description: "Use name + arguments for one tool. For 2–3 independent read-only tools use calls only, in result order. 并行查询。",
+    keywords: [], inputSchema: obj({ ...invocation, calls: { type: "array", minItems: 2, maxItems: READ_BATCH_LIMIT,
+      items: obj(invocation, ["name", "arguments"]) } }) },
 ];
 
 export const entry = (name: string, registry: readonly RegistryEntry[] = REGISTRY) => registry.find(t => t.name === name);
+/** No nested, native, approval or side-effecting tools, even if a caller marks them read-only. */
+function parallelRead(name: unknown, registry: readonly RegistryEntry[]) {
+  const def = typeof name === "string" && entry(name, registry);
+  return def && def.kind === "tool" && def.group !== "meta" && def.roles.includes("main") &&
+    def.risk === "read" && def.effect === "none" && !def.confirm ? def : undefined;
+}
+export function readBatch(input: unknown, registry: readonly RegistryEntry[] = REGISTRY) {
+  if (!input || typeof input !== "object" || Object.keys(input).length !== 1 || !("calls" in input)) return;
+  const { calls } = input;
+  if (!Array.isArray(calls) || calls.length < 2 || calls.length > READ_BATCH_LIMIT) return;
+  const reads: { def: RegistryEntry; args: Record<string, unknown> }[] = [];
+  for (const item of calls) {
+    if (!item || typeof item !== "object" || Object.keys(item).length !== 2) return;
+    const def = parallelRead(item.name, registry);
+    if (!def || !item.arguments || typeof item.arguments !== "object" || Array.isArray(item.arguments)) return;
+    reads.push({ def, args: item.arguments });
+  }
+  return reads;
+}
 /** The callable tools of a role (kind "tool"). */
 export const callable = (role: ToolRole, registry: readonly RegistryEntry[] = REGISTRY) =>
   registry.filter(t => t.kind === "tool" && t.roles.includes(role));

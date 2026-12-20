@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { instruction, mainInstruction, mainToolScope, verify, type Binding } from "../../routes/monitor/native-bots.ts";
 import { ensurePlanner, plannerOf, PLANNER_SOUL, retirePlanner } from "./runner.ts";
-import { ROUTER_SOUL, routerOf } from "./planner.ts";
+import { RESEARCH_SOUL, researcherOf, ROUTER_SOUL, routerOf } from "./planner.ts";
 
 interface FakeBot { [k: string]: unknown; id: string; memoryEnabled: boolean; busy: boolean }
 const CREATE_SETTINGS = new Set(["name", "soul", "approvalMode", "browser", "browserProfile", "computer", "toolScope", "cwd"]);
@@ -54,6 +54,23 @@ const main: Binding = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "moni"
 const patches = () => calls.filter(c => c.method === "PATCH");
 
 describe("L3: MonitorBot's Bots run with OpenMausBot's memory off", () => {
+  it("isolates public research by member and model, rejecting changes to its guest tools", async () => {
+    const plan = {...main, driver:"openai-compat"};
+    const worker = researcherOf(plan,"one");
+    expect(worker.id).not.toBe(main.id);
+    expect(worker.id).not.toBe(researcherOf(plan,"two").id);
+    expect(worker.id).not.toBe(researcherOf({...plan,model:"different"},"one").id);
+    await ensurePlanner(origin,worker,RESEARCH_SOUL);
+    const actual = bots.get(worker.id)!;
+    expect(actual).toMatchObject({memoryEnabled:false,computer:"browser",browserProfile:"guest",approvalMode:"ask",
+      toolScope:{allow:["mcp:browser:agent_browser_open","mcp:browser:agent_browser_read","mcp:browser:agent_browser_snapshot"],deny:[]}});
+    await ensurePlanner(origin,worker,RESEARCH_SOUL);
+    actual.mcpServers=["mail"];
+    await expect(ensurePlanner(origin,worker,RESEARCH_SOUL)).rejects.toThrow();
+    actual.mcpServers=[];
+    actual.browserProfile="owner";
+    await expect(ensurePlanner(origin,worker,RESEARCH_SOUL)).rejects.toThrow();
+  });
   it("the planner is created without memoryEnabled (a 400 otherwise) and PATCHed off right after", async () => {
     const planner = plannerOf(main, undefined, "route/t1");
     await ensurePlanner(origin, planner);

@@ -1,6 +1,7 @@
 // PA-03 browser regression: one main session with moni, editable task conversations,
 // rename, persisted drafts and request IDs, IME, keyboard, narrow screens and old links.
 // The task/session/assistant routes are mocked in the browser with the contract shapes.
+import { sessionTools } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -128,8 +129,9 @@ try {
   assert.match(body, /moni · 你的个人助理/);
   assert.doesNotMatch(body, /使用指南|今天想聊点什么|查告警|设置提醒|新对话|历史对话|置顶/);
   assert.equal(await page.locator(".mb-starters button").count(), 0);
-  // The fixture already has three tasks waiting for the owner, even before the first turn.
-  await page.getByRole("button", { name: /^审核与提问/ }).waitFor();
+  // The review tab remains available without an actionable card or a second chat view.
+  await page.locator(".mb-rail .review-tab").waitFor({ state: "attached" });
+  assert.equal(await page.locator(".mb-chat-head .conversation-tabs, .mb-chat-head [aria-label=会话设置]").count(), 0);
   assert.equal(await page.locator(".mb-side:visible,.mb-rail:visible").count(), 0);
   assert.equal(await page.locator(".mb-compose button:visible").count(), 2);
   assert.equal(await field().getAttribute("placeholder"), "交代任务或提问…");
@@ -218,8 +220,7 @@ try {
     { id: "d".repeat(32), at: Date.now() - 75000, kind: "card", title: "导出格式？", permission: false, question: true,
       answer: "answer", answerText: "用 CSV 格式", by: "monitorbot" },
     { id: "c".repeat(32), at: Date.now() - 70000, kind: "reply", text: "已安排订单导出。", final: true }] } }));
-  // Design: 上游会话 lives in the head's ⋯ (会话设置), not as its own icon.
-  await page.getByRole("button", { name: "会话设置", exact: true }).click();
+  await sessionTools(page, true);
   await page.getByRole("button", { name: "上游会话", exact: true }).click();
   const upDialog = page.getByRole("dialog", { name: "上游会话" });
   await upDialog.locator(".up-list button").first().waitFor();
@@ -264,7 +265,7 @@ try {
 
   // 20+ sub-sessions. Design round 11: the left column is moni (with the one 待回复 number) and every sub-session
   // in one list, newest first; the right column is the same recent task list as the task page.
-  await page.getByRole("button", { name: "展开会话栏" }).click();
+  if (await sideButton.isVisible()) await sideButton.click();
   await page.getByRole("button", { name: "展开详情栏" }).click();
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
@@ -435,14 +436,28 @@ try {
 
   // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
   await side.getByRole("button", { name: "Bot 设置" }).click();
-  const settings = page.getByRole("dialog", { name: "Bot 设置" });
-  await settings.getByRole("tab", {name:"主 Bot", selected:true}).waitFor();
-  await settings.getByRole("tab", {name:"子 Bot"}).click();
-  const subPanel = settings.getByRole("tabpanel", {name:"子 Bot"});
+  const settings = page.locator('.mb-dialog[data-view="Bot 设置"][open]');
+  const botId = randomUUID();
+  await page.route("**/api/monitor/managed-bots", route => route.fulfill({json:{
+    items:[{id:botId, name:"代码助手", duty:"编写代码"}],
+  }}), {times:1});
+  await page.route("**/api/monitor/managed-bots/" + botId + "/record", route => route.fulfill({json:{
+    capability:"代码助手", lessons:[], total:0, invalidated:0, retired:0,
+  }}), {times:1});
+  await settings.locator("button.bc-row").filter({hasText:"子 Bot"}).click();
+  const subPanel = page.getByRole("dialog", {name:"子 Bot", exact:true});
   await subPanel.getByText("代码助手", {exact:true}).waitFor();
   assert.match(await subPanel.innerText(), /只读/);
-  await settings.getByRole("tab", {name:"主 Bot"}).click();
-  assert.doesNotMatch(await settings.innerText(), /新建助手|切换|绑定并使用|编辑/);
+  await subPanel.getByRole("button", {name:"改进档案"}).click();
+  const archive = page.getByRole("dialog", {name:"子 Bot · 代码助手"});
+  await archive.getByRole("heading", {name:/改进档案/}).waitFor();
+  await page.keyboard.press("Escape");
+  await archive.waitFor({state:"hidden"});
+  await subPanel.getByRole("button", {name:"改进档案"}).waitFor();
+  await page.keyboard.press("Escape");
+  await subPanel.waitFor({state:"hidden"});
+  assert.doesNotMatch(await settings.innerText(), /新建助手|切换|绑定并使用/);
+  await settings.locator(".bc-profile").click();
   await settings.getByLabel("主 Bot 名称").fill("代码助手");
   await settings.getByRole("button", { name: "保存名字" }).click();
   await settings.getByText("不能与子 Bot 重名。").waitFor();
@@ -450,6 +465,8 @@ try {
   await settings.getByRole("button", { name: "保存名字" }).click();
   await settings.getByText("已保存").waitFor();
   assert.deepEqual(patches, ["小助"]);
+  await page.keyboard.press("Escape");
+  await settings.locator(".bc-profile").getByText("小助").waitFor();
   await page.keyboard.press("Escape");
   await page.getByLabel("给 小助 发消息").waitFor();
   assert.equal((await side.locator(".mb-main-entry b").innerText()).trim(), "小助");

@@ -29,7 +29,7 @@ export function ActionSummary({tool,input,who,why}:{tool:string; input:string; w
     <p className="mb-action-head">{d.headline}{d.target && <>：<b dir="auto">{d.target}</b></>}</p>
     <ul>{d.facts.map((f,i)=><li key={i} dir="auto">{f}</li>)}<li>为什么：{why}</li></ul>
     {d.after && <p className="mb-action-after">{d.after}</p>}
-    {input && <SourceDetails className="mb-arguments-fold" label={<>查看原始参数 · {tool}</>}>
+    {input && <SourceDetails className="mb-arguments-fold" reviewLabel="查看原始参数" label={<>查看原始参数 · {tool}</>}>
       <div className="mb-arguments">{displayArgs(rawArgs(input),tool)}</div></SourceDetails>}
   </div>;
 }
@@ -64,10 +64,11 @@ export function Questions({questions,locked,submit,initial,onEdit}:{questions:Qu
 }
 
 // Data supplied by a tool is text, never markup or interactive controls.
-export function ChatActionCard({action,locked,respond,who="助手",why="为了处理你刚才这条消息"}:{
-  action:ChatAction; locked:boolean; respond:(choice:ChatDecision)=>void; who?:string; why?:string;
+export function ChatActionCard({action,locked,respond,draft,who="助手",why="为了处理你刚才这条消息"}:{
+  action:ChatAction; draft?:{text?:string;rows?:QuestionRows}; locked:boolean; respond:(choice:ChatDecision)=>void; who?:string; why?:string;
 }){
-  const [answer,setAnswer]=useState("");
+  const [answer,updateAnswer]=useState(draft?.text ?? "");
+  const setAnswer=(text:string)=>{ updateAnswer(text); if(draft)draft.text=text; };
   const actionId=action.id;
   const permission=action.kind==="permission";
   const title=!permission?"需要你补充信息":"需要你决定一步操作";
@@ -81,6 +82,7 @@ export function ChatActionCard({action,locked,respond,who="助手",why="为了�
       {/* The server answers a card it cannot check by itself (R7); an old one left over can only be declined. */}
       {!action.canAllow && <p>这一步的参数不完整，没法核对，只能拒绝。拒绝后它会换个做法或说明做不了。</p>}
     </> : action.questions ? <Questions key={actionId} questions={action.questions} locked={locked}
+      initial={draft?.rows} onEdit={rows=>{ if(draft)draft.rows=rows; }}
       submit={message=>respond({actionId,behavior:"answer",message})}/> : <>
       <strong>{action.title}</strong>
       {action.detail && <p>{action.detail}</p>}

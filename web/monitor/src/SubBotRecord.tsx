@@ -5,7 +5,7 @@ import "./subbot-record.css";
 
 // Improvement records are shared by sub-Bots with the same capability.
 export function SubBotRecord({ bot, main, close, openSessions }: {
-  bot: { id: string; name: string; duty: string } | undefined; main: string; close: () => void; openSessions: (name: string) => void;
+  bot: { id: string; name: string; duty: string } | undefined; main: string; close: () => void; openSessions?: (name: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [record, setRecord] = useState<SubBotRecordView>();
@@ -25,7 +25,7 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
     const controller = new AbortController();
     setError("");
     subBotRecordApi.get(bot.id, controller.signal).then(setRecord)
-      .catch(e => { if (!controller.signal.aborted) setError(e instanceof MonitorApiError && e.status < 500 ? e.message : "暂时读不到改进档案，稍后再打开。"); });
+      .catch(e => { if (!controller.signal.aborted) setError(e instanceof MonitorApiError && e.status < 500 ? e.message : "暂时读不到改进档案。"); });
     return () => controller.abort();
   }, [bot?.id, revision]);
   useEffect(() => { setAsking(""); setStatus(""); setRecord(undefined); }, [bot?.id]);
@@ -42,14 +42,14 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
     finally { setBusy(false); }
   }
   const kind = bot?.name ?? "";
-  return <dialog ref={dialog} className="mb-dialog up-dialog sbr-dialog" aria-label={"子 Bot · " + kind} onCancel={close} onClose={() => bot && close()}>
+  return <dialog ref={dialog} className="mb-dialog up-dialog sbr-dialog" aria-label={"子 Bot · " + kind} onCancel={event => event.stopPropagation()} onClose={() => bot && close()}>
     <div className="mb-line mb-dialog-head">
       <h2>子 Bot · {kind}</h2>
       <button aria-label="关闭" onClick={close}>×</button>
     </div>
     <div className="up-body sbr-body">
-      <div className="sbr-who"><small>由 {main} 管理 · 只读</small>{bot?.duty && <p>{bot.duty}</p>}</div>
-      {error && <p className="mb-error" role="alert">{error}</p>}
+      <div className="sbr-who"><small>由 {main} 管理</small>{bot?.duty && <p>{bot.duty}</p>}</div>
+      {error && <p className="mb-error" role="alert">{error} <button className="text-link" onClick={() => setRevision(n => n + 1)}>重试</button></p>}
       {!record && !error && <p role="status">正在读取…</p>}
       {record &&
         <section className="sbr-section sbr-lessons" aria-labelledby="sbr-lessons">
@@ -70,9 +70,9 @@ export function SubBotRecord({ bot, main, close, openSessions }: {
         </section>
       }
     </div>
-    <div className="up-actions">
+    {openSessions && <div className="up-actions">
       <button onClick={() => { close(); openSessions(kind); }}>看它的子会话</button>
       <button className="mb-primary" onClick={close}>完成</button>
-    </div>
+    </div>}
   </dialog>;
 }

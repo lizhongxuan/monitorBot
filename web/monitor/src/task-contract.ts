@@ -70,6 +70,7 @@ export interface TriageRecordView {
 export interface TaskView {
   /** Public query executed in the main stream, without a second dispatch. */
   mainQuery?: boolean;
+  publicLookup?: boolean;
   /** R3 P2-3: a file changed after the pass was told; the owner has not picked which one to use (092). */
   changedAfterPass?: true;
   id: string;

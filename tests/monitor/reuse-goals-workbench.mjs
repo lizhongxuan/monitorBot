@@ -1,4 +1,5 @@
 // Browser, local mock Bot, and server share an isolated database schema.
+import { sessionTools } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -223,7 +224,7 @@ try {
   // Upstream run records moved from the old task rail to "活动与用量".
   const dialog = page.locator(".mb-task-panel[open]");
   const activity = async () => {
-    await click("会话设置");
+    await sessionTools(page, true);
     await click("活动与用量");
     await dialog.locator("[data-task]").first().waitFor();
   };
@@ -395,7 +396,7 @@ try {
   for (let n=0;n<20;n++) await post("chats/messages",{message:"你是谁？"});
   const legacy=await post("chats/messages",{message:"我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成."});
   await page.reload();
-  await page.getByRole("button", { name: "展开会话栏" }).click();
+  await sessionTools(page);
   const side = page.locator(".mb-side");
   // Design round 11: the left column is one list of every sub-session, newest first (no groups, no search).
   await side.locator(".mb-sub-row").first().waitFor();
@@ -442,7 +443,7 @@ try {
     assert.equal(await page.locator(".sub-readonly").count(),0);
     await page.waitForFunction(()=>document.activeElement?.matches(".mb-compose textarea"));
     const tabs=page.getByRole("group",{name:"子会话视图"});
-    assert.equal(await tabs.getByRole("button",{name:"审核与提问"}).count(),0);
+    assert.equal(await tabs.locator(".conversation-tabs").count(),0);
     await tabs.getByText("新会话",{exact:true}).waitFor();
     const id=new URL(page.url()).hash.slice("#chat/".length);
     assert.notEqual(id,chatId);

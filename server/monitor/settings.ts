@@ -268,29 +268,57 @@ export async function changeSetting(tx: StoreTransaction, input: { key: string; 
   return checked.value === 0 && def.zero ? { ...out, notice: `${out.notice}${def.zero}。` } : out;
 }
 
+// The planner supplies a menu position only. Bind both the initial request and
+// a later approval to the same owner, branch, running collector and revision.
+type WatchRef = { id: string; revision: string };
+export async function changeWatchCadence(tx: StoreTransaction, ref: WatchRef, seconds: number,
+  source: string | null, origin: { turnId: string } | { approvedCollector: string }): Promise<ChangeOutcome> {
+  const { pairs } = await import("./github-watch.ts");
+  // Lock an existing decision before the collector, as the approval path does.
+  if ("turnId" in origin) await tx.query(`SELECT id FROM monitor_setting_asks WHERE ${scoped}
+    AND kind='cadence.change' AND status='OPEN' AND payload->'watch'->>'id'=$4 FOR UPDATE`, [...owner(tx), ref.id]);
+  const watch = (await pairs(tx, { rules: [ref.id] }, true)).get(ref.id)?.view;
+  if (!watch?.active || !watch.ready || watch.revision !== ref.revision ||
+      ("approvedCollector" in origin && origin.approvedCollector !== watch.collectorId))
+    return { kind: "refused", reason: "这条监控已更改或停用，未调整间隔。请核对最新设置。" };
+  return changeCadence(tx, { value: seconds, by: "turnId" in origin ? "moni" : "agreed",
+    ...("turnId" in origin ? { turnId: origin.turnId } : {}), watchName: watch.repo + " · " + (watch.branch ?? "默认分支"),
+    monitor: watch.collectorId, words: words(source), watch: { id: ref.id, revision: ref.revision } });
+}
+
 async function changeCadence(tx: StoreTransaction, input: { value: unknown; by: ChangedBy; words?: string | null; monitor?: string | null; here?: string | null;
-  recent?: string[] }): Promise<ChangeOutcome> {
+  recent?: string[]; watch?: WatchRef; turnId?: string; watchName?: string }): Promise<ChangeOutcome> {
   const all = await pollMonitors(tx);
+  if ((input.watch || (input.by === "owner" && input.monitor)) && !all.some(m => m.id === input.monitor && m.mode === "POLL"))
+    return { kind: "refused", reason: "这条监控当前无法调整检查间隔。" };
   const pick = pickMonitor(all, { here: input.monitor && all.some(m => m.id === input.monitor) ? input.monitor : input.here ?? null,
     words: [input.monitor, input.words].filter(Boolean).join(" "), recent: input.recent ?? [] });
   if (pick.kind === "ask") return pick.options.length
     ? { kind: "ask", question: "哪一条？下面是定时去查的监控，对方推送的不用调：", options: pick.options.map(m => m.name) }
     : { kind: "refused", reason: "现在没有定时去查的监控，没有能调的「多久查一次」。" };
-  const m = pick.monitor;
+  const m = input.watchName ? { ...pick.monitor, name: input.watchName } : pick.monitor;
   if (pick.kind === "push") return { kind: "refused", reason: `「${m.name}」是对方推送的，一有变化就到，不用调多久查一次。` };
   const v = input.value;
   if (typeof v !== "number" || !Number.isSafeInteger(v)) return { kind: "refused", reason: "多久查一次要写成秒数，能设 10 秒到 1 天。" };
   if (v > CADENCE_MAX) return { kind: "refused", reason: `「${m.name}」最慢每 1 天查一次，${minutes(v)}超出了范围（能设 ${minutes(m.floor).slice(1)}到 1 天）。` };
   if (v < m.floor) return { kind: "refused", reason: `「${m.name}」最快${minutes(m.floor)}查一次，${minutes(v).slice(1)}不行：${m.floorReason}（能设 ${minutes(m.floor).slice(1)}到 1 天）。要改成${minutes(m.floor)}吗？` };
   const key = CADENCE + m.id;
+  // A click on an earlier proposal must never approve a different interval.
+  if (input.by !== "agreed") await tx.query(`UPDATE monitor_setting_asks
+    SET status='SUPERSEDED',resolved_at=clock_timestamp() WHERE ${scoped} AND kind='cadence.change'
+      AND object_key=$4 AND status='OPEN' AND (payload->'to' IS DISTINCT FROM to_jsonb($5::int)
+        OR payload->'watch' IS DISTINCT FROM $6::jsonb OR $5=$7)`,
+    [...owner(tx), key, v, input.watch ?? null, m.cadence]);
   if (v === m.cadence) return { kind: "unchanged", notice: `「${m.name}」已经是${minutes(v)}查一次，没有改。` };
   const name = `「${m.name}」多久查一次`;
   // D4: checking less often than the source keeps its data fresh can miss a change: that changes alert results.
   if (input.by !== "agreed" && m.freshness && v > m.freshness) {
     const { openAsk } = await import("./setting-asks.ts");
-    const id = await openAsk(tx, { kind: "cadence.change", objectKey: key, categories: ["alert.criteria.change"], title: `改「${m.name}」多久查一次：${minutes(v)}`,
-      payload: { key, monitor: m.id, name: m.name, from: m.cadence, to: v, fromText: minutes(m.cadence), toText: minutes(v), freshness: m.freshness,
+    const id = await openAsk(tx, { kind: "cadence.change", objectKey: key, categories: ["alert.criteria.change"], title: input.watch ? `调整 ${m.name} 的检查间隔` : `改「${m.name}」多久查一次：${minutes(v)}`,
+      payload: { key, ...(input.watch ? { watch: input.watch, turnId: input.turnId } : {}), monitor: m.id, name: m.name, from: m.cadence, to: v, fromText: minutes(m.cadence), toText: minutes(v), freshness: m.freshness,
         effect: `来源的数据每 ${minutes(m.freshness).slice(2)}更新，改成${minutes(v)}查一次，中间的变化可能来不及提醒你。` }, words: input.words ?? null });
+    if (input.watch) return { kind: "card", askId: id,
+      notice: `已提议将 ${m.name} 的检查间隔从${minutes(m.cadence)}改为${minutes(v)}。确认后才会生效。` };
     return { kind: "card", askId: id, notice: `「${m.name}」改成${minutes(v)}会改告警结果，要你点头，卡在主会话。` };
   }
   // D8: the change is a new collector version (written first: a refusal there leaves the setting untouched).

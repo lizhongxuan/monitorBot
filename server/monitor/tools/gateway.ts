@@ -7,7 +7,7 @@ import { appendAudit } from "../store/repositories.ts";
 import { consumeActionConfirmation, requestActionConfirmation, queryAccess } from "../authorization.ts";
 import { ensureMainSession } from "../tasks.ts";
 import type { Actor, Role } from "../domain.ts";
-import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
+import { entry, listed, readBatch, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
 import { searchTools } from "./search.ts";
 import { closeInterruptedApprovals } from "./sweeps.ts";
 import { blockTask, isOff, offTools, requestToolAccess, toolLabel } from "../tool-prefs.ts";
@@ -332,8 +332,8 @@ export interface CallOutcome { result: ToolResult; outcome: "OK" | "FAILED" | "D
 interface Pending { callId: string; def: RegistryEntry; args: Record<string, unknown>; task?: TaskContext; row: TokenRow; started: number }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const cut = (text: string) => Buffer.byteLength(text) <= MAX_RESULT_BYTES ? text
-  : Buffer.from(text).subarray(0, MAX_RESULT_BYTES - 40).toString().replace(/\uFFFD+$/, "") + "…（结果过长，已截断）";
+const cut = (text: string, bytes = MAX_RESULT_BYTES) => Buffer.byteLength(text) <= bytes ? text
+  : Buffer.from(text).subarray(0, bytes - 40).toString().replace(/\uFFFD+$/, "") + "…（结果过长，已截断）";
 
 /** Close STARTED calls of a process that is gone: an outside effect may have happened (UNKNOWN), a database one rolled back. */
 async function sweep(tx: StoreTransaction) {
@@ -385,7 +385,11 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     let tool = typeof name === "string" ? name.slice(0, 64) : "";
     let a: unknown = args;
     let via: string | null = null;
-    if (tool === "moni_call" && row.role === "main") {
+    const batch = tool === "moni_call" && isObj(args) && "calls" in args;
+    if (batch) {
+      // Never log unvalidated nested arguments (they can contain task keys).
+      a = { count: Array.isArray(args.calls) ? args.calls.length : 0 };
+    } else if (tool === "moni_call" && row.role === "main") {
       via = "moni_call";
       const o = isObj(args) ? args : {};
       tool = typeof o.name === "string" ? o.name.slice(0, 64) : "";
@@ -426,6 +430,24 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       return { done: await deny("TOKEN_REVOKED", "这个工具连接已收回，不能再用。") };
     }
     if (row.expired) return { done: await deny("TOKEN_EXPIRED", "这个工具连接已过期，不能再用。") };
+
+    if (batch) {
+      const reads = row.role === "main" && Buffer.byteLength(JSON.stringify(args)) <= MAX_ARGS_BYTES && readBatch(args, registry);
+      if (!reads || reads.some(({ def }) => row.tools && !row.tools.includes(def.name)))
+        return { done: await deny("PERMISSION_DENIED", "每批只接受 2 至 3 个相互独立、已开放的只读查询。") };
+      try {
+        for (const { def, args } of reads) checkArgs(def, "main", args);
+      } catch (e) {
+        const { code, text } = errorOf(e);
+        return { done: await deny(code, text) };
+      }
+      // Check the whole batch before any sibling starts with the same remaining allowance.
+      const used = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tool_calls
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND at>clock_timestamp()-interval '1 day'
+          AND outcome<>'DENIED' AND tool<>'moni_find'`, [...owner(tx)])).rows[0]!;
+      if (used.n + reads.length > DAILY_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", "今天剩余的调用次数不够完成这批查询。") };
+      return { reads };
+    }
 
     if (tool === "moni_find" && !via && row.role === "main") {
       const q = isObj(a) && typeof a.query === "string" ? a.query.slice(0, 120) : "";
@@ -609,6 +631,29 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
   });
   if (!first) return undefined;
   if ("done" in first) return first.done;
+  if ("reads" in first) {
+    // Release the parent connection before fan-out. Each call gets a fresh
+    // transaction, token/switch/budget checks and its own ordinary audit row.
+    const reads = first.reads;
+    const results = await Promise.allSettled(reads.map(({ def, args }) =>
+      callTool(db, env, token, "moni_call", { name: def.name, arguments: args })));
+    const parts = results.map((r, i) => {
+      const out = r.status === "fulfilled" ? r.value : undefined;
+      const ok = out?.outcome === "OK" && !out.result.isError;
+      const text = out?.result.text ?? "未取得查询回执。";
+      const part = { name: reads[i]!.def.name, ok, text };
+      // Bound the encoded size, without cutting a JSON string or dropping later siblings.
+      const limit = Math.floor((MAX_RESULT_BYTES - 64) / results.length);
+      for (let bytes = limit - 100; bytes >= 64 && Buffer.byteLength(JSON.stringify(part)) > limit; bytes = Math.floor(bytes / 2))
+        part.text = cut(text, bytes);
+      return part;
+    });
+    const allFailed = parts.every(part => !part.ok);
+    // The executor clips long tool previews. Keep the ordered receipts together
+    // ahead of any variable-length data, including the first tool's output.
+    const text = JSON.stringify({ reads: parts.map(({ name, ok }) => ({ name, ok })), results: parts.map(p => p.text) });
+    return { outcome: allFailed ? "FAILED" : "OK", result: { text, ...(allFailed ? { isError: true } : {}) } };
+  }
   return runOutside(db, env, scope, first.pending, handlers);
 }
 

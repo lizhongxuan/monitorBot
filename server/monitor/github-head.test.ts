@@ -1,4 +1,4 @@
-import { describe,expect,it } from "vitest";
+import { describe,expect,it,vi } from "vitest";
 import { advertisedHead, HEAD_OBJECT, headManifest, headRepository, headScope, headTarget, validBranch } from "./github-head.ts";
 import { readSource, validateManifest } from "./plugins.ts";
 import { bindWork,readChoice } from "../routes/monitor/turn-decision.ts";
@@ -60,6 +60,21 @@ describe("GitHub public branch source",()=>{
     expect((await readDigest(target,undefined,read([row(sha)]),now+86400001)).label).toContain("没有新提交");
     for (const bad of [null,[],[{}],[row(previous)],[row(sha),row(sha)]])
       await expect(readDigest(target,undefined,read(bad),now)).rejects.toThrow("没有读到完整");
+  });
+
+  it("keeps a commit arriving during the first public read, but excludes future timestamps",async()=>{
+    const {readDigest}=await import("./github-digest.ts");
+    const start=Date.parse("2026-12-20T00:58:00Z");
+    const clock=vi.spyOn(Date,"now").mockReturnValue(start);
+    const row=(id:string,ms:number)=>({sha:id,commit:{message:"更新",committer:{date:new Date(start+ms).toISOString()}}});
+    try {
+      const edition=await readDigest({repo,branch,at:"09:00"},undefined,async url=>{
+        clock.mockReturnValue(start+1000);
+        return {status:200,text:async()=>url.startsWith("https://github.com/") ? refs :
+          JSON.stringify([row(sha,500),row("e".repeat(40),5000)])};
+      });
+      expect(edition.commits).toEqual([{sha,title:"更新"}]);
+    } finally { clock.mockRestore(); }
   });
 
   it("requires a valid, bounded citation from the isolated summary model",async()=>{

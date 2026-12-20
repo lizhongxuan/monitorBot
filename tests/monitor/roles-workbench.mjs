@@ -2,6 +2,7 @@
 // "这条判不了" card with its three ways out, every triage as one standing 核查助手 · 细查记录 row, and moni's answer in a
 // sub-session with its quoted source and 「不对」. Task, triage and proxy-answer routes are mocked with the contract
 // shapes; the server and login are real. MONITOR_D23_SHOTS=<dir> also saves 360/760/1024 light and dark screenshots.
+import { reviewTab, reviewDetails } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -101,7 +102,7 @@ try {
   const side = page.locator(".mb-workspace > .mb-side");
 
   // D2: the UNKNOWN triage is one 待回复 card with three ways out; the RISK one is not a card.
-  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(page)).click();
   const card = page.locator(".triage-cards .task-confirm");
   await card.first().waitFor();
   // The welcome turns into the conversation once the main session loads (the card remounts): wait for exactly one.
@@ -111,9 +112,10 @@ try {
   assert.match(await card.innerText(), /这条判不了[\s\S]*澄清[\s\S]*测试报告停在 09:10，找不到新的[\s\S]*你来定算不算风险/);
   // The welcome turns into the conversation once the main session loads, so wait for each button rather than count once.
   for (const name of ["算有风险，提醒我", "算正常", "去补查报告"]) await card.getByRole("button", { name, exact: true }).waitFor();
-  await card.getByText("看细查经过").click();
-  assert.match(await card.innerText(), /规则判不了：最新测试报告停在 09:10[\s\S]*找了测试目录和构建记录/);
+  const investigation = await reviewDetails(page, card, "看细查经过");
+  assert.match(await investigation.innerText(), /规则判不了：最新测试报告停在 09:10[\s\S]*找了测试目录和构建记录/);
   if (shots) await page.screenshot({ path: shots + "/1440-main-unknown.png" });
+  await page.keyboard.press("Escape");
   await card.getByRole("button", { name: "算正常" }).dblclick();
   await card.getByText("已答「算正常」").waitFor();
   assert.deepEqual(decided, [{ id: uid(402), choice: "pass" }], "a double click decides once");
@@ -151,18 +153,19 @@ try {
   // An answered question stays in the list as a read-only receipt.
   await side.getByRole("button", { name: "主会话 · moni" }).click();
   await page.getByLabel("给 moni 发消息").waitFor();
-  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(page)).click();
   await card.locator(".task-picked").waitFor();
   assert.equal(await card.locator(".mb-options").count(), 0);
   // 360 / 760 / 1024, light and dark, with the card waiting again: nothing overflows; the cards follow the system colours.
   triage[1].ownerChoice = null;
   await page.reload();
-  await page.getByRole("button", {name:/^审核与提问/}).click();
+  await (await reviewTab(page)).click();
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
     for (const width of [360, 760, 1024]) {
       await page.setViewportSize({ width, height: 860 });
-      await page.getByLabel("给 moni 发消息").waitFor();
+      await page.locator(".mb-chat-head").waitFor();
+      if (width <= 760) await (await reviewTab(page)).click();
       await card.waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${scheme} ${width}`);
       if (scheme === "dark") assert.notEqual(await card.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)", "dark card");

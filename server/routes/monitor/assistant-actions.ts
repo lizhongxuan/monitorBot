@@ -11,6 +11,7 @@ import { checkedPaths, type FileCheck } from "../../monitor/task-files.ts";
 import { independentInput, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
 import { githubWatches } from "../../monitor/github-watch.ts";
+import { invalidPlanSql, INVALID_PLAN_NOTICE } from "./planner-output.ts";
 import { offerDigest } from "../../monitor/github-digest.ts";
 import { branchLabel, HEAD_OBJECT, headManifest, headScope, quotesRepository } from "../../monitor/github-head.ts";
 import { requestInstall } from "../../monitor/setting-asks.ts";
@@ -356,7 +357,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
           if (sameChat) refs.push({kind:"task",id:active.id,title:active.title});
           lines.push(no(i)+name+(active.status==="PAUSED" ? "的简报已暂停，可在任务中继续。" :
             "已安排每天 "+active.at+"（北京时间）发简报到"+(sameChat?"这里。":"原会话。")+
-            (active.ok ? "" : "上次读取未成功。"))+(active.at!==target.at ? "原时间未改动。" : ""));
+            (active.ok===null ? "等待首次完整检查。" : active.ok ? "" : "上次读取未成功。"))+(active.at!==target.at ? "原时间未改动。" : ""));
         } else if (!proposal) {
           lines.push(no(i)+name+"的数据源未启用，请先在监控里核对。简报尚未开启。");
         } else {
@@ -515,7 +516,7 @@ async function masked(tx:StoreTransaction,chat:string) {
 export async function recentConversation(tx:StoreTransaction,chat:string,id:string,onlyMissing=false) {
   const s=tx.scope;
   const hidden=await masked(tx,chat);
-  const rows=await tx.query<{id:string;said:string;answer:string|null;clarifying:boolean;pending_question:boolean;in_thread:boolean;viewed_file:MessageQuote|null}>(`
+  const rows=await tx.query<{id:string;said:string;answer:string|null;clarifying:boolean;pending_question:boolean;in_thread:boolean;viewed_file:MessageQuote|null;refs:ChatReference[];invalid_plan:boolean;expired:boolean}>(`
     WITH recent AS (
       SELECT id FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
         AND seq<(SELECT seq FROM monitor_chat_turns WHERE id=$5 AND chat_id=$4)
@@ -529,7 +530,8 @@ export async function recentConversation(tx:StoreTransaction,chat:string,id:stri
           AND response.user_id=$3 AND response.chat_id=$4 AND response.seq>q.seq AND response.routing->'usedTurns' ? q.id::text)
         ORDER BY q.seq DESC LIMIT 4
     )
-    SELECT id,message AS said,CASE WHEN routing->>'action' IN ('timeout','unavailable') THEN NULL ELSE answer END AS answer,
+    SELECT id,message AS said,refs,${invalidPlanSql} AS invalid_plan,created_at<=now()-interval '24 hours' AS expired,
+      CASE WHEN routing->>'action' IN ('timeout','unavailable') THEN NULL ELSE answer END AS answer,
       id IN (SELECT id FROM questions) AS pending_question,native_run IS NOT NULL AS in_thread,routing->'viewedFile' AS viewed_file,
       (routing->>'action'='clarifying' AND seq=(
         SELECT max(seq) FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
@@ -542,11 +544,27 @@ export async function recentConversation(tx:StoreTransaction,chat:string,id:stri
   // Decisions handled locally do not exist in the native model's thread.
   const history=rows.rows.reverse().map(t=>hidden.has(t.id) ? {...t,said:FORGOTTEN_TURN,answer:t.answer && FORGOTTEN_TURN} : t);
   const start=onlyMissing ? history.findLastIndex(t=>t.in_thread)+1 : 0;
-  const messages=history.slice(start).map(({said,answer,clarifying,pending_question})=>({
-    ...(pending_question ? {pendingQuestion:true} : {}),
-    ...(clarifying ? {clarifying:true} : {}),
-    said:redactSecrets(said.slice(0,pending_question ? HANDOVER_CHARS : 600)),answer:answer && redactSecrets(answer.slice(0,400))
-  }));
+  const messages=history.slice(start).map(({id,said,answer,clarifying,pending_question,refs,invalid_plan,expired})=>{
+    // A proposal is not an execution receipt. Share only the outcome, never
+    // internal identifiers, raw plans or a forgotten turn's metadata.
+    const digests=hidden.has(id) ? [] : refs.flatMap(ref=>ref.kind!=="digest" ? [] : [{
+      仓库:ref.title,分支:ref.branch,北京时间:ref.at,
+      结果:ref.taskId ? "已关联简报任务，当前状态以任务记录为准" :
+        ref.declined ? "GitHub 限制公开读取，用户选择暂不开启，未建任务" :
+        expired ? "提议已过期，未建任务" :
+        ref.limited ? "首次读取受限，原方案不能按要求交付首期，未建任务。本人可在原卡选择替代方案。确认只创建简报任务，无法解除 GitHub 的限制，也不授予读取权限。" : "仅提议，未建任务，需本人在原卡确认",
+      ...(ref.limited && !expired && (ref.limited.first==="snapshot"
+        ? {已核实:"分支及其提交编号",未取得:"提交详情，无法生成完整首期",原卡选择:["用分支记录开启（首期仅给出提交编号，下次定时再读最近24小时的提交）","暂不开启"]}
+        : {未取得:"分支记录和提交详情",原卡选择:["先安排定时读取（下次再核实分支和提交）","暂不开启"]})),
+    }]);
+    return {
+      ...(digests.length ? {每日简报回执:digests} : {}),
+      ...(invalid_plan && !hidden.has(id) ? {系统回执:INVALID_PLAN_NOTICE} : {}),
+      ...(pending_question ? {pendingQuestion:true} : {}),
+      ...(clarifying ? {clarifying:true} : {}),
+      said:redactSecrets(said.slice(0,pending_question ? HANDOVER_CHARS : 600)),answer:answer && redactSecrets(answer.slice(0,400))
+    };
+  });
   // Only an uninterrupted follow-up can reuse the last card. Keep its handle
   // separate from the dialogue shared with the model or a delegated task.
   return {messages,turnIds:history.slice(start).map(t=>t.id),viewedFile:history.at(-1)?.viewed_file};

@@ -391,6 +391,8 @@ describe("design round 11: the task list, the left list and the task page addres
   });
   it("the list row's middle line: who and the item running now; an ended task says its last result", () => {
     const latest = { actor: "代码助手", title: "写入文件", line: "src/export/orders.ts", at: "2026-12-17T10:52:00Z", status: "running" as const };
+    expect(rowLine(row("a", { status:"DONE", publicLookup:true, exec:"资料助手", work:{total:5,
+      latest:{...latest, actor:"moni", status:"done", line:"查询结果已返回主对话"}} }))).toBe("资料助手 · 查询结果已返回主对话");
     expect(rowLine(row("a", { status: "NEEDS_CONFIRM", stopped: true, work: { total: 9,
       latest: { ...latest, actor: "moni", status: "failed", title: "已停止自动返工", line: "缺少读取权限" } } }))).toBe("moni · 缺少读取权限");
     expect(rowLine(row("a", { status: "RUNNING", work: { total: 9, latest } }))).toBe("代码助手 · 写入文件");

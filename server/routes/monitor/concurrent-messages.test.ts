@@ -3,8 +3,19 @@ import { UNREAD_FILE } from "./native-run.ts";
 import { controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
-import { acceptsReview, rejectedExcerpt, rejectedService, reviewPrompt } from "./proposal-review.ts";
+import { acceptsReview, reviewVerdict, rejectedExcerpt, rejectedService, reviewPrompt } from "./proposal-review.ts";
 describe("proposal review has no ability to authorize its own actions",()=>{
+  it("keeps cadence proposals distinct from question answers, task numbers and approvals", () => {
+    const proposal={action:"github_cadence",target:2,seconds:3600,quote:"一小时"} as const;
+    expect(readChoice(JSON.stringify(proposal))).toEqual(proposal);
+    expect(readChoice(JSON.stringify({...proposal,questionTurn:3}))).toEqual({...proposal,questionTurn:3});
+    for (const invalid of [{questionTurn:0},{questionTurn:"3"},{target:0},{target:"2"},{seconds:1.1},{seconds:-1},{seconds:null},{quote:""},
+      {approval:true},{monitor:"demo/clock"},{minutes:60},{follow:{target:1}},{track:null},{action:"clarify"}])
+      expect(readChoice(JSON.stringify({...proposal,...invalid}))).toBeUndefined();
+    const prompt=reviewPrompt(proposal,[proposal.quote],{});
+    expect(prompt).toContain("监控序号");
+    expect(JSON.parse(prompt.split("\n").at(-1)!)).toMatchObject({待复核提议:proposal,本轮原话:[proposal.quote]});
+  });
   it("allows a service-only veto for a single job, never new arguments or approval",()=>{
     const job={kind:"task" as const,quote:"工作"};
     const plan={action:"work" as const,items:[job]};
@@ -25,6 +36,14 @@ describe("proposal review has no ability to authorize its own actions",()=>{
       expect(rules).not.toContain(draft.text);
       expect(rules).not.toContain(data.跟进资料.跟进复核);
     }
+  });
+  it("only allows independent answers after a complete, typed review",()=>{
+    const review={valid:true,covered:[1],independent:true};
+    expect(reviewVerdict(JSON.stringify(review),1,true)).toEqual({independent:true});
+    expect(reviewVerdict('{"valid":true,"covered":[1]}',1,true)).toEqual({independent:false});
+    expect(reviewVerdict(JSON.stringify(review),1)).toBeUndefined();
+    for(const bad of [{covered:[]},{independent:1},{action:"pause"},{valid:false}])
+      expect(reviewVerdict(JSON.stringify({...review,...bad}),1,true)).toBeUndefined();
   });
   it("requires exact coverage of the ordered original messages",()=>{
     expect(acceptsReview('{"valid":true,"covered":[1,2]}',2)).toBe(true);
@@ -82,6 +101,10 @@ describe("concurrent main Bot decisions", () => {
     expect(bindWork([{...item,kind:"task"}],"生成一张图片")).toBe(false);
   });
   it("allows only a typed read plan, never an execution override", () => {
+    const lookup = { action:"lookup", order:"desc", ack:"我来核对时间和出处。" };
+    expect(readChoice(JSON.stringify(lookup))).toEqual(lookup);
+    for (const change of [{action:"refine"},{ack:1},{ack:"x".repeat(141)},{bot:"other"},{tool:"shell"}])
+      expect(readChoice(JSON.stringify({...lookup,...change}))).toBeUndefined();
     for (const action of ["lookup", "refine"]) {
       expect(readChoice(JSON.stringify({action, order:"asc"}))).toEqual({action,order:"asc"});
       for (const invalid of [{order:"latest"},{tool:"run"},{target:1},{spec:"anything"}])

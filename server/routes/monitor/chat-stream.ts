@@ -26,6 +26,38 @@ async function frames(body: ReadableStream<Uint8Array>, consume: (frame: Frame) 
 
 // Never pass through the executor's global feed, including reasoning, tool arguments or other threads.
 export class ChatStreams {
+  // Structured replies are private. A terminal receipt only wakes the normal
+  // authenticated inspector. No event data can settle a turn or reach the UI.
+  private wakeups = new Map<string, () => void>();
+
+  watchTerminal(origin: string, turn: string, thread: string, request: string, wake: () => void) {
+    if (!thread || !request || this.wakeups.has(turn) || this.wakeups.size >= 20) return;
+    const controller = new AbortController();
+    const stop = () => {
+      if (controller.signal.aborted) return;
+      this.wakeups.delete(turn);
+      clearTimeout(timer);
+      controller.abort();
+    };
+    const timer = setTimeout(stop, 120_000);
+    timer.unref();
+    this.wakeups.set(turn, stop);
+    // Best effort, after POST. A missed frame, disconnect, queue or restart
+    // just falls back to the ordinary database poll.
+    void fetch(origin + "/api/events?screens=off", {
+      headers: { Origin: origin, Accept: "text/event-stream" }, signal: controller.signal, redirect: "error", credentials: "omit",
+    }).then(async response => {
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) return;
+      await frames(response.body, frame => {
+        if (!controller.signal.aborted && frame.kind === "message" && frame.threadId === thread &&
+            frame.message?.role === "bot" && frame.message.requestMessageId === request && frame.message.turnTerminal === true) {
+          stop();
+          wake();
+        }
+      });
+    }).catch(() => {}).finally(stop);
+  }
+
   private live = new Map<string, {
     thread: string; bind:(id:string)=>void; listen: (expected: string) => PassThrough | undefined; stop: () => void;
   }>();
@@ -125,6 +157,6 @@ export class ChatStreams {
     return thread && request && live?.thread === thread ? live.listen(request) : undefined;
   }
 
-  finish(turn: string) { this.live.get(turn)?.stop(); }
-  close() { for (const live of this.live.values()) live.stop(); }
+  finish(turn: string) { this.wakeups.get(turn)?.(); this.live.get(turn)?.stop(); }
+  close() { for (const stop of this.wakeups.values()) stop(); for (const live of this.live.values()) live.stop(); }
 }
