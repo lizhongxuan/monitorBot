@@ -362,7 +362,7 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     </section>
     </>}
     <section className="mine-block" {...panel("prefs")}>
-      {(active === "prefs" || openedPrefs) && <MemorySettings name={name}
+      {(active === "prefs" || openedPrefs) && <MemorySettings name={name} active={active === "prefs"}
         revoke={async key => { await mineApi.revoke(key); toMain(); }} />}
     </section>
     <section className="mine-block" {...panel("bot")}>

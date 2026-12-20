@@ -921,11 +921,81 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
 .mine-tabs [aria-selected=true]:after{content:"";position:absolute;bottom:0;inset-inline:0;height:2px;border-radius:2px;background:currentColor}
 .mine-tabs button:focus-visible{outline-offset:-3px}
 .mine-block[hidden]{display:none}
-#mine-panel-bot .assistant-picker{max-width:680px;gap:14px}
+.mine-wrap:has(#mine-panel-bot:not([hidden])){max-width:1020px;margin-inline:auto}
+#mine-panel-bot .assistant-picker{gap:16px}
+#bot-page-sub-panel{max-width:680px}
 #mine-panel-bot .picker-choice small{grid-template-columns:repeat(auto-fit,minmax(74px,auto));gap:4px}
 #mine-panel-bot .picker-item{padding-right:8px}
 #mine-panel-bot .picker-item>.link{white-space:nowrap}
 @media(max-width:400px){#mine-panel-bot .picker-choice small{display:flex;flex-direction:column}#mine-panel-bot .picker-choice small span+span{padding:0;border:0}}
+
+/* 主 Bot 设置与对话侧栏用同一组配置。窄抽屉与窄屏都按四组顺序阅读。 */
+.bot-config{container:bot-config / inline-size}
+.bc-profile{display:flex;align-items:center;gap:12px;padding:14px 18px;border-radius:14px;background:var(--soft)}
+.bc-profile .tile{background:var(--lavender);color:var(--brand);width:42px;height:42px}
+.bc-profile .tile svg{width:24px;height:24px}
+.bc-profile strong,.bc-profile small{display:block}
+.bc-profile strong{font-size:17px}
+.bc-profile small{font-size:13px}
+.bc-profile .actions{gap:16px;font-size:13px}
+.bc-columns,.bc-column{display:grid;align-items:start;gap:18px}
+.bc-columns{margin-top:18px}
+.bc-section>h3{margin:0 0 7px 3px;color:var(--muted);font-size:13px;font-weight:550}
+.bc-group{background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.bc-entry{position:relative}
+.bc-entry+.bc-entry:before{content:"";position:absolute;inset:0 0 auto 49px;height:1px;background:var(--line)}
+.bot-config .bc-row{display:flex;width:100%;align-items:center;gap:12px;padding:11px 16px;min-height:68px;text-align:left;list-style:none;font-size:14px;font-weight:400;line-height:1.5;color:var(--ink);border-radius:13px;margin:0}
+.bc-row::-webkit-details-marker{display:none}
+.bc-row>svg:first-child{color:var(--text);width:20px;height:20px;stroke-width:1.65}
+.bc-row>svg:last-child{color:var(--muted);width:15px}
+.bc-row strong,.bc-row small{display:block}
+.bc-row strong{font-size:15px;font-weight:550}
+.bc-row small,.bc-body small{font-size:12.5px;color:var(--muted);margin-top:3px;font-weight:400}
+.bc-row .bc-value{font-size:13px;color:var(--text);white-space:nowrap}
+.bot-config :is(button,summary).bc-row:hover,.bc-entry[open] .bc-row,.bc-entry details[open] .bc-row{background:var(--soft)}
+.bc-entry[open]>.bc-row>svg:last-child,.bc-entry details[open]>.bc-row>svg:last-child{transform:rotate(90deg)}
+.bot-config .bc-schedule .bc-row{padding-right:66px}
+.bc-schedule .mine-switch{position:absolute;top:13px;right:8px;min-height:42px;min-width:46px}
+.bc-row select,.bc-body select{flex:none;padding:5px 9px;font-size:14px;color:var(--ink);border-color:var(--line);background-color:var(--surface)}
+.bc-body,.bc-response:not(:empty){display:grid;gap:10px;padding:12px 16px 16px 48px;font-size:13px;color:var(--text);line-height:1.6}
+.bc-body textarea{min-height:86px;line-height:1.65}
+.bot-config [hidden]{display:none}
+.bot-config .bc-body .btn.primary{color:var(--surface)}
+.bc-body .actions{justify-content:start}
+.bc-response:not(:empty){display:flex;align-items:center;flex-wrap:wrap;color:var(--green);padding-top:0}
+.bc-response .link{flex:none}
+.bc-skill{padding-block:8px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--line)}
+.bc-skill small{display:block;margin:0}
+.bc-skill .link{flex:none}
+.bc-body .bc-example{border-block:1px solid var(--line);padding-block:2px 10px}
+.bc-example summary{font-size:13px;color:var(--ink)}
+.bc-example summary small{display:block}
+.bc-example p{margin-bottom:6px}
+@container bot-config (min-width:800px){
+  .bc-columns{grid-template-columns:1fr 1fr;column-gap:26px}
+  .bot-config .bc-access .bc-row{min-height:91px}
+}
+@container bot-config (max-width:540px){
+  .bc-columns,.bc-column{gap:10px}
+  .bc-columns{margin-top:10px}
+  .bc-section>h3{margin-bottom:4px}
+  .bc-profile{gap:9px;padding:9px 12px}
+  .bc-profile .tile{width:34px;height:34px}
+  .bc-profile small{font-size:12px}
+  .bc-profile .actions{flex:none;display:grid;gap:3px;justify-items:end}
+  .bot-config .bc-row{padding:6px 12px;gap:9px;min-height:46px}
+  .bc-row strong{font-size:14px}
+  .bc-row small{display:none}
+  .bc-row select{padding:5px}
+  .bc-entry+.bc-entry:before{left:41px}
+  .bc-body,.bc-response:not(:empty){padding-inline:14px}
+  .bc-schedule .mine-switch{top:2px}
+}
+@container bot-config (max-width:340px){
+  .bc-profile .tile{display:none}
+  .bc-row .bc-value{font-size:12px}
+  .bot-config .bc-row{gap:6px}
+}
 
 @media(max-width:540px){
   .mine-bar{padding:0 12px;gap:6px}
@@ -2179,6 +2249,139 @@ function selectBotTab(id){
   }
   tab.focus();
 }
+// 两个入口显示同一组配置。原型只操作本标签页的示例，读数取自相应的已有场景。
+Object.assign(paths,{
+  moon:'M20.7 14.2A9 9 0 0 1 9.8 3.3a9 9 0 1 0 10.9 10.9Z',
+  hourglass:'M5 3h14M5 21h14M7 3v3c0 3 3 4 5 6-2 2-5 3-5 6v3M17 3v3c0 3-3 4-5 6 2 2 5 3 5 6v3',
+  smile:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.01M15 9h.01',
+  brain:'M12 5a3 3 0 0 0-6 0v1a4 4 0 0 0-2 6 4 4 0 0 0 2 6 3 3 0 0 0 6 1V5a3 3 0 0 1 6 0v1a4 4 0 0 1 2 6 4 4 0 0 1-2 6 3 3 0 0 1-6 1M6 6l2 1m10-1-2 1M4 12l2-1m14 1-2-1M6 18q0-3 2-3m10 3q0-3-2-3M12 12q-2 0-3-2m3 4q2 0 3-2',
+  plug:'M9 2v6m6-6v6M5 8h14m-1 0v4a6 6 0 0 1-12 0V8m6 10v4',
+  people:'M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-2a8 5 0 0 1 16 0v2M17 3.5a4 4 0 0 1 0 7.1M19 15q3 1 3 5',
+  wrench:'M21 7a6 6 0 0 1-7.8 6.9l-7.1 7a2.1 2.1 0 0 1-3-3l7-7A6 6 0 0 1 17 3l-4 4 4 4Z',
+  book:'M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15'
+});
+const botOptions=()=>db.mine.botOptions??={upkeep:true,frequency:'每晚',idle:5,voice:''};
+const botMemoryCount=()=>window.memScenes?.counts().forgettable;
+const botMemoryLabel=()=>botMemoryCount()==null?'暂时读不到':botMemoryCount()+' 条生效';
+const upkeepReceipt=()=>'上次整理 · '+(botOptions().receipt||'今天 03:10，记忆无变化');
+const upkeepHint=()=>botOptions().upkeep?upkeepReceipt():'已停止定时整理，原有记忆保留';
+// 日常技能用一条合成的本机示例。监控技能读原有目录，依赖来源停用后不能继续显示可用。
+function botSkillList(){
+  const daily=[{name:'合并表格',needs:'改本机文件',tool:'code_write',use:'按指定列合并和去重，保留来源列。只在任务目录生成新表，原表不变。'}];
+  const checks=catalog().filter(s=>s.kind==='Skill');
+  const available=daily.filter(s=>!mineToolOff(s.tool)).length+checks.filter(s=>s.status==='可用').length;
+  const label='可用 '+available+' / '+(daily.length+checks.length);
+  const body=`<strong>日常协助</strong>
+    ${daily.map(s=>`<details class="bc-example"><summary>${esc(s.name)}<small>本机技能 · ${mineToolOff(s.tool)?'「'+esc(s.needs)+'」已关闭':'可用'}</small></summary>
+      <p>${esc(s.use)}</p>需要工具「${esc(s.needs)}」 ${link('查看工具','botJump:tools:'+s.tool)}</details>`).join('')}
+    <strong>监控核验</strong><p>核验说明不会授予工具权限。修改后，已有监控沿用原版本。</p>
+    ${checks.map(s=>`<div class="bc-skill"><span class="grow"><strong>${esc(s.name)}</strong><small>${esc(s.tag)} · ${esc(s.status)}</small></span>${link('查看 v'+skillSnapshot(s.type).v,'cap:'+s.type+':Skill')}</div>`).join('')||'<small>还没有登记监控技能。</small>'}
+    ${link('查看能力目录','goto:catalog')}`;
+  return {label,body};
+}
+function botConfigPanel(main,modelLine){
+  const c=botOptions(),m=db.mine;
+  const sources=Number(!mineSourceOff({type:'release'}))+Number(['draft','built','skip'].includes(mineStage()));
+  const channels=Number(!m.feishuOff&&m.channel==='yes'&&mineOn('chan-feishu'));
+  const enabled=MINE_TOOLS.filter(([key])=>!mineToolOff(key)).length;
+  const skills=botSkillList();
+  const group=(title,rows,cls='')=>`<section class="bc-section ${cls}"><h3>${title}</h3><div class="bc-group">${rows}</div></section>`;
+  const title=(glyph,label,hint)=>`${icon(glyph)}<span class="grow"><strong>${label}</strong><small>${hint}</small></span>`;
+  const value=(text,key='')=>`<span class="bc-value" ${key}>${text}</span>${icon('right')}`;
+  const jump=(key,glyph,label,hint,text)=>`<div class="bc-entry"><button class="bc-row" data-do="botJump:${key}">${title(glyph,label,hint)}${value(text,key==='memory'?'data-bc-memory':'')}</button></div>`;
+  const response='<div role="status" class="bc-response"></div>';
+  const plan=`<div class="bc-entry bc-schedule">
+    <details><summary class="bc-row">${title('moon','记忆维护',upkeepHint())}${value(c.upkeep?c.frequency:'已关闭')}</summary>
+      <div class="bc-body">
+        <label class="between line">整理频率<select data-bc-choice="frequency">${options(['每晚','每周一'],c.frequency)}</select></label>
+        <p>本机凌晨 3 点检查已保存的记忆，错过时开机后补一次。只核对重复记录和过期引用，不读新对话。关闭计划后，忘记的内容仍按 7 天期限清理。</p>
+        <div class="actions"><button class="btn compact" data-bc="run">立即整理</button><small>本机演示</small></div>
+        <small data-bc-receipt>${esc(upkeepReceipt())}</small>
+      </div>
+    </details>
+    <button class="mine-switch" role="switch" aria-label="记忆维护" aria-checked="${c.upkeep}" data-bc="upkeep"></button>${response}</div>`;
+  const idle=`<div class="bc-entry"><label class="bc-row">
+    ${title('hourglass','多久算长期无活动','仅在任务列表标记，不暂停任务')}
+    <select aria-label="多久算长期无活动" data-bc-choice="idle">${[3,5,7,14,0].map(d=>`<option value="${d}" ${c.idle===d?'selected':''}>${d?d+' 天':'不标记'}</option>`).join('')}</select>
+    </label>${response}</div>`;
+  const voice=`<div class="bc-entry"><details>
+    <summary class="bc-row">${title('smile','灵魂',esc(main.name)+' 的角色、语气和做事风格')}${value(c.voice?'自定义':'默认风格')}</summary>
+    <div class="bc-body">
+      <label>希望 ${esc(main.name)} 怎样协助你<textarea maxlength="300" rows="3" data-bc-voice placeholder="像同事一样和我讨论，少用术语。遇到不确定的事，把事实和推测分开说。">${esc(c.voice)}</textarea></label>
+      <small>从下一轮对话生效。不会更改工具权限、授权要求或告警规则。</small>
+      <div class="actions"><button class="btn compact primary" data-bc="voice" disabled>保存风格</button><button class="link" data-bc="default" ${c.voice?'':'hidden'}>恢复默认</button></div>
+    </div></details>${response}</div>`;
+  const memory=jump('memory','brain','记忆','称呼、偏好和关注的事',botMemoryLabel());
+  const access=jump('sources','plug','连接器','管理数据来源和通知渠道',sources+' 个来源 · '+channels+' 个渠道')+
+    `<details class="bc-entry"><summary class="bc-row">${title('people','谁可以提问','谁能向 '+esc(main.name)+' 提问或交办任务')}${value('仅你')}</summary>
+      <div class="bc-body"><strong>仅限本机本人使用</strong><p>连接数据来源、接收通知都不会开放提问权限。只有你能查看私人记忆、同意授权或叫停任务。</p></div></details>`+
+    jump('tools','wrench','工具','管理可选工具，查看常驻工具','已开启 '+enabled+' / '+MINE_TOOLS.length)+
+    `<details class="bc-entry"><summary class="bc-row">${title('book','技能','查看日常协助和监控核验方法')}${value(skills.label)}</summary>
+      <div class="bc-body">${skills.body}</div></details>`;
+  return `<div class="bot-config"><div class="bc-profile">${tile('bot','purple')}
+    <div class="grow"><strong>${esc(main.name)}</strong><small>${modelLine}</small></div>
+    <div class="actions">${link('改名与模型','botEdit')}${link('模型连接','modelConn')}</div></div>
+    <div class="bc-columns"><div class="bc-column">${group('计划',plan)}${group('事项',idle)}${group('灵魂与记忆',voice+memory)}</div>${group('访问权限',access,'bc-access')}</div>
+    </div>`;
+}
+// 只更新改动的那一行，切换计划不会覆盖尚未保存的风格。
+function changeBotOption(entry,key,next){
+  const c=botOptions(),status=entry.querySelector('.bc-response');
+  const get=s=>entry.querySelector(s);
+  const undo=key==='undo';
+  if(undo){
+    key=status.dataset.key;
+    next=JSON.parse(status.dataset.previous);
+  }
+  if(key==='run'){
+    const count=botMemoryCount();
+    if(count==null){status.textContent='暂时读不到记忆，请稍后重试。';return}
+    c.receipt=now()+'，检查了 '+count+' 条，记忆无变化';
+    get('[data-bc-receipt]').textContent=upkeepReceipt();
+    get('.bc-row small').textContent=upkeepHint();
+    save();return;
+  }
+  if(key==='default'){key='voice';next=''}
+  const previous=c[key];
+  if(previous===next)return;
+  c[key]=next;
+  let note='';
+  if(key==='voice'){
+    get('[data-bc-voice]').value=c.voice;
+    get('[data-bc="voice"]').disabled=true;
+    get('[data-bc="default"]').hidden=!c.voice;
+    get('.bc-value').textContent=c.voice?'自定义':'默认风格';
+    note=c.voice?'已保存风格，下一轮生效。':'已恢复默认风格。';
+  }else if(key==='idle'){
+    get('select').value=c.idle;
+    note=c.idle?'连续 '+c.idle+' 天无进展时只做标记，任务照常进行。':'已关闭标记，任务照常进行。';
+  }else{
+    get('select').value=c.frequency;
+    get('[role=switch]').setAttribute('aria-checked',String(c.upkeep));
+    get('.bc-value').textContent=c.upkeep?c.frequency:'已关闭';
+    get('.bc-row small').textContent=upkeepHint();
+    note=c.upkeep?'已设为'+(c.frequency==='每晚'?'每天':c.frequency)+'凌晨 3 点整理。':key==='frequency'?'已保存频率，计划仍关闭。':'已关闭定时整理，记忆仍可使用。';
+  }
+  save();
+  status.textContent=undo?'已撤回。'+note:note;
+  if(!undo){
+    status.dataset.key=key;status.dataset.previous=JSON.stringify(previous);
+    status.insertAdjacentHTML('beforeend','<button class="link" data-bc="undo">撤回</button>');
+  }else get(key==='upkeep'?'[role=switch]':key==='voice'?'textarea':'select').focus({preventScroll:true});
+}
+document.addEventListener('click',ev=>{
+  const button=ev.target.closest('button[data-bc]');
+  if(!button)return;
+  const entry=button.closest('.bc-entry'),key=button.dataset.bc;
+  changeBotOption(entry,key,key==='upkeep'?!botOptions().upkeep:entry.querySelector('textarea')?.value.trim());
+});
+document.addEventListener('change',ev=>{
+  const key=ev.target.dataset?.bcChoice;
+  if(key)changeBotOption(ev.target.closest('.bc-entry'),key,key==='idle'?Number(ev.target.value):ev.target.value);
+});
+document.addEventListener('input',ev=>{
+  if(ev.target.matches?.('[data-bc-voice]'))ev.target.closest('.bc-entry').querySelector('[data-bc="voice"]').disabled=ev.target.value.trim()===botOptions().voice;
+});
 function botSettingsContent(prefix='bot-page'){
   const showSub=prefix==='bot-page'&&botPageSub;
   const main=db.bots.find(b=>!b.sub),subs=db.bots.filter(b=>b.sub);
@@ -2188,10 +2391,7 @@ function botSettingsContent(prefix='bot-page'){
   return `<div class="assistant-picker stack">
     <div class="bot-tabs" role="tablist" aria-label="Bot 分类">${tab('main','主 Bot',!showSub)}${tab('sub','子 Bot',showSub)}</div>
     <section class="stack" role="tabpanel" id="${prefix}-main-panel" aria-labelledby="${prefix}-main" tabindex="0" ${showSub?'hidden':''}>
-    <div class="picker-item"><div class="picker-choice">${tile('chat','purple')}
-      <span class="grow"><span class="line"><strong class="truncate">${esc(main.name)}</strong></span>
-      <small><span class="truncate">${esc(engine(main))}</span><span class="truncate">${esc(model(main))}</span></small></span></div>${btn('改名与模型','botEdit','compact ghost')}</div>
-    <div class="between pair"><strong>连接设置 ↗</strong><small>管理模型服务和密钥</small></div>
+    ${botConfigPanel(main,esc(engine(main))+' · '+esc(model(main)))}
     </section>
     <section class="stack" role="tabpanel" id="${prefix}-sub-panel" aria-labelledby="${prefix}-sub" tabindex="0" ${showSub?'':'hidden'}>
     <small>由 ${esc(main.name)} 按任务分派并选择模型和思考强度。子 Bot 信息只读，可查看会话和档案。</small>
@@ -2205,6 +2405,44 @@ function botSettingsContent(prefix='bot-page'){
 }
 function assistantPicker(){
   modal('Bot 设置',botSettingsContent('bot-dialog'));
+}
+// 进入原有管理页时只在内存里记住展开项、输入和位置，返回后用新数据重画。
+let botReturn=null;
+function botJump(id,tool){
+  const drawer=dialog.open&&dialog.querySelector('.bot-config');
+  const panel=drawer||$('#mine-panel-bot .bot-config');
+  if(panel){
+    const items=[...panel.querySelectorAll('details')];
+    botReturn={drawer:!!drawer,from:location.hash,top:panel.closest('.scroll,.modal-body').scrollTop,
+      open:items.map(item=>item.open),draft:panel.querySelector('textarea').value,
+      focus:[...panel.querySelectorAll('[data-do]')].indexOf(document.activeElement)};
+  }
+  closeModal();
+  if(id==='memory'){location.hash='#memory/page/bot';return}
+  if(view!=='settings')navigate('settings','mine',id);
+  else selectMineTab(id);
+  if(id==='tools'&&tool){
+    const search=$('#mine-tool-search');
+    search.value='';search.dispatchEvent(new Event('input',{bubbles:true}));
+    mineFocusRow('tool-'+tool,true);
+  }
+}
+function returnToConfig(){
+  if(!botReturn)return;
+  const prev=botReturn;
+  if(prev.drawer&&view==='chat'&&location.hash===prev.from)assistantPicker();
+  else if(view!=='settings'||selected!=='bot')return;
+  botReturn=null;
+  const panel=dialog.open?dialog.querySelector('.bot-config'):$('#mine-panel-bot .bot-config');
+  panel.querySelectorAll('details').forEach((item,i)=>item.open=!!prev.open[i]);
+  const field=panel.querySelector('textarea');
+  field.value=prev.draft;
+  field.dispatchEvent(new Event('input',{bubbles:true}));
+  requestAnimationFrame(()=>{
+    if(!panel.isConnected)return;
+    panel.closest('.scroll,.modal-body').scrollTop=prev.top;
+    panel.querySelectorAll('[data-do]')[prev.focus]?.focus({preventScroll:true});
+  });
 }
 function subRow(r){
   // 2026-12-17 用户：每行只显示三样：会话名、时间、所属的 Bot。状态只留小圆点，不写字。
@@ -2292,7 +2530,7 @@ function botSettings(focus=''){
     <div id="botLevelNote"></div>
     <div class="row tight">${btn('保存模型','botSave','primary compact')}${link('刷新模型','close')}</div>
     <small>保存后从 ${esc(b.name)} 的下一轮开始生效；它正在做事时不能换。只改模型，不改工具、指令和审批。</small>
-    <small>默认启用已接入的全部工具，包括网页、文件、终端、技能和 MCP。实际可用范围取决于模型和本机环境，需审批的操作仍按次确认。</small>
+    <small>可在「主 Bot」的「工具」里查看开关。实际可用范围取决于授权、模型和本机环境，敏感操作仍按次确认。</small>
     <section class="stack tight bot-conn" id="botConn" tabindex="-1" aria-label="连接"><h3>连接</h3>
       <p>DeepSeek · API Key <code>sk-****abcd</code> · ${mainChat().messages.some((r,i)=>r[2]==='modelErr'&&r[3][0]==='key'&&!mainChat().retried?.[i])?'<span class="conn-bad">上次用时被拒绝（Key 无效）</span>':'能用'}</p>
       <div class="row tight">${btn('换一个 Key','close','compact')}${link('连接设置 ↗','close')}</div>
@@ -3853,11 +4091,14 @@ function workBack(){
 function taskRowHtml(r,rail){
   const open=(rail?'roleTaskOpen:':'pick:')+r.t.ref;
   const active=rail?r.t.ref===conversation().ref:r.t.ref===selected;
+  // 本稿有时间依据的静止项只有等待答复和排队。只加提示，不改阶段、顺序或计数。
+  const days=botOptions().idle;
+  const idle=days>0&&r.order>0&&(r.group==='ask'||r.status==='排队')&&Date.now()-r.order>=days*86400000;
   const line=taskStep(r,jobFor(r.t.ref)),time=r.time?.replace(/^(\d{2}:\d{2}):\d{2}$/, '$1')||'时间未知';
   return `<button class="item task-row" data-group="${r.group}" data-do="${esc(open)}" ${current(active)}>
     <span class="grow">
     <span class="line"><strong class="truncate" title="${esc(r.title)}">${esc(r.title)}</strong><time title="更新时间">${esc(time)}</time></span>
-    <span class="line"><span class="desc task-now-line" title="${esc(line)}">${esc(line)}</span>${taskBadge(r.status)}</span></span></button>`;
+    <span class="line"><span class="desc task-now-line" title="${esc(line)}">${idle?'长期无活动 · ':''}${esc(line)}</span>${taskBadge(r.status)}</span></span></button>`;
 }
 // 对话右栏与任务页共用筛选、排序和行内容，点击任务都打开同一份详情。
 function taskListHtml(all,search,rail=false){
@@ -3971,6 +4212,11 @@ function messageText(i){
   return (node?.querySelector('.bubble,.body')?.innerText||node?.querySelector('p')?.innerText||text||'').trim();
 }
 function messageBody(t,[who,text,kind,refs],i){
+  if(kind==='chat-rate-limit')return `<div role="alert">消息没发出，原话已保留。${esc(text)}</div>`;
+  // 仅最近一次仍生效的改动可在回执上编辑或撤回。
+  if(kind==='bot-memory-saved')return `<p>${esc(text)}</p><div class="actions" style="justify-content:flex-start;gap:16px">${link('管理记忆','botJump:memory')}${link('撤回','botConfigRevoke')}</div>`;
+  if(kind==='bot-tool-saved')return `<p>${esc(text)}</p><div class="actions" style="justify-content:flex-start;gap:16px">${link('管理工具','botJump:tools')}${link('撤回','botConfigRevoke')}</div>`;
+  if(kind==='bot-config-saved')return `<p>${esc(text)}</p><div class="actions" style="justify-content:flex-start;gap:16px">${link('编辑设置','botMenu:pick')}${link('撤回','botConfigRevoke')}</div>`;
   if(ROLE_KINDS.has(kind))return roleBubble(kind,refs);
   if(kind==='modelErr')return modelErrorMessage(t,refs,i);
   // 老快照的日历受阻消息已合入上一条结果，保留消息索引。
@@ -4332,7 +4578,7 @@ function selectMineTab(id,remember=true){
     document.getElementById(button.getAttribute('aria-controls')).hidden=!active;
   }
   $('.mine-page .scroll').scrollTop=0;
-  if(remember){rememberRoute();document.getElementById('mine-h-'+id).focus()}
+  if(remember){rememberRoute();document.getElementById('mine-h-'+id).focus();if(id==='bot')returnToConfig()}
 }
 function mineOpen(key){
   closeModal();navigate('settings','mine');
@@ -4780,7 +5026,7 @@ function quickResults(text){
     ...db.events.map(e=>[e.title,`${eventRow(e).desc} · ${e.id}`,`roleAnomaly:${e.id}`]),
     ...db.bots.map(b=>[b.name,b.sub?'子 Bot 信息':'主 Bot 设置','botMenu:pick']),
     ['主会话',mainBot().name,'main'],['子会话','查看全部子会话','subClear'],
-    ['技能与应用','操作','skills'],['对话文件','操作','files'],['Bot 设置','设置','mineBotSettings'],
+    ['技能与应用','操作','skills'],['对话文件','操作','files'],['Bot 设置','主 Bot 配置 · 记忆维护、长期无活动、灵魂与记忆、连接器、谁可以提问、工具与技能','mineBotSettings'],
     // 定法 21：搜「设置」「巡检」「飞书」「钥匙」都能进「设置」对应那一区。
     ['设置 · 通用','巡检间隔、多久查一次、安静时段、花钱上限','roleMineOpen:set-patrol'],
     ['设置 · 数据来源和通知渠道','GitHub、灵基、飞书 · 插件和钥匙','roleMineOpen:plugin'],
@@ -5287,10 +5533,12 @@ function rememberRoute(replace=false){
 }
 function readRoute(){
   const [key,section,id]=location.hash.slice(1).split('/');
+  if(key==='memory')return; // 记忆场景自行处理路由，打开记忆不切换主会话。
   const choices={tasks:['all','ask','run','pause','done'],desk:['todo','events'],monitors:['rules','requests','gaps','catalog'],health:['overview','notifications','audit']};
   if(!key||key==='chat'){
     navigate('chat',validatingHome&&!db.chats.some(t=>t.id===section)?undefined:section,'',false);
     if(id==='files'){rememberRoute(true);showFiles()}
+    if(botReturn?.drawer&&botReturn.from===location.hash)returnToConfig();
     return;
   }
   if(key==='tasks'){
@@ -5305,6 +5553,7 @@ function readRoute(){
     const row=location.hash.split('/')[3];
     if(row)mineFocusRow(sectionId==='tools'&&!row.startsWith('tool-')?'tool-'+row:row);
     else document.getElementById('mine-h-'+sectionId).focus({preventScroll:true});
+    if(sectionId==='bot'&&!row)returnToConfig();
     return;
   }
   const legacy={workspace:['desk',section==='events'?'events':'todo'],requests:['monitors',section==='gaps'?'gaps':'requests'],
@@ -5430,6 +5679,7 @@ function eventAnswer(e,text){
 }
 // 监控与需求共用记录；入口只决定展示哪些列。
 function sourceStatus(type){
+  if(mineSourceOff({type}))return '来源已停用';
   if(type==='connection'&&db.badCredential)return '凭证失效';
   if(type==='release'&&db.offline)return '数据中断';
   const key=specs[type].gap;
@@ -6649,7 +6899,8 @@ function action(value){
   switch(key){
     case 'botTab':return selectBotTab(id);
     case 'mineTab':return selectMineTab(id);
-    case 'mineBotSettings':return navigate('settings','mine','bot');
+    case 'mineBotSettings':botPageSub=false;return navigate('settings','mine','bot');
+    case 'botJump':return botJump(id,arg);
     case 'approveTool':{
       const card=db.roles.cards[id];
       if(!card||card.done||!MINE_TOOLS.some(([key])=>key===card.tool)||!['yes','no'].includes(arg))return;
@@ -6736,6 +6987,7 @@ function action(value){
     case 'botMenu':
       if(!id)return action('sidebar');
       return assistantPicker();
+    case 'botConfigRevoke':return roleNewRevoke();
     case 'botEdit':return botSettings();
     case 'botSave':return saveBot();
     case 'botSaveName':return saveBotName();
@@ -7383,7 +7635,7 @@ function pageHtml(){
   return `<div class="mem-page"><div class="mine-bar"><nav class="mine-tabs" aria-label="设置分类">${Object.entries(tabs).map(([k,v])=>k==='prefs'
       ?`<button aria-current="page" data-mem="noop">记住的事</button>`:`<button data-mem="real:settings/mine/${k}">${E(v)}</button>`).join('')}</nav></div>
     <div class="mem-wrap">
-      <p class="mem-sum" id="mem-sum"><span>记住 <b data-n="active">${c.active}</b> 条</span><span>从你交代过的事数出来的 <b data-n="candidate">${c.candidate}</b> 条（没用上）</span><span>忘掉的 <b data-n="forgotten">${c.forgotten}</b> 条</span></p>
+      <p class="mem-sum" id="mem-sum"><span>生效记忆 <b data-n="forgettable">${c.forgettable}</b> 条</span><span>以前的决定 <b data-n="decision">${c.decision}</b> 项</span><span>建议 <b data-n="candidate">${c.candidate}</b> 条（未生效）</span><span>已忘记 <b data-n="forgotten">${c.forgotten}</b> 条</span></p>
       <p class="mine-note">只存在这台电脑，只有你和 ${E(n)} 看得到。交出去的活只带标着「交出去的活也带」的偏好；称呼、关注和生活习惯不带。新记的用忘掉，7 天内能恢复。</p>
       <p class="mem-status" id="mem-status" role="status" tabindex="-1">${st}</p>
       ${sec('name','称呼',live('name'),`还没有。你说「叫我……」，${n} 就记在这里。`)}
@@ -7470,7 +7722,8 @@ const convOf=r=>r&&CONVS[r.conv]?r.conv:DEFAULT_CONV[r?.scene]||'main';
 function paint(opts={}){
   const r=route(),el=shell();if(!r||!el)return;
   const old=el.querySelector('.mem-page,.mem-transcript')?.scrollTop||0;
-  el.innerHTML=head(r.scene==='page')+sceneBar(r.scene)+(r.scene==='page'?`<div class="mem-body is-page">${pageHtml()}</div>`:chatHtml(r.scene));
+  const fromBot=r.scene==='page'&&r.conv==='bot';
+  el.innerHTML=head(r.scene==='page')+(fromBot?'':sceneBar(r.scene))+(r.scene==='page'?`<div class="mem-body is-page">${pageHtml()}</div>`:chatHtml(r.scene));
   document.title=SCENES.find(s=>s[0]===r.scene)[1]+' · 记忆场景 · MonitorBot';
   // 窄屏时场景栏横向滚动：把当前那一项滚到中间，别让它藏在右边。
   const bar=el.querySelector('.mem-scenebar'),cur=bar?.querySelector('[aria-current]');
@@ -7521,6 +7774,8 @@ matchMedia('(prefers-color-scheme:dark)').addEventListener?.('change',()=>route(
 load();save();show();
 // 给设计稿自检用（check-memory.js）：读状态和数字，不改上面的示例。
 window.memScenes={state:()=>JSON.parse(JSON.stringify(S)),counts,reset:()=>act('reset'),recallText,nameAnswer};
+// 直接打开 Bot 设置时，记忆示例比主页面晚初始化。
+document.querySelectorAll('[data-bc-memory]').forEach(el=>el.textContent=botMemoryLabel());
 })();
 </script>
 </body>

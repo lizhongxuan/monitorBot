@@ -106,6 +106,7 @@ export interface TaskView {
   brief?: string;
   createdAt: string;
   updatedAt: string;
+  progressAt?: string;
   // Only while status is NEEDS_CONFIRM: the one live card the owner may answer
   // from the main session with POST /tasks/:id/confirmations/:confirmation.id.
   // PA-02b: also present in any status for a pending server-side request

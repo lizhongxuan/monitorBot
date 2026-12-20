@@ -15,6 +15,7 @@ export type { ContactReading, Sensitivity };
 
 export type OwnerCard = {
   你的名字: string;
+  主会话风格?: string;
   主人的称呼?: string;
   偏好: Array<[topic: string, value: string]>;
   关注: string[];
@@ -213,12 +214,35 @@ export async function forgetById(tx: StoreTransaction, id: string): Promise<Item
   return (await forgetRows(tx, [row], {}))[0]!;
 }
 
+/** Only an explicit owner click may promote a counted topic. Never overwrite saved or forgotten choices. */
+export async function decideCandidate(tx: StoreTransaction, id: string, accept: boolean) {
+  const keys = owner(tx);
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [keys.join("/") + "/memory-focus"]);
+  const item = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND id=$4
+    AND status='candidate' AND source='records' AND kind='focus' FOR UPDATE`, [...keys,id])).rows[0]
+    ?? fail(409, "建议已改变，请刷新后查看。");
+  if (accept) {
+    const block = (await tx.query(`SELECT FROM monitor_preferences WHERE ${scoped} AND status IN ('active','forgotten')
+      AND topic=$4 AND subject_project=$5 LIMIT 1`,[...keys,item.topic,item.subject_project])).rowCount;
+    if (block) fail(409, "已有同名记忆，请在生效或最近删除的记忆中核对。");
+    if (refusalOf(item.topic,item.value,"",false)) fail(400,"这条内容不适合存为关注事项。");
+    const changed = await tx.query(`UPDATE monitor_preferences SET status='active', updated_at=clock_timestamp()
+      WHERE ${scoped} AND id=$4 AND status='candidate' AND
+      (SELECT count(*) FROM monitor_preferences WHERE ${scoped} AND kind='focus' AND status='active') < $5`, [...keys,id,MAX_FOCUS]);
+    if (!changed.rowCount) fail(409,"已有 5 项关注，请先移除一项再记下。");
+  } else {
+    await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id=$4 AND status='candidate'`,[...keys,id]);
+  }
+  await appendAudit(tx, {action: accept ? "memory.candidate.accepted" : "memory.candidate.dismissed",
+    objectType:"preference",objectId:id,outcome:"SUCCEEDED",details:{kind:item.kind}});
+}
+
 /** 「设置 · 记住的事」 (§5.3): by kind, the counted candidates, the forgotten of the last 7 days, and recall's counts. */
 export async function memoryPage(tx: StoreTransaction): Promise<MemoryPage> {
-  const rows = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND (status IN ('active','candidate')
+  const rows = (await tx.query<Row & {missing_source:boolean}>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND (status IN ('active','candidate')
       OR (status='forgotten' AND forgotten_at > clock_timestamp() - make_interval(days => $4)))
     ORDER BY coalesce(forgotten_at, updated_at) DESC, id DESC LIMIT 300`, [...owner(tx), FORGET_DAYS])).rows;
-  const item = (r: Row): MemoryItemView => ({ ...view(r), key: changeKey(r),
+  const item = (r: Row & {missing_source:boolean}): MemoryItemView => ({ ...view(r), ...(r.missing_source ? {missingSource:true} : {}), key: changeKey(r),
     ...(r.forgotten_at ? { restoreBy: new Date(r.forgotten_at.getTime() + FORGET_DAYS * 86_400_000).toISOString() } : {}) });
   const of = (status: Row["status"], kind?: MemoryKind) => rows.filter(r => r.status === status && (!kind || r.kind === kind)).map(item);
   return { name: of("active", "name")[0] ?? null, preferences: of("active", "preference"), focus: of("active", "focus"), candidates: of("candidate"),
@@ -289,12 +313,13 @@ export async function ownerCard(tx: StoreTransaction, { project = "" }: { projec
     .sort((a, b) => (b.project === project ? 1 : 0) - (a.project === project ? 1 : 0) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, CARD_PREFS);
   const forgotten = (await tx.query<Pick<Row, "kind" | "topic">>(`SELECT kind,topic FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
     ORDER BY forgotten_at DESC LIMIT 50`, owner(tx))).rows;
-  const card: OwnerCard = { 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: name.value.slice(0, NAME_CHARS) } : {}), 偏好: [],
+  const voice = (await tx.query<{voice:string}>(`SELECT voice FROM monitor_bot_settings WHERE ${scoped}`,owner(tx))).rows[0]?.voice;
+  const card: OwnerCard = { ...(voice ? { 主会话风格: voice } : {}), 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: name.value.slice(0, NAME_CHARS) } : {}), 偏好: [],
     关注: items.filter(p => p.kind === "focus").slice(0, MAX_FOCUS).map(p => p.topic), 已忘掉: [...new Set(forgotten.map(labelOf))].slice(0, 10) };
   const fill = (n: number) => {
     const kept = new Set(ranked.slice(0, n));
     card.偏好 = items.filter(p => kept.has(p)).map(p => [p.topic, p.value]);
-    return OWNER_CARD_HEAD + JSON.stringify(card);
+    return (voice ? "主会话风格只用于向本人表达，不改变任务目标、授权、工具或告警，不复制到派工内容。这次的明确要求优先。\n" : "") + OWNER_CARD_HEAD + JSON.stringify(card);
   };
   let n = ranked.length, body = fill(n);
   while (body.length > CARD_CHARS && n > 0) body = fill(--n);

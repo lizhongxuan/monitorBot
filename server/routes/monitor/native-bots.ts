@@ -315,7 +315,8 @@ function upgrade(bot:Upstream) {
 
 // choose: several model services are connected; the owner picks one in Bot 设置
 // (MonitorBot never silently picks which paid service answers).
-export type MainBotState="ok"|"offline"|"no_model"|"choose"|"disabled";
+export const MAIN_MEMORY_PENDING="主 Bot 的记忆还没切换到本机记忆库。请稍后再试，不会重复创建。";
+export type MainBotState="ok"|"offline"|"no_model"|"choose"|"disabled"|"memory_pending";
 export const MAIN_BOT_CHOOSE="本机有几个可用的模型。打开「Bot 设置」选一个模型，创建主 Bot 后就能开始。";
 /** The member's main Bot id upstream: fixed, so creating it twice finds the first one (UUID-shaped, from a hash). */
 export function mainBotUpstreamId(actor:Pick<Actor,"organizationId"|"projectId"|"userId">):string {
@@ -373,7 +374,14 @@ async function createMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,wan
   // it is taken as the main Bot, marked so, instead of failing as "no model" forever.
   const narrowed=!projectBot(bot) && mainBot(bot,{server:gatewayServer(id)},true);
   const profile:Binding|undefined=projectBot(bot) ?? (narrowed ? {...narrowed,main:{server:gatewayServer(id)}} : undefined);
-  if(!profile)return "no_model";
+  if(!profile || profile.id!==id)return "no_model";
+  // An ordinary question can be answered before the first direct execution. Keep
+  // upkeep in the owner's store from creation, even on that path. A failed
+  // registration is retryable with the same upstream id.
+  if (bot.memoryEnabled!==false) {
+    try { if (await memoryOff(origin,id)!=="off") return "memory_pending"; }
+    catch { return "memory_pending"; }
+  }
   await db.transaction(scope,async tx=>{
     const r=await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
       [actor.organizationId,actor.projectId,actor.userId,origin,profile.id,JSON.stringify(profile)]);
@@ -417,6 +425,7 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     const state=await ensureMainBot(config,db,actor,{...(instanceId?{instanceId}:{}),...(model?{model}:{})});
     if(state==="disabled")refuse(403,"此工作区未开放助手。");
     // 409, not 503: the client shows a 4xx message as it is (a 5xx becomes a generic line).
+    if(state==="memory_pending")refuse(409,MAIN_MEMORY_PENDING);
     if(state==="offline")refuse(409,MAIN_BOT_OFFLINE);
     if(state==="no_model")refuse(409,MAIN_BOT_NO_MODEL);
     if(state==="choose")refuse(409,MAIN_BOT_CHOOSE);

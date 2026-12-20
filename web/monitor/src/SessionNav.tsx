@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { DeskItem, matchesEntry, type Entry } from "./WorkViews";
-import { chatApi, MonitorApiError, MonitorConnectionError } from "./api";
+import { request, chatApi, MonitorApiError, MonitorConnectionError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { PendingView } from "./pending-contract";
@@ -236,14 +236,45 @@ export function TaskListHead({ q, setQ, heading, alerts = false, files = false, 
 }
 
 /** One list for the task page and the main and sub-session rails. */
+function useIdleMark() {
+  const [days, setDays] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    const refresh = () => {
+      if (document.hidden) return;
+      setNow(Date.now());
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      request<{ days: number }>("/api/monitor/bot-config/idle", { signal })
+        .then(result => { if (!signal.aborted) setDays(result.days); })
+        .catch(() => { if (!signal.aborted) setDays(0); });
+    };
+    refresh();
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("monitor-idle-days", refresh);
+    return () => {
+      controller?.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("monitor-idle-days", refresh);
+    };
+  }, []);
+  return (row: SubRow) => days > 0 && !row.stopped && (row.status === "NEEDS_CONFIRM" || row.status === "QUEUED")
+    && !!row.progressAt && now - Date.parse(row.progressAt) >= days * 86400000;
+}
+
 export function TaskList({ rows, q, currentTask, openRow, loaded }: {
   rows: readonly SubRow[]; q: string; loaded: boolean;
   currentTask?: string | undefined; openRow: (row: SubRow) => void;
 }) {
+  const idle = useIdleMark();
   if (!loaded) return <small role="status" className="sub-loading">正在读取任务…</small>;
   if (!rows.length) return <div className="sub-empty"><p>{q.trim() ? "没有符合条件的任务" : NO_TASKS}</p></div>;
   return rows.map(row => {
-    const meta = rowMeta(row), line = rowLine(row), time = clock(row.updatedAt);
+    const meta = rowMeta(row), line = (idle(row) ? "长期无活动 · " : "") + rowLine(row), time = clock(row.updatedAt);
     return <button key={row.id} type="button" className="task-row" data-group={meta.group} data-row={row.id}
       aria-current={row.id === currentTask ? "true" : undefined} title={row.title} onClick={() => openRow(row)}>
       <span className="sub-text"><span className="task-row-head"><strong>{row.title}</strong>

@@ -4,9 +4,9 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { forgetDecisions, listDecisions, recordDecision } from "../../monitor/memory/decisions.ts";
 import { listPreferences, restoreForgotten, savePreference, updatePreference, view } from "../../monitor/memory/preferences.ts";
-import { forgetById, memoryPage } from "../../monitor/memory/owner-memory.ts";
+import { decideCandidate, forgetById, memoryPage } from "../../monitor/memory/owner-memory.ts";
 import type { DecisionBody, PreferenceBody, PreferencePatch } from "../../../web/monitor/src/memory-contract.ts";
-import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { strictKeys } from "./tasks.ts";
 
 type Deps = { config: AppConfig; database: MonitorDatabase };
@@ -53,6 +53,15 @@ export async function registerMemoryRoutes(app: FastifyInstance, { database }: D
 
     // 「设置 · 记住的事」: by kind, the forgotten of the last 7 days, and the counts 「你记得我什么」 uses. 撤回 of a row is
     // POST /api/monitor/my-settings/revoke with the row's key (the one revoke card).
+    for (const action of ["accept","dismiss"]) {
+      routes.post<{ Params: { id: string } }>("/api/monitor/memory/items/:id/"+action, { schema: { params: idParams } },
+        async (request, reply) => {
+          if (request.headers["x-monitor-internal"] !== undefined)
+            return reply.code(403).send(errorBody("FORBIDDEN","记忆建议只能由本人决定。"));
+          await tx(request, t => decideCandidate(t, request.params.id, action === "accept"));
+          return { ok: true };
+        });
+    }
     routes.get("/api/monitor/memory/items", async request => tx(request, memoryPage));
     routes.post<{ Params: { id: string } }>("/api/monitor/memory/items/:id/forget", { schema: { params: idParams } },
       async request => ({ forgotten: await tx(request, t => forgetById(t, request.params.id)) }));

@@ -17,6 +17,7 @@ async function saving<T>(tx: StoreTransaction, work: () => Promise<T>): Promise<
 }
 
 export interface Remembered {
+  changeKey?: string;
   /** What moni says; absent when nothing was kept and nothing needs saying (the planner is asked once more). */
   answer?: string;
   saved: number;
@@ -26,7 +27,7 @@ export interface Remembered {
 }
 
 export async function rememberItems(tx: StoreTransaction, row: { id: string; chat_id: string; message: string }, items: readonly PlannedItem[]): Promise<Remembered> {
-  const said: string[] = [], receipts: string[] = [];
+  const said: string[] = [], receipts: string[] = [], keys: string[] = [];
   let saved = 0, misquoted = false;
   for (const item of items.slice(0, 3)) {
     // A missing reading never grants permission to save contact details.
@@ -36,13 +37,14 @@ export async function rememberItems(tx: StoreTransaction, row: { id: string; cha
       saved++;
       if (s.kind==="name") said.push(s.reply);
       receipts.push(s.receipt);
+      keys.push(s.key);
     }
     for (const r of out.refused) {
       if (r.why === "quote") misquoted = true;
       if (r.line && !said.includes(r.line)) said.push(r.line);
     }
   }
-  return { ...(said.length || receipts.length ? { answer: [...said, ...receipts].join("\n") } : {}), saved, misquoted, failed: false };
+  return { ...(keys.length === 1 ? { changeKey: keys[0]! } : {}), ...(said.length || receipts.length ? { answer: [...said, ...receipts].join("\n") } : {}), saved, misquoted, failed: false };
 }
 
 const FORGOT = MEMORY_LINES.forgot + "你说过的原话还在对话里。";
@@ -51,7 +53,7 @@ export async function forgetSelected(tx:StoreTransaction,row:{id:string;chat_id:
   const out=await saving(tx,()=>forget(tx,{ref,quote,chatId:row.chat_id,turnId:row.id}));
   if (!out) return { answer: "这句没忘掉，存的时候出错了。再说一次就行。", action: "forget" };
   // L1 (357ba23): a forgotten item is on the revoke card for 7 days, so the receipt's 撤回 is true.
-  if ("forgotten" in out) return { answer: [FORGOT, ...out.forgotten.map(forgotReceipt)].join("\n"), action: "forget" };
+  if ("forgotten" in out) return { ...(out.forgotten.length === 1 ? {changeKey:out.forgotten[0]!.key} : {}), answer: [FORGOT, ...out.forgotten.map(forgotReceipt)].join("\n"), action: "forget" };
   if ("ambiguous" in out) return { answer: `对得上的有好几条：${[...new Set(out.ambiguous.map(i => i.label))].join("、")}。要忘掉哪一条？`, action: "clarifying" };
   return { answer: MEMORY_LINES.none, action: "forget" };
 }

@@ -33,6 +33,7 @@ const record = (value: unknown): Record<string, unknown> =>
 /** D4 classes plus the D8-D10 categories (定法 16): anything but result_preserving needs "确认撤回". */
 export type RevokeClass = ChangeClass | "notify.recipients.change" | "access.widen" | "budget.raise";
 
+import { readBotOptions, matchesBotPatch, restoreBotPatch } from "./bot-settings.ts";
 interface Change {
   key: string; type: "preference" | "combination" | "lesson" | "proxy" | "setting" | "plugin" | "tool" | "bot"; objectId: string; what: string; by: "you" | "moni";
   /** D3: the question moni answered; taking the answer back means giving the right one in place. */
@@ -209,8 +210,9 @@ async function settingChanges(tx: StoreTransaction): Promise<Change[]> {
     let changeClass: RevokeClass = "result_preserving", effect: string | null = null;
     if (r.object_type === "setting") {
       // Only while the value is what this change set (a later change of the same setting replaced it otherwise).
-      const now = await storedSetting(tx, r.object_key);
-      if (JSON.stringify(now ?? null) !== JSON.stringify(r.after_value ?? null)) continue;
+      if (r.object_key === "bot.options") {
+        if (!matchesBotPatch(await readBotOptions(tx),r.after_value)) continue;
+      } else if (JSON.stringify(await storedSetting(tx,r.object_key) ?? null) !== JSON.stringify(r.after_value ?? null)) continue;
       const def = (SETTINGS as Record<string, { spend?: boolean; name: string }>)[r.object_key];
       if (def?.spend && Number(r.before_value) > Number(r.after_value)) {
         changeClass = "budget.raise"; effect = `撤回后${def.name}回到每天 ${String(r.before_value)}，比现在多。调高花钱上限要你点头。`;
@@ -459,7 +461,9 @@ async function applySettingChange(tx: StoreTransaction, change: Change, directio
   let trial: string | undefined;
   if (change.type === "setting") {
     const { putSetting } = await import("./settings.ts");
-    await putSetting(tx, change.objectId, (target.value ?? null) as never);
+    if (change.objectId==="bot.options")
+      await restoreBotPatch(tx,direction==="revoke"?change.after.value:change.before.value,target.value);
+    else await putSetting(tx, change.objectId, (target.value ?? null) as never);
   } else if (change.type === "tool") {
     const turnOff = target.off === true;
     if (turnOff) await tx.query(`INSERT INTO monitor_tool_prefs (organization_id,project_id,user_id,tool,off_by) VALUES ($1,$2,$3,$4,'owner') ON CONFLICT DO NOTHING`,
@@ -547,7 +551,7 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
     const type = row.object_type as "setting" | "tool" | "plugin";
     const before = record(row.before_value), after = record(row.after_value);
     // Only while the object is still where the revoke put it.
-    if (type === "setting") {
+    if (type === "setting" && row.object_id!=="bot.options") {
       const { storedSetting } = await import("./settings.ts");
       if (JSON.stringify(await storedSetting(tx, row.object_id) ?? null) !== JSON.stringify(before.value ?? null)) fail(409, "这一项后来又改过了，不能恢复。");
     }

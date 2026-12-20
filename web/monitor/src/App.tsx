@@ -1583,7 +1583,7 @@ export function App() {
           ...found.bots.map(b=>({id:"bot:"+b,title:b,kind:"Bot",detail:"子 Bot 信息",target:openBotSettings})),
           {id:"open:main",title:"主会话",kind:"会话",detail:assistantName,target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_MAIN));}},
           {id:"open:subs",title:"子会话",kind:"会话",detail:"查看全部子会话",target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_SESSIONS));}},
-          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"操作",target:openBotSettings},
+          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"主 Bot 配置 · 记忆维护、多久算长期无活动、灵魂与记忆、连接器、谁可以提问、工具、技能",target:openBotSettings},
         ] : []),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「设置」.
         ...(canChat ? [

@@ -63,6 +63,7 @@ export interface SubRow {
   stopped?: boolean;
   summary: string;
   updatedAt: string;
+  progressAt?: string;
   attempt?: number;
   revision?: number;
   readOnly: boolean;
@@ -316,6 +317,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     const activity = t.work?.latest ? later(t.updatedAt, t.work.latest.at) : t.updatedAt;
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
       exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: stop || t.summary, ...(stop ? { stopped:true } : {}),
+      ...(t.progressAt ? {progressAt:t.work?.latest ? later(t.progressAt,t.work.latest.at) : t.progressAt} : {}),
       updatedAt: old ? later(activity, old.updatedAt) : activity, attempt: t.attempt, revision: t.revision,
       readOnly: t.owner.kind !== "sub" || !t.sessionId, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),

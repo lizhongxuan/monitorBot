@@ -40,6 +40,7 @@ export type PreferencePatch = Partial<PreferenceBody>;
 export interface MemoryCounts { active: number; name: number; preference: number; focus: number; forgotten: number; candidate: number }
 /** One row on 「设置 · 记住的事」. key: its last change, for 撤回 (POST /api/monitor/my-settings/revoke). */
 export interface MemoryItemView extends PreferenceView {
+  missingSource?: boolean;
   key: string;
   /** A forgotten row: the last moment 恢复 still works. */
   restoreBy?: string;

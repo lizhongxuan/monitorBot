@@ -38,7 +38,7 @@ import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
 import { mineHash } from "./my-settings-contract";
-import { MySettings, SettingAskCards, useSettingAsks } from "./MySettings";
+import { mineApi, MySettings, SettingAskCards, useSettingAsks } from "./MySettings";
 import {
   commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, stoppedReason, type CardModel, type SeenCard,
 } from "./task-control";
@@ -262,6 +262,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const failedAction = (text: string, e: unknown) => <>
     {text}<SourceDetails label="查看详情">{errorText(e)}</SourceDetails>
   </>;
+  const [reversing,setReversing] = useState<string>();
   const [notice, setNotice] = useState<{ text: string }>();
   useEffect(() => {
     if (!notice) return;
@@ -380,6 +381,12 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   }) : [];
   const taskCardCount = cards.filter(m => m.kind === "live" && !m.expired).length;
   const [revokeCards, setRevokeCards] = useState<RevokeCardView[]>([]);
+  const recentEdit = isMain ? chat?.messages.findLast(m => !!m.configChange)?.configChange : undefined;
+  const editReversed = !!recentEdit && revokeCards.some(card =>
+    card.items.some(item => item.key === recentEdit && (item.revokedAt || item.gone)));
+  useEffect(() => {
+    if (recentEdit) window.dispatchEvent(new Event("monitor-idle-days"));
+  }, [recentEdit, editReversed]);
   const { items: settings, load: loadSettings } = useSettingAsks(isMain || page === "tasks", chat?.messages.at(-1)?.id);
   const settingsCount = settings.filter(a => a.status === "OPEN").length;
   const access = isMain ? settings.filter(a => a.kind === "tool.blocked") : [];
@@ -809,7 +816,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           const message = unknown ? "还没确认发出去。重试会沿用原请求。" :
             refresh ? LEGACY_SEND_REJECTED :
             checkConnection ? "本机助手服务未连接，消息没发出。" :
-            failedAction(e.status === 429 ? "发送太频繁，请稍后再试。" : "这条消息没发出，请检查后再试。", e);
+            e.status === 429 ? "消息没发出，原话已保留。" + e.message :
+            failedAction("这条消息没发出，请检查后再试。", e);
           setSendError({ key, requestId: sentId, checkConnection, message });
         }
         void refreshAssistantStatus();
@@ -1642,7 +1650,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     });
   }
   // A direct settings link may have a session summary but no open conversation.
-  const botSettings = <BotSettings name={name} save={saveAssistantName} subs={subs} pickBot={pickBot}
+  const styleDraft = useRef<import("./BotConfig").StyleDraft | undefined>(undefined);
+  const botSettings = <BotSettings styleDraft={styleDraft} visible={botTabActive || drawer==="Bot 设置"} onLeave={()=>{if(drawer==="Bot 设置")close()}} name={name} save={saveAssistantName} subs={subs} pickBot={pickBot}
     nativeBot={(isMain ? chat?.nativeBot : undefined) ?? data.mainNativeBot} />;
   useEffect(()=>{
     if (!reviewTargetId || !isMain || page!=="chat" || !visible) return;
@@ -1769,7 +1778,24 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                       const item=notes.receipts.get(m.id);
                       if (item) void notes.read(item);
                     }}>查看简报安排</a>
-                  </section> : m.role === "ASSISTANT" ? assistantReply(m.id, m.content) : m.attachment ? <>
+                  </section> : m.role === "ASSISTANT" ? <>{assistantReply(m.id,
+                    // Single-memory receipts include the plain-text action for non-interactive clients.
+                    m.configChange?.startsWith("preference:") && m.content.endsWith(" · 撤回")
+                      ? m.content.slice(0, -" · 撤回".length) : m.content)}
+                    {m.configChange && m.configChange === recentEdit && !editReversed && <div className="bc-receipt">
+                      {m.configChange.startsWith("preference:") ? <a className="text-link" href={mineHash("prefs")}>管理记忆</a>
+                        : m.configChange.startsWith("tool:") ? <a className="text-link" href={mineHash("tools")}>管理工具</a>
+                        : <button className="text-link" onClick={()=>open("Bot 设置")}>编辑设置</button>}
+                      <button className="text-link" disabled={!!reversing} onClick={async()=>{
+                        setReversing(m.id);
+                        try {
+                          await mineApi.revoke(m.configChange!);
+                          await toMain();
+                        } catch(e){setNotice({text:e instanceof Error?e.message:"暂时无法读取这次修改。"})}
+                        finally{setReversing(undefined)}
+                      }}>{reversing===m.id?"正在核对…":"撤回"}</button>
+                    </div>}
+                  </> : m.attachment ? <>
                   <button className="chat-file" onClick={()=>openFile({id:m.attachment!.id,name:m.attachment!.name})}>
                     <Icon name="paperclip"/><span>{m.attachment.name}</span>{m.attachment.missing&&<small>仅有记录</small>}
                   </button>{m.content.replace("附件 · "+m.attachment.name+"\n","")}

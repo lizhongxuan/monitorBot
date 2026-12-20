@@ -7,6 +7,7 @@ import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract"
 import { botLoad } from "./sessions";
 import { SubBotRecord } from "./SubBotRecord";
 import "./upstream.css";
+import { BotConfigPanel, type StyleDraft } from "./BotConfig";
 
 const directoryPath = "/api/monitor/chats/bots";
 
@@ -49,7 +50,9 @@ export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engi
 // what they run on, read-only. UI P0-2: without a main Bot, the owner creates one here.
 const botTabs = [["main", "主 Bot"], ["sub", "子 Bot"]] as const;
 
-export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
+export function BotSettings({ name, save, nativeBot, subs, pickBot, styleDraft, visible=true, onLeave=()=>{} }: {
+  visible?:boolean; onLeave?:()=>void;
+  styleDraft: {current:StyleDraft | undefined};
   name: string; save: (name: string) => Promise<void>; nativeBot: string | undefined;
   subs: { name: string; live: number; paused?: number; total: number }[]; pickBot: (name: string) => void;
 }) {
@@ -145,6 +148,16 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
     </div>
     <section className="bot-settings" role="tabpanel" id={prefix + "main-panel"} aria-labelledby={prefix + "main"}
       tabIndex={0} hidden={active !== "main"}>
+      <BotConfigPanel styleDraft={styleDraft} botId={profile?.id} name={name} active={visible && active==="main"} onLeave={onLeave}>
+      <details className="bc-identity" open={!profile || unreachable}>
+        <summary className="bc-profile"><span className="bc-avatar" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M10 3q1 8 8 9-7 1-8 9-1-8-8-9ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5"/></svg>
+        </span><span className="bc-label"><strong>{name}</strong>
+          <small>{profile ? engineName(engine?.name??profile.instanceId)+" · "+modelName(profile.model,engine?.models.find(m=>m.id===profile.model)?.label) : unreachable?"暂时读不到模型":directory?"未配置主 Bot":"读取中"}</small>
+        </span><span className="bc-action">改名与模型
+          {directory?.settings && <a href={directory.settings} target="_blank" rel="noreferrer" title="管理模型服务和密钥">模型连接设置 ↗</a>}
+        </span></summary>
+        <div className="bc-editor">
       <form className="bot-name" onSubmit={e => { e.preventDefault(); void submit(); }}>
         <label>主 Bot 名称<input name="assistantName" maxLength={32} value={draft} placeholder="moni" disabled={busy}
           onChange={e => { setDraft(e.target.value); setSaved(false); }} /></label>
@@ -161,7 +174,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
               {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
             <button className="mb-primary" disabled={creating} onClick={() => void create()}>{creating ? "正在创建…" : "创建主 Bot"}</button>
             {createError && <p className="mb-error" role="alert">{createError}</p>}
-          </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
+          </> : <small>本机助手服务还没有可用的模型。先在顶部的模型连接设置里添加模型的 API Key。</small>}
         </div>
         : profile && model ? <div className="bot-model">
           <div className="bot-model-fields">
@@ -194,10 +207,9 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
           <div><dt>模型服务</dt><dd>{directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
           <div><dt>模型</dt><dd>{directory?.items.length ? "—" : "默认模型"}</dd></div>
         </dl>}
-      {directory?.settings && <div className="bot-connections">
-        <a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a>
-        <small>管理模型服务和密钥</small>
-      </div>}
+        </div>
+      </details>
+      </BotConfigPanel>
     </section>
     <section className="bot-settings" role="tabpanel" id={prefix + "sub-panel"} aria-labelledby={prefix + "sub"}
       tabIndex={0} hidden={active !== "sub"}>

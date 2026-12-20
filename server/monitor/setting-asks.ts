@@ -443,5 +443,6 @@ export async function requestDisable(tx: StoreTransaction, pluginId: string, wor
   const monitors = await pluginMonitors(tx, p);
   const askId = await openAsk(tx, { kind: "plugin.disable", objectKey: pluginId, categories: ["alert.criteria.change"], title: `停用 ${p.name} 插件`,
     payload: { name: p.name, monitors, effect: monitors.length ? `${monitors.join("、")}不再提醒你，显示「数据中断」` : "以后读不到这个来源的数据" }, words });
-  return { notice: `停用 ${p.name} 会让监控不再提醒，要你点头，卡在主会话。停用只能是你的意思。`, askId };
+  const impact = monitors.length ? `依赖它的 ${monitors.length} 项监控将无法继续提醒` : "目前没有监控依赖它";
+  return { notice: `「${p.name}」仍在使用。${impact}，请在确认卡上决定是否停用。`, askId };
 }

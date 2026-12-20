@@ -1,3 +1,4 @@
+import { parseConfig, type ConfigChoice } from "./conversation-settings.ts";
 import { readQuestionCard } from "../../monitor/ledger/question-card.ts";
 import type { QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
 import { validRowPolicy, type RowPolicy } from "../../monitor/managed-bots/selection-input.ts";
@@ -155,6 +156,7 @@ type Decision =
   // Memory L2 (7.1, l2-probes): the forget part of a message that also hands work over; the server does it next to the work.
   | { action:"work"; items:WorkItem[]; track?:ReuseWatch; invalidTrack?:true; forget?:ForgetPart[] }
   | { action:"chat" | "inspect" | "preference" | "revoke" | "retry" | "recall" }
+  | ConfigChoice
   | { action:"list"; next?:true }
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
   | { action:"remember"; items:PlannedItem[] }
@@ -183,6 +185,7 @@ export function readChoice(raw: string): Choice | undefined {
   try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return; }
   if (!value || typeof value!=="object" || Array.isArray(value)) return;
   const record=value as Record<string,unknown>;
+  if(["configure","source_off","tool_off","config_read"].includes(String(record.action)))return parseConfig(record);
   // A decision has its own protocol action. Publish its response in the same
   // transaction as the quoted change, using the normal answer path.
   if (record.action==="choose" || record.action==="detach") {
@@ -315,6 +318,7 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
 
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
+  configure:["patch","quote","ack"],config_read:[],source_off:["source","quote"],tool_off:["tool","quote","ack"],
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
   superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],

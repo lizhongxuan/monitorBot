@@ -226,8 +226,8 @@ const COLS = `id, kind, name, version, manifest, manifest_hash AS "manifestHash"
   approved_hash AS "approvedHash", credential_ref AS "credentialRef", installed_by AS "installedBy", installed_at AS "installedAt",
   last_read_at AS "lastReadAt", capability_id AS "capabilityId"`;
 
-export async function getPlugin(tx: StoreTransaction, id: string): Promise<PluginRow | undefined> {
-  return (await tx.query<PluginRow>(`SELECT ${COLS} FROM monitor_plugins WHERE ${scoped} AND id=$4`, [...owner(tx), id])).rows[0];
+export async function getPlugin(tx: StoreTransaction, id: string, lock = false): Promise<PluginRow | undefined> {
+  return (await tx.query<PluginRow>(`SELECT ${COLS} FROM monitor_plugins WHERE ${scoped} AND id=$4${lock ? " FOR UPDATE" : ""}`, [...owner(tx), id])).rows[0];
 }
 export async function listPlugins(tx: StoreTransaction): Promise<PluginRow[]> {
   return (await tx.query<PluginRow>(`SELECT ${COLS} FROM monitor_plugins WHERE ${scoped} ORDER BY kind DESC, name`, [...owner(tx)])).rows;

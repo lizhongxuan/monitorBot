@@ -132,6 +132,7 @@ interface ConfirmationRow {
 }
 interface TaskRow {
   main_query: boolean;
+  progress_at: Date | null;
   changed_after_pass: boolean;
   steps: unknown[] | null; step_count: number; workspace_path: string | null; approval: TaskConfirmationExplain | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
@@ -192,6 +193,11 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
 const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,
+  CASE WHEN t.status IN ('QUEUED','NEEDS_CONFIRM') AND t.kind NOT IN ('monitor','triage.run')
+    AND NOT EXISTS (SELECT FROM monitor_task_plans ap WHERE ap.organization_id=t.organization_id AND ap.project_id=t.project_id
+      AND ap.user_id=t.user_id AND ap.task_id=t.id AND ap.task_revision=t.revision AND ap.status IN ('SENDING','SENT'))
+    THEN (SELECT max(ev.at) FROM monitor_task_events ev WHERE ev.organization_id=t.organization_id AND ev.project_id=t.project_id
+      AND ev.user_id=t.user_id AND ev.task_id=t.id AND ev.revision=t.revision AND ev.attempt=t.attempt) END AS progress_at,
   CASE WHEN t.status='DONE' AND t.watch_until<=clock_timestamp() THEN coalesce(t.watch_state,'{}'::jsonb)||'{"ended":"deadline","nextAt":null}'::jsonb
     ELSE t.watch_state END AS watch_state,t.workspace_path,
   t.kind='triage.run' AS triage,
@@ -282,6 +288,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.handoff?.mismatch?.length ? { handoffMismatch: row.handoff.mismatch.map(checkName) } : {}),
     ...(brief ? { brief: brief.slice(0, 4000) } : {}),
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+    ...(row.progress_at ? {progressAt:row.progress_at.toISOString()} : {}),
     ...(row.evidence ? { acceptanceEvidence: { revision: row.evidence.revision, verdict: row.evidence.verdict,
       checks: row.evidence.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
       checkedAt: new Date(row.evidence.checkedAt).toISOString() } } : {}),

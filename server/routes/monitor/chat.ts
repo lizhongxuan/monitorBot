@@ -12,7 +12,7 @@ import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
 import { activeTargets, beginRouting, BUSY_PREFERENCE, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
 import { ChatStreams } from "./chat-stream.ts";
 import { localActor } from "../../monitor/personal.ts";
-import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
+import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, MAIN_MEMORY_PENDING, type Binding, type MainBotState } from "./native-bots.ts";
 import { FALLBACK_NOTE,chatTranscript,gatewayAction,matchesAction,nativeTurn,REPLYING,savedAnswer,type NativeRun } from "./native-run.ts";
 import { gatewayFailure } from "../../monitor/tools/connection.ts";
 import { ensureMainTools } from "./main-tools.ts";
@@ -184,6 +184,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   const result = await tx.query<{
     delivery: {title:string;checks:FileCheck[];summary:string|null;told:boolean;taskId:string;revision:number;attempt:number;
       workspace:string;passed:CheckResult[]|null} | null;
+    configChange: string | null;
     filePreview: string | null;
     attached: {id:string;name:string}|null;
     updateState: "SHOWN" | "READ" | null;
@@ -194,14 +195,14 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   }>(`WITH activity AS NOT MATERIALIZED (
       SELECT id,request_id,message,CASE WHEN superseded_by IS NULL THEN answer ELSE NULL END AS answer,refs,created_at,updated_at,native_run,quoted_event_id,reply_to,
         CASE WHEN routing->>'action' IN ('unavailable','timeout') THEN 'ERROR' END AS notice_kind,NULL::jsonb AS delivery,
-        routing->>'filePreview' AS file_preview, routing->'inputIds' AS input_ids FROM monitor_chat_turns
+        routing->>'filePreview' AS file_preview, routing->'inputIds' AS input_ids, routing->>'configChange' AS config_change FROM monitor_chat_turns
        WHERE ${scoped} AND chat_id=$4
       UNION ALL
       SELECT n.id,NULL,NULL,COALESCE(${patrolTitleSql("e","notification")},concat_ws(' · ',coalesce(nullif(n.summary->>'summary',''),e.title),
         CASE WHEN position(n.summary->>'reason' in coalesce(n.summary->>'summary',e.title))=0 THEN nullif(n.summary->>'reason','') END)),
         jsonb_build_array(jsonb_build_object('kind','event','id',e.id,'title',${eventTitleSql('e')})),
         n.created_at,n.updated_at,NULL,NULL,NULL,
-        CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END,NULL,NULL,NULL
+        CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END,NULL,NULL,NULL,NULL
       FROM monitor_chat_pins p
       JOIN notifications n ON n.organization_id=p.organization_id AND n.project_id=p.project_id
         AND n.created_at>=p.pinned_at AND (p.ended_at IS NULL OR n.created_at<p.ended_at)
@@ -212,7 +213,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       UNION ALL
       SELECT r.id,NULL,NULL,r.title||chr(10)||r.body,
         jsonb_build_array(jsonb_build_object('kind','task','id',t.id,'title',t.title)),
-        r.created_at,r.created_at,NULL,NULL,NULL,'DIGEST',NULL,NULL,NULL
+        r.created_at,r.created_at,NULL,NULL,NULL,'DIGEST',NULL,NULL,NULL,NULL
       FROM monitor_reminders r JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
         AND t.user_id=r.user_id AND t.id=r.task_id
       WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND t.parent_chat_id=$4
@@ -236,7 +237,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
           'told',told.changed IS NOT NULL,'taskId',v.task_id,'revision',v.revision,'attempt',v.result_attempt,'workspace',files.workspace_path,
           'passed',(SELECT ar.checks FROM monitor_task_acceptance_results ar WHERE ar.organization_id=v.organization_id
             AND ar.project_id=v.project_id AND ar.user_id=v.user_id AND ar.task_id=v.task_id AND ar.task_revision=v.revision
-            AND ar.attempt=v.result_attempt AND ar.verdict='PASSED')) END,NULL,NULL
+            AND ar.attempt=v.result_attempt AND ar.verdict='PASSED')) END,NULL,NULL,NULL
       FROM monitor_task_revisions v
       JOIN monitor_tasks task ON task.organization_id=v.organization_id AND task.project_id=v.project_id
         AND task.user_id=v.user_id AND task.id=v.task_id
@@ -262,6 +263,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       ORDER BY at DESC,id DESC,is_reply DESC LIMIT 51
     )
     SELECT event_id AS "eventId",is_reply AS "isReply",input_ids AS "inputIds",request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",delivery,file_preview AS "filePreview",reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",page.at AS "updatedAt",
+      CASE WHEN is_reply THEN config_change END AS "configChange",
       -- Keep the history cursor intact. A receipt belongs to one member and one notification, never the whole event.
       CASE WHEN notice_kind='ALERT' THEN (
         SELECT r.state FROM monitor_reminders r
@@ -343,6 +345,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         : retryable ? issue.retryHint! : presentReply(savedAnswer(row.answer, row.run), chat.assistantName,
           chat.botId?.startsWith("native:") ? "native" : "legacy");
       messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: chatTranscript(content, row.run), createdAt: row.updatedAt, references: row.refs,
+        ...(row.configChange ? {configChange:row.configChange}:{}),
         ...(row.filePreview ? { filePreview: row.filePreview } : {}),
         ...(issue ? { startIssue: { detail: issue.detail, retryable } } : {}) });
     }
@@ -683,6 +686,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     return id;
   }
   // UI P0-2: say why there is no main Bot yet instead of "尚未连接".
+  if (!profile && !local && mainState === "memory_pending") reject(409, MAIN_MEMORY_PENDING);
   if (!profile && !local && mainState === "offline") reject(409, MAIN_BOT_OFFLINE);
   if (!profile && !local && mainState === "no_model") reject(409, MAIN_BOT_NO_MODEL);
   if (!profile && !local && mainState === "choose") reject(409, MAIN_BOT_CHOOSE);

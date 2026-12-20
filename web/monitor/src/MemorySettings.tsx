@@ -24,7 +24,7 @@ export const itemLabel = (ref: string) => {
 };
 
 // Loading or changing a habit must not interrupt edits to an explicit preference.
-function useMemoryData<T>(path: string) {
+function useMemoryData<T>(path: string, active = true) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const [readFailed, setReadFailed] = useState(false);
@@ -32,6 +32,7 @@ function useMemoryData<T>(path: string) {
   const [revision, setRevision] = useState(0);
   const retry = () => setRevision(n => n + 1);
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     setError("");
     setReadFailed(false);
@@ -41,7 +42,7 @@ function useMemoryData<T>(path: string) {
       .catch(e => { if (!controller.signal.aborted) { setError(errorText(e)); setReadFailed(true); } })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [path, revision]);
+  }, [path, revision, active]);
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -56,8 +57,8 @@ function useMemoryData<T>(path: string) {
 
 const itemName = (p: PreferenceView) => p.kind === "name" ? "我的称呼" : p.kind === "focus" ? "关注事项" : p.topic;
 
-export function MemorySettings({ name, revoke }: { name: string; revoke: (key: string) => Promise<void> }) {
-  const { data, busy, run, feedback } = useMemoryData<MemoryPage>("/items");
+export function MemorySettings({ name, revoke, active = true }: { name: string; active?: boolean; revoke: (key: string) => Promise<void> }) {
+  const { data, busy, run, feedback } = useMemoryData<MemoryPage>("/items", active);
   const [editing, setEditing] = useState<MemoryItemView | "new">();
   const [draft, setDraft] = useState({ topic: "", value: "", project: "" });
   const [confirmDelete, setConfirmDelete] = useState<string>();
@@ -80,11 +81,11 @@ export function MemorySettings({ name, revoke }: { name: string; revoke: (key: s
     setEditing(undefined);
     setNotice("已保存「" + itemName(saved.preference) + "」。");
   });
-  const changeStatus = (p: MemoryItemView, action: "forget" | "restore") => run(async () => {
+  const changeStatus = (p: MemoryItemView, action: "forget" | "restore" | "accept" | "dismiss") => run(async () => {
     setNotice("");
     await request(base + "/items/" + p.id + "/" + action, { method: "POST", body: "{}" });
     setConfirmDelete(undefined);
-    setNotice(action === "forget" ? "已删除，7 天内可在「最近删除」恢复。" : "已恢复「" + itemName(p) + "」。");
+    setNotice(action === "accept" ? "已记下这项关注。" : action === "dismiss" ? "已忽略这条建议。" : action === "forget" ? "已删除，7 天内可在「最近删除」恢复。" : "已恢复「" + itemName(p) + "」。");
   });
 
   const form = <form className="memory-form" aria-label={current ? "修改偏好" : "新增偏好"}
@@ -102,11 +103,15 @@ export function MemorySettings({ name, revoke }: { name: string; revoke: (key: s
     </div>
   </form>;
 
+  const source = (p: MemoryItemView) => <small>
+    {p.source === "chat" ? "来自对话" : p.source === "records" ? "来自任务记录" : "在设置中填写"}
+    {p.missingSource && " · 原记录已找不到，记忆仍保留"}{p.quote && <details><summary>查看原话</summary>{p.quote}</details>}
+  </small>;
   const renderItem = (p: MemoryItemView) => <li key={p.id} id={"mine-row-pref-" + p.id} tabIndex={-1}>
     {current?.id === p.id ? form : <>
       {p.kind === "preference" ? <span><b>{p.topic}</b><span>{p.value}</span>
-        <small>{p.project ? "项目 " + p.project : "全部项目"} · {p.sensitive ? "仅主 Bot 可用" : p.use === "交付" ? "交办任务时可用" : "仅对话使用"} · {when(p.updatedAt)}</small>
-      </span> : <span className="memory-personal"><small>{p.kind === "name" ? "称呼" : "关注"}</small><span>{p.value}</span></span>}
+        <small>{p.project ? "项目 " + p.project : "全部项目"} · {p.sensitive ? "仅主 Bot 可用" : p.use === "交付" ? "交办任务时可用" : "仅对话使用"} · {when(p.updatedAt)}</small>{source(p)}
+      </span> : <span className="memory-personal"><small>{p.kind === "name" ? "称呼" : "关注"}</small><span>{p.value}</span>{source(p)}</span>}
       {confirmDelete === p.id ? <span className="memory-row-actions"><small>删除后不再使用，7 天内可恢复。</small>
         <button className="compact" onClick={() => setConfirmDelete(undefined)} disabled={busy}>取消</button>
         <button className="compact mb-primary" onClick={() => void changeStatus(p, "forget")} disabled={busy}>确认删除</button>
@@ -122,7 +127,7 @@ export function MemorySettings({ name, revoke }: { name: string; revoke: (key: s
 
   return <div className="memory-settings mine-prefs">
     <section aria-label="我的偏好">
-      <div className="mb-line"><h2>我的偏好</h2>
+      <div className="mb-line"><h2>我的偏好</h2>{data && <small>共 {data.counts.active} 条记忆生效</small>}
         {!editing && <button className="compact" onClick={() => startEdit()} disabled={busy || !data}>新增偏好</button>}
       </div>
       {feedback || (notice && <p className="mine-note" role="status">{notice}</p>)}
@@ -133,6 +138,16 @@ export function MemorySettings({ name, revoke }: { name: string; revoke: (key: s
     {data && (data.name || data.focus.length > 0) && <section aria-label="称呼与关注">
       <div className="mb-line"><h2>称呼与关注</h2><small>仅对话使用</small></div>
       <ul className="memory-list memory-profile">{data.name && renderItem(data.name)}{data.focus.map(renderItem)}</ul>
+    </section>}
+    {data && data.candidates.length > 0 && <section aria-label="记忆建议">
+      <h2>记忆建议</h2><small>你选择记下后才会生效。</small>
+      <ul className="memory-list">{data.candidates.map(p => <li key={p.id}>
+        <span><b>{p.topic}</b><span>{p.value}</span>{source(p)}</span>
+        <span className="memory-row-actions">
+          <button className="text-link" disabled={busy || !!editing} onClick={() => void changeStatus(p, "accept")}>记下</button>
+          <button className="text-link" disabled={busy || !!editing} onClick={() => void changeStatus(p, "dismiss")}>不用记</button>
+        </span>
+      </li>)}</ul>
     </section>}
     <DecisionHabits name={name} />
     {data && data.forgotten.length > 0 && <details className="memory-group">
