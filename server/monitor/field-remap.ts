@@ -369,7 +369,7 @@ async function defaultPostSwitchCheck(tx: StoreTransaction, ruleId: string, expe
     [tx.scope.organizationId, tx.scope.projectId, ruleId])).rows[0];
   const unknown = running ? fresh.filter((event) => outcome(running.definition, event.payload) === "UNKNOWN").length : fresh.length;
   const ok = running?.version === expected && unknown === 0;
-  return { id: "post_switch", ok, detail: ok ? `切换后运行 v${expected}，新数据都能判断。` : `切换后运行的不是 v${expected}，或 ${unknown} 条新数据判不了。` };
+  return { id: "post_switch", ok, detail: ok ? `切换后运行 v${expected}，回放样本都能判断。` : `切换后运行的不是 v${expected}，或 ${unknown} 条回放样本判不了。` };
 }
 
 async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: string,
@@ -392,7 +392,7 @@ async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: st
     if (!saved) return null;
     const mapping = Object.entries(p.mapping).map(([from, to]) => `${from}→${to}`).join("、");
     const text: Record<Exclude<FieldRemapStatus, "SWITCHING">, string> = {
-      SWITCHED: `已按预授权自动修复「${p.ruleName}」：字段 ${mapping}，规则 v${p.fromVersion}→v${run.toVersion}。复验 ${run.checks.length} 项通过。可在规则页回退到 v${p.fromVersion}。`,
+      SWITCHED: `已按预授权切换「${p.ruleName}」：字段 ${mapping}，规则 v${p.fromVersion}→v${run.toVersion}。样本复验通过，等下一次完整读取核实恢复。可在规则页回退到 v${p.fromVersion}。`,
       ROLLED_BACK: `「${p.ruleName}」自动切换到 v${run.toVersion} 后复核未通过，已回退到 v${p.fromVersion}。${run.reason}`,
       SWITCH_FAILED: `「${p.ruleName}」自动切换失败，仍用 v${p.fromVersion}。${run.reason}`,
       FAILED: `「${p.ruleName}」自动修复复验未通过，仍用 v${p.fromVersion}。${run.reason}`,
@@ -400,8 +400,8 @@ async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: st
     };
     // One notice per attempt on the fault's own alert; the verification itself sent nothing.
     await notifyFault(tx, faultId, `remap:${saved.id}`, {
-      summary: `${run.status === "SWITCHED" ? "已自动修复" : "自动修复未完成"}：${p.ruleName}`.slice(0, 300),
-      outcome: run.status === "SWITCHED" ? "PASS" : "UNKNOWN", reason: text[run.status].slice(0, 700),
+      summary: `${run.status === "SWITCHED" ? "已切换，等待新数据" : "自动修复未完成"}：${p.ruleName}`.slice(0, 300),
+      outcome: "UNKNOWN", reason: text[run.status].slice(0, 700),
     });
     await appendAudit(tx, { action: `field_remap.${run.status.toLowerCase()}`, objectType: "rule", objectId: p.ruleId,
       outcome: run.status === "SWITCHED" ? "SUCCEEDED" : "FAILED",
@@ -415,7 +415,7 @@ class SwitchFailed extends Error {}
 type Switched = Pick<Prepared, "ruleId" | "ruleName" | "grantId" | "mapping" | "fromVersion" | "v1" | "fresh"> & {
   toVersion: number; previousId: string; combinationId: string; v2: Record<string, unknown> };
 
-/** After a committed switch (SWITCHING): check it, roll back if the new version cannot judge new data, record and tell. */
+/** After a committed switch (SWITCHING): check it, roll back if the new version cannot judge replay samples, record and tell. */
 async function finishSwitch(database: MonitorDatabase, scope: StoreScope, faultId: string, s: Switched, checks: Check[], diff: unknown[],
   hooks: RemapHooks): Promise<FieldRemapStatus> {
   const post = await database.transaction(scope, (tx) => hooks.postSwitchCheck
@@ -433,14 +433,7 @@ async function finishSwitch(database: MonitorDatabase, scope: StoreScope, faultI
     await saveRun(database, scope, faultId, s, { status: "ROLLED_BACK", reason: post.detail, checks: [...checks, post], toVersion: s.toVersion, diff, evidence });
     return "ROLLED_BACK";
   }
-  await saveRun(database, scope, faultId, s, { status: "SWITCHED", reason: "复验全部通过。", checks: [...checks, post], toVersion: s.toVersion, diff, evidence });
-  // D1: an automatic repair is told on the spot as one NOTICE line (once per rule version).
-  await database.transaction(scope, async (tx) => {
-    const name = (await tx.query<{ name: string }>("SELECT name FROM rules WHERE organization_id=$1 AND project_id=$2 AND id=$3",
-      [scope.organizationId, scope.projectId, s.ruleId])).rows[0]?.name;
-    await tellNotice(tx, { event: "AUTO_REPAIR", target: { type: "rule", id: s.ruleId, ...(name ? { name } : {}) }, version: s.toVersion,
-      detail: `数据来源的字段变了，已按预授权改字段映射并复验通过，现在跑第 ${s.toVersion} 版。要退回第 ${s.fromVersion} 版，在「监控」页回滚。` });
-  }).catch(() => process.stderr.write("remap notice failed\n"));
+  await saveRun(database, scope, faultId, s, { status: "SWITCHED", reason: "样本复验通过，等待完整读取新数据。", checks: [...checks, post], toVersion: s.toVersion, diff, evidence });
   return "SWITCHED";
 }
 
@@ -555,4 +548,32 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
     await ensureFixTask(database, scope, faultId, { taskOrigin: hooks.taskOrigin ?? null }).catch(() => process.stderr.write("remap fix task failed\n"));
   }
   return { status: "DONE", runs: outcomes };
+}
+
+
+/** Replaying the pre-switch samples tests the candidate, never the live source.
+ * A complete post-switch poll must also be usable by the approved running rule.
+ * Include duplicates: an unchanged snapshot is still a new read. */
+export async function verifyRemapRead(tx: StoreTransaction, collectorVersion: string, started: Date,
+  records: readonly { payload: Record<string, unknown> }[], observedAt?: Date) {
+  if (!records.length) return;
+  const scope = [tx.scope.organizationId, tx.scope.projectId];
+  const runs = await tx.query<{ id: string; ruleId: string; version: number; name: string; definition: unknown; mapping: Mapping }>(
+    `SELECT m.id, r.id AS "ruleId", r.running_version AS version, r.name, v.definition, m.mapping
+       FROM monitor_field_remap_runs m JOIN rules r ON r.id=m.rule_id AND r.organization_id=m.organization_id AND r.project_id=m.project_id
+       JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.rule_id=r.id AND v.version=m.to_version
+       JOIN monitor_patrol_faults f ON f.id=m.fault_id AND f.organization_id=m.organization_id AND f.project_id=m.project_id
+      WHERE m.organization_id=$1 AND m.project_id=$2 AND r.running_collector_version_id=$3
+        AND r.status='ACTIVE' AND r.running_version=m.to_version AND v.review_status='APPROVED'
+        AND f.status='OPEN' AND m.status='SWITCHED' AND m.updated_at<=LEAST($4::timestamptz,$5::timestamptz) AND NOT (m.evidence ? 'liveRead')
+      FOR UPDATE OF m`, [...scope, collectorVersion, started, observedAt ?? started]);
+  for (const run of runs.rows) {
+    if (!records.every(row => Object.values(run.mapping).every(path => readPath(row.payload, path).present)
+      && outcome(run.definition, row.payload) !== "UNKNOWN")) continue;
+    await tx.query(`UPDATE monitor_field_remap_runs SET evidence=jsonb_set(evidence,'{liveRead}',$4::jsonb),
+      reason='切换后已查全，所读记录均可判断。' WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+      [...scope, run.id, JSON.stringify({ startedAt: started.toISOString(), sourceObservedAt:observedAt?.toISOString() ?? null, count: records.length, collectorVersion })]);
+    await tellNotice(tx, { event: "AUTO_REPAIR", target: { type: "rule", id: run.ruleId, name: run.name }, version: run.version,
+      detail: `已按预授权更新字段映射。切换后重新读取了 ${records.length} 条记录，第 ${run.version} 版都能判断。可以在监控里回退。` });
+  }
 }

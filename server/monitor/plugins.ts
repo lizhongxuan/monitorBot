@@ -5,6 +5,7 @@
 // (notify.recipients.change) always wait for the owner's card; the keys are filled in the owner's browser and
 // sealed here, never shown to a page or a Bot. A source plugin is tried once before it is ACTIVE.
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { normalizeSourceTime, SOURCE_MAX_RECORDS } from "./adapters/source/contract.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
@@ -24,6 +25,7 @@ export type ChannelAuth = { type: "bearer" } | { type: "feishu_tenant_token"; ur
 export interface Manifest {
   id: string; name: string; version: number; kind: PluginKind; adapter: Adapter; auth?: ChannelAuth;
   provides: { branch?: string; objects?: string[]; fields?: string[]; freshnessSeconds?: number; access?: string; minIntervalSeconds?: number;
+    asOfField?: string; pagination?: { cursorParam: string; nextField: string };
     records?: string; mode?: "event" | "snapshot"; versionField?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
   endpoints: Endpoint[];
   needs: string[];
@@ -65,7 +67,7 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
     if (!["http_poll", "webhook", "local"].includes(raw.adapter as string)) throw new Error("adapter 只能选已有的做法：http_poll、webhook、local。");
     if (!isObj(raw.provides)) throw new Error("provides 要写清来源能给什么。");
     const p = raw.provides;
-    only(p, ["branch", "objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "mode", "versionField", "idField", "timeField", "sends", "to"], "provides ");
+    only(p, ["branch", "objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "asOfField", "pagination", "records", "mode", "versionField", "idField", "timeField", "sends", "to"], "provides ");
     const text = (v: unknown, at: string, max = 200) => {
       if (v === undefined) return undefined;
       if (typeof v !== "string" || v.length > max || /[\0\r\n]/.test(v)) throw new Error(`${at}要是一行字（${max} 字以内）。`);
@@ -89,6 +91,22 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
       ...(p.sends !== undefined ? { sends: (Array.isArray(p.sends) ? p.sends : [p.sends]).map(s => text(s, "provides.sends ", 60)!).slice(0, 10) } : {}),
       ...(p.to !== undefined ? { to: text(p.to, "provides.to ", 120)! } : {}),
     };
+    if (p.asOfField !== undefined) {
+      if (raw.kind !== "source" || raw.adapter !== "http_poll" || !provides.records || !provides.idField ||
+        !provides.freshnessSeconds || typeof p.asOfField !== "string" || !FIELD.test(p.asOfField))
+        throw new Error("快照时间须绑定 HTTP 记录列表、稳定编号和有效时长。");
+      provides.asOfField = p.asOfField;
+    }
+    if (p.pagination !== undefined) {
+      const paging = p.pagination;
+      if (raw.kind !== "source" || raw.adapter !== "http_poll" || !provides.records || !provides.idField || !isObj(paging))
+        throw new Error("分页仅用于声明记录列表和稳定编号的 HTTP 轮询来源。");
+      only(paging, ["nextField", "cursorParam"], "分页");
+      if (typeof paging.nextField !== "string" || !FIELD.test(paging.nextField)
+        || typeof paging.cursorParam !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(paging.cursorParam))
+        throw new Error("分页要指定下一页游标字段和请求参数名。");
+      provides.pagination = { nextField: paging.nextField, cursorParam: paging.cursorParam };
+    }
     if (raw.kind === "source" && !provides.objects?.length) throw new Error("数据来源要在 provides.objects 写能给的对象类型。");
     if (!Array.isArray(raw.endpoints) || !raw.endpoints.length || raw.endpoints.length > 10) throw new Error("endpoints 要列 1–10 个接口。");
     const endpoints = raw.endpoints.map((e, i): Endpoint => {
@@ -127,6 +145,11 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
       } else throw new Error("auth.type 只能是 bearer 或 feishu_tenant_token。");
     }
     const manifest:Manifest={id:raw.id,name:raw.name.trim(),version,kind:raw.kind,adapter:raw.adapter as Adapter,provides,endpoints,needs,...(auth ? {auth} : {})};
+    if (provides.pagination) {
+      const name = provides.pagination.cursorParam;
+      if (headRepository(manifest) || endpoints.some(e => new URL(e.url).searchParams.has(name) || Object.hasOwn(e.params ?? {}, name)))
+        throw new Error("分页参数不能覆盖现有请求范围。");
+    }
     if (p.branch!==undefined && !headRepository(manifest)) throw new Error("分支必须绑定到对应的 GitHub 公开仓库。");
     return {ok:true,manifest};
   } catch (e) { return { ok: false, reason: (e as Error).message }; }
@@ -142,8 +165,9 @@ export function manifestHash(m: Manifest): string {
 export function upgradeCategories(from: Manifest, to: Manifest): string[] {
   const out: string[] = [];
   const set = (xs: unknown[] | undefined) => JSON.stringify([...(xs ?? []).map(x => JSON.stringify(x))].sort());
-  if (set(from.endpoints) !== set(to.endpoints) || set(from.needs) !== set(to.needs) || JSON.stringify(from.auth ?? null) !== JSON.stringify(to.auth ?? null)) out.push(to.kind === "channel" ? "notify.recipients.change" : "access.widen");
+  if (JSON.stringify(from.provides.pagination) !== JSON.stringify(to.provides.pagination) || set(from.endpoints) !== set(to.endpoints) || set(from.needs) !== set(to.needs) || JSON.stringify(from.auth ?? null) !== JSON.stringify(to.auth ?? null)) out.push(to.kind === "channel" ? "notify.recipients.change" : "access.widen");
   if (set(from.provides.fields) !== set(to.provides.fields) || set(from.provides.objects) !== set(to.provides.objects)
+    || from.provides.asOfField !== to.provides.asOfField || from.provides.timeField !== to.provides.timeField
     || from.provides.mode !== to.provides.mode || from.provides.versionField !== to.provides.versionField
     || from.provides.records !== to.provides.records || from.provides.idField !== to.provides.idField) out.push("alert.criteria.change");
   return out.length ? out : ["access.widen"];
@@ -169,6 +193,8 @@ export function pluginFacts(m: Manifest): [string, string][] {
     ["要读哪些数据", `${m.name} 的 ${(m.provides.objects ?? []).join("、")}${m.provides.fields?.length ? `：${m.provides.fields.join("、")}` : ""}`],
     ["多久读一次", m.provides.freshnessSeconds ? `每 ${m.provides.freshnessSeconds >= 60 ? `${Math.round(m.provides.freshnessSeconds / 60)} 分钟` : `${m.provides.freshnessSeconds} 秒`}去查一次` : "按监控的检查间隔去查"],
     ["用哪把钥匙", m.needs.length ? `${m.needs.join("、")}：你在浏览器里填，只存在这台电脑，moni 和子 Bot 看不到原文` : "不用钥匙"],
+    ...(m.provides.asOfField ? [["快照依据", `读取 ${m.provides.asOfField} 核对快照时间，过期或缺页时不能断定缺失。`]] as [string,string][] : []),
+    ...(m.provides.pagination ? [["如何翻页", `仅在同一地址用 ${m.provides.pagination.cursorParam} 翻页，每轮最多 ${pageLimit(m)} 页`]] as [string,string][] : []),
     ["怎么读", `只用 GET 接口${get[0]?.rateLimitPerMinute ? `，每分钟最多 ${get[0].rateLimitPerMinute} 次` : ""}：${get.map(e => new URL(e.url).host).filter((h, i, a) => a.indexOf(h) === i).join("、")}`],
   ];
 }
@@ -247,13 +273,36 @@ export async function writeApproved(tx: StoreTransaction, m: Manifest, by: Chang
   return (await getPlugin(tx, m.id))!;
 }
 
-export interface TrialResult { incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
+export interface TrialResult { observedAt?: string; pages?: number; incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
 export type PluginFetch = (url: string, init: { method: "GET"; headers: Record<string, string>; redirect: "error"; signal: AbortSignal }) =>
-  Promise<{ status: number; headers?: { get(name: string): string | null }; text(): Promise<string> }>;
+  Promise<{ status: number; headers?: { get(name: string): string | null }; body?: ReadableStream<Uint8Array> | null; text(): Promise<string> }>;
 
 const pick = (v: unknown, path: string | undefined): unknown => !path ? v : path.split(".").reduce<unknown>((o, k) => isObj(o) ? o[k] : undefined, v);
 
-/** One GET of a source plugin's first endpoint (the trial read, and each poll). Nothing is written. */
+// Limit decoded bytes while reading, including compressed or chunked responses.
+// Injected transports without a stream use the same cumulative byte budget.
+async function sourceBody(response: Awaited<ReturnType<PluginFetch>>, remaining: number) {
+  if (!response.body) {
+    const raw = await response.text();
+    return Buffer.byteLength(raw) <= remaining ? raw : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      remaining -= value.byteLength;
+      if (remaining < 0) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  return new TextDecoder("utf-8", {fatal:true}).decode(Buffer.concat(chunks));
+}
+
+const pageLimit = (m: Manifest) => Math.min(20, m.endpoints[0]?.rateLimitPerMinute ?? 20);
+
+/** Read the first authorized endpoint. Extra GETs require an approved, fixed cursor parameter. */
 export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch, pollLimit?: number): Promise<TrialResult> {
   const ep = m.endpoints.find(e => e.method === "GET");
   // D9 webhook (roles review P2-5): a source that only pushes has nothing to read; its trial is that it is set up to
@@ -270,51 +319,106 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   const token = keys[m.needs[0] ?? ""];
   const repository = headRepository(m);
   const branch = repository && m.provides.branch;
-  let res: { status: number; headers?: { get(name: string): string | null }; text(): Promise<string> };
-  try {
-    res = await f(url.href, { method: "GET", headers: { ...(branch ? {"Git-Protocol":"version=0",accept:"application/x-git-upload-pack-advertisement"} : {accept:"application/json"}), ...(token && !repository ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
-      signal: AbortSignal.timeout(10_000) });
-  } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
-  if (repository && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
-  if (repository && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: HEAD_RESTRICTED, sample: [] };
-  if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
-  if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
-  let body: unknown;
-  try {
-    const raw = await res.text();
-    if (raw.length > 2_000_000) return { ok: false, count: 0, reason: "响应过大，未能查全。", sample: [] };
-    if (repository && branch) {
-      const sha=res.status===200 ? advertisedHead(raw,branch) : undefined;
-      if (!sha) return {ok:false,count:0,sample:[],reason:sha===null ? "找不到分支「"+branch+"」，请核对拼写和大小写。" : "没有读到完整的 GitHub 分支记录，请稍后再试。"};
-      return {ok:true,count:1,reason:"",sample:[{repository,branch,sha}]};
-    }
-    body = JSON.parse(raw);
-  } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
-  if (repository) {
-    // The first item IS the complete snapshot of HEAD. Older history (Link: next)
-    // is outside this source's scope. Drop all metadata, including author details.
-    const sha = Array.isArray(body) && body.length === 1 && isObj(body[0]) ? body[0].sha : null;
-    if (res.status !== 200 || typeof sha !== "string" || !/^[a-f0-9]{40}$/i.test(sha))
-      return { ok: false, count: 0, reason: "没有读到默认分支的有效提交编号，请核对仓库和访问权限。", sample: [] };
-    return { ok: true, count: 1, reason: "", sample: [{ repository, sha }] };
-  }
-  const list = pick(body, m.provides.records);
-  if (!Array.isArray(list)) return { ok: false, count: 0, reason: `${m.name} 返回的数据里没有记录列表${m.provides.records ? `（${m.provides.records}）` : ""}。`, sample: [] };
-  if (!pollLimit) return { ok: true, count: list.length, reason: "", sample: list.filter(isObj).slice(0, 100) };
-  const rows = list.filter(isObj);
+  const signal = AbortSignal.timeout(10_000);
+  const paging = m.provides.pagination;
+  const seen = new Set<string>();
+  const rows: Record<string, unknown>[] = [];
   const gaps: string[] = [];
-  if (rows.length !== list.length) gaps.push(`跳过 ${list.length - rows.length} 条非对象记录`);
-  if (rows.length > pollLimit) gaps.push(`超过 ${pollLimit} 条上限`);
-  const more = (o: unknown) => isObj(o) && (o.has_more || o.hasMore || o.next || o.next_cursor || o.nextCursor
-    || o.next_page || o.nextPage || Number(o.total) > list.length);
-  // Both {data:{items,has_more}} and {data:{items},pagination} occur in practice.
-  const containers = [body];
-  for (const field of (m.provides.records ?? "").split(".").slice(0, -1))
-    containers.push(pick(containers.at(-1), field));
-  if (res.status === 206 || /rel\s*=\s*"?next\b/i.test(res.headers?.get("link") ?? "")
-    || containers.some(o => more(o) || more(pick(o, "pagination")) || more(pick(o, "meta"))))
-    gaps.push("来源还有未读页，漏读数量未知");
-  return { ok: true, count: list.length, reason: "", sample: rows.slice(0, pollLimit), incomplete: gaps.join("，") };
+  let count = 0, pages = 0, bytes = 0;
+  let expected: number | null = null;
+  let observedAt: string | undefined;
+  const ids = new Set<string>();
+  const partial = (reason: string): TrialResult => ({ ok: true, count, pages, ...(observedAt ? { observedAt } : {}), reason: "", sample: rows.slice(0, pollLimit ?? 100),
+    incomplete: [...gaps, reason].filter(Boolean).join("，") });
+  async function readPage(): Promise<TrialResult> {
+    let res: Awaited<ReturnType<PluginFetch>>;
+    try {
+      res = await f(url.href, { method: "GET", headers: { ...(branch ? {"Git-Protocol":"version=0",accept:"application/x-git-upload-pack-advertisement"} : {accept:"application/json"}), ...(token && !repository ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
+        signal });
+    } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
+    if (repository && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
+    if (repository && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, reason: HEAD_RESTRICTED, sample: [] };
+    if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
+    if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
+    let body: unknown;
+    try {
+      const raw = await sourceBody(res, 2_000_000-bytes);
+      if (raw === null) return { ok: false, count: 0, reason: "响应过大，未能查全。", sample: [] };
+      bytes += Buffer.byteLength(raw);
+      if (repository && branch) {
+        const sha=res.status===200 ? advertisedHead(raw,branch) : undefined;
+        if (!sha) return {ok:false,count:0,sample:[],reason:sha===null ? "找不到分支「"+branch+"」，请核对拼写和大小写。" : "没有读到完整的 GitHub 分支记录，请稍后再试。"};
+        return {ok:true,count:1,reason:"",sample:[{repository,branch,sha}]};
+      }
+      body = JSON.parse(raw);
+    } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
+    if (repository) {
+      // The first item IS the complete snapshot of HEAD. Older history (Link: next)
+      // is outside this source's scope. Drop all metadata, including author details.
+      const sha = Array.isArray(body) && body.length === 1 && isObj(body[0]) ? body[0].sha : null;
+      if (res.status !== 200 || typeof sha !== "string" || !/^[a-f0-9]{40}$/i.test(sha))
+        return { ok: false, count: 0, reason: "没有读到默认分支的有效提交编号，请核对仓库和访问权限。", sample: [] };
+      return { ok: true, count: 1, reason: "", sample: [{ repository, sha }] };
+    }
+    const list = pick(body, m.provides.records);
+    if (!Array.isArray(list)) return { ok: false, count: 0, reason: `${m.name} 返回的数据里没有记录列表${m.provides.records ? `（${m.provides.records}）` : ""}。`, sample: [] };
+    pages++;
+    const valid = list.filter(isObj);
+    if (m.provides.asOfField) {
+      const date = pick(body, m.provides.asOfField);
+      const stamp = typeof date === "string" && normalizeSourceTime(date);
+      if (!stamp || stamp.getTime() > Date.now() || Date.now() - stamp.getTime() > (m.provides.freshnessSeconds ?? 0) * 1000)
+        return { ok: false, count: 0, reason: "缺少可信快照时间，或来源快照已过期。", sample: [] };
+      if (observedAt && stamp.toISOString() !== observedAt) gaps.push("分页快照时间不一致");
+      observedAt ??= stamp.toISOString();
+    }
+    if (paging || m.provides.asOfField) {
+      for (const row of valid) {
+        const id = pick(row, m.provides.idField);
+        if ((!Number.isSafeInteger(id) && (typeof id !== "string" || !id.trim() || id.length > 500)) || ids.has(String(id))) {
+          gaps.push("分页记录编号重复或无效");
+          break;
+        }
+        ids.add(String(id));
+      }
+    }
+    rows.push(...valid.slice(0, (pollLimit ?? 100) - rows.length));
+    count += list.length;
+    if (valid.length !== list.length) gaps.push(`跳过 ${list.length - valid.length} 条非对象记录`);
+    const limit = pollLimit ?? SOURCE_MAX_RECORDS;
+    if (count > limit) return partial(`超过 ${limit} 条上限`);
+    const containers = [body];
+    for (const field of (m.provides.records ?? "").split(".").slice(0, -1))
+      containers.push(pick(containers.at(-1), field));
+    const meta = containers.flatMap(o => [o, pick(o, "pagination"), pick(o, "meta")]).filter(isObj);
+    for (const o of meta) {
+      if (o.total == null) continue;
+      const total = Number(o.total);
+      if (!Number.isSafeInteger(total) || total < 0 || (expected !== null && expected !== total)) gaps.push("来源记录总数无效或中途变化");
+      else expected = total;
+    }
+    if (res.status === 206) gaps.push("来源只返回了部分内容");
+    const cursor = paging && pick(body, paging.nextField);
+    if (paging && cursor !== null && cursor !== "") {
+      if ((typeof cursor !== "string" && !Number.isSafeInteger(cursor)) || !/^[A-Za-z0-9._~+=/-]{1,1024}$/.test(String(cursor)))
+        return partial("缺少有效的下一页游标或结束标记");
+      if (seen.has(String(cursor))) return partial("来源分页游标重复");
+      if (pages >= pageLimit(m) || count >= limit) return partial("达到本轮读取上限，来源还有未读页");
+      seen.add(String(cursor));
+      url.searchParams.set(paging.cursorParam, String(cursor));
+      const next = await readPage();
+      return next.ok ? next : partial(`第 ${pages + 1} 页未读到：${next.reason}`);
+    }
+    if (m.provides.asOfField && !paging && expected===null) gaps.push("来源没有声明总条数，无法核实是否查全");
+    if (/rel\s*=\s*"?next\b/i.test(res.headers?.get("link") ?? "")
+      || meta.some(o => o.has_more || o.hasMore || o.next || o.next_cursor || o.nextCursor || o.next_page || o.nextPage)
+      || (expected !== null && expected !== count)) gaps.push("来源还有未读页或记录数不符");
+    return partial("");
+  }
+  const result = await readPage();
+  if (!pollLimit && result.incomplete && (paging || m.provides.asOfField))
+    return { ...result, ok: false, reason: result.incomplete };
+  return result;
 }
 
 /**

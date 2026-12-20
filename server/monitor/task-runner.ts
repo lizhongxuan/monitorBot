@@ -24,6 +24,7 @@ import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_C
 import {
   ACCESS_LIMIT, armNativeCard, enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
+import { accessVersion, refreshThread } from "./managed-bots/method-review.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
 import { selectionRuleWords } from "./managed-bots/selection-input.ts";
 import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, unblocking, type ThreadMode } from "./context-deliveries.ts";
@@ -81,7 +82,7 @@ interface TaskRow {
   follow_guard: FollowBaseline | null;
   workspace_id:string|null; file_inputs:TaskInput[]; existing_access_only:boolean;
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
-  lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
+  kind: string; lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
   workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
 }
 
@@ -96,7 +97,7 @@ export { sendIdOf } from "./tasks.ts";
 import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string,lock=false): Promise<TaskRow | undefined> {
-  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,t.follow_guard,r.spec,r.workspace_id,r.file_inputs,r.existing_access_only,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
+  return (await tx.query<TaskRow>(`SELECT t.id,t.kind,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,t.follow_guard,r.spec,r.workspace_id,r.file_inputs,r.existing_access_only,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
       c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
@@ -232,6 +233,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     }
     const profile = await profileFor(tx, origin, task.bot_id, task);
     if (!profile) return { wait: "等待可用的执行助手" };
+    if (task.managed_bot_id && !(await tx.query(`SELECT 1 FROM monitor_managed_bots
+        WHERE id=$1 AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>clock_timestamp())`, [task.managed_bot_id])).rowCount)
+      return { refuse: "执行助手已停用或到期，已保留本次输入和进度，未派发。" };
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
     // 飞轮 P1-01: the brief and the list of lessons in it (no text); the send boundary checks the list is still current.
@@ -245,9 +249,10 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
       revision: p.revision, attempt: p.attempt })) : "";
     const assignment = built && "assignment" in built ? built.assignment : undefined;
+    const newThread = !!p.continueThread && !!built?.manifest && await refreshThread(tx, p.taskId, p.revision, built.manifest);
     const follow = built && "follow" in built ? built.follow : await taskFollow(tx,p.taskId);
     if (Object.values(follow.baseline).includes(null)) return {refuse:"写作依据已失效，未派发。请核对最新要求。"};
-    return { task, profile, follow, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine: keyLine + (task.existing_access_only ? "\n" + ACCESS_LIMIT : "") };
+    return { task, profile, follow, newThread, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine: keyLine + (task.existing_access_only ? "\n" + ACCESS_LIMIT : "") };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -293,8 +298,13 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let delivery: number | undefined;
   let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | "BRIEF_STALE" | undefined;
   const stop = (reason: typeof abort): never => { abort = reason; throw new Error(reason); };
+  const checkManifest = async (tx: StoreTransaction, mode: ThreadMode) => {
+    if (manifest && (manifest.accessVersion !== await accessVersion(tx, p.taskId) ||
+      (mode === "same" ? await refreshThread(tx, p.taskId, p.revision, manifest) : await manifestStale(tx, manifest))))
+      stop("BRIEF_STALE");
+  };
   const submit = (thread: string | null, message: string, mode: ThreadMode) => nativeSubmit(origin!, {
-    profile, turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
+    profile, policyRole: task.managed_bot_id || task.kind === "triage.run" ? "worker" : "main", turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
     ...(task.lookup_order==="asc" || task.lookup_order==="desc" ? {order:task.lookup_order} : {}),
     task: { id: p.taskId, revision: p.revision },
     before: async () => {
@@ -308,7 +318,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         if (await runningSlots(tx, p.taskId) >= maxRunning) stop("TASK_LIMIT");
         // 飞轮 P1-01 / design 5.4: a lesson in the brief was invalidated, retired or changed after it was assembled. The
         // owner's 作废 must not ride along on a message that was already written: send nothing, assemble it again.
-        if (mode !== "same" && manifest && await manifestStale(tx, manifest)) stop("BRIEF_STALE");
+        await checkManifest(tx, mode);
         const guard=ctx.follow!.baseline;
         if (Object.keys(guard).length) {
           if (!sameGuard((await taskFollow(tx,p.taskId,true)).baseline,guard)) stop("BRIEF_STALE");
@@ -348,6 +358,16 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         [user.organizationId, user.projectId, user.userId, p.taskId, thread, p.revision, holderSeq]));
       if (!saved.rowCount) stop("TASK_CHANGED");
     },
+    // Opening or verifying a thread involves several network calls. An owner may have withdrawn a method,
+    // changed a grant or stopped the task since the slot was taken. Check again before sending any message.
+    ...(manifest ? { beforeSend: () => database.transaction(user, async tx => {
+      const live = await tx.query(`SELECT 1 FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id=$5 AND b.id::text=t.managed_bot_id
+        WHERE t.id=$1 AND t.revision=$2 AND t.holder_seq=$3 AND t.status='QUEUED' AND t.holder=$4
+          AND b.status='ACTIVE' AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp())`,
+        [p.taskId, p.revision, holderSeq, job.id, task.managed_bot_id]);
+      if (!live.rowCount) stop("BRIEF_STALE");
+      await checkManifest(tx, mode);
+    }) } : {}),
   });
   // Resume: continue in the paused thread (context and workspace files are
   // kept). If that thread is unusable, a new thread names the kept work.
@@ -389,12 +409,12 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    const mode: ThreadMode = p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" || p.reason === "skip" ? "resume" : "fresh";
+    const mode: ThreadMode = ctx.newThread ? "resume" : p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" || p.reason === "skip" ? "resume" : "fresh";
     const note=ctx.follow!.line;
     const extra=brief ? "" : note;
     const body=mode==="same" ? same+note : (mode==="resume" ? resume : fresh)+extra;
-    state = await submit(p.continueThread ?? null, body + keyLine, mode);
-    if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
+    state = await submit(mode === "same" ? p.continueThread ?? null : null, body + keyLine, mode);
+    if (mode === "same" && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
       state = await submit(null, resume + extra + keyLine, "resume");
   } finally {
     clearInterval(touching);
@@ -454,6 +474,11 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     // A reconciler may have taken over meanwhile: then this process must not write back.
     if (!await finishExternalSubmission(tx, { jobId: job.id, operationStatus: "DONE" })) return;
     if (abort === "TASK_CHANGED") return;
+    if (abort === "BRIEF_STALE") {
+      if (await writeBack(tx, held, { summary: "交办条件已变化，正在重新核对" }))
+        await enqueueDispatch(tx, { ...p, holderSeq }, 500);
+      return;
+    }
     if (state.status === "WORKING" && "run" in state && state.run) {
       const queued = state.run.queued === true;
       if (await writeBack(tx, held, { status: queued ? "QUEUED" : "RUNNING", summary: queued ? "执行端排队中" : "正在执行",

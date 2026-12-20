@@ -205,7 +205,8 @@ export async function resultFile(tx: StoreTransaction, taskId: string, revision:
 export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope, options: { ledger?: boolean } = {}): Promise<number> {
   // PA-21: with the ledger on, a task handed over with others is reported in its goal's one merged reminder (ledger/settle.ts).
   // Direct lookup replies are already delivered on the originating turn. Other tasks and later revisions still notify.
-  const undelivered = ` AND NOT EXISTS (
+  // Internal triage delivers through its monitored event and the linked decision card.
+  const undelivered = ` AND kind <> 'triage.run' AND NOT EXISTS (
     SELECT 1 FROM monitor_task_revisions v WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=monitor_tasks.id AND v.revision=monitor_tasks.revision AND v.reply_chat_id IS NOT NULL)
     AND native_run->>'mainTurn' IS NULL AND native_run->>'digestTurn' IS NULL AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (

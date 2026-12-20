@@ -89,9 +89,12 @@ export function checkItems(checks: readonly Check[], results: readonly CheckResu
     if (r.name === INPUTS_CHANGED) put(ITEMS.inputsChanged, r.ok);
     else if (r.name.startsWith("Token 用量不超过")) put(ITEMS.tokens, r.ok);
   }
+  // Distinct commands can have the same (display-truncated) name. Never hide a later failure behind the first result.
+  const remaining = [...results];
   for (const c of checks) {
-    const r = results.find(x => x.name === checkName(c));
-    if (!r) continue;
+    const index = remaining.findIndex(x => x.name === checkName(c));
+    if (index === -1) continue;
+    const r = remaining.splice(index, 1)[0]!;
     if (c.kind !== "row_selection") { put(item(c.kind), r.ok); continue; }
     if (r.ok || r.selection) {
       const failed = r.selection?.failed ?? [];
@@ -124,13 +127,12 @@ export interface RequirementFacts {
   csvHeader?: true;
   jsonField?: true;
   exitCode?: true;
+  fileExists?: true;
+  fileContains?: true;
+  svgImage?: true;
+  htmlElement?: true;
+  testReport?: true;
 }
-
-// A dedupe asked in plain words, not one that is ruled out ("不用去重", "无需去重", "别去重").
-// shortcut: a word list, only deciding whether the "ask when the column is missing" line goes in (it never fills a value);
-// replace it with the requirement's semantic keys once tasks.ts records them (design 4.3, 5.1).
-const DEDUP_WORDS = /去重|重复的[^。\n]{0,12}只(?:留|保留)|(?:只|仅)?(?:留|保留)(?:最新|最早)的?一[条行]/gu;
-const NEGATED = /(?:不用|不要|无需|不需要|不必|别|没有?|免|不)\s*$/u;
 
 function ruleColumns(spec: string): string[] | null {
   const current = effectiveSelection(spec);
@@ -149,12 +151,12 @@ function ruleColumns(spec: string): string[] | null {
 export function requirementFacts(spec: string, checks: readonly Check[]): RequirementFacts {
   const facts: RequirementFacts = {};
   if (checks.some(c => c.kind === "row_selection")) facts.dedup = { columns: ruleColumns(spec) };
-  else {
-    // The requirement runs from early to late (handoverSpec, revisedSpec): the last mention decides.
-    const last = [...spec.matchAll(DEDUP_WORDS)].at(-1);
-    const at = last?.index ?? 0;
-    if (last && !NEGATED.test(spec.slice(Math.max(0, at - 4), at))) facts.dedup = { columns: null };
-  }
+  // A mention of a past or negated request is not an instruction. Only the frozen contract selects a method.
+  if (checks.some(c => c.kind === "file_exists")) facts.fileExists = true;
+  if (checks.some(c => c.kind === "file_contains")) facts.fileContains = true;
+  if (checks.some(c => c.kind === "svg_image")) facts.svgImage = true;
+  if (checks.some(c => c.kind === "html_element")) facts.htmlElement = true;
+  if (checks.some(c => c.kind === "test_report")) facts.testReport = true;
   if (checks.some(c => c.kind === "csv_header")) facts.csvHeader = true;
   if (checks.some(c => c.kind === "json_field")) facts.jsonField = true;
   if (checks.some(c => c.kind === "exit_code")) facts.exitCode = true;
@@ -169,13 +171,19 @@ export interface LessonTemplate {
   item: string;
   fill(facts: RequirementFacts): TemplateLine | undefined;
   /** A requirement and two outputs: the template's self-check passes the first and fails the second (lessons-guard.test.ts). */
-  examples: { spec: string; checks: Check[]; pass: string; fail: string; file: string };
+  examples: { spec: string; checks: Check[]; pass: string; fail: string; file: string; missing?: true };
 }
 
+const rowExamples = {
+  spec: "逐组去重结果：out.json\n客户|比较列|取值|并列序号|缺失范围\n甲|下单时间|最新|大|单行\n" +
+    "行标|客户|序号|状态|下单时间\nr1|甲|1|有效|2026-01-01T00:00:00Z\nr2|甲|2|单独核对|缺\nr3|甲|3|忽略|缺",
+  checks: [], file: "out.json", pass: JSON.stringify({ keep: ["r1"], review: ["r2"], ask: false }),
+};
+
 export const TEMPLATES: readonly LessonTemplate[] = [{
-  id: "dedup.selection_key", version: 1, item: ITEMS.selectionKeep,
+  id: "dedup.selection_key", version: 2, item: ITEMS.selectionKeep,
   fill: f => !f.dedup ? undefined : f.dedup.columns
-    ? { mode: "filled", text: `去重选行前，核对这次需求给的比较列「${f.dedup.columns.join("、")}」和取值方向；交付前用两行该列先后相反的样例自检保留结果。` }
+    ? { mode: "filled", text: `去重选行前，核对这次需求给的比较列「${f.dedup.columns.join("、")}」和取值方向。交付前用读取工具重新打开实际输出，选取两列先后相反或并列的两行，按本版规则复核保留结果。` }
     : { mode: "ask", text: "这次要去重：按需求里指定的列判断保留哪一条；需求没写清按哪一列时先停下说明缺这一项，不要猜，也不要沿用以前任务的列。" },
   // 甲 has two rows whose 更新时间 and 下单时间 point at different winners: only the requirement's own column passes.
   examples: {
@@ -184,6 +192,43 @@ export const TEMPLATES: readonly LessonTemplate[] = [{
     checks: [], file: "out.json",
     pass: JSON.stringify({ keep: ["r1"], review: [], ask: false }), fail: JSON.stringify({ keep: ["r2"], review: [], ask: false }),
   },
+}, {
+  id: "dedup.review", version: 1, item: ITEMS.selectionReview,
+  fill: f => f.dedup ? { mode: "filled", text: "按本版要求区分单独核对、整组核对和比较列缺失，逐组复核待核对列表，避免混入已保留的行。" } : undefined,
+  examples: { ...rowExamples, fail: JSON.stringify({ keep: ["r1"], review: [], ask: false }) },
+}, {
+  id: "dedup.exclusions", version: 1, item: ITEMS.selectionIgnore,
+  fill: f => f.dedup ? { mode: "filled", text: "先排除标为忽略的记录，再核对输出的每个行标均来自本次原表，不能把忽略行送去核对。" } : undefined,
+  examples: { ...rowExamples, fail: JSON.stringify({ keep: ["r1","r3"], review: ["r2"], ask: false }) },
+}, {
+  id: "dedup.output", version: 1, item: ITEMS.selectionOutput,
+  fill: f => f.dedup ? { mode: "filled", text: "交付前重新读取实际结果，检查它是单一 JSON 对象，keep 与 review 中行标均为不重复的字符串，ask 为 false。" } : undefined,
+  examples: { ...rowExamples, fail: JSON.stringify({ keep: ["r1"], review: ["r1","r2"], ask: false }) },
+}, {
+  id: "file.location", version: 1, item: item("file_exists"),
+  fill: f => f.fileExists ? { mode: "filled", text: "交付前从本次工作目录按约定的相对路径逐一打开成品，确认文件可读且确为本次生成。缺失时补齐，不能用文件名或完成声明代替成品。" } : undefined,
+  examples: { spec: "生成报告。", checks: [{ kind: "file_exists", path: "report.md" }],
+    file: "report.md", pass: "报告正文", fail: "", missing: true },
+}, {
+  id: "file.content", version: 1, item: item("file_contains"),
+  fill: f => f.fileContains ? { mode: "filled", text: "重新打开本次产物，逐项核对当前要求中必须出现的内容及其含义，不能只在回复里写出这些内容。" } : undefined,
+  examples: { spec: "报告里标出待核对项。", checks: [{ kind: "file_contains", path: "report.md", text: "待核对" }],
+    file: "report.md", pass: "待核对：数量缺失", fail: "未完成" },
+}, {
+  id: "image.canvas", version: 1, item: item("svg_image"),
+  fill: f => f.svgImage ? { mode: "filled", text: "交付前核对 SVG 的画布尺寸、viewBox 和有效图形，不能拿空白画布或注释代替图形。" } : undefined,
+  examples: { spec: "画一个圆。", checks: [{ kind: "svg_image", path: "circle.svg" }], file: "circle.svg",
+    pass: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="45"/></svg>', fail: '<svg viewBox="0 0 100 100"></svg>' },
+}, {
+  id: "html.element", version: 1, item: item("html_element"),
+  fill: f => f.htmlElement ? { mode: "filled", text: "重新核对本次页面源码中的目标元素及其用途，注释、示例字符串和转义文本不算实际元素。" } : undefined,
+  examples: { spec: "生成带表格的网页。", checks: [{ kind: "html_element", path: "page.html", tag: "table" }], file: "page.html",
+    pass: "<table><tr><td>1</td></tr></table>", fail: "<!-- <table></table> -->" },
+}, {
+  id: "tests.result", version: 1, item: item("test_report"),
+  fill: f => f.testReport ? { mode: "filled", text: "按冻结的测试检查失败项和实际通过数。修正实现，不能改测试、跳过用例或自行编写通过报告。" } : undefined,
+  examples: { spec: "测试应通过。", checks: [{ kind: "test_report", command: ["node", "tests.cjs"] }], file: "tests.cjs",
+    pass: 'console.log(JSON.stringify({numPassedTests:1,numFailedTests:0}))', fail: 'console.log(JSON.stringify({numPassedTests:0,numFailedTests:1}))' },
 }, {
   id: "csv.header", version: 1, item: item("csv_header"),
   fill: f => f.csvHeader ? { mode: "filled", text: "交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。" } : undefined,
@@ -206,7 +251,7 @@ const templateFor = (key: string | null) => TEMPLATES.find(t => t.item === key);
 export interface CarriedLesson { id: string; version: number; stateVersion: number; template: string; templateVersion: number;
   mode: TemplateLine["mode"]; chars: number; clipped: false }
 export interface SkippedLesson { id: string; version: number; reason: "not_applicable" | "same_template" | "over_count" | "over_chars" }
-export interface LessonManifest { version: 1; learning: boolean; carried: CarriedLesson[]; skipped: SkippedLesson[] }
+export interface LessonManifest { version: 1; policyVersion?: string; accessVersion?: string; learning: boolean; carried: CarriedLesson[]; skipped: SkippedLesson[] }
 export interface LessonBrief { lines: string[]; manifest: LessonManifest }
 export const NO_LESSONS = (learning: boolean): LessonBrief => ({ lines: [], manifest: { version: 1, learning, carried: [], skipped: [] } });
 
@@ -218,10 +263,10 @@ export function fitTemplates(rows: readonly LiveRow[], facts: RequirementFacts):
   const used = new Set<string>();
   let left = LESSONS_CHARS;
   for (const r of rows) {
-    const t = templateFor(r.check_key)!;
-    const line = t.fill(facts);
+    const t = templateFor(r.check_key);
+    const line = t?.fill(facts);
     const skip = (reason: SkippedLesson["reason"]) => brief.manifest.skipped.push({ id: r.id, version: r.content_version, reason });
-    if (!line) { skip("not_applicable"); continue; }
+    if (!t || !line) { skip("not_applicable"); continue; }
     if (used.has(t.id)) { skip("same_template"); continue; }
     if (brief.lines.length >= LESSONS_CARRIED) { skip("over_count"); continue; }
     const chars = [...line.text].length;

@@ -12,11 +12,14 @@ import { acceptTask, ensureMainSession } from "../tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { recordLesson as noteLesson } from "../tools/handlers.ts";
 import { openRevokeCard, recentChanges, revokeChange } from "../revoke.ts";
+import { refreshThread } from "./method-review.ts";
+import { recordSubmission, recordReceipt } from "../context-deliveries.ts";
+import { policyVersion } from "../assistant-policy.ts";
 import { observations } from "../flywheel/mechanism-review.ts";
 import { sandboxAvailable, sandboxFallback } from "../sandbox.ts";
 import { checkName, judge, verify } from "./acceptance.ts";
-import { selectionName, selectionProblem, type SelectionCheck } from "./selection.ts";
-import { selectionForTask } from "./selection-input.ts";
+import { selectionName, selectionFailure, selectionProblem, type SelectionCheck } from "./selection.ts";
+import { selectionForTask, withRowPolicy } from "./selection-input.ts";
 import { improvePrompt, parseImprovement, type Check, type SubBotSpec } from "./spec.ts";
 import { capabilityRecord, ITEMS, lessonBrief as briefFor, manifestStale, recordReworkLesson as recordMiss, requirementFacts, retireAfterEnd as retireEnded,
   retireCount, retireLessons as retireFor, TEMPLATES, type RetireRun } from "./lessons.ts";
@@ -50,21 +53,22 @@ describe("飞轮 B: reviewed templates and per-item counting (pure)", () => {
   it("every template's self-check passes its own example and fails the opposite one, with the real verifier", async () => {
     expect(TEMPLATES.length).toBeGreaterThan(0);
     for (const t of TEMPLATES) {
-      if (t.item === ITEMS.selectionKeep) {
+      if (t.item.startsWith("v1:row_selection.")) {
         const check = selectionForTask(t.examples.spec) as SelectionCheck;
         expect(check).toMatchObject({ kind: "row_selection" });
         expect(selectionProblem(check, t.examples.pass)).toBeUndefined();
-        expect(selectionProblem(check, t.examples.fail)).toContain("错选");
+        expect(selectionFailure(check, t.examples.fail)?.selection.failed).toContain(t.item.split(".").at(-1));
         const line = t.fill(requirementFacts(t.examples.spec, [check]))!;
         expect(line).toMatchObject({ mode: "filled" });
-        expect(line.text).toContain("「下单时间」");
+        if (t.item === ITEMS.selectionKeep) expect(line.text).toContain("「下单时间」");
         expect(line.text).not.toContain("更新时间");
         continue;
       }
       const check = t.examples.checks[0];
-      if (check?.kind === "exit_code" && !sandboxAvailable() && !sandboxFallback()) {
+      if ((check?.kind === "exit_code" || check?.kind === "test_report") && !sandboxAvailable() && !sandboxFallback()) {
         // Never enable command execution just for a test on an unsupported host.
-        const accepts = (exitCode: number) => judge(check, checkName(check), { exitCode, stdout: "", stderr: "", timedOut: false, sandboxed: true }).ok;
+        const accepts = (exitCode: number) => judge(check, checkName(check), { exitCode,
+          stdout: JSON.stringify({ numPassedTests: 1, numFailedTests: exitCode }), stderr: "", timedOut: false, sandboxed: true }).ok;
         expect([accepts(0), accepts(1)]).toEqual([true, false]);
         expect(t.fill(requirementFacts("", [check]))?.mode).toBe("filled");
         continue;
@@ -73,7 +77,8 @@ describe("飞轮 B: reviewed templates and per-item counting (pure)", () => {
       try {
         await writeFile(join(ws, t.examples.file), t.examples.pass);
         expect((await verify(ws, t.examples.checks, 0)).verdict).toBe("PASSED");
-        await writeFile(join(ws, t.examples.file), t.examples.fail);
+        if (t.examples.missing) await rm(join(ws, t.examples.file));
+        else await writeFile(join(ws, t.examples.file), t.examples.fail);
         expect((await verify(ws, t.examples.checks, 0)).verdict).toBe("FAILED");
       } finally { await rm(ws, { recursive: true, force: true }); }
       expect(t.fill(requirementFacts(t.examples.spec, t.examples.checks))).toMatchObject({ mode: "filled" });
@@ -191,7 +196,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: lessons ne
     const b1Spec = "按客户分组，按下单时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 out.json。\n行标|客户|序号|下单时间\nr1|甲|1|2026-01-02T00:00:00Z";
     const b1 = await bound(id, b1Spec, [selectionForTask(b1Spec) as SelectionCheck]);
     const b2Spec = "把两张客户表合并成 merged.csv，重复的客户去重。";
-    const b2 = await bound(id, b2Spec, [mergedCheck]);
+    const b2 = await bound(id, b2Spec, [mergedCheck, { kind: "row_selection", path: "out.json", source: "s", rows: [] }]);
     const b3Spec = "把两张客户表直接拼成 merged.csv，不用去重。";
     const b3 = await bound(id, b3Spec, [mergedCheck]);
     const briefs = await Promise.all([[b1, b1Spec], [b2, b2Spec], [b3, b3Spec]].map(([t, s]) =>
@@ -333,6 +338,72 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: lessons ne
     expect(await tx(x => manifestStale(x, brief.manifest))).toBe(true);
   });
 
+  it("fills the current column from the model-bound original, including multi-line instructions, without forwarding history", async () => {
+    const cap = "policy-bound", id = await bot(cap);
+    const spec = TEMPLATES.find(t=>t.item === ITEMS.selectionKeep)!.examples.spec;
+    const prior = await bound(id, spec, [selectionForTask(spec) as SelectionCheck]);
+    await failed(prior.id,[{name: selectionName,ok:false,detail:"从数据表首条记录算起，第1行错选。"}]);
+    await rework(cap,prior.id);
+    const policy = { groupBy:["客户"],field:"下单时间",direction:"最新",tie:"小",blank:"单行",path:"next.json" } as const;
+    const request = ["另交办一件新任务，单独交付一个新文件。", "按客户分组，按下单时间取最新，时间相同时取序号最小，缺失单行核对。",
+      "输出行标到 next.json。","客户|行标|序号|下单时间|备注","甲|B1|1|2026-01-01T00:00Z|next.json"].join("\n");
+    const bind=(message:string)=>withRowPolicy(message,{...policy,groupBy:[...policy.groupBy]});
+    const input = bind(request)!;
+    expect(input).toBeDefined();
+    expect(bind(request.replace("输出行标到 next.json。",""))).toBeUndefined();
+    expect(bind(request.replace("按下单时间","按更新时间"))).toBeUndefined();
+    const check=selectionForTask(input) as SelectionCheck;
+    expect(check.rows).toHaveLength(1);
+    const next=await bound(id,input,[check]);
+    const brief=await tx(x=>managedBrief(x,next.id,1,input,next.receipt));
+    expect(brief!.manifest.carried).toMatchObject([{template:"dedup.selection_key",mode:"filled"}]);
+    expect(lessonPart(brief!.message)).toContain("「下单时间」");
+    expect(brief!.message).not.toMatch(/本次选行验收依据|之前的对话|更新时间|先停下说明缺这一项/);
+  });
+
+  it("only continues a thread with a live lesson, matching policy, revision and unexpired access", async () => {
+    const id = await bot("context-guard");
+    const miss = await bound(id, "原始导出", [mergedCheck]);
+    await failed(miss.id, [{ name: checkName(mergedCheck), ok: false }]);
+    const [hit] = await rework("context-guard", miss.id);
+    const task = await bound(id, "再次导出", [mergedCheck]);
+    const brief = async () => (await tx(x => managedBrief(x, task.id, 1, "再次导出", task.receipt)))!.manifest;
+    const original = await brief();
+    const refresh = (manifest = original, revision = 1) => tx(x => refreshThread(x, task.id, revision, manifest));
+    expect(original.carried).toMatchObject([{ id: hit!.id, template: "file.location" }]);
+    expect(await refresh()).toBe(true); // Legacy task with no trustworthy receipt.
+    const send = async (manifest = original) => tx(async x => {
+      const attempt = { taskId: task.id, revision: 1, attempt: 1 };
+      const seq = await recordSubmission(x,{...attempt, holderSeq:1, sendId:randomUUID(), mode:"fresh", reason:"dispatch",
+        runtime:{bot:id}, assembledAt:new Date(), manifest});
+      await recordReceipt(x,{ ...attempt, seq },{ status:"WORKING", run:{ since:1, steps:[], request: randomUUID() } });
+    });
+    await send({...original,policyVersion:"older"});
+    expect(await refresh()).toBe(true);
+    await send();
+    expect(await refresh()).toBe(false);
+    expect(await refresh(original,2)).toBe(true);
+    expect(await refresh({...original,learning:false})).toBe(true);
+    const confirmation = randomUUID(), grant = randomUUID();
+    await q(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,state)
+      VALUES ($1,$2,$3,$4,$5,1,'scope.expand','a','b',now()+interval '1 hour','CONSUMED')`, [ORG, PROJECT, USER, confirmation, task.id]);
+    await q(`INSERT INTO monitor_grants (organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at)
+      VALUES ($1,$2,$3,$4,$5,1,$6,'action','{"action":"test"}',$7,now()+interval '1 hour')`,
+      [ORG, PROJECT, USER, grant, task.id, id + ":v1", confirmation]);
+    const granted = await brief();
+    expect(granted.accessVersion).toHaveLength(64);
+    expect(JSON.stringify(granted)).not.toContain(grant);
+    await send(granted);
+    expect(await refresh(granted)).toBe(false);
+    await q("UPDATE monitor_grants SET revoked_at=clock_timestamp(),revoke_reason='已撤回' WHERE id=$1",[grant]);
+    expect(await refresh(await brief())).toBe(true);
+    const afterRevoke = await brief();
+    await send(afterRevoke);
+    await tx(x => import("./lessons.ts").then(m => m.invalidateLesson(x,hit!.id,"owner")));
+    expect(await refresh(afterRevoke)).toBe(true);
+    expect((await brief()).carried).toEqual([]);
+  });
+
   // 8.3 step 2: "禁用学习仍能验收和返工". AppConfig.learning=false (MONITOR_LEARNING=0) reaches each function from its
   // caller (no environment is read here); nothing is read or written, and the brief still goes out.
   it("learning off (AppConfig.learning=false) writes, carries and retires nothing, and the first message is still made", async () => {
@@ -349,7 +420,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: lessons ne
       expect(await tx(x => retireEnded(x, t.id, false))).toBe(0);
       const brief = await tx(x => briefOf(x, t.id, 1, "导出订单，表头为 订单号、金额。", t.receipt, { learning: false }));
       expect(brief!.message).toContain("需求：\n导出订单");
-      expect(brief!.manifest).toEqual({ version: 1, learning: false, carried: [], skipped: [] });
+      expect(brief!.manifest).toEqual({ version: 1, policyVersion, learning: false, carried: [], skipped: [] });
     } finally { if (saved === undefined) delete process.env.MONITOR_LEARNING; else process.env.MONITOR_LEARNING = saved; }
     expect(await q("SELECT 1 FROM monitor_improvement_records WHERE capability='off-test'")).toEqual([]);
     // On again: the same committed acceptance is read as it was.

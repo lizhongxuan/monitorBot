@@ -239,20 +239,25 @@ async function precheck(tx: StoreTransaction, combination: Record<string, unknow
   let samplesOk = false;
   if (capability && sourceOk) {
     try {
-      const adapter = createRegisteredSourceAdapter({
-        sourceId: String(capability.id), sourceRef: String(capability.sourceRef), objectType: String(collectorDefinition.objectType),
-        scope: record(capability.scope),
-        ...(Array.isArray(collectorDefinition.sampleEvents) ? { sampleEvents: collectorDefinition.sampleEvents } : {}),
-        observedAt: new Date().toISOString(), freshnessSeconds: freshness, cadenceSeconds: cadence,
-      });
       // R8 (real base): a real source's first page is its oldest data (a file's first lines), so a PA-17 rename
       // switch failed on samples from before the rename. Judge the newest stored events; the first page only
       // when nothing has been stored yet.
       const stored = (await tx.query<{ payload: Record<string, unknown> }>(
         `SELECT payload FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3
           ORDER BY received_at DESC, id DESC LIMIT 25`, [tx.scope.organizationId, tx.scope.projectId, String(capability.id)])).rows;
-      const payloads = stored.length ? stored.map((row) => row.payload) : storedOnly ? []
-        : (await adapter.readPage({ sourceId: String(capability.id), scope: record(capability.scope), now: new Date(), cursor: null, limit: 25 })).records.map((event) => event.payload);
+      const payloads = stored.map(row => row.payload);
+      // Plugin credentials are available only in the owning member's polling
+      // path. Reuse its verified samples. Never do an extra GET in this transaction.
+      if (!stored.length && !storedOnly && !String(capability.sourceRef).startsWith("plugin://")) {
+        const adapter = createRegisteredSourceAdapter({
+          sourceId: String(capability.id), sourceRef: String(capability.sourceRef), objectType: String(collectorDefinition.objectType),
+          scope: record(capability.scope),
+          ...(Array.isArray(collectorDefinition.sampleEvents) ? { sampleEvents: collectorDefinition.sampleEvents } : {}),
+          observedAt: new Date().toISOString(), freshnessSeconds: freshness, cadenceSeconds: cadence,
+        });
+        const page = await adapter.readPage({sourceId:String(capability.id),scope:record(capability.scope),now:new Date(),cursor:null,limit:25});
+        payloads.push(...page.records.map(event=>event.payload));
+      }
       const outcomes = payloads.map((payload) => evaluateRuleDefinition(ruleDefinition, { ...payload, objectType: collectorDefinition.objectType }).outcome);
       // Stored events are newest first. After a format change the older ones may be in the old format: they are
       // tolerated only behind at least 3 newest events the new rule can judge, and only when nothing newer fails.

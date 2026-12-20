@@ -200,8 +200,8 @@ export function faultReport(input: Pick<FaultInput, "collectorName" | "kind" | "
 }
 
 type FaultRow = { id: string; faultKey: string; status: string; version: number; occurrences: number; startedAt: Date;
-  lastTrustedAt: Date | null; detail: Record<string, unknown>; impact: ReturnType<typeof impactOf>; collectorId: string | null; kind: FaultKind };
-const FAULT_COLUMNS = `id, fault_key AS "faultKey", status, version, occurrences, started_at AS "startedAt",
+  detectedAt: Date; lastTrustedAt: Date | null; detail: Record<string, unknown>; impact: ReturnType<typeof impactOf>; collectorId: string | null; kind: FaultKind };
+const FAULT_COLUMNS = `id, fault_key AS "faultKey", status, version, occurrences, detected_at AS "detectedAt", started_at AS "startedAt",
   last_trusted_at AS "lastTrustedAt", detail, impact, collector_id AS "collectorId", kind`;
 
 /** Alert tickets of a fault: one per affected rule, keyed patrol:<faultId>. */
@@ -253,7 +253,7 @@ export async function recordFault(tx: StoreTransaction, input: FaultInput, now: 
      VALUES ($3, $1, $2, $4, $5, $6, $7, $8, $9, $9, $10::jsonb, $11::jsonb)
      ON CONFLICT (organization_id, project_id, fault_key) DO UPDATE SET status = 'OPEN', recovered_at = NULL, recovery = NULL,
        -- R8 (real base): a reopened fault is a new episode; keeping the old start fed the earlier episode's data to PA-17.
-       started_at = EXCLUDED.started_at, last_trusted_at = EXCLUDED.last_trusted_at,
+       detected_at = EXCLUDED.detected_at, started_at = EXCLUDED.started_at, last_trusted_at = EXCLUDED.last_trusted_at,
        last_seen_at = EXCLUDED.last_seen_at, occurrences = monitor_patrol_faults.occurrences + 1,
        detail = EXCLUDED.detail, impact = EXCLUDED.impact, version = monitor_patrol_faults.version + 1
      RETURNING ${FAULT_COLUMNS}`,
@@ -463,7 +463,7 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
        LEFT JOIN capabilities cap ON cap.organization_id = c.organization_id AND cap.project_id = c.project_id
         AND cap.id::text = v.definition->>'capabilityId'
       WHERE c.organization_id = $1 AND c.project_id = $2 AND c.status = 'ACTIVE'
-      ORDER BY c.id LIMIT 200`, // shortcut: 200 collectors per patrol; page by id when a member runs more.
+      ORDER BY c.id`,
     [scope.organizationId, scope.projectId]));
   const reported: string[] = [];
   for (const collector of collectors.rows) {
@@ -505,7 +505,6 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
       // A scheduled first read is neither evidence of health nor an interruption.
       // A failed attempt or a missed due time must still surface immediately.
       const awaitingFirst = coverage.current==="UNKNOWN" && !coverage.lastAttemptAt && !found.length
-        && rules.some(rule=>record(rule.definition).origin==="github-head")
         && (await tx.query(`SELECT 1 FROM jobs WHERE organization_id=$1 AND project_id=$2
           AND kind='collector.poll' AND aggregate_id=$3 AND payload->>'collectorVersion'=$4
           AND ((status='QUEUED' AND available_at>=$5::timestamptz-interval '1 minute')
@@ -525,7 +524,7 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
       const fields = [...new Set(rules.flatMap((rule) => ruleFields(rule.definition)))];
       const change = detectFieldChange(fields, events);
       add("fields", !change, change ? `最近 ${change.newestMissing} 条数据缺少字段 ${change.missing.join("、")}。` : `最近 ${events.length} 条数据字段齐全。`);
-      const trial = events[0] ? rules.map((rule) => {
+      const trial = events[0] ? rules.filter(rule=>!record(rule.definition).expectedArrival).map((rule) => {
         try { return evaluateRuleDefinition(rule.definition, record(events[0]!.payload)).outcome; } catch { return "UNKNOWN" as const; }
       }) : [];
       const unknown = trial.filter((outcome) => outcome === "UNKNOWN").length;
@@ -576,6 +575,14 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
         && (Array.isArray(fault.detail.missing) ? fault.detail.missing as string[] : []).some((field) => fields.includes(field)
           && events.slice(0, NEWEST).every((event) => !readPath(event.payload, field).present));
       for (const fault of open.filter((row) => !seen.has(row.kind) && !stillMissing(row))) {
+        // A cleared credential error, a changed field mapping or a scheduled poll
+        // is not evidence of recovery. Wait for the next complete, authorized read.
+        if (!authorized || coverage.current !== "OK" || !lastTrustedAt || lastTrustedAt < fault.detectedAt) continue;
+        if (fault.kind === "FIELD_CHANGE" && (await tx.query(`SELECT 1 FROM monitor_field_remap_runs m
+          JOIN rules r ON r.organization_id=m.organization_id AND r.project_id=m.project_id AND r.id=m.rule_id
+          WHERE m.organization_id=$1 AND m.project_id=$2 AND m.fault_id=$3 AND m.status IN ('SWITCHING','SWITCHED')
+            AND r.status='ACTIVE' AND r.running_version=m.to_version AND NOT (m.evidence ? 'liveRead') LIMIT 1`,
+          [scope.organizationId,scope.projectId,fault.id])).rowCount) continue;
         await recoverFault(tx, fault, now);
         result.recovered.push(fault.id);
       }
@@ -602,7 +609,7 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
           AND (status IN ('FAILED', 'UNKNOWN') OR (status = 'SENDING' AND updated_at < $3::timestamptz - make_interval(secs => $4)))`,
       [scope.organizationId, scope.projectId, now, DELIVERY_STALE_MS / 1_000])).rows[0]!.n);
     result.checks.push({ collectorId: null, name: "本机提醒", items: [{ id: "delivery", ok: stuck === 0,
-      detail: stuck ? `${stuck} 条提醒送达失败或结果未知。` : "最近一天的提醒都已送达。" }] });
+      detail: stuck ? `${stuck} 条提醒送达失败或结果未知。` : "最近一天未查到失败、结果未知或长时间发送中的站内提醒。" }] });
     const open = (await tx.query<FaultRow>(`SELECT ${FAULT_COLUMNS} FROM monitor_patrol_faults WHERE organization_id = $1
         AND project_id = $2 AND collector_id IS NULL AND kind = 'DELIVERY' AND status = 'OPEN' FOR UPDATE`, [scope.organizationId, scope.projectId])).rows[0];
     if (stuck) {

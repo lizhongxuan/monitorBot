@@ -66,14 +66,11 @@ describe("D6 lessons: pure parts", () => {
     const wrapped = handoverSpec(policy, [{ said: "你好", answer: "你好" }], "主助手");
     expect(requirementFacts(wrapped, [rowCheck])).toEqual({ dedup: { columns: ["更新时间"] } });
     expect(requirementFacts(revisedSpec(wrapped, 2, "改成按下单时间取最新"), [rowCheck])).toEqual({ dedup: { columns: ["下单时间"] } });
-    expect(requirementFacts("把两份表合起来，重复的客户只留一条", [fileCheck])).toEqual({ dedup: { columns: null } });
-    expect(requirementFacts("合并两张表，去重", [])).toEqual({ dedup: { columns: null } });
-    expect(requirementFacts("每个客户保留最新一条", [fileCheck])).toEqual({ dedup: { columns: null } });
-    for (const s of ["合并两张表，不用去重", "合并，无需去重，保留全部", "两张表直接拼起来", "合并后不去重", "别去重，全部保留"])
-      expect(requirementFacts(s, [fileCheck]), s).toEqual({});
-    // A ruled-out dedupe and a later one, or the other way round: the later one counts.
-    expect(requirementFacts("先不用去重。\n\n【第 2 版修改，与上文冲突时以此为准】\n按客户去重", [fileCheck])).toEqual({ dedup: { columns: null } });
-    expect(requirementFacts("按客户去重。\n\n【第 2 版修改，与上文冲突时以此为准】\n不用去重了", [fileCheck])).toEqual({});
+    // A mention is not a requirement. The planner and verifier, not a word list, decide which checks apply.
+    expect(requirementFacts("把两份表合起来，重复的客户只留一条", [rowCheck])).toEqual({ dedup: { columns: null } });
+    expect(requirementFacts("合并两张表，去重", [])).toEqual({});
+    for (const spec of ["合并两张表，不用去重", "每个客户保留最新一条", "引用原文“去重”", "按客户去重。改为只做拼接。"])
+      expect(requirementFacts(spec, [fileCheck]), spec).toEqual({ fileExists: true });
     expect(requirementFacts("导出订单", [headerCheck])).toEqual({ csvHeader: true });
   });
   it("only carries JSON and command reminders for matching frozen checks, without filenames or command text", () => {

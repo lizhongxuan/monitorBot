@@ -1,3 +1,4 @@
+import { expectedArrival } from "../../monitor/expected-arrival.ts";
 import { withReadGaps } from "../../monitor/incident.ts";
 import { registerWatchActions, withWatches } from "./github-watch.ts";
 import { getPlugin } from "../../monitor/plugins.ts";
@@ -59,6 +60,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+function arrivalError(definition:Record<string,unknown>) {
+  if (!Object.hasOwn(definition,"expectedArrival")) return;
+  if (!expectedArrival(definition.expectedArrival) ||
+      Object.keys(definition).some(k=>!["objectType","capabilityId","expectedArrival"].includes(k)))
+    return "到期检查需要本次独有的记录编号、带时区的应到和停止时间。宽限按秒填写，不能同时设置逐条规则。";
 }
 
 function collectorDefinitionError(value: unknown, requireBinding = false): string | null {
@@ -335,7 +343,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       operationType: "monitor.rule.create", requestId: body.requestId, body,
     }, async () => {
       // Retest P2-V1: a checks[] definition with an unsupported operator or a bad check never judges; reject it here.
-      const defError = ruleDefinitionError(body.definition);
+      const defError = arrivalError(body.definition) ?? ruleDefinitionError(body.definition);
       if (defError) return { status: 422, body: errorBody("RULE_DEFINITION_INVALID", "规则定义无效，无法登记：" + defError) };
       const skillRef = body.skillRef?.trim();
       const skillSnapshot = skillRef ? await getActiveSkillSnapshot(tx, skillRef) : null;
@@ -369,7 +377,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         return { status: 409, body: errorBody("CONNECTION_PAIR_REQUIRED", "请在连接监控中操作配对的规则和采集器") };
       }
       // Retest P2-V1: reject an invalid checks[] definition on a new version too.
-      const defError = ruleDefinitionError(body.definition);
+      const defError = arrivalError(body.definition) ?? ruleDefinitionError(body.definition);
       if (defError) return { status: 422, body: errorBody("RULE_DEFINITION_INVALID", "规则定义无效，无法存成新版本：" + defError) };
       const skillRef = body.skillRef?.trim();
       const skillSnapshot = skillRef ? await getActiveSkillSnapshot(tx, skillRef) : null;
@@ -515,6 +523,16 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
           ? version.definition as Record<string, unknown> : {};
         const capabilityId = typeof definition.capabilityId === "string" ? definition.capabilityId : "";
         if (!capabilityId) return { status: 409, body: errorBody("ACTION_REJECTED", "规则版本尚未绑定已登记的数据能力") };
+        if (Object.hasOwn(definition,"expectedArrival")) {
+          const plan = expectedArrival(definition.expectedArrival);
+          if (!plan || plan.stop <= new Date()) return {status:422, body:errorBody("ARRIVAL_EXPIRED","到期检查无效或已过停止时间。")};
+          const source = (await tx.query<{ref:string}>(`SELECT source_ref AS ref FROM capabilities
+            WHERE organization_id=$1 AND project_id=$2 AND id::text=$3 AND status='ACTIVE'`,
+            [tx.scope.organizationId, tx.scope.projectId,capabilityId])).rows[0];
+          const plugin = source?.ref?.startsWith("plugin://") ? await getPlugin(tx,source.ref.slice(9)) : null;
+          if (plugin?.status!=="ACTIVE" || plugin.capabilityId!==capabilityId || !plugin.manifest.provides.asOfField)
+            return {status:422,body:errorBody("ARRIVAL_SNAPSHOT_REQUIRED","到期检查需要已授权、能提供快照时间和稳定编号的完整记录列表。")};
+        }
         if (definition.objectType === "connection_attempt") {
           return { status: 409, body: errorBody("CONNECTION_VERIFY_REQUIRED", "请在连接监控中验证首批数据并联合启用") };
         }

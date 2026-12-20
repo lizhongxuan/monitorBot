@@ -205,7 +205,11 @@ function canonical(v: unknown): unknown {
 }
 
 /** What an approval card names; the same text from the call's arguments and from its ledger row (jsonb reorders keys). */
-const approvalTarget = (tool: string, args: unknown) => clip(`${tool} ${JSON.stringify(canonical(args))}`, 200);
+function approvalTarget(tool: string, args: unknown) {
+  const full = `${tool} ${JSON.stringify(canonical(args))}`;
+  // A short label may be displayed. Never authorize a shared prefix of two different requests.
+  return full.length <= 200 ? full : clip(full, 130) + " #" + sha(full);
+}
 
 // ----- the gateway's runtime (the app for routes reused in process, the server secret) -----
 
@@ -678,12 +682,21 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
       await end("FAILED", "你没有同意，没有执行：" + what);
       return { done: true as const };
     }
-    if (!await consumeActionConfirmation(tx, { taskId, action: def.confirm.action, target })) return undefined;
+    const row = (await tx.query<TokenRow>(`SELECT id,bot_id,server,role,origin,task_id,tools,kind,roles,task_revision,attempt
+      FROM monitor_tool_tokens WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+        AND role='main' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) FOR SHARE`,
+      [...owner(tx), call.token_id])).rows[0];
+    const permitted = row && def.roles.includes(row.role) && (!row.tools || row.tools.includes(def.name)) && !await isOff(tx, def.name);
+    if (!permitted || !await consumeActionConfirmation(tx, { taskId, action: def.confirm.action, target })) {
+      await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='APPROVAL_CHANGED',finished_at=clock_timestamp() WHERE id=$1`, [call.id]);
+      await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='approval_changed'
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND state='APPROVED'`, [...owner(tx), confirmationId]);
+      await end("FAILED", "权限或操作内容已变化，没有执行。请核对最新范围后重新发起。");
+      return { done: true as const };
+    }
     await tx.query(`UPDATE monitor_tool_calls SET outcome='STARTED',runner=$2 WHERE id=$1`, [call.id, RUNNER]);
     await tx.query(`UPDATE monitor_tasks SET status='RUNNING',summary='你已同意，正在执行' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), taskId]);
-    const row = (await tx.query<TokenRow>(`SELECT id,bot_id,server,role,origin,task_id,tools,kind,roles,task_revision,attempt FROM monitor_tool_tokens WHERE id=$1`,
-      [call.token_id])).rows[0]!;
     return { call, def, row, what };
   });
   if (!prep) return false;

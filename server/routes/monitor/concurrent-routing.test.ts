@@ -71,6 +71,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   const commands = (id: string) => tx(async t => (await t.query<{ kind: string; status: string }>(
     "SELECT kind,status FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at", [id])).rows);
 
+  it("times the current phase, not previous planning and queue time", async () => {
+    const id = await say("核对进度");
+    await tx(async t => {
+      await t.query("UPDATE monitor_chat_turns SET created_at=now()-interval '4 minutes',updated_at=now() WHERE id=$1", [id]);
+      expect((await readPending(t,id))?.expired).toBe(false);
+      await t.query("UPDATE monitor_chat_turns SET updated_at=now()-interval '3 minutes' WHERE id=$1", [id]);
+      expect((await readPending(t,id))?.expired).toBe(true);
+      await t.query("DELETE FROM monitor_chat_turns WHERE id=$1", [id]);
+    });
+  });
+
   const stage = async (id:string, proposal:Choice) => {
     const thread = randomUUID();
     await tx(async t=>{

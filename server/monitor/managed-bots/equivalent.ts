@@ -1,6 +1,6 @@
 import { checkItems, ITEMS } from "./lessons.ts";
 import { effectiveSelection } from "./selection-input.ts";
-import { selectionCheck, selectionFailure, selectionName, selectionProblem, type SelectionCheck } from "./selection.ts";
+import { selectionCheck, selectionDelivery, selectionFailure, selectionName, selectionProblem, type SelectionCheck } from "./selection.ts";
 
 // 数据飞轮第四版 7.5 step 2: 「默认禁止把历史样本直接交给新运行时……先用本地代码重建虚构等价物并验证能复现」.
 // For a row-selection miss, local deterministic code makes a small table of made-up rows in the shape of 1.3's smallest
@@ -12,9 +12,6 @@ import { selectionCheck, selectionFailure, selectionName, selectionProblem, type
 export const EQUIVALENT_VERSION = 1;
 /** The prompt runner.check gives a miss sample (`完成下面的需求，产物写在 {workspace}。\n\n需求：\n` + the task's requirement). */
 export const SAMPLE_PREFIX = "完成下面的需求，产物写在 {workspace}。\n\n需求：\n";
-/** The same output rule managedMessage gives a task with a row_selection check. */
-const outputRule = (path: string) => `将行标写入 ${path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。` +
-  "忽略行不参与，单独核对行只放入 review。";
 
 export interface Equivalent {
   version: number;
@@ -109,7 +106,7 @@ export function buildEquivalent(spec: string, failure: { items: readonly string[
   if (covers.includes(ITEMS.selectionIgnore)) rows.push(row(4, 0, "忽略", rule.latest ? 20 : 1, 15));
   if (covers.includes(ITEMS.selectionReview)) rows.push(row(5, 0, "单独核对", rule.latest ? 21 : 2, 16));
   const params = [rule.column, rule.latest ? "最新" : "最早", rule.high ? "大" : "小", rule.whole ? "整组" : "单行"];
-  const made = (data: string[][]) => ["这是一份虚构的回归样例（不含任何真实数据）：按下面的规则逐组选行。", outputRule(path), `逐组去重结果：${path}`,
+  const made = (data: string[][]) => ["这是一份虚构的回归样例（不含任何真实数据）：按下面的规则逐组选行。", selectionDelivery(path), `逐组去重结果：${path}`,
     [...rule.keys, ...RULE_HEAD.split("|")].join("|"), [...g(0), ...params].join("|"), [...g(1), ...params].join("|"),
     ["行标", ...rule.keys, "序号", "状态", rule.column, decoy].join("|"), ...data.map(r => r.join("|"))].join("\n");
   const madeSpec = made(rows);

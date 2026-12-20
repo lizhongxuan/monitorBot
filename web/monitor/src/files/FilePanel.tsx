@@ -311,7 +311,7 @@ function Details({
         } else
           composer.current.attach({
             ...attachment,
-            ...(f?.source === "mine" ? { savedId: f.id.slice(2) } : f ? { versionId: f.id } : {}),
+            ...(f?.id.startsWith("a-") ? { savedId: f.id.slice(2) } : f ? { versionId: f.id } : {}),
           });
       }
     });

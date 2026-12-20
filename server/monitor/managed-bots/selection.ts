@@ -107,6 +107,11 @@ const format = "结果须为单个 JSON 对象，keep 和 review 是互不重复
 export const selectionContract = (path: string) =>
   `服务端会独立核对 ${path}：写成一个 JSON 对象 {"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}，只有这三个字段；行标照原表写成字符串，keep 和 review 不重复。`;
 
+/** The candidate and the active worker get exactly the same output instructions, without any expected rows. */
+export const selectionDelivery = (path: string) =>
+  `将行标写入 ${path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。` +
+  "忽略行不参与，单独核对行只放入 review。其余行只按本组指定比较列判断缺失，缺失时按本组的单行或整组规则送核对。正常参与比较但未胜出的行两个列表都不放。";
+
 /**
  * Flywheel S1 (real base, r04): the main Bot's own check.mjs expected result.json to be an array while the server's
  * row check needs {keep, review, ask}; no file could pass both, so every rework failed one of them. When the server

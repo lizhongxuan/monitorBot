@@ -1,4 +1,5 @@
 import { controlLocalCase } from "../../monitor/local-deliveries.ts";
+import { registerMergeDemoRoutes } from "./merge-demo.ts";
 import { registerBotConfig } from "./bot-config.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
@@ -37,6 +38,7 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
         return denyRole(database, actor, reply, { action: "my_settings.access", objectType: "setting" });
     });
     registerBotConfig(routes,config,database);
+    registerMergeDemoRoutes(routes,config,database);
     const tx = <T>(request: Parameters<typeof requestActor>[0], work: (tx: StoreTransaction) => Promise<T>) =>
       database.transaction(storeScope(requestActor(request)), work);
     const scope = (request: Parameters<typeof requestActor>[0]) => storeScope(requestActor(request));

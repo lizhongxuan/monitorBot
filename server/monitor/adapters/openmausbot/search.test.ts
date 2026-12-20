@@ -1,3 +1,4 @@
+import { policyInstruction } from "../../assistant-policy.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../../config.ts";
 import { isWebSearch } from "../../../../web/monitor/src/web-search.ts";
@@ -55,7 +56,7 @@ describe("local browser search", () => {
       {state:"completed"}, {messages: success});
     const result = await searchWeb(config, "今天的新闻", "id");
     expect(result).toEqual({status:"READY", answer:"文章 " + url});
-    expect(calls[3]?.body).toEqual({threadId:"unique", text:"今天的新闻", sendId:"id",answer:"never"});
+    expect(calls[3]?.body).toEqual({threadId:"unique", text:policyInstruction("worker")+"今天的新闻", sendId:"id",answer:"never"});
     expect(calls[9]?.body).toEqual({requestId:"read",behavior:"allow"});
     expect(calls[6]).toEqual({path:"/api/threads/unique/respond",body:{requestId:"single",behavior:"allow"}});
   });

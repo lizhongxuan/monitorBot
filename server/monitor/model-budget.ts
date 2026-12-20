@@ -68,7 +68,8 @@ export async function sourceEventModelSplit(tx: StoreTransaction, job: StoredJob
     try {
       const result = evaluateRuleDefinition(definition, record(source.payload));
       if (result.outcome !== "UNKNOWN") continue;
-      reasons.push(`规则 v${version.version} 无法判定：${result.reason}`.slice(0, 500));
+      const missing = Object.entries(result.fields).filter(([,field])=>field.missing).map(([field])=>field);
+      reasons.push(`规则「${config.name}」v${version.version} 无法判定：${result.reason}${missing.length ? "本次记录缺少 "+missing.join("、") : ""}`.slice(0,500));
     } catch {
       reasons.push(`规则 v${version.version} 超出确定性判定范围。`);
     }

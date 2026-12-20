@@ -422,7 +422,15 @@ await withStack(
         console.log("PASS notify only, no rewritten file");
         return;
       }
-      const { files } = await events(2, 1);
+      // Simulate losing the caller just after the delivery transaction commits.
+      // Restart the worker and repeat the same slot before opening either file.
+      const committed = await events(2, 1);
+      await ctx.restartWorker();
+      await step(60);
+      const { files, rows: replayed } = await events(2, 1);
+      assert.equal(replayed.length, committed.rows.length);
+      assert.deepEqual(files, committed.files);
+      console.log("PASS restart after delivery and replay without duplicate output");
       assert.equal(sha(files[0].content), sha(original.content));
       await check(files[1], 2);
       await page

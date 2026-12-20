@@ -1,3 +1,4 @@
+import { policyInstruction } from "../../monitor/assistant-policy.ts";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -51,6 +52,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     let body = "";
     for await (const chunk of req) body += chunk;
     const payload = JSON.parse(body);
+    // Validate the wire envelope before the fixture interprets the underlying chat request.
+    const prefix = policyInstruction("main");
+    if (!payload.message.startsWith(prefix)) { res.writeHead(400).end(); return; }
+    payload.message = payload.message.slice(prefix.length);
     posts.push(payload);
     const thread = payload.thread || "thread_" + randomUUID();
     if (payload.message.endsWith("\n等待核验授权")) {

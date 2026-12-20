@@ -30,6 +30,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
+import { policyInstruction } from "../../monitor/assistant-policy.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, SECRET, SECRET_REFUSED, storeScope } from "./shared.ts";
 import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { presentReply } from "./assistant-profile.ts";
@@ -891,7 +892,7 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
     ...(config.openMausBotSocketPath ? { socketPath: config.openMausBotSocketPath } : { baseUrl: config.openMausBotBaseUrl! }),
     botId: config.openMausBotBotId!, keyProvider: () => config.openMausBotApiKey!,
   });
-  const result = out.message ? await bot.submit({ message: out.message, ...(out.thread ? { thread: out.thread } : {}) }) : await bot.inspect(out.thread!);
+  const result = out.message ? await bot.submit({ message: policyInstruction("main")+out.message, ...(out.thread ? { thread: out.thread } : {}) }) : await bot.inspect(out.thread!);
   const state = resultFor(out, result);
   if (!state) reject(409, "暂时无法获取回复，请稍后刷新。");
   return state;

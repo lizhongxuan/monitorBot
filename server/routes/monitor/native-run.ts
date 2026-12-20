@@ -1,3 +1,4 @@
+import { policyInstruction, policyVersion, type PolicyRole } from "../../monitor/assistant-policy.ts";
 import { isAbsolute } from "node:path";
 import {stopRequest} from "./stop-request.ts";
 import { reviewAnswer, reviewDelivery, reviewSnapshot } from "../../monitor/review-history.ts";
@@ -17,6 +18,8 @@ import { callable, entry } from "../../monitor/tools/registry.ts";
 import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
+  policyVersion?: string;
+  policyRole?: PolicyRole;
   sendId?:string;
   queueId?:string;
   providerTurn?:string;
@@ -53,6 +56,7 @@ export interface NativeRun {
 export const THREAD_BUSY="该会话仍在处理上一条消息，请稍后再试。";
 type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number} };
 export type Call = {
+  policyRole?: PolicyRole;
   keepProgress?: boolean;
   // Routing and chat prompts may include past turns and tool descriptions.
   // Use just the current user turn for the unverified file warning.
@@ -528,10 +532,11 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
       : message;
     const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
     if(!stamp(now))refuse(502,"无法定位本轮执行");
-    run={sendId:turnId,since:now,steps:[],...(order?{order}:{}),...(out.conversation?{conversation:true}:{}),...(out.publicLookup?{publicLookup:true}:{}),...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
+    const policyRole = out.policyRole ?? "main";
+    run={policyVersion,policyRole,sendId:turnId,since:now,steps:[],...(order?{order}:{}),...(out.conversation?{conversation:true}:{}),...(out.publicLookup?{publicLookup:true}:{}),...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
     await out.beforeSend?.(thread);
     sent=true;
-    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:order ? text+timelineFormat(order,now) : text,sendId:turnId,...(out.replaceRequest?{followUp:"queue"}:{}),...(run.goal?{mode:"goal"}:{})});
+    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:policyInstruction(policyRole)+(order ? text+timelineFormat(order,now) : text),sendId:turnId,...(out.replaceRequest?{followUp:"queue"}:{}),...(run.goal?{mode:"goal"}:{})});
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
     if(reply.queued===true){
       run.queued=true;

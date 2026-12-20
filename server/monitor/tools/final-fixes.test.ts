@@ -914,6 +914,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(validateSpec({ ...base, temporary: { ttlHours: 0 } }, ctx)).toHaveProperty("problems");
   });
 
+  it.each(["target", "token"])("binds the complete %s and blocks unauthorized changes before executing", async change => {
+    const rule = await approvedRule("变更后重新核对" + change);
+    const reason = "本次调整范围".repeat(38);
+    const result = await moni("rule_manage", { action: "activate", rule, version: 1, reason });
+    expect(text(result)).toContain("确认卡");
+    const [c] = await q<{ id:string; approval_task_id:string; confirmation_id:string; token_id:string }>(
+      `SELECT id,approval_task_id,confirmation_id,token_id FROM monitor_tool_calls
+       WHERE tool='rule_manage' AND outcome='NEEDS_APPROVAL' AND args->>'rule'=$1`,[rule]);
+    if (change === "target") {
+      // The immutable ledger rejects an attempt to change even the part beyond the preview.
+      await expect(q("UPDATE monitor_tool_calls SET args=jsonb_set(args,'{version}','2') WHERE id=$1", [c!.id])).rejects.toThrow(/only an open call/);
+      const [bound] = await q<{ target:string }>("SELECT request->>'target' AS target FROM monitor_confirmations WHERE id=$1",[c!.confirmation_id]);
+      expect(bound!.target).toMatch(/ #[0-9a-f]{64}$/);
+      expect((await api("POST", `/tasks/${c!.approval_task_id}/confirmations/${c!.confirmation_id}`, { behavior:"deny" })).statusCode).toBe(200);
+      return;
+    }
+    await q("UPDATE monitor_tool_tokens SET revoked_at=now(),revoke_reason='owner' WHERE id=$1", [c!.token_id]);
+    try {
+      const r = await api("POST", `/tasks/${c!.approval_task_id}/confirmations/${c!.confirmation_id}`, { behavior:"allow" });
+      expect(r.statusCode).toBe(200);
+      expect((await q("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1",[c!.id]))[0])
+        .toEqual({outcome:"DENIED",error_code:"APPROVAL_CHANGED"});
+      expect(await task(c!.approval_task_id)).toMatchObject({status:"FAILED",summary:expect.stringContaining("没有执行")});
+    } finally {
+      if (change === "token") await q("UPDATE monitor_tool_tokens SET revoked_at=NULL,revoke_reason=NULL WHERE id=$1", [c!.token_id]);
+    }
+  });
+
   it("retest A P1-19: a card the owner approved whose call never ran is closed by the sweep and frees its place", async () => {
     await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
     const rule = await approvedRule("中断的确认");
@@ -1096,7 +1124,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ c: number }>("SELECT count(*)::int AS c FROM monitor_event_investigations WHERE rule_id=$1 AND status='OPEN'", [ruleId]))[0]!.c).toBe(1);
   });
 
-  it("7.7: a 守触发 investigation writes its sub-Bot's verdict back to every event in it; without one it falls back to the server", async () => {
+  it("7.7: a 守触发 investigation only decides the supplied record, preserving other unknowns and measured rates", async () => {
     const { sweepInvestigations } = await import("../investigations.ts");
     const { enqueueJob } = await import("../store/repositories.ts");
     const ws = await mkdtemp(join(tmpdir(), "investigate-"));
@@ -1114,7 +1142,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
           [id, ORG, PROJECT, USER, "k" + id, rule, t.id, randomUUID(), randomUUID(), JSON.stringify(jobs.map(j => ({ id: j })))]);
         return { id, jobs };
       };
-      await writeFile(join(ws, "verdict.json"), JSON.stringify({ verdict: "FALSE_ALARM", reason: "defects 字段是测试数据" }));
+      await writeFile(join(ws, "verdict.json"), JSON.stringify({ verdict: "FALSE_ALARM", reason: "defects 字段是测试数据", evidence:["当前构建报告"] }));
       const decided = await open("DONE", ws);
       const failed = await open("FAILED", null);
       const before = (await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f;
@@ -1123,15 +1151,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
         "SELECT id,payload,available_at<=now() AS due FROM jobs WHERE id=ANY($1::uuid[])", [[...decided.jobs, ...failed.jobs]]);
       for (const j of jobs) {
         expect(j.due, j.id).toBe(true);
-        if ((decided.jobs as string[]).includes(j.id)) expect(j.payload.investigated).toMatchObject({ outcome: "PASS" });
+        if (j.id===decided.jobs[0]) expect(j.payload.investigated).toMatchObject({ outcome:"PASS" });
+        else if (j.id===decided.jobs[1]) expect(j.payload.investigated).toMatchObject({ outcome:"UNKNOWN" });
         else expect(j.payload.investigated).toBeUndefined();
       }
-      expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(2);
+      expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(0);
       expect((await q<{ status: string }>("SELECT status FROM monitor_event_investigations WHERE id=$1", [failed.id]))[0]!.status).toBe("FALLBACK");
       // Retest P2-N6 under the roles plan (D1 不报, D2 ruling): a FALSE_ALARM is recorded, never told: no line, no channel.
       expect(await q("SELECT 1 FROM monitor_reminders WHERE user_id=$1 AND (dedupe_key LIKE 'investigation-false-alarm:%' OR notice_event='TRIAGE_PASS')", [USER])).toEqual([]);
-      expect(await q<{ details: { events: number; reason: string } }>(`SELECT details FROM audit_log WHERE action='event.investigation.false_alarm'
-        AND details->>'investigation'=$1`, [decided.id])).toEqual([{ details: expect.objectContaining({ events: 2, reason: "defects 字段是测试数据" }) }]);
+      expect(await q<{ details: { events: number; reason: string } }>(`SELECT details FROM audit_log WHERE action='event.investigation.pass'
+        AND details->>'investigation'=$1`, [decided.id])).toEqual([{ details: expect.objectContaining({ events: 1, reason: "defects 字段是测试数据" }) }]);
     } finally { await rm(ws, { recursive: true, force: true }); }
   });
 });

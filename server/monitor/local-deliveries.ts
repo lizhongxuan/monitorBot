@@ -1,3 +1,4 @@
+import { observeMerge } from "./merge-demo.ts";
 import { createHash } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { storeAttachment } from "./conversation-files.ts";
@@ -268,6 +269,7 @@ async function publish(tx: StoreTransaction, c: Case, v: Verified, files: LocalT
       plan: c.plan,
     },
   });
+  if (turn && c.plan?.method === "merge" && c.revision === 1) await observeMerge(tx, c.chat_id, c.id, c.plan.options);
 }
 function schedule(at: Date, track: LocalSchedule) {
   const wall = (s: string) => {

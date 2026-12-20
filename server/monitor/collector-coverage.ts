@@ -80,8 +80,8 @@ export const currentPollWindow = `occurred_at >= COALESCE((
 ),'-infinity'::timestamptz)`;
 
 async function lastPoll(tx: StoreTransaction, collectorId: string, outcome: "SUCCEEDED" | null) {
-  const result = await tx.query<{ at: Date; outcome: string }>(
-    `SELECT occurred_at AS at, outcome FROM audit_log
+  const result = await tx.query<{ at: Date; outcome: string; error: string | null }>(
+    `SELECT occurred_at AS at, outcome, details->>'error' AS error FROM audit_log
       WHERE organization_id = $1 AND project_id = $2 AND object_id = $3 AND action = 'collector.poll'
         AND ${currentPollWindow} AND outcome IN ('SUCCEEDED', 'FAILED') AND ($4::text IS NULL OR outcome = $4)
       ORDER BY occurred_at DESC, id DESC LIMIT 1`,
@@ -130,7 +130,7 @@ export async function openCoverageGap(tx: StoreTransaction, input: {
   const success = await lastPoll(tx, input.collectorId, "SUCCEEDED");
   if (!success) return null;
   const start = new Date(success.at);
-  if (input.now.getTime() - start.getTime() <= gapThresholdMs(input.cadenceSeconds)) return null;
+
   const failures = await tx.query<{ count: number }>(
     `SELECT count(*)::integer AS count FROM audit_log
       WHERE organization_id = $1 AND project_id = $2 AND object_id = $3 AND action = 'collector.poll'
@@ -138,6 +138,7 @@ export async function openCoverageGap(tx: StoreTransaction, input: {
     [tx.scope.organizationId, tx.scope.projectId, input.collectorId, start],
   );
   const cause = (failures.rows[0]?.count ?? 0) > 0 ? "SOURCE_ERROR" : "OFFLINE";
+  if (cause !== "SOURCE_ERROR" && input.now.getTime() - start.getTime() <= gapThresholdMs(input.cadenceSeconds)) return null;
   const profile = storedSourceProfile(input.sourceProfile);
   const spanSeconds = (input.now.getTime() - start.getTime()) / 1_000;
   const backfill = Boolean(profile?.incrementalQuery && profile.historyRetentionSeconds !== null
@@ -219,7 +220,8 @@ export async function collectorCoverage(tx: StoreTransaction, collectorId: strin
     reason = "还没有读取记录。";
   } else if (latest.outcome !== "SUCCEEDED") {
     current = "UNKNOWN";
-    reason = "最近一次读取失败；更早的成功不能说明现在正常。";
+    reason = latest.error?.startsWith("SOURCE_RECORD_INVALID: 未查全：")
+      ? latest.error.slice("SOURCE_RECORD_INVALID: ".length, 250) : "最近一次读取失败，更早的成功不能说明现在正常。";
   } else if (now.getTime() - new Date(latest.at).getTime() > gapThresholdMs(row.cadenceSeconds ?? 60)) {
     current = "UNKNOWN";
     reason = "超过预期时间没有读取，现状未知。";

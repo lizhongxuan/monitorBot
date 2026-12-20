@@ -1597,6 +1597,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await answerCard(t.id,id,behavior)).statusCode).toBe(409);
   });
 
+  it("does not authorize another target sharing the first 200 characters", async () => {
+    const { t } = await running("审核目标版本");
+    const short = { taskId: t.id, action: "production.release" as const, target: "v".repeat(200) };
+    const different = { ...short, target: short.target + "-extra" };
+    const card = await database.transaction(user, tx => requestActionConfirmation(tx, short));
+    expect((await answerCard(t.id, card.id)).statusCode).toBe(200);
+    await expect(database.transaction(user, tx => requestActionConfirmation(tx, different))).rejects.toThrow();
+    expect(await database.transaction(user, tx => consumeActionConfirmation(tx, different))).toBe(false);
+    expect(await database.transaction(user, tx => consumeActionConfirmation(tx, short))).toBe(true);
+  });
+
   it("PA-02b: code merge asks every time, even after three approvals in a row", async () => {
     const { t } = await running("合并分支");
     const merge = { taskId: t.id, action: "code.merge" as const, target: "feat/x → release", branch: "feat/x" };

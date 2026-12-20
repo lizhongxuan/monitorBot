@@ -40,6 +40,10 @@ describe("D2 limits and verdict files", () => {
       await put({ verdict: "UNKNOWN", reason: "报告停在 09:10", evidence: ["找了测试目录", "", 3, "构建记录里没有新报告"] });
       expect(await readVerdict(ws)).toEqual({ verdict: "UNKNOWN", reason: "报告停在 09:10", evidence: ["找了测试目录", "构建记录里没有新报告"] });
       await put({ verdict: "FALSE_ALARM", reason: "测试数据" });
+      expect(await readVerdict(ws)).toMatchObject({ verdict: "UNKNOWN",evidence:[] });
+      await put({ verdict: "RISK", reason: "怀疑缺陷", evidence: [] });
+      expect(await readVerdict(ws)).toMatchObject({ verdict: "UNKNOWN",evidence:[] });
+      await put({ verdict: "FALSE_ALARM", reason: "测试数据",evidence:["当前构建报告"] });
       expect(await readVerdict(ws)).toMatchObject({ verdict: "PASS" });
       await put({ verdict: "MAYBE", reason: "?" });
       expect(await readVerdict(ws)).toBeUndefined();
@@ -131,7 +135,7 @@ describe("D2 limits and verdict files", () => {
     expect(triages[0]!.object_ref).toMatch(/^build-x[123]$/);
     expect(triages[0]).toMatchObject({title: "细查：" + triages[0]!.object_ref, events: 3});
     expect(triages[0]!.spec).toContain("规则为什么判不了");
-    expect(triages[0]!.spec).toContain("同一规则 30 分钟内其它判不了的异常也并到这个研判");
+    expect(triages[0]!.spec).toContain("同一批的其他对象、上一次的数值都不能代替当前证据");
     // Limit 2 a day: after the window, a second triage opens; a third is past the limit, told once, and goes to 异常.
     const held = async () => { const id = randomUUID(); await f.database.transaction(f.scope, tx => enqueueJob(tx, { id, kind: "d2.test.held", aggregateType: "source_event", aggregateId: id, payload: {} })); return id; };
     const closeWindows = () => q("UPDATE monitor_event_investigations SET window_until=clock_timestamp() WHERE rule_id=$1", [ruleId]);
@@ -174,15 +178,18 @@ describe("D2 limits and verdict files", () => {
       }
       expect(await f.database.transaction(f.scope, tx => sweepInvestigations(tx))).toEqual({ decided: 2, fellBack: 0 });
       await drain([SOURCE_EVENT_MODEL]);
-      // The folded triage's verdict is written to every event in it (P2-V2).
+      // A coalesced task has seen one record, so it may only decide that record.
       for (const ref of ["build-x1", "build-x2", "build-x3"])
-        expect((await verdictOf(ref))[0], ref).toMatchObject({ outcome: "RISK", reason: expect.stringMatching(/^细查子 Bot：确认异常。同一台没登记的设备.*证据：登录日志/) });
+        expect((await verdictOf(ref))[0], ref).toMatchObject(ref===folded.object_ref
+          ? {outcome:"RISK",reason:expect.stringMatching(/^细查子 Bot：确认异常。同一台没登记的设备.*证据：登录日志/)}
+          : {outcome:"UNKNOWN"});
       expect((await verdictOf("build-x5"))[0]).toMatchObject({ outcome: "UNKNOWN", reason: expect.stringMatching(/^细查子 Bot：还是判不了。/) });
       // RISK: the rule's alert (a notification to the owner); UNKNOWN: one line at once and the 要你看 card.
       expect(await q(`SELECT 1 FROM notifications n JOIN tickets t ON t.id=n.ticket_id JOIN monitor_events e ON e.id=t.event_id WHERE e.object_ref='build-x1'`))
         .not.toHaveLength(0);
       expect(await q<{ title: string }>(`SELECT title FROM monitor_reminders WHERE notice_event='TRIAGE_UNKNOWN'`))
-        .toEqual([{ title: "规则「构建必须通过」这条判不了，要你看" }]);
+        .toEqual([]);
+      expect(await q("SELECT 1 FROM notifications n JOIN tickets t ON t.id=n.ticket_id JOIN monitor_events e ON e.id=t.event_id WHERE e.object_ref='build-x5'")).toHaveLength(1);
       // The conclusion is the sub-Bot's report (data, not the task's verdict).
       expect(await q<{ summary: string }>("SELECT summary FROM monitor_task_reports WHERE task_id=$1", [rows[0]!.task_id]))
         .toEqual([{ summary: expect.stringContaining("细查结论：RISK") }]);
@@ -223,17 +230,17 @@ describe("D2 limits and verdict files", () => {
     const [row] = await q<{ task_id: string }>("SELECT task_id FROM monitor_event_investigations WHERE id=$1", [id]);
     const dir = await mkdtemp(join(tmpdir(), "d2-pass-"));
     try {
-      await writeFile(join(dir, VERDICT_FILE), JSON.stringify({ verdict: "PASS", reason: "runner lost 是演练数据，构建其实通过了" }));
+      await writeFile(join(dir, VERDICT_FILE), JSON.stringify({ verdict: "PASS", reason: "runner lost 是演练数据，构建其实通过了",evidence:["build-x3-again 对应构建日志"] }));
       await q("UPDATE monitor_tasks SET status='DONE', workspace_path=$2 WHERE id=$1", [row!.task_id, dir]);
       const before = await f.database.transaction(f.scope, tx => pendingDecisions(tx));
       const lines = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_reminders"))[0]!.n;
       expect(await f.database.transaction(f.scope, tx => sweepInvestigations(tx))).toEqual({ decided: 1, fellBack: 0 });
       await drain([SOURCE_EVENT_MODEL]);
-      expect((await verdictOf("build-x3"))[0]).toMatchObject({ outcome: "PASS", reason: expect.stringMatching(/^细查子 Bot：误报，算正常。/) });
+      expect((await verdictOf("build-x3"))[0]).toMatchObject({ outcome: "PASS", reason: expect.stringMatching(/^细查子 Bot：本次未见异常。/) });
       // Only recorded: no reminder of any kind, nothing for the channel, one audit row and its section in 细查记录.
       expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_reminders"))[0]!.n).toBe(lines);
       expect(await q("SELECT 1 FROM monitor_channel_sends WHERE plugin_id='d2ch'")).toEqual([]);
-      expect(await q("SELECT 1 FROM audit_log WHERE action='event.investigation.false_alarm' AND details->>'investigation'=$1", [id])).toHaveLength(1);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='event.investigation.pass' AND details->>'investigation'=$1", [id])).toHaveLength(1);
       expect(await q("SELECT 1 FROM audit_log WHERE action='notice.silent' AND details->>'event'='TRIAGE_PASS' AND details->>'version'=$1", [id])).toHaveLength(1);
       expect((await f.database.transaction(f.scope, tx => listTriage(tx))).items.find(i => i.id === id)).toMatchObject({ verdict: "PASS" });
       // The fallback notification alone never asked the owner to decide.
@@ -248,12 +255,12 @@ describe("D2 limits and verdict files", () => {
     const job = randomUUID();
     await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: SOURCE_EVENT_MODEL, aggregateType: "source_event", aggregateId: source!.id,
       payload: { sourceEventId: source!.id, sourceId: capabilityId, objectType: "build", objectRef: "build-risk",
-        investigated: { outcome: "PASS", reason: "细查子 Bot：误报，算正常。" } } }));
+        investigated: { outcome: "PASS", ruleVersionId, reason: "细查子 Bot：本次未见异常。" } } }));
     await drain([SOURCE_EVENT_MODEL]);
     expect((await verdictOf("build-risk"))[0]).toMatchObject({ outcome: "RISK", reason: "构建失败" });
   });
 
-  it("a correlated event is triaged once: a new UNKNOWN record of an object already found RISK reuses that verdict", async () => {
+  it("a later record of the same object cannot reuse an earlier RISK without independent evidence", async () => {
     const job = randomUUID();
     await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: "d2.test.held", aggregateType: "source_event", aggregateId: job, payload: {} }));
     const before = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_event_investigations WHERE rule_id=$1", [ruleId]))[0]!.n;
@@ -261,7 +268,7 @@ describe("D2 limits and verdict files", () => {
       ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"] })).toBeUndefined();
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_event_investigations WHERE rule_id=$1", [ruleId]))[0]!.n).toBe(before);
     expect((await q<{ payload: { investigated?: { outcome: string; reason: string } } }>("SELECT payload FROM jobs WHERE id=$1", [job]))[0]!.payload.investigated)
-      .toEqual({ outcome: "RISK", reason: expect.stringContaining("同一件事已细查过") });
+      .toBeUndefined();
   });
 
   it("roles review P2-3: two objects of one rule at once open one triage past the limit's last slot; the day is this computer's own", async () => {

@@ -2638,6 +2638,24 @@ function upstream(pick=-1){
     </div><small>记录多时可“加载更早记录”；运行中每几秒自动刷新。</small>`,
     (sessions.length>1?btn('返回列表','upstream'):'')+btn('返回对话','close','primary'));
 }
+// 主对话「＋ → 示范一次合表」。交互稿只走示例步骤，不启动录屏或读取文件。
+function mergeDemoCard(t){
+  const s=t.mergeDemo;
+  if(!s)return '';
+  const action=(label,next)=>btn(label,'mergeDemo:'+next,'compact');
+  const rule='按客户编号去重，保留更新时间最新的一条，来源放在首列。缺时间或有冲突的整组留待核对。';
+  const text={
+    consent:'仅观察此对话中接下来 30 分钟内的一次新合表。示范只记去重列、时间列、来源位置和操作依据，不录屏、不记键鼠、原话或文件内容。随时可停。'+action('开始示范','active')+action('取消','')+action('模拟两次独立合表','repeated'),
+    active:'正在观察一次合表 · 30 分钟后自动结束。照常附表并说明怎么合。'+action('停止示范','')+action('模拟合表完成','draft'),
+    repeated:'最近两次用了相同的合表规则。'+rule+'下次只要选表，试跑后由你逐次确认。'+action('查看草稿','draft')+action('不再建议',''),
+    draft:'观察已结束 · 合表草稿<br>'+rule+'每次只处理你新选的表，确认前不保存文件。'+action('修改规则','edit')+action('选新表试跑','trial')+action('丢弃草稿',''),
+    edit:'合表草稿 <label>去重列<input value="客户编号"></label> <label>时间列<input value="更新时间"></label> <label>来源位置<select><option>首列</option><option>原始列之后</option></select></label>'+action('选新表试跑','trial')+action('丢弃草稿','')+action('模拟列名不匹配','retry'),
+    retry:'请核对每张表的分组列和时间列。已保留本页选择 · 丙.csv、丁.csv。'+action('更换文件','edit')+action('修改规则','edit')+action('重新试跑','trial'),
+    trial:'试跑通过 · 丙.csv、丁.csv 共 5 条，保留 2 条，另有 1 组共 2 条需要核对。<details><summary>查看试跑样例</summary>丙.csv 第 1 条已去重，丁.csv 第 1 条保留，丙.csv 第 2 条需要核对。</details>确认后只在本对话保存一份 CSV，不改原件。'+action('确认生成这一次','done')+action('修改规则','edit')+action('丢弃草稿',''),
+    done:'已保存合并表.csv，未安排自动执行。'+action('再次合表','draft')+action('停用规则','')
+  };
+  return '<div class="box" aria-label="合表示范">'+text[s]+'</div>';
+}
 function chatTools(){
   const trigger=$('.composer-line [data-do="chatTools"]');
   if(!trigger)return;
@@ -2646,7 +2664,8 @@ function chatTools(){
   returnFocus=trigger;
   dialog.className='plus-menu';
   dialog.innerHTML=`<span hidden id="modalTitle">对话工具</span>
-    ${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('截屏说明','showFrame','','point')}`;
+    ${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('截屏说明','showFrame','','point')}
+    ${!conversation().mergeDemo&&currentBot().id===mainBot().id?btn('示范一次合表','mergeDemo:consent','','doc'):''}`;
   dialog.showModal();
   dialog.style.left=Math.max(4,Math.min(box.left,innerWidth-dialog.offsetWidth-6))+'px';
   dialog.style.top=Math.max(4,box.top-dialog.offsetHeight-6)+'px';
@@ -5264,6 +5283,7 @@ function chatPage(){
     </div></div>
     ${reviews()}
     <div class="write-area">
+      ${mergeDemoCard(t)}
       ${readFailure?`<p class="between amber read-warning" role="status"><span>${readFailure==='offline'?'连不上这台电脑上的 MonitorBot。请确认应用已启动，页面会自动重连。':'任务、提醒暂时无法更新，稍后会自动重试。'}</span>${link('立即重试','retryReads')}</p>`:''}
       <button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
       <div class="composer-line">${square('对话工具与附件','plus','chatTools')}
@@ -7048,6 +7068,7 @@ function action(value){
     case 'activity':return activity();
     case 'upstream':return upstream(id===undefined||id===''?-1:Number(id));
     case 'chatTools':return chatTools();
+    case 'mergeDemo':conversation().mergeDemo=id||'';return refreshChat();
     case 'skills':return skillPanel();
     case 'useSkill':return start(id);
     case 'handoff':return handoff();

@@ -43,12 +43,14 @@ import {
   acceptedDir, CHANGED_AFTER_CHECK, checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, keepAccepted, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
-import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
+import { ASK_CHECK, selectionClashes, selectionContract, selectionDelivery, selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask, selectionRuleWords, selectionTable } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf, routerOf } from "./planner.ts";
 import { inputInstructions, type TaskInput } from "../task-inputs.ts";
-import { failedItems, FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
+import { policyVersion } from "../assistant-policy.ts";
+import { accessVersion, methodPrompt, readMethodReview, reviewedBrief, type MethodReview } from "./method-review.ts";
+import { failedItems, FALLBACK_NOTE, manifestStale, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
   extractJson, answerPrompt, guessedTexts, improvePrompt, triageProblems, OWNER_REQUIREMENTS_BRIEF, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
@@ -155,7 +157,7 @@ async function version(tx: StoreTransaction, botId: string, v: number) {
 export async function managedBinding(tx: StoreTransaction, botId: string | null, v: number | null) {
   if (!botId || !v) return;
   const row = await version(tx, botId, v);
-  return row && !["REJECTED", "RECLAIMING", "RECLAIMED", "UNKNOWN", "CREATING"].includes(row.status) ? managedProfile(row) : undefined;
+  return row && ["ACTIVE", "RETIRED"].includes(row.status) ? managedProfile(row) : undefined;
 }
 
 /** Acceptance applies to a revision once the main Bot fixed its checks. */
@@ -198,6 +200,7 @@ export const STALLED = "超过 24 小时没有进展（本机助手服务可能�
 
 
 type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promise<boolean>;
+type ReviewGuard = { current: () => Promise<boolean> };
 
 /**
  * R6 P1-5: failures count per exchange (its errors column), not by the claims
@@ -207,7 +210,7 @@ type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promis
  */
 async function converse(origin: string, ex: Exchange, profile: Binding, message: string, table: "monitor_task_plans" | "monitor_managed_bot_runs",
   db: { database: MonitorDatabase; user: StoreScope },
-  save: (patch: { thread?: string; run?: NativeRun }) => Promise<boolean>, authorize?: Authorize, refuseAll = false): Promise<Outcome> {
+  save: (patch: { thread?: string; run?: NativeRun }) => Promise<boolean>, authorize?: Authorize, refuseAll = false, review?: ReviewGuard): Promise<Outcome> {
   const failure = async (limit: number, reason: string): Promise<Outcome> => {
     const errors = await db.database.transaction(db.user, tx => tx.query<{ errors: number }>(
       `UPDATE ${table} SET errors=errors+1 WHERE id=$1 RETURNING errors`, [ex.id])).then(r => r.rows[0]?.errors ?? limit);
@@ -222,8 +225,14 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
         // Flywheel P0-08: not proven missing, so not sent again; the exchange ends as a failure it can be retried from.
         if (hit === "unknown") return failure(1, "没能核对这次发出的消息是否已到（记录太长，没翻到），没有重发");
       }
+      let withdrawn = false;
       const res = await nativeSubmit(origin, { profile, turnId: ex.send_id, message, thread: ex.thread_id, task: null,
+        policyRole: table === "monitor_managed_bot_runs" ? "worker" : review ? "review" : "main",
+        ...(review ? { beforeSend: async () => {
+          if (!(await review.current())) { withdrawn = true; throw new Error("METHOD_CHANGED"); }
+        } } : {}),
         onThread: async thread => { if (!await save({ thread })) throw new Error("EXCHANGE_CHANGED"); } });
+      if (withdrawn) return { state: "failed", reason: "本次方法或任务已变更，跳过建议" };
       if (res.status === "WORKING" && "run" in res && res.run) { await save({ thread: res.thread!, run: res.run }); return { state: "pending" }; }
       if ("offline" in res && res.offline) return { state: "pending", offline: true };
       if("refused" in res && res.refused)return {state:"failed",reason:res.answer};
@@ -464,7 +473,8 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
     let run = await database.transaction(user, tx => tx.query<RunRow>(`SELECT * FROM monitor_managed_bot_runs WHERE send_id=$1`, [sendId])).then(r => r.rows[0]);
     if (!run) {
       const id = randomUUID();
-      const ws = await sampleWorkspace(deps.root, id);
+      const ws = await sampleWorkspace(deps.root, id).catch(() => undefined);
+      if (!ws) { await notRun("无法建立独立的试跑目录，未执行"); continue; }
       if (c.inputs.state === "complete") {
         const copied = await copyFrozenInputs(s.inputsPath!, c.inputs.digest!, ws);
         if (!copied.ok) { await notRun(INPUT_WORDS[copied.state] + "：" + copied.detail); continue; }
@@ -619,7 +629,7 @@ async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
        FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v ON v.managed_bot_id=b.id AND v.version=b.active_version
        LEFT JOIN monitor_bot_scorecard s ON s.organization_id=b.organization_id AND s.project_id=b.project_id AND s.user_id=b.user_id
         AND s.capability=b.capability
-      WHERE b.status='ACTIVE' ORDER BY b.capability`);
+      WHERE b.status='ACTIVE' AND v.status='ACTIVE' AND (b.expires_at IS NULL OR b.expires_at>clock_timestamp()) ORDER BY b.capability`);
   return rows.rows.map(r => ({ capability: r.capability, name: r.name, duty: r.duty, version: r.version, folder: r.spec.folder, tools: r.spec.tools.allow,
     scorecard: scorecardWords({ tasks: r.tasks ?? 0, firstPass: r.first_pass ?? 0, reworks: r.reworks ?? 0, lastFailedAt: r.last_failed_at?.toISOString() ?? null }) }));
 }
@@ -627,7 +637,7 @@ async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
 // R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
 // plain (design round 11, migration 075): moni's one line on a "子 Bot 说做不下去" card (round = the card's rework count).
 // title (2026-12-17, migration 077): moni names a task from its content (round = the naming try).
-type PlanPurpose = "assign" | "improve" | "answer" | "plain" | "title" | "card";
+type PlanPurpose = "assign" | "improve" | "answer" | "plain" | "title" | "card" | "method";
 
 async function latestPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: PlanPurpose, round: number) {
   return (await tx.query<PlanRow>(`SELECT * FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4
@@ -655,7 +665,7 @@ const correction = (problems: string[]) => `上一条回复不能使用：${prob
  * or a failure after MAX_PLAN_SEQ unusable replies.
  */
 async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId: string; revision: number; purpose: PlanPurpose; round: number;
-  profile: Binding; first: () => Promise<string>; parse: (text: string) => Promise<{ ok: T } | { problems: string[] }> })
+  profile: Binding; review?: ReviewGuard; first: () => Promise<string>; parse: (text: string) => Promise<{ ok: T } | { problems: string[] }> })
   : Promise<{ state: "pending"; offline?: true; offlineMs?: number } | { state: "done"; value: T } | { state: "failed"; reason: string; exhausted?: boolean }> {
   const { database, origin } = deps;
   let plan = await database.transaction(user, async tx => {
@@ -704,7 +714,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
       return { state: "failed", reason: refused };
     }
   }
-  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch.run ? {...patch,run:{...patch.run,plannerId:planner.id}} : patch), undefined, true);
+  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch.run ? {...patch,run:{...patch.run,plannerId:planner.id}} : patch), undefined, true, input.review);
   // R6 P2-2: how long this exchange has been waiting for an unreachable executor.
   const offline = await database.transaction(user, tx => tx.query<{ ms: number | null }>(`UPDATE monitor_task_plans
       SET offline_since=CASE WHEN $2 THEN coalesce(offline_since,clock_timestamp()) END WHERE id=$1
@@ -1218,7 +1228,59 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         : failTask(deps, user, job, p, "试跑未通过，未派活。" + driven.failed, "QUEUED");
     }
   }
+  if (deps.learning && await reviewingMethods(deps, user, p, task, plan, main, claim.id))
+    return wait(deps, user, job, 1_000, "正在核对交付要求", p);
   return bind(deps, user, job, p, claim.id, undefined, "交给子 Bot");
+}
+
+// No pre-selection by words: the main Bot already chose a capability and the server froze its checks.
+// Keep this additional review out of trials and rework. A failed or stale review cannot block the task,
+// rewrite the brief or supply any new text. The worker reconstructs each line at the send boundary.
+async function reviewingMethods(deps: ManagedDeps, user: StoreScope, p: TaskJobPayload, task: TaskRow, plan: Plan, main: Binding, botId: string) {
+  const { database } = deps;
+  const { taskId, revision } = p;
+  const ctx = await database.transaction(user, async tx => {
+    const prior = await latestPlan(tx, taskId, revision, "method", 0);
+    if (prior && !["SENDING", "SENT"].includes(prior.status)) return;
+    const frozen = (await tx.query<{ checks: Check[] }>(
+      `SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`, [taskId, revision])).rows[0];
+    if (!frozen) return;
+    // The model's verified column binding lives in the handover envelope. Only the extractor reads it.
+    const brief = await lessonBrief(tx, plan.capability, { spec: task.spec, checks: frozen.checks }, true);
+    if (!prior && !brief.lines.length) return;
+    if (!prior) {
+      // An optional review must not spend the last slot needed to actually do the task.
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task-budget", ...owner(tx)])]);
+      if ((await taskBudgetLeft(tx)).left < 2) return;
+      await newPlan(tx, taskId, revision, "method", 0, 1, null);
+      await tx.query(`UPDATE monitor_task_plans SET output=$3::jsonb WHERE task_id=$1 AND task_revision=$2
+        AND purpose='method' AND status='SENDING' AND output IS NULL`, [taskId, revision,
+        JSON.stringify({ capability: plan.capability, policyVersion, offered: brief.manifest.carried })]);
+    }
+    const reserved = await latestPlan(tx, taskId, revision, "method", 0);
+    if (!reserved?.output || !["SENDING", "SENT"].includes(reserved.status)) return;
+    const offered = reserved.output.offered as MethodReview["offered"];
+    if (reserved.output.policyVersion !== policyVersion || reserved.output.capability !== plan.capability ||
+        requestDigest(offered) !== requestDigest(brief.manifest.carried)) {
+      await tx.query(`UPDATE monitor_task_plans SET status='FAILED', error='本次方法已变更，跳过建议' WHERE id=$1 AND status IN ('SENDING','SENT')`, [reserved.id]);
+      return;
+    }
+    return { brief, checks: frozen.checks, offered, id: reserved.id };
+  });
+  if (!ctx) return false;
+  const review = await drivePlan<MethodReview>(deps, user, { taskId, revision, purpose: "method", round: 0, profile: main,
+    first: async () => methodPrompt(plan.capability, assignmentNote(plan.brief, ctx.checks), ctx.brief),
+    review: { current: () => database.transaction(user, async tx => {
+      const live = await tx.query(`SELECT 1 FROM monitor_managed_bots WHERE id=$1 AND capability=$2 AND status='ACTIVE'
+        AND (expires_at IS NULL OR expires_at>clock_timestamp())`, [botId, plan.capability]);
+      return !!live.rowCount && current(await loadTask(tx, taskId), p, "QUEUED") && !await manifestStale(tx, ctx.brief.manifest);
+    }) },
+    parse: async raw => ({ ok: readMethodReview(plan.capability, ctx.offered, raw) }) });
+  if (review.state !== "pending") return false;
+  // Work continues with the server-vetted checks if the optional turn is unavailable or slow.
+  const expired = await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error='自检建议暂不可用'
+    WHERE id=$1 AND status IN ('SENDING','SENT') AND (created_at < clock_timestamp()-interval '60 seconds' OR $2)`, [ctx.id, !!review.offline]));
+  return !expired.rowCount;
 }
 
 /** Hand creation of a sub-Bot still in CREATING/TRIAL to taskId when its creator is no longer waiting for it. */
@@ -1278,7 +1340,8 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
       if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { stale: true } })) throw new Error("LEASE_LOST");
       return "stale";
     }
-    const bot = (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1`, [botId])).rows[0];
+    const bot = (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1 AND status='ACTIVE'
+      AND (expires_at IS NULL OR expires_at>clock_timestamp())`, [botId])).rows[0];
     const v = pinned ?? bot?.active_version;
     if (!bot || !v) return "gone";
     // Serialize binds per version so two tasks never both take the last slot. Bound
@@ -1286,7 +1349,8 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
     // takes the same lock to mark a version RECLAIMING, so the status is read after it.
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["managed-bind", botId, v])]);
     const row = await version(tx, botId, v);
-    if (!row || !["ACTIVE", "RETIRED"].includes(row.status)) return "gone";
+    if (!row || !(pinned ? ["ACTIVE", "RETIRED"] : ["ACTIVE"]).includes(row.status)) return "gone";
+    if (!task!.workspace_path || !row.spec.folder || !within(row.spec.folder, task!.workspace_path)) return "outside";
     const busy = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
       AND managed_bot_id=$4 AND managed_version=$5 AND id<>$6 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN')
       AND NOT (status='NEEDS_CONFIRM' AND coalesce(native_run->'pending'->>'id','') LIKE $7)`,
@@ -1320,6 +1384,7 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
     return "bound";
   });
   if (status === "full") return wait(deps, user, job, 5_000, "子 Bot 并发已满，排队中", p);
+  if (status === "outside") return failTask(deps, user, job, p, "执行助手的目录不包含本次工作区，已保留输入，未派发。", "QUEUED");
   if (status === "gone") return failTask(deps, user, job, p, "子 Bot 已不可用，未派活", "QUEUED");
 }
 
@@ -1372,7 +1437,7 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
   const rows = c.checks.find(c => c.kind === "row_selection");
   const rule = rows && selectionRuleWords(spec);
-  const brief = [description && `说明：${description}`, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
+  const brief = [description && `说明：${description}`, rows && selectionDelivery(rows.path),
     rule && `这一版按以下完整规则选行：${rule}`,
     c.checks.some(c => c.kind === "svg_image") && "图片请写成带有效 viewBox 和图形的独立 SVG。服务端会直接解析图片，不要为此编写或运行检查脚本。",
     checksNote(c.checks)].filter(Boolean).join("\n");
@@ -1383,7 +1448,11 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   // table. The table the server judges goes along as the owner pasted it unless it already appears intact and in order, including empty cells.
   const judged = rows && description ? selectionTable(spec) : undefined;
   const table = judged && !("\n" + description + "\n").includes("\n" + judged + "\n") ? `\n\n需求里的表（服务端原样附上，按它选行）：\n${judged}` : "";
-  const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
+  const fresh = cap ? await lessonBrief(tx, cap, { spec, checks: c.checks }, learning) : NO_LESSONS(learning);
+  const review = fresh.lines.length ? await latestPlan(tx, taskId, revision, "method", 0) : undefined;
+  const lessons = reviewedBrief(cap ?? "", fresh, review?.status === "DONE" ? review.output?.value as MethodReview : undefined);
+  const access = await accessVersion(tx,taskId);
+  if (access) lessons.manifest.accessVersion = access;
   // Memory line L3 (design §4): the owner's delivery preferences for this task's business project, picked by the server
   // as for the plan; no name, focus, life habit or private item (D6).
   const standing = await briefPreferences(tx, subjectProjectOf(await taskSources(tx, taskId, revision)));

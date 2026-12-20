@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { decide, ensureTaskWorkspace } from "../authorization.ts";
 
@@ -30,8 +30,15 @@ export async function taskWorkspace(root: string, taskId: string): Promise<strin
 /** A separate directory per trial or sample run, never a task's workspace. */
 export async function sampleWorkspace(root: string, runId: string): Promise<string> {
   const real = await realpath(root).catch(() => resolve(root));
-  const dir = join(real, ".moni-samples", runId);
-  await mkdir(dir, { recursive: true });
+  const parent = join(real, ".moni-samples");
+  if (!/^[a-z0-9-]{1,80}$/i.test(runId)) throw new Error("试跑目录编号无效");
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  // A previous task may have left a symlink or a directory of the same name. Never reuse its contents.
+  if (!(await lstat(parent)).isDirectory() || await realpath(parent) !== parent)
+    throw new Error("试跑目录不在独立工作区");
+  const dir = join(parent, runId);
+  await mkdir(dir, { mode: 0o700 });
+  if (await realpath(dir) !== dir) throw new Error("试跑目录已变化");
   return dir;
 }
 

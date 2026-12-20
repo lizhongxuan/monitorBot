@@ -39,8 +39,14 @@ export function currentRequest(spec: string): string {
 
 const ROW_BINDING="本次选行验收依据（仅校验本轮原表）：";
 function bindOriginal(request:string,p:RowPolicy): Simple | undefined {
-  const [rule,header,...lines]=trimRequest(request).split(/\r?\n/);
-  if (!header || !lines.length || !rule || ![...p.groupBy,p.field,p.path].every(k=>rule.includes(k))) return;
+  // The model selected the rule. Only bind its references to the text before the first delimited line.
+  // Do not borrow a name from a header, a data cell or a later pasted table.
+  const source = trimRequest(request).split(/\r?\n/);
+  const start = source.findIndex(line => line.includes("|") || line.includes("\t"));
+  if (start < 1) return;
+  const rule = source.slice(0, start).join("\n");
+  const [header,...lines] = source.slice(start);
+  if (!header || !lines.length || ![...p.groupBy,p.field,p.path].every(k=>rule.includes(k))) return;
   const {groupBy,...rest}=p;
   return {terms:{...rest,group:groupBy.join("、")},header,lines};
 }

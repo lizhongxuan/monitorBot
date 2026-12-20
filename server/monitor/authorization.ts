@@ -857,8 +857,8 @@ export async function ensureTaskGrant(tx: StoreTransaction, input: GrantInput, i
 /** A per-use action (merge, release, alert criteria or recipient). Each use needs its own approval. */
 export async function requestActionConfirmation(tx: StoreTransaction, input: { taskId: string; action: AlwaysConfirmAction; target: string; branch?: string }) {
   if (!alwaysConfirm(input.action) || input.action === "scope.expand") reject(400, "操作类别无效。");
-  const target = input.target.trim().slice(0, 200);
-  if (!target || /[\0\r\n]/.test(target)) reject(400, "确认对象无效。");
+  const target = input.target.trim();
+  if (!target || target.length > 200 || /[\0\r\n]/.test(target)) reject(400, "确认对象无效。");
   if (input.branch !== undefined && !BRANCH.test(input.branch)) reject(400, "分支名无效。");
   const task = await lockTask(tx, input.taskId);
   return openRequest(tx, task, input.action, { category: CONFIRMATION_CATEGORY[input.action], target, ...(input.branch ? { branch: input.branch } : {}) });
@@ -871,7 +871,8 @@ export async function requestActionConfirmation(tx: StoreTransaction, input: { t
  */
 export async function consumeActionConfirmation(tx: StoreTransaction, input: { taskId: string; action: AlwaysConfirmAction; target: string; branch?: string }) {
   const task = await lockTask(tx, input.taskId);
-  const request = { category: CONFIRMATION_CATEGORY[input.action], target: input.target.trim().slice(0, 200), ...(input.branch ? { branch: input.branch } : {}) };
+  if (!alwaysConfirm(input.action) || input.action === "scope.expand" || input.target.trim().length > 200) return false;
+  const request = { category: CONFIRMATION_CATEGORY[input.action], target: input.target.trim(), ...(input.branch ? { branch: input.branch } : {}) };
   return consumeConfirmation(tx, { taskId: task.id, revision: task.revision, action: input.action,
     actionDigest: requestDigest([input.action, request]), targetDigest: bindingDigest(task, request) });
 }

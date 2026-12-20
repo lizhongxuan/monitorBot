@@ -1,6 +1,6 @@
 // D9 (review P2-5): the http_poll way of reading a source plugin (plugin://<id>). It is built in code; a plugin only
-// names it and fills in its endpoints, fields and key names, so adding a source needs no code change. One GET per
-// poll (the manifest's first GET endpoint, its params, the owner's key as a bearer), then answered like the fixture
+// names it and fills in its endpoints, fields and key names, so adding a source needs no code change. Page only when the owner authorized a cursor parameter
+// on the same endpoint (the manifest's first GET endpoint, its params, the owner's key as a bearer), then answered like the fixture
 // adapter. Nothing is written to the source.
 import { createHash } from "node:crypto";
 import type { StoreTransaction } from "../../store/types.ts";
@@ -48,9 +48,11 @@ export class PluginHttpSourceAdapter extends LocalSnapshotAdapter {
     this.plugin = options.plugin;
   }
   incomplete = "";
+  sourcePages = 0;
   protected async load() {
     const read = await readSource(this.plugin.manifest, this.plugin.keys, this.plugin.fetch, SOURCE_MAX_RECORDS);
     if (!read.ok) throw new SourceAdapterError(/钥匙|401|403/.test(read.reason) ? "SOURCE_CREDENTIAL_INVALID" : "SOURCE_UNAVAILABLE", read.reason);
+    this.sourcePages = read.pages ?? 1;
     const m = this.plugin.manifest;
     const records = read.sample.filter(r => {
       const id = at(r, m.provides.idField);
@@ -59,7 +61,7 @@ export class PluginHttpSourceAdapter extends LocalSnapshotAdapter {
         || (typeof id === "number" && Number.isSafeInteger(id)));
     }).map(r => pluginRecord(m, r));
     this.incomplete = [read.incomplete, records.length < read.sample.length ? "记录为空、格式或编号无效，或使用了保留字段" : ""].filter(Boolean).join("，");
-    return { records, observedAt: new Date().toISOString(), freshnessSeconds: this.options.freshnessSeconds };
+    return { records, observedAt: read.observedAt ?? new Date().toISOString(), freshnessSeconds: this.options.freshnessSeconds };
   }
 }
 

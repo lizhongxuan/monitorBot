@@ -1,3 +1,4 @@
+import { policyInstruction } from "../../assistant-policy.ts";
 import { cardState, type OptionCard } from "./cards.ts";
 import {stopRequest} from "../../../routes/monitor/stop-request.ts";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -81,7 +82,7 @@ export async function searchWeb({ origin, botId }: Search, message: string, send
     const thread = "/threads/" + threadId;
     const { now } = await request<{now: number}>(thread + "/job");
     const sent=await request<{threadId?:string;queued?:boolean;queueId?:string}>(path + "/messages",
-      {threadId,text:message,sendId,answer:"never"});
+      {threadId,text:policyInstruction("worker")+message,sendId,answer:"never"});
     if(sent.threadId && sent.threadId!==threadId)return failed;
     if(sent.threadId===threadId && sent.queued===true && typeof sent.queueId==="string")
       receipt={queued:true,queueId:sent.queueId};

@@ -174,7 +174,7 @@ type Decision =
   // `consolidated` — the whole requirement rewritten to fit, losing nothing. The server replaces the spec with it.
   | { action:"update"; target:number; delta:string; consolidated?:string }
   | { action:"same"; target:number; evidence?:string }
-  | { action:"progress"; target:number }
+  | { action:"progress"; target:number; text?:string }
   | { action:"ask" | "answer"; text:string; unverifiedFile?:true };
 
 // Model output cannot specify a command, tool, task ID, version, authorization or replacement spec.
@@ -300,6 +300,7 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
       if (size===3 && typeof option==="number" && Number.isSafeInteger(option) && option>0) return {action,target,option};
       return;
     }
+    if (size===3 && action==="progress" && string(text,1200)) return {action,target,text:text.trim()};
     if (size===2 && (action==="same" || action==="progress")) return {action,target};
     if (size===3 && action==="same" && typeof evidence==="string" && evidence.trim())
       return {action,target,evidence:evidence.trim()};
@@ -327,7 +328,7 @@ const FIELDS: Record<string, readonly string[]> = {
   superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
   cancel:["target","evidence"], task_access:["target","mode","evidence","ack"], clarify:["target","option"], task_card_edit:["target","slot","card"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
-  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
+  same:["target","evidence"], progress:["target","text"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
 };
 /**
  * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;

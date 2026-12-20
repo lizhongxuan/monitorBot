@@ -63,6 +63,7 @@ export const SOURCE_MAX_RECORDS = 1_000;
 
 export interface SourceAdapter {
   readonly incomplete?: string;
+  readonly sourcePages?: number;
   verify(input: SourceVerificationInput): Promise<SourceVerification>;
   readPage(input: SourcePageInput): Promise<SourcePage>;
   readObject?(input: SourceObjectReadInput): Promise<SourceObjectReadResult>;

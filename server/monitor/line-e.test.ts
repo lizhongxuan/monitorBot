@@ -435,6 +435,10 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     // Verification sent nothing; the outcome is one notice on the fault's alert.
     expect(await notices("采集 remap")).toBe(noticesBefore + 1);
     expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [faultId])).toHaveLength(0);
+    expect((await runPatrol(f.database, f.scope)).recovered).not.toContain(faultId);
+    expect((await run(faultId)).evidence).not.toHaveProperty("liveRead");
+    await poll(s.collectorId);
+    expect((await run(faultId)).evidence).toMatchObject({ liveRead: { count: 3 } });
     const again = await runPatrol(f.database, f.scope);
     expect(again.recovered).toContain(faultId);
   });

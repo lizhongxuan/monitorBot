@@ -1274,6 +1274,8 @@ export async function listRules(tx: StoreTransaction, input: number | ListRulesO
                AND active_version.rule_id = config.id
                AND active_version.version = config.running_version
                AND active_version.review_status = 'APPROVED'
+               -- An arrival check evaluates one complete snapshot, never a single record.
+               AND NOT (active_version.definition ? 'expectedArrival')
                AND active_version.definition->>'capabilityId' = $5
                AND active_version.definition->>'objectType' = $6
           )

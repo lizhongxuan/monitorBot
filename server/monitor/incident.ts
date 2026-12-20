@@ -189,9 +189,25 @@ export async function quotedCheck(tx:StoreTransaction,id:string) {
   const {event,reason,evidenceIds}=facts;
   const {organizationId,projectId}=tx.scope;
   const observations=event.github || event.fault ? undefined : await tx.query<{observed:Date; summary:string|null; result:string|null}>(
-    `SELECT observed_at AS observed, left(content->>'summary',300) AS summary, content#>>'{attempt,result}' AS result
+    `SELECT observed_at AS observed, captured_at AS captured, left(content->>'summary',300) AS summary, content#>>'{attempt,result}' AS result,
+      content->'readScope' AS "本次覆盖", content->'asOf' AS "快照时间", content->'arrivedAt' AS "到达时间",
+      content->'happenedAt' AS "来源发生时间", content->'complete' AS "是否查全", content->'count' AS "本次读取数"
      FROM evidence WHERE organization_id=$1 AND project_id=$2 AND event_id=$3 AND id=ANY($4::uuid[])
      ORDER BY observed_at DESC,id DESC LIMIT 5`,[organizationId,projectId,id,evidenceIds]);
+  // Match this event's actual in-app receipt and this member's channel outbox.
+  // No receipt lookup calls the delivery path or treats acceptance as read.
+  const receipts = await tx.query(`SELECT n.created_at AS "提醒时间",n.summary->>'outcome' AS "判定",
+      CASE WHEN n.status='DELIVERED' AND (r.id IS NULL OR n.delivery_ref IS DISTINCT FROM 'local-in-app:'||n.id::text)
+        THEN '未核实' WHEN n.status='DELIVERED' THEN '站内已投递' ELSE n.status END AS "站内投递",
+      r.shown_at AS "本机展示时间",r.read_at AS "本人已读时间",
+      ch.plugin_id AS "独立渠道",ch.attempts AS "独立渠道尝试次数",
+      CASE WHEN ch.outcome='SENT' AND ch.sent_at IS NOT NULL THEN '独立渠道已接收，不代表本人已读'
+        WHEN ch.outcome='SENT' THEN '未核实' ELSE ch.outcome END AS "独立渠道结果",ch.sent_at AS "独立渠道接收时间"
+    FROM tickets t JOIN notifications n ON n.organization_id=$1 AND n.project_id=$2 AND n.ticket_id=t.id AND n.channel='in-app'
+    LEFT JOIN monitor_reminders r ON r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$4 AND r.notification_id=n.id
+    LEFT JOIN monitor_channel_sends ch ON ch.organization_id=$1 AND ch.project_id=$2 AND ch.user_id=$4 AND ch.ref='reminder:'||r.id::text
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.event_id=$3 ORDER BY n.created_at DESC, ch.plugin_id LIMIT 11`,
+    [organizationId,projectId,id,tx.scope.userId]);
   const fault=event.fault;
   const record={
     标题:event.title, 检查时间:event.observedAt, 正常检查:event.checkOnly, 状态:event.checkOnly ? "正常" : event.status,
@@ -202,7 +218,7 @@ export async function quotedCheck(tx:StoreTransaction,id:string) {
     原因:reason?.slice(0,500), 静默至:event.silencedUntil,
     提交:event.github && {仓库:event.github.repo,分支:event.github.branch ?? "默认分支",首次检查:event.github.baseline,
       当时提交:event.github.sha?.slice(0,10),上次提交:event.github.previous?.slice(0,10)}, 依据数量:fault ? undefined : evidenceIds.length,
-    最近依据:observations?.rows,
+    最近依据:observations?.rows, 提醒回执:receipts.rows.slice(0,10), 仅列最近十条:receipts.rows.length>10,
   };
   return {record,version:event.version,faultCount:facts.faultCount,
     content:[event.title,fault?.reason ?? reason,event.github?.sha?.slice(0,10),event.observedAt.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})].filter(Boolean).join("\n"),

@@ -1,6 +1,7 @@
 import { trimRequest } from "../../../server/monitor/task-handoff.ts";
 import { FilePanel, FileViewer, type Selection } from "./files/FilePanel";
 import { LocalDelivery } from "./LocalDelivery";
+import { useMergeDemo } from "./MergeDemo";
 import type { FileVersion } from "./file-contract";
 import { SourceDetails } from "./SourceDetails";
 import { canAddTable, captureFrame, prepareAttachments } from "./composer-tools";
@@ -1411,6 +1412,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const [filesTab, setFilesTab] = useState<string>();
   const [preview, setPreview] = useState<{ key: string; file: Selection }>();
   const [filesRevision, refreshFiles] = useState(0);
+  const mergeDemo = useMergeDemo(multipleFiles && !readOnly ? mainId ?? chat?.id : undefined,
+    chat?.messages.at(-1)?.id ?? "", openFile, () => refreshFiles(n => n + 1));
   const [expandedFiles,expandFiles]=useState<Record<string,boolean>>({});
   const railToggle = useRef<HTMLButtonElement>(null);
   const fileTrigger = useRef<HTMLElement|null>(null);
@@ -1813,7 +1816,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                     // Single-memory receipts include the plain-text action for non-interactive clients.
                     m.configChange?.startsWith("preference:") && m.content.endsWith(" · 撤回")
                       ? m.content.slice(0, -" · 撤回".length) : m.content)}
-                    {m.localDelivery && <LocalDelivery value={m.localDelivery} open={openFile} />}
+                    {m.localDelivery && <><LocalDelivery value={m.localDelivery} open={openFile} />
+                      {mergeDemo.suggestion(m.localDelivery)}</>}
                     {m.configChange && m.configChange === recentEdit && !editReversed && <div className="bc-receipt">
                       {m.configChange.startsWith("preference:") ? <a className="text-link" href={mineHash("prefs")}>管理记忆</a>
                         : m.configChange.startsWith("tool:") ? <a className="text-link" href={mineHash("tools")}>管理工具</a>
@@ -1930,6 +1934,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           {/* R9: while a decision waits, 去主会话决定 is the one primary button on the page. */}
           <button className={activeTask && liveCard(activeTask) ? "mb-secondary" : "mb-primary"} onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
         </div> : <>
+          {mergeDemo.panel}
           <input hidden ref={fileInput} type="file" multiple={multipleFiles} aria-label="选择附件" onChange={e => {
             if (e.target.files?.length) void attach(e.target.files);
             e.target.value = "";
@@ -2073,6 +2078,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
         <button disabled={!canUseTools || locked || !!blocked || hasFiles || hasContext} aria-pressed={!!tool?.goal}
           onClick={() => { close(); updateTool({ goal: !tool?.goal }); }}><Icon name="target" />做到完成</button>
         <button disabled={!canAttach || hasFiles} onClick={() => void attach()}><Icon name="point" />截屏说明</button>
+        {mergeDemo.menu && <button disabled={!canUseTools || locked || !!blocked || hasContext || !!tool?.goal}
+          onClick={() => { close(); mergeDemo.menu?.(); }}><Icon name="doc" />示范一次合表</button>}
         {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
           : attached.length === 8 ? <small>一条消息最多附加 8 个文件。</small>
