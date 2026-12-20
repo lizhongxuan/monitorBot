@@ -89,6 +89,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   const verdict = (id:string,thread:string,valid:boolean) => tx(t=>
     submit(t,actor,origin,id,undefined,true,undefined,JSON.stringify({valid,covered:[1]}),thread));
 
+  it("narrows a rejected script to a native digest and reuses one pending confirmation",async()=>{
+    const repo="example/project";
+    const quote="每天早上帮我整理 "+repo+" release 分支的提交简报";
+    const wrong:Choice={action:"work",items:[{kind:"watch",quote,minutes:1440,until:null}]};
+    const right:Choice={action:"work",items:[{kind:"monitor",quote,object:repo,githubRepo:repo,githubBranch:"release",githubDailyAt:"09:00"}]};
+    const redirect=async()=>{
+      const id=await say(quote);
+      const thread=await stage(id,wrong);
+      await tx(t=>submit(t,actor,origin,id,undefined,true,undefined,
+        JSON.stringify({valid:false,covered:[1],service:"github_daily"}),thread));
+      expect((await turn(id)).routing).toMatchObject({state:"start",rechecked:true,service:"github_daily"});
+      return id;
+    };
+    const blocked=await redirect();
+    await decide(blocked,wrong);
+    expect((await turn(blocked)).routing.action).toBe("unavailable");
+    const id=await redirect();
+    await decide(id,right);
+    const refs=(key:string)=>tx(async t=>(await t.query<{refs:unknown[]}>("SELECT refs FROM monitor_chat_turns WHERE id=$1",[key])).rows[0]!.refs);
+    const original=await refs(id);
+    expect(original).toMatchObject([{kind:"digest",id:expect.any(String),at:"09:00",branch:"release"}]);
+    const again=await say(quote);
+    await decide(again,right);
+    expect(await refs(again)).toEqual(original);
+    expect(await refs(id)).toEqual([]);
+    expect((await turn(id)).answer).toContain("09:00");
+  });
+
   it.each(answerCases.map(([message,text,valid])=>({message,text,valid})))(
     "publishes only the reviewed answer for $message",async({message,text,valid})=>{
       const id = await say(message);

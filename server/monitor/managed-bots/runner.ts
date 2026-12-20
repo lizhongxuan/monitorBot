@@ -23,7 +23,7 @@ import {
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { briefPreferences } from "../memory/owner-memory.ts";
 import { askCardId, blockedRoute, reportRule, verifiedBlocker } from "../ledger/report.ts";
-import { openAsk } from "../ledger/ask.ts";
+import { NO_ANSWER, openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
 import { digestEnabled, prepareDigest, settleDigest } from "../github-digest.ts";
 import { TASK_WITHHELD, WATCH_ENDED, endWatchIfDue, taskFollow, sameGuard, watchReminder, type FollowBrief, type FollowBaseline } from "../follow-links.ts";
@@ -685,7 +685,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     if (busy >= MAX_PLAN_THREADS) return { state: "pending" };
   }
   // The message is only built when it still has to be sent, not on every poll.
-  const message = plan.native_run ? "" : plan.seq === 1 || plan.seq === FRESH_PLAN_SEQ ? await input.first() : correction(JSON.parse((await database.transaction(user, tx => tx.query<{ error: string }>(
+  const message = plan.native_run ? "" : !plan.thread_id || plan.seq === 1 || plan.seq === FRESH_PLAN_SEQ ? await input.first() : correction(JSON.parse((await database.transaction(user, tx => tx.query<{ error: string }>(
     `SELECT error FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4 AND seq=$5`,
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
@@ -1035,6 +1035,15 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const round = await database.transaction(user, tx => tx.query<{ n: number }>(`SELECT coalesce(max(round),0)::int AS n FROM monitor_task_plans
     WHERE task_id=$1 AND task_revision=$2 AND purpose='assign'`, [p.taskId, p.revision])).then(r => r.rows[0]!.n);
   if (await parkedOverBudget(deps, user, job, p, round, "assign")) return;
+  // A planner question is a completed exchange. On a skip, ask the planner
+  // once more with the unchanged sources. Keep the original question for audit.
+  if (p.reason==="skip" && !round) await database.transaction(user,async tx=>{
+    const prior=await latestPlan(tx,p.taskId,p.revision,"assign",round);
+    if (prior?.status!=="DONE" || !Object.hasOwn(prior.output?.value ?? {}, "ask")) return;
+    const earlier=await tx.query(`SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
+      AND purpose='assign' AND round=0 AND seq<$3 AND status='DONE'`,[p.taskId,p.revision,prior.seq]);
+    if (!earlier.rowCount && prior.seq<MAX_PLAN_SEQ) await newPlan(tx,p.taskId,p.revision,"assign",round,prior.seq+1,null);
+  });
   let workspace = task.workspace_path;
   if (!workspace) {
     if (task.file_inputs.length) return failTask(deps, user, job, p, "未准备好原文件副本，已停止派发", "QUEUED");
@@ -1058,6 +1067,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
       (fixed ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId, fixed)) : rowCheckNote(task.kind, task.spec)) +
+      (p.reason==="skip" ? "\n"+NO_ANSWER : "") +
       (follow?.line ? follow.line + " 检查结论会由服务端在执行时另附给执行者。按来源区分用户提供的背景与实测范围，brief 和验收条件不得写死检查结论或预选方案。" : ""),
     parse: async text => {
       const parsed = parsePlan(text, quotes, fixed, task.kind === "monitor");
@@ -1126,6 +1136,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     return;
   }
   if ("ask" in planned.value) {
+    if (p.reason==="skip") return failTask(deps,user,job,p,"原要求暂时无法落实，仍缺少决定。"+redactSecrets(planned.value.ask).slice(0,300),"QUEUED");
     // Concurrency round 1 (P1/P9, G5): moni's question is a 等你决定 card on this task, not a failed task with a
     // reminder. It was FAILED + a "T-… 要你补充" line: not counted (3 waiting showed 1), and an answer typed in the
     // main session reached nothing. The owner's answer revises the task (respondAsk) and moni plans it again.

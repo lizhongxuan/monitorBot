@@ -1,6 +1,6 @@
 import { quotedCheck, eventFacts } from "../../monitor/incident.ts";
 import { taskListReply, type ListPage } from "./task-list-reply.ts";
-import { acceptsReview, rejectedExcerpt, reviewPrompt } from "./proposal-review.ts";
+import { acceptsReview, rejectedExcerpt, rejectedService, matchesService, type MonitorService, reviewPrompt } from "./proposal-review.ts";
 import { syncMainQuery } from "../../monitor/main-queries.ts";
 import { deliveredFiles, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { randomUUID } from "node:crypto";
@@ -87,6 +87,7 @@ function snapshot({id,revision,status,confirmation,questionVersion,cards,watchin
 // The structured proposal itself asks for consent. Give the planner and
 // reviewer the same boundary so they do not add a second confirmation turn.
 const dailyProposal = "公开 GitHub 分支每日提交简报用 work 的 monitor 项，githubDailyAt 为北京时间 HH:mm。仅指定每天早上就直接提议 09:00，指定了具体时刻就照原要求。仓库和分支明确时直接给开启卡，卡片已包含时间、范围、送达位置和用户确认，不能再用 ask 或 answer 口头确认。只有缺少必要信息或安排歧义才追问。";
+const monitorRecovery = "先区分定时送达、变化提醒和运行本机命令。前两者能用内置能力时不派脚本，不申请 data_query 或运行命令。已有相同提醒或简报时复用，不能把变化提醒当成简报。重复交代仍用对应的 monitor 项核对实际状态，不能重开、修改旧任务或再询问。用户明确要求续办失败监控时，从任务近况的失败监控原话核对最终目标。标题、旧方案或未回答的提问不代表用户改口，曾经的补充也不能代替授权。只在明确续办时引用对应要求，重提内置方案无需用户重述仓库和分支。用一个 work 的 monitor 项，quote 取本轮原话，prior 逐字复制该任务中含仓库名的整条要求。只讨论失败原因、授权取舍或另有安排时不要续办。";
 function watchMenu(watches:Routing["watches"]) {
   return watches?.map((w,i)=>({监控序号:i+1,仓库:w.repo,分支:w.branch ?? "默认分支",间隔秒:w.seconds,
     状态:w.active ? "已启用" : w.paused ? "已暂停" : "未启用",上次成功:w.checkedAt,最近提交:w.sha,最近失败:w.failedAt,检查超时:w.overdue}));
@@ -119,6 +120,7 @@ interface Routing {
   original?: string;
   rechecked?: boolean;
   rejectedExcerpt?: string;
+  service?:MonitorService;
   inspections?: number;
   review?: {order?:TimelineOrder};
   thread?: string;
@@ -143,10 +145,16 @@ export interface Row {
   created_at?:Date; expired: boolean; lost: boolean;
 }
 
+// A digest may originate from a short follow-up. Show the confirmed schedule
+// to the planner and verify its quote against that same record at execution.
+const digestScheduleSql=`CASE WHEN t.watch_state ? 'digest' THEN concat(t.watch_state->'digest'->>'repo',' · ',
+  t.watch_state->'digest'->>'branch',' 分支每天 ',t.watch_state->'digest'->>'at','（北京时间）发提交简报') END`;
+
 // R2-test F7: a check whose first run passed is DONE but still re-runs, so it is a candidate (pause, cancel, progress);
 // before this 「停掉吧」 found no task to stop. `watching` is null for any other task.
 export async function activeTargets(tx: StoreTransaction, chat: string, all=false) {
-  return (await tx.query<Target>(`SELECT t.id,t.revision,t.title,t.receipt,t.status,t.summary,r.existing_access_only AS "existingAccessOnly",t.chat_id=$4 AS linked,CASE WHEN length(r.spec)>1600 THEN left(r.spec,500)||'…（中间省略）…'||right(r.spec,1100) ELSE r.spec END AS spec,
+  return (await tx.query<Target>(`SELECT t.id,t.revision,t.title,t.receipt,t.status,t.summary,r.existing_access_only AS "existingAccessOnly",t.chat_id=$4 AS linked,
+      coalesce(${digestScheduleSql},CASE WHEN length(r.spec)>1600 THEN left(r.spec,500)||'…（中间省略）…'||right(r.spec,1100) ELSE r.spec END) AS spec,
       EXISTS (SELECT 1 FROM monitor_confirmations c WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id
         AND c.user_id=t.user_id AND c.task_id=t.id AND c.task_revision=t.revision AND c.state='PENDING'
         AND c.expires_at>clock_timestamp()) AS "hasCards",
@@ -248,6 +256,7 @@ ${row.routing.files?.length ? `先区分用户要的成果和做这份成果用�
 {"kind":"monitor","quote":"原文","object":"监控对象"} 持续监测业务数据或条件触发提醒。object、可选 scope 须逐字来自该项。若用户正在回答上一条澄清，prior 字段逐字摘录上一条用户要求，缺失的字段可以取自该原话。只有明确起止日期时附 from 和 to 原文（YYYY-MM-DD 或含 HH:mm），不推断范围。条件或对象不清先问。
 新增或调整监控时，用一句话明确看什么、多久看一次、什么变化才提醒、在哪里提醒。只说已知事实，未启用就说明还缺什么。例行读取中断与恢复留在监控的检查记录，和用户订阅的业务变化分开。
 用户调整监控目标、分支或触发条件时，保留上文指向的对象和全部限定，走 monitor。即使同时有排查任务，也不能把调整监控改成交给排查助手写配置或证明文件。已有默认分支监控不代表指定分支已经生效。
+${monitorRecovery}
 ${dailyProposal}每天整理功能、优化或提交用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名","githubDailyAt":"09:00"}]}。用真实提交标题和编号汇总，无变化也送达。独立于分支变化提醒，不填 githubWatch 或 githubNew，不交给子助手写脚本，不用 watch、task、update 或查本机监控记录。必须有仓库和分支，缺信息先问。若要求审查代码、文件、其他周期、渠道或筛选，不能用这个简报替代。
 GitHub 公开仓库最新提交提醒用 {"action":"work","items":[{"kind":"monitor","quote":"本轮完整原话","object":"owner/repo","githubRepo":"owner/repo","githubBranch":"逐字分支名"}]}。仓库名、分支名保留大小写，不带引号或反引号。新建跟随默认分支时省略 githubBranch。跟进上文时 prior 可逐字摘录此前用户含仓库名的要求。新建需确认匿名试读和审核启用。除每日简报外，还有指定频率、时间、其他过滤条件用普通 monitor 保留完整条件。
 修改已有 GitHub 监控的分支时必须在这同一个 monitor 项中加 "githubWatch":对应的监控序号，object 和 githubRepo 完整照抄下方该条监控的仓库，githubBranch 逐字取用户指定的新分支名。只有明确要求切回默认分支才省略 githubBranch 并填 "githubDefault":true。已有同仓库监控但明确要额外新增另一分支时才省略 githubWatch 并填 "githubNew":true。仓库或原监控有歧义先 ask。系统会发出一次切换确认，确认前继续原监控。不要走改设置的 chat、update 或文件任务。
@@ -261,6 +270,7 @@ ${targets.length ? '主会话中，主人明确希望某件事少打扰、把授
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务，也不能说已改设置、已开工具、以后不问或不再弹卡。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 remember。" : ""}不得虚构操作和进度。
 ${extra.later ? '优先遵守本段。本轮只处理「新消息」这一条。「随后收到」是已经到达、会分别处理的后续原话，必须一起理解，但不可替它们执行或回复。若本条的请求已被随后某条撤销、更正、合并或补充而不能独立执行，用 {"action":"superseded","by":随后收到的序号从1起} 留给那条结合本条处理。不重复交办已撤销的事项。独立的要求照常处理。' : ""}
 ${extra.inputs ? "新消息是你还没回复时按顺序收到的多条原话。通读整组，分清补充、更正和独立的问题。能用文字回答的一起用一个 answer 自然回应，重复的意思只答一次，不逐条打招呼、编号或评论发送次数。需要澄清只问影响结果的那一点。若任何一条需要实际操作，按上面对应动作提议，系统会逐条重新核对后再执行，不能声称已办。" : ""}
+${row.routing.service ? "复核指出执行方式不符合本轮唯一目标。重新核对原要求并只提议一个 work 的 monitor 项，使用"+(row.routing.service==="github_daily" ? "githubDailyAt 每日简报" : "githubRepo 提交变化提醒")+"。参数仍须来自用户要求，缺少必要信息才 ask。" : ""}
 ${row.routing.rechecked ? "上次未通过校验。核对任务归属，表格数据不同且没有要求覆盖原任务时用 work。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。记住用 remember（quote 逐字摘录），忘掉用 forget。"+(linkedResult ? "涉及跟进的稿件重新按已知事实精简撰写。只保留用户最新选择与确有依据的内容，正文和给用户的说明分开。" : "") : ""}
 ${!linkedResult && targets.some(t=>t.watching) ? reuseGuide+"\n" : ""}${linkedResult ? followGuide+"\n" : ""}${JSON.stringify({消息时间:row.created_at?.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}),主人档案:card,可操作记忆:extra.memories,答复资料:reply,...facts,回答中没有选择的列:Array.isArray(row.routing.needsGroup) ? row.routing.needsGroup.map(k=>redactSecrets(k)) : undefined,近期对话:history.map((h,i)=>({轮次:i+1,...h})),任务:targets.map(({title,spec,receipt,status,cards,linked,watching,minutes,existingAccessOnly},i)=>({序号:i+1,title,receipt,...(existingAccessOnly && {仅用已有权限:true}),status:watching?"WATCHING":status,...(watching ? {间隔分钟:minutes} : {}),cards:cards?.map(({version:_,...c},j)=>({slot:j+1,...c})),...(linked?{当前会话关联任务:true}:{}),现有要求:redactSecrets(spec)})),
     ...(linkedResult && !extra.inputs && !extra.later && row.routing.rechecked && row.routing.rejectedExcerpt
@@ -327,6 +337,7 @@ export async function reconsider(tx:StoreTransaction, actor:Actor, row:Row, fall
       ...(row.routing.semantic ? {semantic:true,primary:!!row.routing.primary} : {}),
       ...(row.routing.original ? {original:row.routing.original} : {}),
       ...(row.routing.needsGroup ? {needsGroup:row.routing.needsGroup} : {}),
+      ...(row.routing.service ? {service:row.routing.service} : {}),
       ...(row.routing.rejectedExcerpt ? {rejectedExcerpt:row.routing.rejectedExcerpt} : {}),
       ...(row.routing.planner ? {planner:row.routing.planner} : {})
     };
@@ -636,8 +647,9 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   if ("target" in choice) {
     const target=row.routing.candidates[choice.target-1];
     if (!target) return finish(unclear);
-    const task=(await tx.query<{revision:number;status:string;title:string;summary:string;linked:boolean}>(
-      `SELECT revision,status,title,summary,chat_id=$4 AND owner_kind='sub' AS linked FROM monitor_tasks WHERE ${scoped} AND (parent_chat_id=$4 OR (chat_id=$4 AND owner_kind='sub')) AND id=$5 FOR UPDATE`,
+    const task=(await tx.query<{revision:number;status:string;title:string;summary:string;linked:boolean;watching:boolean;schedule:string|null}>(
+      `SELECT revision,status,title,summary,chat_id=$4 AND owner_kind='sub' AS linked,
+        ${watchingSql("t")} AS watching,${digestScheduleSql} AS schedule FROM monitor_tasks t WHERE ${scoped} AND (parent_chat_id=$4 OR (chat_id=$4 AND owner_kind='sub')) AND id=$5 FOR UPDATE`,
       [...keys,row.chat_id,target.id])).rows[0];
     if (!task) return finish(changed);
     if ((choice.action==="task_card_edit" || choice.action==="task_access") && target.revision!==task.revision) return finish(changed);
@@ -729,11 +741,14 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     // If it finished while routing this message, preserve the stale-state guard.
     const finishedHere = task.linked && row.routing.semantic && target.status === task.status &&
       (task.status === "FAILED" || task.status === "DONE");
-    if (!finishedHere && !["QUEUED","RUNNING","CHECKING","NEEDS_CONFIRM","PAUSING"].includes(task.status)) return finish(changed);
-    const spec=(await tx.query<{spec:string}>(`SELECT spec FROM monitor_task_revisions
+    const ongoing=choice.action==="same" && target.watching && task.watching;
+    if (!ongoing && !finishedHere && !["QUEUED","RUNNING","CHECKING","NEEDS_CONFIRM","PAUSING"].includes(task.status)) return finish(changed);
+    const spec=(ongoing && task.schedule) || (await tx.query<{spec:string}>(`SELECT spec FROM monitor_task_revisions
       WHERE ${scoped} AND task_id=$4 AND revision=$5`,[...keys,target.id,target.revision])).rows[0]?.spec;
-    if (choice.action==="same" && choice.evidence && spec?.includes(choice.evidence))
+    if (choice.action==="same" && choice.evidence && spec?.includes(choice.evidence)) {
+      if (ongoing) return finish((task.schedule ?? name+"正在持续检查")+"。已沿用原安排。","same",target.id);
       return finish(name+(finishedHere ? "已有这个要求。任务已结束，没有重新执行。" : "已有这个要求，我会按原要求继续。"),"same",target.id);
+    }
     if (choice.action==="same") return row.routing.rechecked ? finish(unclear) : reconsider(tx,actor,row);
     // A model cannot invent the amendment. Only the user's message is recorded.
     if (choice.action!=="update" || !row.message.includes(choice.delta)) {
@@ -915,10 +930,11 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
       [...owner(tx),row.id,{...route,state:"sending"}]);
     // The reviewer must know the effect of this action before judging
     // whether a follow-up duplicates work or silently grants access.
-    const github = route.proposal.action==="ask" || (route.proposal.action==="work" &&
-      route.proposal.items.some(i=>i.kind==="monitor" || i.kind==="watch" || i.kind==="task"));
+    const github = route.proposal.action==="ask" || route.proposal.action==="update" ||
+      (route.proposal.action==="answer" && !!context.任务近况.失败监控原话) ||
+      (route.proposal.action==="work" && route.proposal.items.some(i=>i.kind!=="edit"));
     return reviewPrompt(route.proposal,inputs, github ? {...context,GitHub提交监控:watchMenu(route.watches),
-      监控操作说明:dailyProposal+"仅当要求 GitHub 每日简报时，拒绝用 watch、代写脚本或重复询问建议时刻代替开启卡。简报不改变原有监控。githubRepo 登记或复用公开仓库监控。githubBranch 是指定的分支名，省略代表跟随默认分支。修改现有监控必须有 githubWatch，切回默认需 githubDefault，额外新建另一分支需 githubNew，核对序号与仓库对应、分支忠于原话。引用已列出的仓库也有效。修改只发切换确认，保留间隔和应用内提醒，核准前不切换。新建仍需只读试读和审核启用。若遗漏用户条件或用文件代替监控，应拒绝。"
+      监控操作说明:monitorRecovery+dailyProposal+"不接受把公开仓库提交提醒或定时简报交给子 Bot 执行命令、反复索取权限或修改旧的脚本任务。续办时要根据原要求核对仓库、分支和频率，用户未确认的降级方案无效。简报不改变原有监控。githubRepo 登记或复用公开仓库监控。githubBranch 是指定的分支名，省略代表跟随默认分支。修改现有监控必须有 githubWatch，切回默认需 githubDefault，额外新建另一分支需 githubNew，核对序号与仓库对应、分支忠于原话。引用已列出的仓库也有效。修改只发切换确认，保留间隔和应用内提醒，核准前不切换。新建仍需只读试读和审核启用。若遗漏用户条件或用文件代替监控，应拒绝。"
     } : context, !!liveFacts);
   }
   // Persist exactly the target order and versions used in the prompt.
@@ -1037,6 +1053,10 @@ export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:str
     }
     if (route.state!=="watch" || !acceptsReview(raw,1+(route.batch?.length ?? 0))) {
       markOutput(route,"review_rejected");
+      if (route.state==="watch" && !route.rechecked && !route.batch?.length && !route.ahead) {
+        const service=rejectedService(raw,route.proposal);
+        if (service) route.service=service;
+      }
       if (route.state==="watch" && !route.rechecked && !route.batch?.length && linkIds(route.facts?.baseline.live).length) {
         const excerpt=rejectedExcerpt(raw,route.proposal);
         if (excerpt) route.rejectedExcerpt=redactSecrets(excerpt);
@@ -1053,6 +1073,8 @@ export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:str
     // Retry a malformed proposal once without ever executing a partial plan.
     if (!choice && row.routing.semantic && !row.routing.rechecked && !row.routing.review) return reconsider(tx,actor,row);
   }
+  if (route.service && choice && choice.action!=="ask" && choice.action!=="superseded" && !matchesService(route.service,choice))
+    return complete(tx,actor,row,"监控方式未通过复核，未派发任务。原要求已保留。","unavailable");
   if (choice?.action==="work" && choice.invalidTrack)
     return applyChoice(tx,actor,origin,row,choice,learning,workspaceRoot);
   if (route.semantic && choice && !route.review && (route.ahead || needsReview(choice))) {

@@ -21,7 +21,7 @@ const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.proje
 
 /** Why this dispatch job sends: a resend of an unanswered send, a retry after a failed boundary, else the job's reason. */
 export const deliveryReason = (p: Pick<TaskJobPayload, "reason" | "retry" | "resend">): DeliveryReason =>
-  p.resend ? "resend" : p.retry ? "retry" : p.reason ?? "dispatch";
+  p.resend ? "resend" : p.retry ? "retry" : p.reason === "skip" ? "resume" : p.reason ?? "dispatch";
 
 /** The executor's answer to one submission (nativeSubmit's result). */
 export function receiptOf(state: { status: string; run?: NativeRun | null }): { state: ReceiptState; ref?: string } {

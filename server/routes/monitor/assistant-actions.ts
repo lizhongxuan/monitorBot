@@ -11,6 +11,7 @@ import { checkedPaths, type FileCheck } from "../../monitor/task-files.ts";
 import { independentInput, sameFile, selectedFiles, type DeliveredFile } from "../../monitor/task-inputs.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
 import { githubWatches } from "../../monitor/github-watch.ts";
+import { offerDigest } from "../../monitor/github-digest.ts";
 import { branchLabel, HEAD_OBJECT, headManifest, headScope, quotesRepository } from "../../monitor/github-head.ts";
 import { requestInstall } from "../../monitor/setting-asks.ts";
 import { prepareRequest } from "../../monitor/request-analysis.ts";
@@ -191,7 +192,8 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   const only = items.length===1 ? items[0] : undefined;
   const prior = only?.kind==="monitor" && only.githubRepo && only.prior && quotesRepository(only.prior,only.githubRepo) ? only.prior : undefined;
   const previous = prior
-    ? history.findLast(t=>t.said.includes(prior))?.said
+    ? history.findLast(t=>t.said.includes(prior))?.said ??
+      (await unfinishedMonitors(tx,row.chat_id)).flatMap(t=>t.要求).find(text=>text===prior)
     : last?.clarifying && items.length===1 ? last.said : undefined;
   if (!bindWork(items,row.message,previous)) return;
   const deadlines=new Map<number,{at:Date;quote:string;label:string}>();
@@ -212,7 +214,14 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   if (monitors.length && !requireRoles(actor,"operator","admin"))
     return {answer:"当前账号没有登记监控需求的权限，未执行本次请求。",refs:[],ids:[]};
   const proposals=new Map<typeof monitors[number],NonNullable<typeof row.routing.watches>[number]>();
+  const dailyTargets=new Set<string>();
+  const matching=new Map<typeof monitors[number],Awaited<ReturnType<typeof githubWatches>>>();
   for (const m of monitors) {
+    if (m.githubDailyAt && m.githubRepo) {
+      const key=JSON.stringify([m.githubRepo.toLowerCase(),m.githubBranch]);
+      if (dailyTargets.has(key)) return;
+      dailyTargets.add(key);
+    }
     if (m.githubWatch) {
       const selected=row.routing.watches?.[m.githubWatch-1];
       if (!selected || selected.repo!==m.githubRepo || [...proposals.values()].some(w=>w.id===selected.id)) return;
@@ -222,9 +231,11 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     }
     // Re-plan if a target was dropped. A branch change must not silently
     // become a second registration for a repository already in use.
-    if (m.githubRepo && !m.githubWatch && !m.githubNew && !m.githubDailyAt) {
+    if (m.githubRepo && !m.githubWatch && !m.githubDailyAt) {
       const watches=await githubWatches(tx,m.githubRepo);
-      if (watches.length && !watches.some(w=>w.branch===(m.githubBranch ?? null))) return;
+      const matches=watches.filter(w=>w.branch===(m.githubBranch ?? null));
+      if (!m.githubNew && watches.length && !matches.length) return;
+      matching.set(m,matches);
     }
     const context=monitorContext(m,previous);
     const description=(context ? context+"\n" : "")+(items.length===1 ? row.message : m.quote);
@@ -337,8 +348,21 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       const description=context ? context+"\n"+words[i]! : words[i]!;
       const title=description.length<=100 ? description.replace(/\s+/g," ") : item.object.slice(0,100);
       if (item.githubDailyAt && item.githubRepo && item.githubBranch) {
-        refs.push({kind:"digest",id:randomUUID(),title:item.githubRepo,branch:item.githubBranch,at:item.githubDailyAt});
-        lines.push(no(i)+item.githubRepo+" · "+branchLabel(item.githubBranch)+"提交简报。开启后先看最近 24 小时，以后每天 "+item.githubDailyAt+"（北京时间）发到这里，没有新提交也会告诉你。只读公开提交，由当前模型整理标题。");
+        const target={repo:item.githubRepo,branch:item.githubBranch,at:item.githubDailyAt};
+        const name=target.repo+" · "+branchLabel(target.branch);
+        const {active,proposal}=await offerDigest(tx,row.chat_id,target);
+        if (active) {
+          const sameChat=active.parent_chat_id===row.chat_id;
+          if (sameChat) refs.push({kind:"task",id:active.id,title:active.title});
+          lines.push(no(i)+name+(active.status==="PAUSED" ? "的简报已暂停，可在任务中继续。" :
+            "已安排每天 "+active.at+"（北京时间）发简报到"+(sameChat?"这里。":"原会话。")+
+            (active.ok ? "" : "上次读取未成功。"))+(active.at!==target.at ? "原时间未改动。" : ""));
+        } else if (!proposal) {
+          lines.push(no(i)+name+"的数据源未启用，请先在监控里核对。简报尚未开启。");
+        } else {
+          refs.push(proposal);
+          lines.push(no(i)+name+"每天 "+target.at+"（北京时间）发简报到这里，没有新提交也会告知。开启后先看最近 24 小时，由当前模型整理公开提交标题。");
+        }
         continue;
       }
       const watch=proposals.get(item);
@@ -353,6 +377,20 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
           lines.push(no(i)+watch.repo+" · "+branchLabel(watch.branch)+" → "+branchLabel(branch)+"。确认后先匿名核对分支，首次检查不提醒，之后仍按原间隔在应用内提醒。");
         }
         continue;
+      }
+      // Resolve the live binding first. A branch switch can leave the original
+      // demand pointing at the previous branch. Never register or restart it again.
+      if (item.githubRepo) {
+        const matches=matching.get(item) ?? [];
+        if (matches.length) {
+          const live=matches.find(w=>w.active && w.ready);
+          const name=item.githubRepo+" · "+branchLabel(item.githubBranch);
+          lines.push(no(i)+name+(live ?
+            "已在监控，每 "+(live.seconds%60===0 ? live.seconds/60+" 分钟" : live.seconds+" 秒")+"检查一次，有新提交就在应用内提醒。"+
+            (live.overdue || live.failedAt ? "最近检查异常，请查看监控记录。" : !live.checkedAt ? "等待首次检查。" : "") :
+            matches.some(w=>w.paused) ? "的监控已暂停，可在监控列表恢复。" : "已有监控，请在监控列表核对启用状态。"));
+          continue;
+        }
       }
       const source = item.githubRepo ? headManifest(item.githubRepo,item.githubBranch) : undefined;
       const scope = item.githubRepo ? headScope(item.githubRepo,item.githubBranch) : undefined;
@@ -514,15 +552,45 @@ export async function recentConversation(tx:StoreTransaction,chat:string,id:stri
   return {messages,turnIds:history.slice(start).map(t=>t.id),viewedFile:history.at(-1)?.viewed_file};
 }
 
+// A failed monitor's generated title may describe a compromise the owner never
+// chose. Recover only attributed requirements, never planner prose or questions.
+async function unfinishedMonitors(tx:StoreTransaction,chat:string) {
+  const s=tx.scope;
+  const {rows}=await tx.query<{id:string;revision:number;title:string}>(`SELECT id,revision,title
+    FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+      AND parent_chat_id=$4 AND kind='monitor' AND status='FAILED'
+    ORDER BY updated_at DESC,id LIMIT 3`,[s.organizationId,s.projectId,s.userId,chat]);
+  const result:{标题:string;要求:string[];补充:string[]}[]=[];
+  if (!rows.length) return result;
+  const forgotten=new Set(await forgottenTurns(tx,chat));
+  for (const row of rows) {
+    const sources=await taskSources(tx,row.id,row.revision);
+    const inputs=sources.filter(t=>t.role==="requirement" && t.speaker==="user" && !t.superseded);
+    if (!inputs.length || sources.some(t=>t.kind==="task_change") ||
+        inputs.some(t=>SECRET.test(t.body) || !["chat_turn","card_answer"].includes(t.kind) || forgotten.has(t.id)) ||
+        inputs.reduce((sum,t)=>sum+t.body.length,0)>900) continue;
+    const turns=inputs.filter(t=>t.kind==="chat_turn");
+    if (!turns.length) continue;
+    const valid=await tx.query<{id:string;message:string}>(`SELECT id,message FROM monitor_chat_turns WHERE
+      organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 AND id::text=ANY($5::text[])
+      AND forgotten_at IS NULL AND superseded_by IS NULL AND status='READY'`,
+      [s.organizationId,s.projectId,s.userId,chat,turns.map(t=>t.id)]);
+    if (!turns.every(t=>valid.rows.some(v=>v.id===t.id && v.message.includes(t.body)))) continue;
+    result.push({标题:redactSecrets(row.title),要求:turns.map(t=>t.body),补充:inputs.filter(t=>t.kind==="card_answer").map(t=>t.body)});
+  }
+  return result;
+}
+
 // Chat turns contain the original acceptance, while later receipts belong to
 // task revisions. Read the current revision separately, even if the original
 // message has scrolled out of the six-turn history. These are not action targets.
 export async function conversationTasks(tx:StoreTransaction,chat:string) {
   const s=tx.scope;
-  const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null;total:number}>(`
+  const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null;total:number;
+    digest:{repo:string;branch:string;at:string}|null}>(`
     WITH scoped AS (
       -- R2-test F7: a check still re-running is not over though DONE (the planner read it as ended and found nothing to stop).
-      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,
+      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,t.watch_state->'digest' AS digest,
         t.status IN ('DONE','FAILED','CANCELLED') AND NOT ${watchingSql("t")} AS ended,
         ${taskPhaseSql} AS shown
       FROM monitor_tasks t
@@ -531,19 +599,22 @@ export async function conversationTasks(tx:StoreTransaction,chat:string) {
     ), ranked AS (
       SELECT *,count(*) OVER (PARTITION BY ended)::int AS total,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
     )
-    SELECT t.title,t.shown AS status,t.ended,t.total,files.checks FROM ranked t
+    SELECT t.title,t.shown AS status,t.ended,t.total,t.digest,files.checks FROM ranked t
     JOIN monitor_task_revisions v ON v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=t.id AND v.revision=t.revision
     LEFT JOIN LATERAL (${verifiedFiles}) files ON t.status='DONE'
       AND (v.result_chat_id=$4 OR (t.parent_chat_id=$4 AND v.reply_chat_id IS NULL))
     WHERE t.rank<=CASE WHEN t.ended THEN 6 ELSE 32 END
     ORDER BY t.ended,t.rank`,[s.organizationId,s.projectId,s.userId,chat]);
-  const describe=({title,status,checks}:typeof rows[number])=>{
+  const describe=({title,status,checks,digest}:typeof rows[number])=>{
     // Keep only verified basenames, never file contents, workspace paths or worker output.
     const files=checks && checkedPaths(checks).slice(0,5).map(path=>redactSecrets(basename(path)).slice(0,100));
-    return {title:redactSecrets(title),status,...(files?.length ? {已验收文件:files} : {})};
+    return {title:redactSecrets(title),status,...(files?.length ? {已验收文件:files} : {}),
+      ...(digest && {每日简报:{仓库:digest.repo,分支:digest.branch,北京时间:digest.at}})};
   };
   const active=rows.filter(t=>!t.ended);
   const total=active[0]?.total ?? 0;
-  return {未结束:active.map(describe),...(total>active.length ? {未结束总数:total,未列出:total-active.length} : {}),最近结束:rows.filter(t=>t.ended).map(describe)};
+  const interrupted=await unfinishedMonitors(tx,chat);
+  return {未结束:active.map(describe),...(total>active.length ? {未结束总数:total,未列出:total-active.length} : {}),
+    最近结束:rows.filter(t=>t.ended).map(describe),...(interrupted.length ? {失败监控原话:interrupted} : {})};
 }

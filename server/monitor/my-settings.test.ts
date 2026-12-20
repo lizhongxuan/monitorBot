@@ -1507,6 +1507,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(await tx(t=>collectorCoverage(t,collectorId))).toMatchObject({current:"OK",lastAttemptOutcome:"SUCCEEDED"});
       const info=JSON.parse(text(await moni("github_watch_read",{repo,branch:"release"})));
       expect(info).toMatchObject({total:1,items:[{repo,branch:"release",sha:"b".repeat(40),active:true}]});
+      const {planWork}=await import("../routes/monitor/assistant-actions.ts");
+      const message="监控 "+repo+" 的 release 分支";
+      const existing=await tx(t=>planWork(t,{...user,displayName:"owner",roles:["super_admin"],authMode:"fixture",csrfToken:""},
+        {id:randomUUID(),chat_id:main,message,reply_to:null,routing:{candidates:[]}},
+        [{kind:"monitor",object:repo,quote:message,githubRepo:repo,githubBranch:"release"}],"dev"));
+      expect(existing).toMatchObject({answer:expect.stringContaining("已在监控"),ids:[],refs:[]});
       const refreshed=await tx(t=>prepareRequest(t,request));
       expect(refreshed).toMatchObject({status:"READY",newCollector:false,newRule:false,rule:{id},collector:{id:collectorId}});
       const change=async (branch:string|null)=>api("POST",path,{...body,requestId:randomUUID(),revision:(await rule()).watch.revision,branch});
@@ -1593,6 +1599,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(a.statusCode,a.body).toBe(200);
       const task=a.json().taskId;
       expect(b.json()).toEqual({taskId:task});
+      const {offerDigest}=await import("./github-digest.ts");
+      const repeat=()=>tx(t=>offerDigest(t,main,{repo,branch,at:"08:00"}));
+      expect(await repeat()).toMatchObject({active:{id:task,status:"DONE",at:"09:00"}});
       expect(reads).toBe(1);
       const messages=()=>q<{body:string}>("SELECT body FROM monitor_reminders WHERE task_id=$1 ORDER BY created_at",[task]);
       expect(await messages()).toEqual([{body:expect.stringContaining("调整列表 · aaaaaaaaaa")}]);
@@ -1606,6 +1615,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       const retry=()=>api("POST","/github-digests/"+duplicate,{});
       const stale=await job();
       await change("pause");
+      expect(await repeat()).toMatchObject({active:{id:task,status:"PAUSED",at:"09:00"}});
       expect((await retry()).statusCode).toBe(409);
       await run(stale);
       await change("resume");

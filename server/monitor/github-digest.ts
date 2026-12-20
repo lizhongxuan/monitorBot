@@ -93,10 +93,15 @@ export async function prepareDigest(database:MonitorDatabase, user:StoreScope, o
 }
 
 async function digestProposal(tx:StoreTransaction, id:string) {
+  const args=[...owner(tx),JSON.stringify([{kind:"digest",id}])];
+  // New replies lock chat → turn. Acquire the parent key before locking the
+  // turn, since creating a schedule also needs that key for its foreign keys.
+  await tx.query(`SELECT id FROM monitor_chats WHERE ${scoped} AND id IN
+    (SELECT chat_id FROM monitor_chat_turns WHERE ${scoped} AND refs @> $4::jsonb) FOR KEY SHARE`,args);
   const row = (await tx.query<{id:string;chat_id:string;message:string;refs:ChatReference[];fresh:boolean}>(`
     SELECT id,chat_id,message,refs,created_at>clock_timestamp()-interval '24 hours' AS fresh FROM monitor_chat_turns
-    WHERE ${scoped} AND status='READY' AND superseded_by IS NULL AND refs @> $4::jsonb
-    FOR UPDATE`,[...owner(tx),JSON.stringify([{kind:"digest",id}])])).rows[0];
+    WHERE ${scoped} AND status='READY' AND superseded_by IS NULL AND forgotten_at IS NULL AND refs @> $4::jsonb
+    FOR UPDATE`,args)).rows[0];
   const ref = row?.refs.find((r):r is Proposal=>r.kind==="digest" && r.id===id);
   check(row && ref && (row.fresh || ref.taskId),"简报提议已过期，请重新提出。");
   const target = {repo:ref.title,branch:ref.branch,at:ref.at};
@@ -120,6 +125,44 @@ async function save(tx:StoreTransaction, taskId:string, state:WatchState, summar
     [...owner(tx),taskId,JSON.stringify(state),summary]);
 }
 
+// The planner and the confirmation endpoint must agree on what already exists.
+// A branch watch is not a digest. Never resume a paused schedule or change its clock here.
+async function currentDigest(tx:StoreTransaction, {repo,branch}:Target) {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify([...owner(tx),repo.toLowerCase(),branch])]);
+  return (await tx.query<{id:string;title:string;at:string;parent_chat_id:string;status:string;ok:boolean}>(`SELECT id,title,status,
+    watch_state->'digest'->>'at' AS at,parent_chat_id,watch_state->>'lastOk'='true' AS ok
+    FROM monitor_tasks WHERE ${scoped} AND kind='monitor' AND status IN ('DONE','PAUSED')
+    AND lower(watch_state->'digest'->>'repo')=lower($4) AND watch_state->'digest'->>'branch'=$5 FOR UPDATE`,
+    [...owner(tx),repo,branch])).rows[0];
+}
+
+// Keep one actionable proposal in the latest reply. Take the same locks in
+// the same order as confirmDigest. Preserve every message and consumed receipt.
+export async function offerDigest(tx:StoreTransaction,chat:string,target:Target) {
+  const {repo,branch,at}=target;
+  const {rows}=await tx.query<{id:string;refs:ChatReference[]}>(`SELECT id,refs FROM monitor_chat_turns
+    WHERE ${scoped} AND chat_id=$4 AND status='READY' AND superseded_by IS NULL AND forgotten_at IS NULL
+      AND created_at>clock_timestamp()-interval '24 hours' AND refs @> $5::jsonb
+    ORDER BY seq DESC FOR UPDATE`,[...owner(tx),chat,JSON.stringify([{kind:"digest",branch,at}])]);
+  const active=await currentDigest(tx,target);
+  if (active) return {active};
+  if (!await digestEnabled(tx,target)) return {};
+  let proposal:Proposal|undefined;
+  for (const row of rows) {
+    const keep=row.refs.filter(ref=>{
+      if (ref.kind!=="digest" || ref.taskId || ref.branch!==branch || ref.at!==at ||
+          ref.title.toLowerCase()!==repo.toLowerCase()) return true;
+      proposal ??= ref;
+      return false;
+    });
+    if (keep.length!==row.refs.length) await tx.query(
+      `UPDATE monitor_chat_turns SET refs=$5::jsonb,version=version+1 WHERE ${scoped} AND id=$4`,
+      [...owner(tx),row.id,JSON.stringify(keep)]);
+  }
+  proposal ??= {kind:"digest",id:randomUUID(),title:repo,branch,at};
+  return {proposal};
+}
+
 // First phase resolves retries without using GitHub or the model. Fetch outside
 // the transaction, then bind the result to the exact same proposal under lock.
 export async function confirmDigest(tx:StoreTransaction, id:string, prepared?:{turn:string;target:Target;edition:Edition}):
@@ -129,11 +172,7 @@ export async function confirmDigest(tx:StoreTransaction, id:string, prepared?:{t
   const {repo,branch,at}=target;
   if (prepared) check(row.id===prepared.turn && repo===prepared.target.repo &&
     branch===prepared.target.branch && at===prepared.target.at);
-  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify([...owner(tx),repo.toLowerCase(),branch])]);
-  const existing = (await tx.query<{id:string;at:string;parent_chat_id:string;status:string}>(`SELECT id,status,watch_state->'digest'->>'at' AS at,parent_chat_id
-    FROM monitor_tasks WHERE ${scoped} AND kind='monitor' AND status IN ('DONE','PAUSED')
-    AND lower(watch_state->'digest'->>'repo')=lower($4) AND watch_state->'digest'->>'branch'=$5 FOR UPDATE`,
-    [...owner(tx),repo,branch])).rows[0];
+  const existing = await currentDigest(tx,target);
   const now = new Date();
   if (existing) {
     check(existing.at===at && existing.parent_chat_id===row.chat_id,"已有这个分支的每日简报，请在任务中查看原安排。");

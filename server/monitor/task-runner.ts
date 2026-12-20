@@ -29,7 +29,7 @@ import { selectionRuleWords } from "./managed-bots/selection-input.ts";
 import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, unblocking, type ThreadMode } from "./context-deliveries.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
-import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
+import { askAction, MAX_ASKS, NO_ANSWER, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
 // reads its thread. Upstream calls run outside transactions. Every write-back
@@ -362,6 +362,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const change = at >= 0 ? task.spec.slice(at) : request;
   const head = p.afterSkippedRead
     ? "上一轮因跳过可选读取而结束。没有取得该内容，请按原要求中允许的替代方案接着做，不要重复该读取。保留原有成果和验收标准，确实做不到时如实说明缺口。"
+    : p.reason === "skip" ? NO_ANSWER
     : p.reason === "answer"
     ? `${p.note ?? ""}\n\n需求已按这个回答更新为第 ${p.revision} 版，验收按新要求。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
     : p.reason === "relay"
@@ -388,7 +389,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    const mode: ThreadMode = p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? "resume" : "fresh";
+    const mode: ThreadMode = p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" || p.reason === "skip" ? "resume" : "fresh";
     const note=ctx.follow!.line;
     const extra=brief ? "" : note;
     const body=mode==="same" ? same+note : (mode==="resume" ? resume : fresh)+extra;

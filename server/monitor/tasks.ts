@@ -556,7 +556,7 @@ export type TaskJobPayload = {
   // task.dispatch: why this attempt continues earlier work.
   // answer (PA-21): the owner answered the sub-Bot's question block; note carries question and answer.
   // relay (R9): the main Bot answered the sub-Bot's question; same revision and checks.
-  reason?: "resume" | "revise" | "rework" | "answer" | "relay";
+  reason?: "resume" | "revise" | "rework" | "answer" | "relay" | "skip";
   // task.dispatch with reason "rework": the main Bot's instruction and the evidence.
   note?: string;
   // task.improve: the correction round of this revision (1-based).

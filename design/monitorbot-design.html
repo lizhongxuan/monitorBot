@@ -5471,8 +5471,13 @@ function publicWatchExample(){
       <p>留空跟随默认分支。确认后先核对分支，首次检查不提醒。无法读取时保留原监控。</p>
       <button>确认切换</button></details>
     <details><summary>对话确认示例</summary>${branchProposalExample()}
-      <p>example/project · release 分支提交简报。现在看最近 24 小时，以后每天 09:00（北京时间）发到这里。只读公开提交，由当前模型整理标题。</p>
-      <button>开启每日简报</button><p>12 月 20 日 · release 分支 · 2 条提交</p>
+      <p>example/project · release 分支每天 09:00（北京时间）发简报到这里，没有新提交也会告知。开启后先看最近 24 小时，由当前模型整理公开提交标题。</p>
+      <button>开启每日简报</button>
+      <details><summary>已有安排时</summary>
+        <p>example/project · release 分支已在监控，每 5 分钟检查一次，有新提交就在应用内提醒。</p>
+        <p>example/project · release 分支已安排每天 09:00（北京时间）发简报到这里。</p>
+        <small>任务详情 · release 每日提交简报</small>
+      </details><p>12 月 20 日 · release 分支 · 2 条提交</p>
       <ul><li>导出更快了。</li><li>手机上也能看清列表。</li></ul>
       <small>查看简报安排 · 目标 · 暂停 · 更多</small>
       <details><summary>查看提交</summary>改进导出速度 · a91c3e2<br>优化移动端布局 · ce5ed02</details></details>

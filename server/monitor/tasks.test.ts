@@ -1629,10 +1629,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
   it("PA-02b: refuses to dispatch a task whose folder is outside the root", () => withRoot(async (_root, outside) => {
     const t = await accept("文件夹被改到外面");
     await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET workspace_path=$2 WHERE id=$1", [t.id, outside]));
-    const sent = fake.sends.length;
     await tick();
     expect(await task(t.id)).toMatchObject({ status: "FAILED", summary: "任务文件夹不在授权范围内，未派发" });
-    expect(fake.sends.length).toBe(sent);
+    // tick also runs unrelated jobs that just became due. No attempt of this task may reach the executor.
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(0);
     expect(await audits(t.id, "task.dispatch.refused")).toHaveLength(1);
   }));
 

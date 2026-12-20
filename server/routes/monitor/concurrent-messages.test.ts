@@ -3,8 +3,17 @@ import { UNREAD_FILE } from "./native-run.ts";
 import { controlStale, startIssueText } from "./concurrent-messages.ts";
 import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
-import { acceptsReview, rejectedExcerpt, reviewPrompt } from "./proposal-review.ts";
+import { acceptsReview, rejectedExcerpt, rejectedService, reviewPrompt } from "./proposal-review.ts";
 describe("proposal review has no ability to authorize its own actions",()=>{
+  it("allows a service-only veto for a single job, never new arguments or approval",()=>{
+    const job={kind:"task" as const,quote:"工作"};
+    const plan={action:"work" as const,items:[job]};
+    const veto={valid:false,covered:[1],service:"github_head"};
+    expect(rejectedService(JSON.stringify(veto),plan)).toBe("github_head");
+    expect(rejectedService(JSON.stringify(veto),{...plan,items:[job,job]})).toBeUndefined();
+    for (const extra of [{valid:true},{covered:[2]},{repo:"different"},{service:"exec"}])
+      expect(rejectedService(JSON.stringify({...veto,...extra}),plan)).toBeUndefined();
+  });
   it("only the server can attach follow instructions, with reply and evidence kept as data",()=>{
     const draft = {action:"answer" as const,text:"未核实草稿"};
     const data = {跟进资料:{跟进复核:"用户提供的备注"}};

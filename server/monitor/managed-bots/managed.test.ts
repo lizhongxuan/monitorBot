@@ -2217,6 +2217,67 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.onRead = undefined; fake.hooks.sub = sub; ledger = false; }
   }, 60_000);
 
+  it("continues an unanswered planner question once, without revising the objective or resetting access", async () => {
+    const tag = "[保留原目标]";
+    const decision = (message:string) => message.includes("用户跳过了提问") ? {
+      capability:"keep-original", subBot:spec("keep-original",{instructions:"按需求导出订单，核对表头。"}),
+      acceptance:{checks:[{kind:"csv_header",path:"orders.csv",columns:["订单号"]}]}
+    } : {ask:"改为只生成一份摘要吗？"};
+    plans.set(tag,decision);
+    const t = await accept(tag + " 导出订单到 orders.csv，列名含订单号");
+    const [pending] = await settle([t.id]);
+    expect(pending?.confirmation?.category).toBe("question");
+    await q("UPDATE monitor_task_revisions SET existing_access_only=true WHERE task_id=$1", [t.id]);
+    const path = `/tasks/${t.id}/confirmations/${pending!.confirmation!.id}`;
+    expect((await api("POST",path,{behavior:"deny"})).statusCode).toBe(200);
+    const [finished] = await settle([t.id]);
+    expect(finished).toMatchObject({revision:1,status:"DONE",acceptance:"PASSED"});
+    expect(await q("SELECT spec,existing_access_only FROM monitor_task_revisions WHERE task_id=$1",[t.id]))
+      .toEqual([{spec:tag+" 导出订单到 orders.csv，列名含订单号",existing_access_only:true}]);
+    expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'",[t.id])).toEqual([]);
+    expect(await q("SELECT 1 FROM monitor_confirmations WHERE task_id=$1",[t.id])).toHaveLength(1);
+    expect(await q("SELECT 1 FROM monitor_task_sources WHERE task_id=$1 AND source_kind='card_answer'",[t.id])).toHaveLength(0);
+  },60_000);
+
+  it("does not re-open the planner's question when no acceptable plan remains", async () => {
+    plans.set("[无法决定]",()=>({ask:"需要确认交付范围吗？"}));
+    const t=await accept("[无法决定] 导出订单");
+    const [pending]=await settle([t.id]);
+    expect((await api("POST",`/tasks/${t.id}/confirmations/${pending!.confirmation!.id}`,{behavior:"deny"})).statusCode).toBe(200);
+    const [stopped]=await settle([t.id]);
+    expect(stopped).toMatchObject({status:"FAILED",revision:1});
+    expect(await q("SELECT 1 FROM monitor_confirmations WHERE task_id=$1",[t.id])).toHaveLength(1);
+    expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign'",[t.id])).toHaveLength(2);
+  });
+
+  it("skipping a sub-Bot question keeps the thread, revision and independent checks",async()=>{
+    ledger=true;
+    const sub=fake.hooks.sub;
+    const tag="[跳过子提问]";
+    plans.set(tag,text=>text.includes("子 Bot 停下来问了") ? {owner:"交付形式由用户决定"} :
+      {capability:"keep-sub-original",subBot:spec("keep-sub-original",{instructions:"按需求导出订单，核对表头。"}),
+        acceptance:{checks:[{kind:"csv_header",path:"orders.csv",columns:["订单号"]}]}});
+    fake.hooks.sub=(soul,text,ws,latest)=>{
+      if (!text.includes(tag)) return sub(soul,text,ws,latest);
+      return latest?.includes("用户跳过了提问") ? {files:{"orders.csv":"订单号\n1001\n"},reply:"已按原要求导出"}
+        : {reply:'```moni-report\n{"status":"question","question":"改成交付 JSON 吗？","options":[]}\n```'};
+    };
+    try {
+      const t=await accept(tag+" 导出订单到 orders.csv，列名含订单号");
+      const [asked]=await settle([t.id]);
+      expect(asked,asked?.summary).toMatchObject({status:"NEEDS_CONFIRM",revision:1,attempt:1});
+      const thread=async()=>(await q<{thread_id:string}>("SELECT thread_id FROM monitor_tasks WHERE id=$1",[t.id]))[0]!.thread_id;
+      const before=await thread();
+      expect(before).toBeTruthy();
+      const path=`/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`;
+      expect((await api("POST",path,{behavior:"deny"})).statusCode).toBe(200);
+      const [done]=await settle([t.id]);
+      expect(done).toMatchObject({status:"DONE",acceptance:"PASSED",revision:1,attempt:2});
+      expect(await thread()).toEqual(before);
+      expect(await q("SELECT task_revision FROM monitor_task_acceptance_criteria WHERE task_id=$1",[t.id])).toEqual([{task_revision:1}]);
+    } finally {fake.hooks.sub=sub;ledger=false;}
+  },60_000);
+
   it("PA-21 review P0-1: a kiro sub-Bot without an ask tool asks with a question block; the owner's answer continues the same thread, no check, no rework", async () => {
     ledger = true;
     const sub = fake.hooks.sub;
