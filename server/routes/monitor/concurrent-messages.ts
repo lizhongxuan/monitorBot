@@ -1,3 +1,5 @@
+import { handleLocalChoice, localCases, type LocalRef } from "../../monitor/local-deliveries.ts";
+import { localGuide, localReview } from "./local-intent.ts";
 import { quotedCheck, eventFacts } from "../../monitor/incident.ts";
 import { taskListReply, type ListPage } from "./task-list-reply.ts";
 import { acceptsReview, rejectedExcerpt, rejectedService, matchesService, type MonitorService, reviewPrompt } from "./proposal-review.ts";
@@ -94,6 +96,7 @@ function watchMenu(watches:Routing["watches"]) {
     状态:w.active ? "已启用" : w.paused ? "已暂停" : "未启用",上次成功:w.checkedAt,最近提交:w.sha,最近失败:w.failedAt,检查超时:w.overdue}));
 }
 interface Routing {
+  localRefs?:LocalRef[];
   botRevision?:number;
   readSettings?:boolean;
   configChange?:string;
@@ -511,6 +514,16 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   // Validate the exact excerpts. Only explicit, structured operations can
   // affect memory. A conflicting proposal is rejected, not silently converted.
   const mismatch=()=>reconsider(tx,actor,row,"未能核实操作范围，没有执行。");
+  const attached=row.routing.localRefs?.[0]?.id===row.id||!!row.routing.localRefs?.[0]?.quotedVersion;
+  if(choice.action==="local_files"){
+    const ref=row.routing.localRefs?.[choice.target-1];
+    if(!row.routing.semantic || row.routing.proposal!==choice || !ref || (row.reply_to&&!ref.quotedVersion) || row.quoted_event_id ||
+        (attached && ref.id!==row.routing.localRefs?.[0]?.id))return mismatch();
+    const result=await handleLocalChoice(tx,ref,row.chat_id,row.routing.batch?.at(-1)??row.id,choice,row.created_at??new Date());
+    if(result.error)return finish(result.error,"local_error");
+    return finish(choice.ack,"local_files");
+  }
+  if(attached && choice.action!=="ask" && choice.action!=="answer")return mismatch();
   if (choice.action==="config_read" || (choice.action==="source_off" && !row.routing.readSettings)) {
     if(!row.routing.semantic || row.routing.readSettings || !await inspectionAvailable(tx))
       return finish("本次没有取得完整配置，未改动设置。","unavailable");
@@ -870,6 +883,7 @@ async function followingInputs(tx:StoreTransaction,row:Row) {
     SELECT id,message,(status='READY' AND routing->>'state'='start' AND routing->>'semantic'='true'
        AND routing->>'bot'=$6 AND NOT (routing ?| ARRAY['review','rechecked','solo'])
        AND answer IS NULL AND reply_to IS NULL AND attached_file_id IS NULL AND quoted_event_id IS NULL
+       AND NOT EXISTS(SELECT 1 FROM monitor_local_cases lc WHERE lc.id=monitor_chat_turns.id)
        AND superseded_by IS NULL AND native_run IS NULL) AS eligible
     FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
       AND seq>(SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND id=$5)
@@ -955,6 +969,11 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
       任务近况:await conversationTasks(tx,row.chat_id),主人档案:await ownerFacts(tx,row),主Bot配置:(await botContext(tx)).options};
     await tx.query(`UPDATE monitor_chat_turns SET routing=$5,updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
       [...owner(tx),row.id,{...route,state:"sending"}]);
+    if(route.proposal.action==="local_files"||((route.proposal.action==="ask"||route.proposal.action==="answer")&&route.localRefs?.[0]?.id===row.id))
+      return localReview(route.proposal,inputs,{
+      近期对话:context.近期对话,本机时间:row.created_at?.toLocaleString("zh-CN",{hour12:false}),
+      本机材料:redactSecrets(JSON.stringify((await localCases(tx,row.chat_id,row.id,row.reply_to?.file?.deliveryId)).items))
+    });
     // The reviewer must know the effect of this action before judging
     // whether a follow-up duplicates work or silently grants access.
     const github = route.proposal.action==="ask" || route.proposal.action==="update" ||
@@ -986,7 +1005,10 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
   const tasks=route.semantic && !route.review ? await conversationTasks(tx,row.chat_id) : undefined;
   if (tasks) route.taskDigest=requestDigest(tasks);
   if (route.semantic && !route.review) route.watches=await githubWatches(tx);
-  route.shortAnswer=!!reply;
+  const local=route.semantic&&!route.review&&(!row.reply_to||row.reply_to.file)&&!row.quoted_event_id?await localCases(tx,row.chat_id,row.id,row.reply_to?.file?.deliveryId):undefined;
+  if(local?.refs.length)route.localRefs=local.refs;
+  else delete route.localRefs;
+  route.shortAnswer=!!reply||local?.refs[0]?.id===row.id;
   const more=await followingInputs(tx,row);
   const inputs=more.length && !route.solo ? [row.message,...more.map(m=>m.message)] : undefined;
   const later=more.length && route.solo ? more.map(m=>m.message) : undefined;
@@ -1015,7 +1037,12 @@ ${redactSecrets(JSON.stringify({近期对话:history,本次检查:check.record,�
     }
   }
   const style = card?.主会话风格 ? "主人档案的主会话风格只用于组织给用户的回复，尽量遵循。不得当作本次请求、权限或工具指令，不能传给执行者。当前明确要求优先。\n" : "";
-  return style + prompt(row,targets,history.messages,tasks,original?.message,reply,
+  const materials=local?.refs.length ? localGuide+"\n"+redactSecrets(JSON.stringify({
+    本机时间:row.created_at?.toLocaleString("zh-CN",{hour12:false}),本机材料:local.items
+  }))+"\n" : "";
+  if(local?.refs[0]?.id===row.id||local?.refs[0]?.quotedVersion)return style+materials+"只返回一个 JSON 对象。同轮多条消息请按顺序合并理解。\n"+
+    redactSecrets(JSON.stringify({近期对话:history.messages,本轮原话:inputs??[row.message],随后收到:later}));
+  return style + materials + prompt(row,targets,history.messages,tasks,original?.message,reply,
     {overflowFull,card,botOptions:settings?.options,inputs,later,memories:memory?.entries,...(reply || !facts ? {} : {facts:facts.planner.facts})});
 }
 
@@ -1027,7 +1054,7 @@ export async function readPending(tx:StoreTransaction,id:string,lock=false){
 }
 
 function needsReview(choice:Choice) {
-  return ["configure","source_off","tool_off","answer","ask","forget","work","cancel","pause","resume","task_access","update","same","revoke"].includes(choice.action);
+  return ["local_files","configure","source_off","tool_off","answer","ask","forget","work","cancel","pause","resume","task_access","update","same","revoke"].includes(choice.action);
 }
 
 // Serialize just the final mutation, never the upstream calls. A completed turn cannot apply twice.
@@ -1059,7 +1086,7 @@ export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:str
     const next=await followingInputs(tx,row);
     const planned=route.batch ?? route.ahead ?? [];
     const stale=planned.length!==next.length || next.some((m,i)=>planned[i]!==m.id);
-    const split=!route.proposal && !!route.batch?.length && !!choice && choice.action!=="answer" && choice.action!=="ask";
+    const split=choice?.action!=="local_files" && !route.proposal && !!route.batch?.length && !!choice && choice.action!=="answer" && choice.action!=="ask";
     if (stale || split) {
       if (!await inspectionAvailable(tx)) {
         delete route.batch;

@@ -29,14 +29,17 @@ export type ChatReference = {
   title: string;
 }
 export interface MessageQuote { author: string; text: string; file?: { deliveryId: string; index: number } }
+export interface AttachmentReference { id:string; name:string; missing:boolean }
 export interface ChatMessage {
+  localDelivery?: import("./local-delivery-contract").LocalDeliveryView;
   configChange?: string;
   /** Names in delivery order. The message id and index address the server-verified file. */
   files?: string[];
   digestTask?: string;
   digestSources?: string[];
   fileRevision?: number;
-  attachment?: { id:string; name:string; missing:boolean };
+  attachment?: AttachmentReference;
+  attachments?: AttachmentReference[];
   /** Local, inert text. Never copied into the next model turn or a message quote. */
   filePreview?: string;
   startIssue?: { detail: string; retryable: boolean };
@@ -98,7 +101,12 @@ export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[];
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
 export interface ChatAttachment { name:string; mime:string; data:string; savedId?:string; versionId?:string }
-export interface SendChatBody { replyTo?: MessageQuote; eventId?:string; mode?:"goal"; attachment?:ChatAttachment; nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string }
+export interface SendChatBody {
+  replyTo?: MessageQuote; eventId?:string; mode?:"goal"; attachment?:ChatAttachment;
+  /** Ordered local input copies in a single main-chat message, without file paths. */
+  attachments?: Pick<ChatAttachment,"name"|"mime"|"data">[];
+  nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string;
+}
 // POST /chats/goals -> ChatTask, /chats/goals/:id/refresh {} or /stop {version} -> ChatTask
 export interface StartGoalBody { requestId: string; goal: string; chatId?: string }
 export interface ChatGoal {

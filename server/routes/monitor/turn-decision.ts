@@ -1,3 +1,4 @@
+import { parseLocal, type LocalChoice } from "./local-intent.ts";
 import { parseConfig, type ConfigChoice } from "./conversation-settings.ts";
 import { readQuestionCard } from "../../monitor/ledger/question-card.ts";
 import type { QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
@@ -151,6 +152,7 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
 
 export type Choice = Decision & {follow?: FollowUse};
 type Decision =
+  | LocalChoice
   | { action:"superseded"; by:number }
   | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
   // Memory L2 (7.1, l2-probes): the forget part of a message that also hands work over; the server does it next to the work.
@@ -185,6 +187,7 @@ export function readChoice(raw: string): Choice | undefined {
   try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return; }
   if (!value || typeof value!=="object" || Array.isArray(value)) return;
   const record=value as Record<string,unknown>;
+  if(record.action==="local_files")return parseLocal(record);
   if(["configure","source_off","tool_off","config_read"].includes(String(record.action)))return parseConfig(record);
   // A decision has its own protocol action. Publish its response in the same
   // transaction as the quoted change, using the normal answer path.
@@ -318,6 +321,7 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
 
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
+  local_files:["method","options","target","ack","track"],
   configure:["patch","quote","ack"],config_read:[],source_off:["source","quote"],tool_off:["tool","quote","ack"],
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
   superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],

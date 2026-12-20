@@ -382,6 +382,7 @@ export const chatApi = {
   },
   send: (body: SendChatBody) => request<ChatDetail>(chatPath + "/messages", {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
+    ...(body.attachments ? { mode: "same-origin", redirect: "error" } : {}),
   }),
   respond: (id: string, body: ChatDecision) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/respond", {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,

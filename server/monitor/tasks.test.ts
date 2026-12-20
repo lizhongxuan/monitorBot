@@ -46,9 +46,10 @@ const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monito
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 const taskKeys = ["id", "receipt", "title", "status", "acceptance", "revision", "attempt", "owner", "sessionId",
-  "parentSessionId", "dependsOn", "summary", "request", "createdAt", "updatedAt", "work"].sort();
+  "parentSessionId", "dependsOn", "summary", "request", "createdAt", "updatedAt", "progressAt", "work"].sort();
 function expectTaskShape(task: TaskView) {
   expect(Object.keys(task).sort()).toEqual(taskKeys);
+  expect(new Date(task.progressAt!).toISOString()).toEqual(task.progressAt);
   expect(TASK_STATUSES).toContain(task.status);
   expect(task.receipt).toMatch(/^T-\d{6,}$/);
 }

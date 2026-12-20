@@ -318,6 +318,14 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .chat-bubble+.chat-bubble,.chat-bubble+.assistant{margin-top:-9px}
 .attachment{font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;max-height:32vh;overflow:auto;background:var(--soft);padding:12px;border-radius:8px;margin:0}
 .write .context{padding:6px 8px;background:var(--soft);border-radius:6px;font-size:12px;margin-bottom:5px}
+.write .draft-files,.source-files{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;min-width:0}
+.write .draft-files{max-height:23dvh;overflow:auto}
+.write .draft-files .context{display:flex;align-items:center;gap:5px;margin:0;padding:3px 4px 3px 10px;max-width:100%;border-radius:10px}
+.draft-files .link,.source-files .link{max-width:100%;text-align:left}
+.draft-files .square{flex:none}
+.local-delivery{display:grid;gap:8px;min-width:0}
+.local-delivery .local-check{font-size:13px;color:var(--muted)}
+.local-delivery input{min-width:0;width:100%;padding:8px;border-radius:9px;border:1px solid var(--line)}
 .tool-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:9px}
 .tool-grid button{justify-content:flex-start}
 .quick-results{display:grid;gap:4px;overflow:auto;max-height:54vh}
@@ -1662,7 +1670,7 @@ dialog:has(.rail-tasks) .rail{height:100%}
 </section>
 <div class="storage-alert" role="alert" id="storageAlert"></div>
 <div id="shell"></div>
-<input type="file" id="localFile" accept=".txt,.csv,.md,.json,.log" hidden>
+<input type="file" id="localFile" accept=".txt,.csv,.tsv,.xlsx,.md,.json,.log" aria-label="选择附件" multiple hidden>
 <dialog id="modal" aria-labelledby="modalTitle"></dialog>
 <dialog id="fileViewer" aria-label="文件预览"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
@@ -2092,6 +2100,18 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
       ['me','刚才那两笔金额不同的是哪一单？',null,null,'11:43'],
       ['bot','是 A102。两笔我都留在表里了，方便你核对。',null,null,'11:44']);
     db.burstSeed=true;
+  }
+  // 离线示例。对比表已经可用，跟进需要单独确认；不读取真实目录。
+  if(!db.localFollow){
+    const t=mainChat();
+    const quotes=['甲','乙'].map((name,i)=>({id:'quote-'+i,name:name+'报价.csv',chat:t.id,bot:t.bot,
+      text:'商家,活动日,人数,范围,报价,含税,免费取消截止\n'+name+',12月11日,20,场地,'+(i?'4500,未知':'4800,是')+',周四18:00\n'}));
+    db.files.push(...quotes);
+    (t.attachments??={})[t.messages.length]=quotes.map(({id,name})=>({id,name}));
+    t.messages.push(['me','周五办 20 人的活动，预算 5,000 元，优先能免费取消的。做一页对比，先别订。',null,null,'14:30'],
+      ['me','乙还会补含税价。每 15 分钟查一下报价文件夹，下午 3 点没收到就提醒我，补价后更新对比表和建议，4 点停。',null,null,'14:30'],
+      ['bot','目前建议选甲。甲含税 4,800 元，周四 18 点前可免费取消。乙报 4,500 元，含税总价还不确定。','delivery','quotes','14:30']);
+    db.localFollow='waiting';
   }
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
@@ -2632,7 +2652,8 @@ function chatTools(){
   dialog.style.top=Math.max(4,box.top-dialog.offsetHeight-6)+'px';
   const t=conversation(),occupied=!!(t.attachment||t.eventRef||t.replyTo);
   dialog.querySelector('[data-do="goalMode"]').disabled=occupied;
-  for(const b of dialog.querySelectorAll('[data-do="attach"],[data-do="showFrame"]'))b.disabled=occupied||!!t.goalMode;
+  dialog.querySelector('[data-do="showFrame"]').disabled=occupied||!!t.goalMode;
+  dialog.querySelector('[data-do="attach"]').disabled=!!(t.eventRef||t.replyTo||t.goalMode||t.attachment&&!canAddTable(t));
 }
 dialog.addEventListener('click',ev=>{
   if(ev.target===dialog&&dialog.classList.contains('plus-menu'))closeModal();
@@ -2721,6 +2742,8 @@ function newestOnce(items, key) {
 const orderSample='订单号,城市,金额（元）,更新时间\nA101,杭州,119.00,12-16 08:30\nA102,上海,380.00,12-16 09:00\nA103,苏州,65.00,12-16 09:15\nA102,上海,360.00,12-17 10:12\nA104,成都,186.00,12-17 11:02\nA105,北京,89.00,12-17 13:20\nA105,北京,89.00,12-17 14:50\n';
 const landscapeSample='<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#4b50a9"/><stop offset=".65" stop-color="#ffa590"/></linearGradient></defs><path fill="url(#sky)" d="M0 0h960v640H0z"/><circle cx="595" cy="322" r="105" fill="#ffebb6"/><path fill="#875b99" d="M0 329L124 238 427 408 800 292 960 345V640H0Z"/><path fill="#48447a" d="M0 458L203 340 660 515 960 404V640H0Z"/><path fill="#202445" d="M0 518L286 586 711 470 960 553V640H0Z"/></svg>';
 function deliveredSample(row){
+  if(row[3]==='quotes')return {key:'quotes',name:'报价对比.csv',task:'对比场地',version:1,
+    text:'商家,人数,范围,报价,含税总价,免费取消截止,符合预算,建议,来源\n甲,20,场地,4800,4800,周四18:00,是,暂选,甲报价.csv\n乙,20,场地,4500,未知,周四18:00,未知,待补价,乙报价.csv\n'};
   if(row[3]==='landscape')return {key:'landscape',name:'晚霞.svg',task:'晚霞插画',text:landscapeSample};
   if(row[3]==='duplicates')return {key:'duplicates',name:'重复订单.csv',task:'核对重复订单',text:orderSample.split('\n').filter((_,i)=>[0,2,4,6,7].includes(i)).join('\n')+'\n'};
   return {key:'random',name:'random.csv',task:'生成随机数据',version:row[3]||1,text:exampleCsv(row)};
@@ -2738,10 +2761,10 @@ function fileEntries(t=conversation()){
       entries.push({...meta,key:'checked',name:CHANGED_FILE,task:jobFor(CHANGED_JOB)?.title,checked:true,choice,
         text:choice==='current'?'{"keep":["X1","X4","X6"],"review":["X3"],"ask":false}':'{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}'});
     }
-    const id=t.attachments?.[i]?.id;
-    if(id){
-      const file=db.files.find(f=>f.id===id&&f.chat===t.id);
-      entries.push({...meta,at:t.attachments[i].at??meta.at,key:id,name:t.attachments[i].name,text:file?.text,mine:true,task:row[1]});
+    for(const [index,ref] of sentFiles(t,i).entries()){
+      const n=db.files.findIndex(f=>f.id===ref.id&&f.chat===t.id);
+      if(n<0)continue;
+      entries.push({...meta,i:index?-n-1:i,message:i,at:ref.at??meta.at,key:ref.id,name:ref.name,text:db.files[n].text,mine:true,task:row[1]});
     }
   });
   for(const [n,file] of db.files.entries()){
@@ -2889,7 +2912,7 @@ function filePanel(){
   return `<div id="filePanel" aria-label="对话文件" role="tabpanel"><div class="file-body">${fileLibrary()}</div></div>`;
 }
 function paintFiles(focus='[data-do=fileClose]'){
-  const u=fileUi(),entry=paneFile(),f=u.draft&&entry?{...entry,draft:true}:entry;
+  const u=fileUi(),entry=paneFile(),f=u.draft&&entry?{...entry,text:entry.text,draft:true}:entry;
   if(!f){
     if(mobile()&&!dialog.querySelector('.rail'))modal('详情',`<div class="rail">${railPanel(true)}</div>`);
     const rail=dialog.querySelector('.rail')||$('.chat-layout>.rail');
@@ -2945,7 +2968,7 @@ fileViewer.addEventListener('click',e=>{if(e.target===fileViewer&&e.clientX>=fil
 function previewFile(id){
   const f=fileEntries().find(x=>x.key===id);
   if(f)return showFiles(f.i);
-  if(conversation().attachment===id)showFiles(undefined,false,id);
+  if(draftFiles(conversation()).some(f=>f.id===id))showFiles(undefined,false,id);
 }
 function fileAction(key,id){
   const u=fileUi(),t=conversation(),f=paneFile();
@@ -3011,9 +3034,9 @@ function fileAction(key,id){
     }
     case 'fileLocate':{
       closeFiles(true);showReviews(false);
-      const need=chatMessages(t).length-f.i;
+      const original=f.message??f.i,need=chatMessages(t).length-original;
       if(need>shownMessages){shownMessages=need;render()}
-      const target=$(`[data-msg="file-${f.i}"] .chat-file`)||$(`[data-msg="${f.i}"]`);
+      const target=$(`[data-msg="file-${original}"] .chat-file`)||$(`[data-msg="${original}"]`);
       if(!target)return toast('找不到原消息，文件仍可从「文件」打开。');
       if(!target.matches('button'))target.tabIndex=-1;
       target.focus({preventScroll:true});target.scrollIntoView({block:'center'});
@@ -3038,19 +3061,31 @@ document.addEventListener('keydown',e=>{
   }
   if(e.target.id==='fileAlias'&&e.key==='Enter'){e.preventDefault();return fileAction('fileRename')}
 });
+function sentFiles(t,i){return [t.attachments?.[i]??[]].flat()}
+function draftFiles(t){return [t.attachment??[]].flat().map(id=>db.files.find(f=>f.chat===t.id&&f.id===id)).filter(Boolean)}
+function tableSource(file){return /\.(csv|tsv|xlsx|json)$/i.test(file.name)}
+function canAddTable(t){const files=draftFiles(t);return isMain(t)&&files.length<8&&files.every(f=>f.source&&tableSource(f))}
 async function attachLocal(input){
-  const t=conversation(),file=input.files[0];
-  if(input.files.length>1)return fail('一次只能附加一个文件。请选择一个，原草稿已保留。');
+  const t=conversation(),before=t.attachment,prior=draftFiles(t),files=Array.from(input.files),count=prior.length+files.length;
   if(input instanceof HTMLInputElement)input.value='';
-  if(t.attachment||t.eventRef||t.replyTo||t.goalMode)return fail('已有附件、引用或目标，请先移除。原草稿已保留。');
-  if(!file)return;
-  if(file.size>32768||!/\.(txt|csv|md|json|log)$/i.test(file.name))return toast('请选择 32 KB 以内的文本、Markdown、CSV、JSON 或日志文件。');
-  let text;
-  try{text=await file.text()}catch{return toast('无法读取文件。')}
-  if(!text.trim()||text.includes('\0'))return toast('文件内容为空或不是纯文本。');
-  if(view!=='chat'||t!==conversation()||t.attachment||t.eventRef||t.replyTo||t.goalMode)return;
-  const id=`F${db.files.length+1}`;
-  db.files.push({id,chat:t.id,bot:t.bot,name:file.name,text});t.attachment=id;refreshChat(true);
+  if(!files.length)return;
+  if(before&&!canAddTable(t)||t.eventRef||t.replyTo||t.goalMode)return fail('已有附件、引用或目标，请先移除。原草稿已保留。');
+  if(count>1&&!isMain(t))return fail('一次只能附加一个文件。');
+  if(count>8)return fail('一条消息最多附加 8 个文件。原草稿已保留。');
+  if(count>1&&!files.every(tableSource))return fail('多选只支持 CSV、TSV、XLSX 和 JSON。其他格式请一次附加一个。');
+  if(count===1&&!tableSource(files[0])&&!/\.(txt|md|log)$/i.test(files[0].name))return fail('请选择文本、Markdown、表格、JSON 或日志文件。');
+  if(files.some(f=>!f.size)||[...prior,...files].reduce((sum,f)=>sum+f.size,0)>8*1024*1024)return fail('请选择非空文件，合计不超过 8 MB。');
+  let texts;
+  try{texts=await Promise.all(files.map(file=>/\.xlsx$/i.test(file.name)?undefined:file.text()))}catch{return fail('无法读取文件。原草稿已保留。')}
+  if(view!=='chat'||t!==conversation()||before!==t.attachment||t.eventRef||t.replyTo||t.goalMode)return;
+  const ids=prior.map(f=>f.id);
+  files.forEach(({name,size},i)=>{
+    const id=`F${db.files.length+1}`,entry={id,chat:t.id,bot:t.bot,name,size,source:true};
+    // 预览内容仅在本页内存中。设计稿只把引用写入会话快照。
+    Object.defineProperty(entry,'text',{value:texts[i]});
+    db.files.push(entry);ids.push(id);
+  });
+  t.attachment=ids;refreshChat(true);
 }
 
 // The offline examples use headings, bullet lists, emphasis and inline code.
@@ -4174,6 +4209,15 @@ function exampleCsv(row){
   return row?.[3]===2?'id,name,age,city,score,部门\n1,Lin,29,Shanghai,86,研发\n2,Li,31,Hangzhou,92,财务\n'
     :'id,name,age,city,score\n1,Lin,29,Shanghai,86\n2,Li,31,Hangzhou,92\n';
 }
+function localFollowRow(){
+  if(db.localFollow==='active')return `<div class="local-check">跟进中 · 上次查全 14:30 · 下次 14:45 · 16:00 结束　${link('停止检查','localFollow:stopped')}</div>`;
+  if(db.localFollow!=='waiting')return `<div class="local-check">${db.localFollow==='stopped'?'已停止检查，最后查全时间 14:30。此后未读取。':'未安排跟进，已有对比表仍可使用。'}</div>`;
+  return `<section class="attention-card mb-action"><div class="stack"><b>允许跟进补价吗？</b>
+    <p>每 15 分钟读取指定文件夹的报价，今天 16:00 停止。15:00 还没收到就在这里提醒你，收到后${db.localNoticeOnly?"只通知你，不改表":"更新对比表副本和建议"}。不跟进会保留当前这版。最后一次检查到结束之间可能有新报价。</p>
+    <label>本机报价文件夹<input id="quotePath" autocomplete="off" placeholder="粘贴文件夹的完整路径"></label>
+    <small>在访达选中报价文件夹，按 ⌥⌘C 复制路径。请只放本次报价和原件。仅读取本层 CSV 和 JSON，最多 32 份，共 8 MB。不改原件，不预订。设计稿不实际读取目录。</small><p class="error" role="alert"></p></div>
+    <div class="action-row actions">${btn('不跟进','localFollow:declined')}${btn('允许读取并跟进','localFollow:active','primary')}</div></section>`;
+}
 function bubble(t,row,i){
   const html=messageBody(t,row,i);
   if(!html||!/^<[^>]*class="(?:chat-bubble|chat-notice)/.test(html))return html;
@@ -4189,13 +4233,14 @@ function bubble(t,row,i){
   const message=html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
   if(row[2]!=='delivery')return message;
   const f=deliveredSample(row),csv=f.text;
-  return message+`<article class="chat-bubble file-message" data-msg="file-${i}">
+  const card=`<article class="chat-bubble file-message" data-msg="file-${i}">
     <button type="button" class="chat-file" data-do="fileOpen:${i}" title="查看 ${esc(f.name)}">
       ${fileKind(f)}<span>${esc(f.name)}<small>${f.version?'第 '+f.version+' 版 · ':''}${fileSize(f)}</small></span>${icon('eye')}</button>
     <div class="msg-tools">${time}
       <a class="file-action" href="data:application/octet-stream,${encodeURIComponent(csv)}" download="${esc(f.name)}">${icon('download')}下载</a>
       <button type="button" title="引用消息" aria-label="引用消息" data-do="messageQuote:${i}:file">${icon('reply')}</button>
     </div></article>`;
+  return message+(row[3]==='quotes'?`<div class="local-delivery">${card}${localFollowRow()}</div>`:card);
 }
 // 引用只预览正文，发送时仍带上原始片段。
 function quotePreview({author,text}){
@@ -4233,7 +4278,7 @@ function messageBody(t,[who,text,kind,refs],i){
   }
   const quote=kind==='eventQuote'&&incident(refs[0]);
   const links=quote?`<div class="row tight">${link('引用异常 · '+quote.title,'roleAnomaly:'+quote.id)}</div>`:kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('看任务 · '+jobFor(id).title,'roleTaskOpen:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看监控缺口','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
-  const mine=who==='me',file=t.attachments?.[i],reply=kind==='replyTo'&&refs;
+  const mine=who==='me',files=sentFiles(t,i),reply=kind==='replyTo'&&refs;
   const job=i===0&&mine&&!isMain(t)&&jobFor(t.ref);
   if(job&&t.brief){
     const origin=job.origin||MAIN_CHAT;
@@ -4247,7 +4292,8 @@ function messageBody(t,[who,text,kind,refs],i){
   }
   const tag=mine&&kind==='answered'?`<span class="answered-tag">答了「${esc(roleCardTitle(refs[0]))}」</span>`:'';
   const snippet=reply?`<span class="sent-quote">${esc(reply.author)} · ${quotePreview(reply)}</span>`:'';
-  return `<div class="chat-bubble ${mine?'out':''}"><div class="bubble ${mine?'mine':''}">${snippet}${mine||!text?esc(text):demoReply(text)}${file?`<br>${link(file.name,`preview:${file.id}`)}`:''}${links}</div>${tag}
+  const sources=files.length?`<div class="source-files">${files.map(f=>link(f.name,'preview:'+f.id)).join('')}</div>`:'';
+  return `<div class="chat-bubble ${mine?'out':''}"><div class="bubble ${mine?'mine':''}">${snippet}${sources}${mine||!text?esc(text):demoReply(text)}${links}</div>${tag}
     </div>`;
 }
 // ===== 按人调（D8–D10）：说着改设置、数据来源插件（含通知渠道）、「设置」页 =====
@@ -4995,7 +5041,7 @@ function changedPick(use){
 }
 // ===== R3 P2-3 结束 =====
 function contextLine(t){
-  const file=db.files.find(f=>f.id===t.attachment);
+  const files=draftFiles(t);
   const ref=incident(t.eventRef);
   const r=t.replyTo;
   if(r)return `<div class="reply-strip"><div><b>正在回复 ${esc(r.author)}</b><span>${quotePreview(r)}</span></div><button type="button" title="取消引用" aria-label="取消引用" data-do="dropReply">${icon('close')}</button></div>`;
@@ -5003,7 +5049,7 @@ function contextLine(t){
   const queued=t.queued?.length?`<div class="context between"><span class="truncate grow">${t.queued.length} 条待发送 · ${esc(t.queued[0])}</span>
     ${db.botDown?link('查看连接','nav:health'):link('发送首条','sendQueued')}${link('撤回','withdraw')}</div>`:'';
   if(t.goalMode)return quote+queued+`<div class="context between">做到完成 ${link('移除','goalMode')}</div>`;
-  return quote+queued+(file?`<div class="context between">${link(file.name,`preview:${file.id}`)}${link('移除引用','detach')}</div>`:'');
+  return quote+queued+(files.length?`<div class="draft-files">${files.map(f=>`<div class="context">${icon('attach')}${link(f.name,'preview:'+f.id,'truncate')}${square('移除 '+esc(f.name),'close','detach:'+f.id)}</div>`).join('')}</div>`:'');
 }
 function botHeading(blank){
   const t=conversation(),side=square(wide()?db.foldBots?'展开会话栏':'收起会话栏':'查看会话','panel','sidebar');
@@ -5337,7 +5383,7 @@ function calendarFollowUp(text){
     }
 }
 function sendMessage(value){
-  const t=conversation(),file=value==null&&db.files.find(f=>f.id===t.attachment);
+  const t=conversation(),files=value==null?draftFiles(t):[],file=files[0];
   const text=(value??t.input??'').trim();
   const messages=chatMessages(t);
   const shortcut=({'/':'chatTools','/任务':'tasks','/技能':'skills','/文件':'files'})[text];
@@ -5378,7 +5424,13 @@ function sendMessage(value){
     (t.queued??=[]).push(text);if(value==null)t.input='';return refreshChat(true);
   }
   if(file){
-    (t.attachments??={})[messages.length]={id:file.id,name:file.name,at:Date.now()};delete t.attachment;
+    if(files.some(f=>f.text==null&&!/\.xlsx$/i.test(f.name)))return fail('设计稿刷新后未保留文件内容，请移除并重新选择。');
+    if(files.length>1&&!text)return fail('请说明要对附件做什么。');
+    (t.attachments??={})[messages.length]=files.map(({id,name})=>({id,name,at:Date.now()}));delete t.attachment;
+    if(files.length>1){
+      messages.push(['me',text]);t.input='';refreshChat(true);
+      return toast('设计稿仅展示本地附件和原话，没有提交给模型。');
+    }
     if(!text){messages.push(['me','已添加附件'],['bot','附件保留在当前对话，请说明要核对的条件。']);return refreshChat(true)}
   }
   if(!text)return fail('请输入消息。');
@@ -5524,7 +5576,7 @@ function render(keep=false){
 function updateSend(){
   const input=$('#message');
   if(!input)return;
-  $('.write [data-do="send"]').disabled=!input.value.trim()&&!conversation().attachment;
+  $('.write [data-do="send"]').disabled=!input.value.trim()&&draftFiles(conversation()).length!==1;
 }
 function rememberRoute(replace=false){
   const hash='#'+[view,tab,selected,view==='tasks'&&selected&&workSel?'w/'+workSel:''].filter(Boolean).join('/');
@@ -7007,14 +7059,28 @@ function action(value){
       db.files.push({id,chat:t.id,bot:t.bot,name:'屏幕截图（示例）',text:'交互稿模拟截屏，没有读取你的屏幕。'});
       t.attachment=id;return refreshChat(true);
     }
-    case 'attach':closeModal();return $('#localFile').click();
+    case 'attach':closeModal();$('#localFile').multiple=isMain(conversation());return $('#localFile').click();
+    case 'localFollow':{
+      const card=$('.local-delivery'),path=$('#quotePath');
+      if(id==='active'&&!path.value.trim()){
+        card.querySelector('.error').textContent='请填写要跟进的本机报价文件夹。';
+        return path.focus();
+      }
+      db.localFollow=id;save();
+      card.querySelector('.mb-action,.local-check').outerHTML=localFollowRow();
+      card.querySelector('.chat-file').focus({preventScroll:true});return;
+    }
     case 'preview':return previewFile(id);
     case 'result':{
       const file=fileEntries().find(f=>f.checked&&f.name===id);
       if(file)return showFiles(file.i);
       return modal(id,'<pre class="attachment">{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}</pre><p>这是通过验收的那份。</p>',btn('关闭','close'));
     }
-    case 'detach':delete conversation().attachment;return refreshChat(true);
+    case 'detach':{
+      const t=conversation(),ids=draftFiles(t).map(f=>f.id).filter(k=>k!==id);
+      if(ids.length)t.attachment=ids;else delete t.attachment;
+      return refreshChat(true);
+    }
     case 'messageQuote':{
       const t=conversation(),row=chatMessages(t)[Number(id)],f=arg==='file'&&fileEntries(t).find(x=>x.i===Number(id));
       const text=f?'文件：'+f.name+(f.version?' · 第 '+f.version+' 版':''):messageText(Number(id));

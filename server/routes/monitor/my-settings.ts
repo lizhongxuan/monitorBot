@@ -1,3 +1,4 @@
+import { controlLocalCase } from "../../monitor/local-deliveries.ts";
 import { registerBotConfig } from "./bot-config.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
@@ -39,6 +40,21 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
     const tx = <T>(request: Parameters<typeof requestActor>[0], work: (tx: StoreTransaction) => Promise<T>) =>
       database.transaction(storeScope(requestActor(request)), work);
     const scope = (request: Parameters<typeof requestActor>[0]) => storeScope(requestActor(request));
+
+    routes.post<{Params:{id:string};Body:{revision:number;generation:number;action:"allow"|"stop"|"decline";folder?:string}}>("/api/monitor/local-cases/:id", {
+      preValidation:strictKeys(["revision","generation","action","folder"]),
+      schema:{params:{type:"object",required:["id"],properties:{id:uuid}},
+        body:{type:"object",additionalProperties:false,required:["revision","generation","action"],properties:{
+          revision:{type:"integer",minimum:1},generation:{type:"integer",minimum:0},
+          action:{type:"string",enum:["allow","stop","decline"]},folder:{type:"string",minLength:1,maxLength:4096}
+        }}}
+    },async(request,reply)=>{
+      if(requestActor(request).authMode!=="local"||config.personal!=="local")
+        return reply.code(403).send(errorBody("FORBIDDEN","只有本机主人能决定是否跟进。"));
+      const {revision,generation,action,folder}=request.body;
+      await tx(request,t=>controlLocalCase(t,request.params.id,revision,generation,action,folder));
+      return {ok:true};
+    });
 
     routes.get("/api/monitor/my-settings", async request => tx(request, async t => {
       const settings = await mySettings(t);

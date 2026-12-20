@@ -1,3 +1,4 @@
+import { acceptLocalInputs, localCards, localQuote } from "../../monitor/local-deliveries.ts";
 import { eventTitleSql, patrolTitleSql, quotedCheck, readGapSql } from "../../monitor/incident.ts";
 import { trimRequest } from "../../monitor/task-handoff.ts";
 import {stopRequest} from "./stop-request.ts";
@@ -189,12 +190,12 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     attached: {id:string;name:string}|null;
     updateState: "SHOWN" | "READ" | null;
     eventId:string; isReply:boolean; inputIds:string[]|null;
-    requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT" | "DIGEST" | "ERROR";
+    requestId: string | null; noticeKind: "LOCAL" | "LOCAL_ERROR" | "RECOVERY" | "ALERT" | "RESULT" | "DIGEST" | "ERROR";
     replyTo: ChatMessage["replyTo"] | null;
     quotedEvent: {id:string;title:string}|null; run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
   }>(`WITH activity AS NOT MATERIALIZED (
       SELECT id,request_id,message,CASE WHEN superseded_by IS NULL THEN answer ELSE NULL END AS answer,refs,created_at,updated_at,native_run,quoted_event_id,reply_to,
-        CASE WHEN routing->>'action' IN ('unavailable','timeout') THEN 'ERROR' END AS notice_kind,NULL::jsonb AS delivery,
+        CASE WHEN routing->>'action' IN ('unavailable','timeout') THEN 'ERROR' WHEN routing->>'action'='local_error' THEN 'LOCAL_ERROR' END AS notice_kind,NULL::jsonb AS delivery,
         routing->>'filePreview' AS file_preview, routing->'inputIds' AS input_ids, routing->>'configChange' AS config_change FROM monitor_chat_turns
        WHERE ${scoped} AND chat_id=$4
       UNION ALL
@@ -250,6 +251,12 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         AND s.project_id=v.project_id AND s.user_id=v.user_id AND s.task_id=v.task_id AND s.revision=v.revision) told ON true
       WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id IS NOT NULL
         AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND (files.checks IS NOT NULL OR told.changed)))
+      UNION ALL
+      SELECT l.id,NULL,NULL,l.notice,'[]'::jsonb,l.at,l.at,NULL,NULL,NULL,'LOCAL',NULL,NULL,NULL,NULL
+      FROM monitor_local_events l JOIN monitor_local_cases c
+        ON (l.organization_id,l.project_id,l.user_id,l.case_id)=(c.organization_id,c.project_id,c.user_id,c.id)
+      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.chat_id=$4
+        AND l.turn_id IS NULL AND (l.file_id IS NOT NULL OR l.notice IS NOT NULL)
     ), events AS (
       -- Page by publication, not by the user turn which started a response.
       -- The stable event id doubles as the client's history merge anchor.
@@ -279,6 +286,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     FROM page JOIN activity USING(id)
     ORDER BY page.at DESC,id DESC,is_reply DESC`, [...owner(tx), id, before]);
   const turns = result.rows.slice(0, 50).reverse();
+  const cards = await localCards(tx,id,turns.map(row=>row.id));
   for (const turn of turns) for (const ref of turn.refs ?? []) {
     if (ref.kind==="digest" && !ref.taskId && Date.now()-Date.parse(turn.createdAt)>=86_400_000) ref.expired=true;
   }
@@ -303,6 +311,13 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   if(!chat.superseded && chat.status==="WORKING" && chat.run && chat.botId?.startsWith("native:"))
     live.push({id:chat.turnId,...(chat.run.uncertain?{uncertain:true}:{}),queued:!!chat.run.queued || !chat.run.request,progress:chat.run.progress??""});
   for (const row of turns) {
+    const localDelivery=cards.results.get(row.id);
+    const attachments=cards.inputs.get(row.id);
+    if(row.noticeKind==="LOCAL"){
+      if(localDelivery) messages.push({id:row.id,role:"ASSISTANT",content:"",createdAt:row.createdAt,localDelivery});
+      else if(row.answer) messages.push({id:row.id,role:"NOTICE",content:row.answer,createdAt:row.createdAt});
+      continue;
+    }
     if (row.noticeKind==="DIGEST") {
       const [content,sources]=row.answer!.split("\n\n",2);
       messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,content:content!,digestTask:row.refs[0]!.id,
@@ -321,17 +336,22 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       continue;
     }
     if (row.message===null) {
-      if (row.noticeKind==="ERROR") continue;
+      if (row.noticeKind==="ERROR"||row.noticeKind==="LOCAL_ERROR") continue;
       const update = updates.get(row.id);
       messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,...(update && { update }),
         ...(update && row.updateState && { updateState: row.updateState }),content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
       continue;
     }
     if (!row.isReply) messages.push({ id: row.id, role: "USER", ...(row.replyTo ? {replyTo: row.replyTo} : {}), ...(row.quotedEvent ? {quotedEvent:row.quotedEvent} : {}),
+      ...(attachments ? {attachments}:{}),
       ...(row.attached ? {attachment:{...row.attached,missing:false}} : row.run?.filename ? {attachment:{id:"l-"+row.id,name:row.run.filename,missing:true}} : {}),
       content: (row.run?.filename ? "附件 · "+row.run.filename+"\n" : row.run?.goal ? "做到完成 · " : "") + row.message,
       ...(row.run?.receipts?.length?{receipts:row.run.receipts}:{}), ...(row.run?.reviews?.length ? { reviews: row.run.reviews } : {}),
       ...(row.run?.steps.length?{steps:row.run.steps}:{}), createdAt: row.createdAt });
+    if (row.isReply && row.answer && row.noticeKind==="LOCAL_ERROR") {
+      messages.push({id:row.eventId,role:"NOTICE",content:row.answer,createdAt:row.updatedAt});
+      continue;
+    }
     if (row.isReply && row.answer && row.noticeKind==="ERROR") {
       messages.push({id:row.eventId,role:"NOTICE",responseFailure:row.replyTo ? [] : row.inputIds ?? [row.id],content:row.answer,createdAt:row.updatedAt});
       continue;
@@ -345,6 +365,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         : retryable ? issue.retryHint! : presentReply(savedAnswer(row.answer, row.run), chat.assistantName,
           chat.botId?.startsWith("native:") ? "native" : "legacy");
       messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: chatTranscript(content, row.run), createdAt: row.updatedAt, references: row.refs,
+        ...(localDelivery ? {localDelivery}:{}),
         ...(row.configChange ? {configChange:row.configChange}:{}),
         ...(row.filePreview ? { filePreview: row.filePreview } : {}),
         ...(issue ? { startIssue: { detail: issue.detail, retryable } } : {}) });
@@ -428,9 +449,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
   const readOnly = !!body.localOnly || (!!chat && chat.status !== "READY" && chat.status !== "FAILED");
   const toolRequest = !!body.mode || !!body.attachment;
+  if(body.attachments && (!isMain || !personal || scripted || actor.authMode!=="local" || body.localOnly ||
+    toolRequest || body.replyTo || body.eventId)) reject(400,"请在本机主会话里单独发送这一组文件。");
   const reply = body.replyTo;
   const file = reply?.file && chat ? await quotedFile(tx, id, reply) : undefined;
-  if (reply?.file && !file) reject(404, "这份文件不在当前会话中，或已无法核对。请从文件卡重新引用。");
+  const localFile=reply?.file&&!file&&personal&&isMain&&!scripted&&actor.authMode==="local"&&await localQuote(tx,id,reply.file,reply.text);
+  if (reply?.file && !file && !localFile) reject(404, "这份文件不在当前会话中，或已无法核对。请从文件卡重新引用。");
   if (reply) {
     if (body.eventId || toolRequest || !reply.author.trim() || !reply.text.trim() || (reply.author + reply.text).includes("\0"))
       reject(400, "请单独引用一条有效消息。");
@@ -514,9 +538,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       ? chat.turnId : !readOnly && chat.routing.length ? (await tx.query<{id:string}>(
         `SELECT id FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND routing->>'primary'='true'
           AND routing->>'state'<>'done' ORDER BY seq LIMIT 1`,[...owner(tx),id])).rows[0]?.id : undefined;
-    return beginRouting(tx,actor,{chat:id,bot:profile.id,message,requestId:body.requestId,digest,
+    const started=await beginRouting(tx,actor,{chat:id,bot:profile.id,message,requestId:body.requestId,digest,
       semantic:true,primary:!readOnly && !original,targets:[],...(original ? {original} : {}),...(reply ? {reply} : {})});
+    if(body.attachments)await acceptLocalInputs(tx,id,started.routingId,body.attachments);
+    return started;
   }
+  if(body.attachments||localFile)reject(409,ASSISTANT_NOT_CONNECTED);
   if (personal && !scripted && !body.localOnly && !toolRequest && !file && !profile)
     reject(409, ASSISTANT_NOT_CONNECTED);
   // With no semantic router the explicit card can still show a local preview.
@@ -1300,12 +1327,16 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     routes.post<{ Body: SendChatBody }>("/api/monitor/chats/messages", {
       bodyLimit:12*1024*1024,
       // Reject (not strip) executor fields such as thread or botId: only the main Bot takes work.
-      preValidation: strictKeys(["requestId","mode","attachment","nativeBot","chatId","localOnly","message","eventId","replyTo"]),
+      preValidation: strictKeys(["requestId","mode","attachment","attachments","nativeBot","chatId","localOnly","message","eventId","replyTo"]),
       schema: {
         body: {
           type: "object", additionalProperties: false, required: ["requestId", "message"], properties: {
             requestId: requestIdSchema,
             mode:{type:"string",enum:["goal"]},
+            attachments:{type:"array",minItems:2,maxItems:8,items:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
+              name:{type:"string",minLength:1,maxLength:255},mime:{type:"string",maxLength:120,pattern:"^[a-zA-Z0-9./+_-]*$"},
+              data:{type:"string",minLength:4,maxLength:11184812}
+            }}},
             attachment:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
               name:{type:"string",minLength:1,maxLength:255},mime:{type:"string",maxLength:120,pattern:"^[a-zA-Z0-9./+_-]*$"},
               data:{type:"string",minLength:4,maxLength:11184812},savedId:uuid,versionId:{type:"string",pattern:"^v-[a-z0-9-]{1,138}$"},

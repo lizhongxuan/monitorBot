@@ -1,8 +1,29 @@
 import type { ChatAttachment } from "./chat-contract";
 
+const maxBytes = 8 * 1024 * 1024;
+const isTable = (file: {name:string}) => /\.(csv|tsv|xlsx|json)$/i.test(file.name);
+export const canAddTable = (current: ChatAttachment[]) => current.length < 8 &&
+  current.every(file => !file.savedId && !file.versionId && isTable(file));
+
+export async function prepareAttachments(files: File[], current: ChatAttachment[], main: boolean) {
+  const count = current.length + files.length;
+  if (!files.length) throw new Error("请选择要附加的文件。");
+  if (count > 1) {
+    if (!main) throw new Error("一次只能附加一个文件。原草稿已保留。");
+    if (count > 8) throw new Error("一条消息最多附加 8 个文件。原草稿已保留。");
+    if (!canAddTable(current) || !files.every(isTable))
+      throw new Error("多选只支持 CSV、TSV、XLSX 和 JSON。其他格式请一次附加一个。");
+    const existing = current.reduce((sum,file) => sum + atob(file.data).length, 0);
+    if (files.some(file => !file.size) || files.reduce((sum,file) => sum + file.size, existing) > maxBytes)
+      throw new Error("请选择非空文件，合计不超过 8 MB。原草稿已保留。");
+  }
+  // Validate the entire selection before reading. Never commit a partial selection.
+  return [...current, ...await Promise.all(files.map(prepareAttachment))];
+}
+
 // Prepare a local preview. No network activity until the user submits.
 export function prepareAttachment(file:File) {
-  if (!file.size || file.size>8*1024*1024) throw new Error("请选择非空且不超过 8 MB 的文件。");
+  if (!file.size || file.size>maxBytes) throw new Error("请选择非空且不超过 8 MB 的文件。");
   return new Promise<ChatAttachment>((resolve,reject)=>{
     const reader=new FileReader();
     reader.onerror=()=>reject(new Error("文件读取失败，请重新选择。"));

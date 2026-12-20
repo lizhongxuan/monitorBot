@@ -1391,7 +1391,7 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
     (brief ? `\n\n${brief}\n` : "") + table +
-    "\n主人已经决定的事直接照做。工作目录内的实现细节和自检自行安排。只使用本次任务已有权限，不要用澄清问题向主人索取权限，缺权限向主助手报告具体缺口。" +
+    "\n执行本次明确交办的内容，不把旧任务的决定当作授权。工作目录内的实现细节和自检自行安排。只使用本次任务已有权限，不要用澄清问题向主人索取权限，缺权限向主助手报告具体缺口。" +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
     (standing.length ? `\n\n${OWNER_REQUIREMENTS_BRIEF}\n${standing.map(l => "- " + l).join("\n")}` : "") +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +

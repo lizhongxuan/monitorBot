@@ -1,8 +1,9 @@
 import { trimRequest } from "../../../server/monitor/task-handoff.ts";
 import { FilePanel, FileViewer, type Selection } from "./files/FilePanel";
+import { LocalDelivery } from "./LocalDelivery";
 import type { FileVersion } from "./file-contract";
 import { SourceDetails } from "./SourceDetails";
-import { captureFrame, prepareAttachment } from "./composer-tools";
+import { canAddTable, captureFrame, prepareAttachments } from "./composer-tools";
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Growth } from "./Growth";
 import { BranchProposal, DigestProposal } from "./GithubWatch";
@@ -171,6 +172,7 @@ function useWidth(query: string) {
 
 // Only an explicit reply to a current stopped-task report can target that confirmation.
 type DraftReply = MessageQuote & { fileRevision?: number; confirmationId?: string; startIssueId?: string };
+type DraftTool = { goal?: boolean; attachments?: ChatAttachment[] };
 function readReply(key: string): DraftReply | null {
   const saved = readDraft(key + ":reply");
   if (!saved) return null;
@@ -253,7 +255,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   const [active, setActive] = useState("main");
   const [pinnedRow, setPinnedRow] = useState<SubRow>();
   const [chat, setChat] = useState<ChatDetail>();
-  const [tools, setTools] = useState<Record<string, { goal?: boolean; attachment?: ChatAttachment }>>({});
+  const [tools, setTools] = useState<Record<string, DraftTool>>({});
+  const toolRevision = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const [preparing, setPreparing] = useState(false);
   const [fileIssue, setFileIssue] = useState("");
@@ -495,6 +498,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   }
   const [, redrawOutgoing] = useState(0);
   const sending = useRef(new Set<string>());
+  const uploadTail = useRef<Promise<void> | undefined>(undefined);
   const [sendError, setSendError] = useState<{ key: string; requestId: string; message: ReactNode; checkConnection: boolean }>();
   const acknowledged = (id: string) => chat?.acceptedRequestId === id || chat?.acceptedRequestIds?.includes(id);
   const outbound = readOutbox(inputKey).filter(body => !acknowledged(body.requestId));
@@ -533,10 +537,15 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   // but never create an unrelated chat by sending without the main id.
   const locked = !!busy || reminder.busy || preparing || (isMain && !mainResolved);
   const tool = tools[textKey];
-  // Tools need a chat bound to a local Bot profile (the server refuses others).
-  const canUseTools = !!chat?.nativeBot && !readOnly;
+  const attached = tool?.attachments ?? [];
+  const hasFiles = attached.length > 0;
+  const multipleFiles = personal && isMain;
+  // A new personal main session is bound on the first send.
+  const canUseTools = !readOnly && (!!chat?.nativeBot ||
+    !!(personal && isMain && chat && assistant.service === "online" && assistant.mainBot));
   const hasContext = !!(reply || ((isMain || readOnly) && (eventId || revising)));
-  const canAttach = canUseTools && !locked && !blocked && !hasContext && !tool?.goal && !tool?.attachment;
+  const canAttach = canUseTools && !locked && !blocked && !hasContext && !tool?.goal &&
+    (!hasFiles || (multipleFiles && canAddTable(attached)));
   useEffect(() => setFileIssue(""), [inputKey, tool, reply, eventId, revising]);
   const editingLocked = !isMain && busy === "读取对话…";
   const subs = subBots(data.rows);
@@ -558,7 +567,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     };
   });
 
-  function updateTool(value: { goal?: boolean; attachment?: ChatAttachment }) {
+  function updateTool(value: DraftTool) {
+    ++toolRevision.current;
     saveDraft(inputKey + ":pending");
     setTools(prev => ({ ...prev, [textKey]: value }));
     field.current?.focus();
@@ -566,23 +576,21 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   // The picker, drag and paste share one local preview. No transfer starts a chat turn.
   async function attach(files?: FileList) {
     if (!canUseTools) { setFileIssue("连接本机 Bot 后可附加文件。"); return; }
-    if (!canAttach) {
-      setFileIssue(hasContext || tool?.goal || tool?.attachment
+    if (attached.length >= 8) { setFileIssue("一条消息最多附加 8 个文件。原草稿已保留。"); return; }
+    if (!canAttach || (!files && hasFiles)) {
+      setFileIssue(hasContext || tool?.goal || hasFiles
         ? "已有附件、引用或其他操作，请先移除。原草稿已保留。"
         : "暂时无法附加文件，请稍后再试。");
-      return;
-    }
-    if (files && files.length !== 1) {
-      setFileIssue("一次只能附加一个文件。请选择一个，原草稿已保留。");
       return;
     }
     close();
     setPreparing(true);
     setFileIssue("");
     const rev = sessionRevision.current;
+    const draft = ++toolRevision.current;
     try {
-      const attachment = await (files ? prepareAttachment(files[0]!) : captureFrame());
-      if (rev === sessionRevision.current) updateTool({ attachment });
+      const attachments = files ? await prepareAttachments(Array.from(files), attached, multipleFiles) : [await captureFrame()];
+      if (rev === sessionRevision.current && draft === toolRevision.current) updateTool({ attachments });
     } catch (e) {
       if (rev === sessionRevision.current && !(e instanceof DOMException && e.name === "NotAllowedError"))
         setFileIssue(e instanceof Error ? e.message : "无法准备附件。");
@@ -759,6 +767,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
 
   async function exchange(operation: Promise<ChatDetail>, activity: string, before = false, sent?: SendChatBody) {
     const rev = ++sessionRevision.current;
+    const draft = toolRevision.current;
     const key = inputKey, sentKey = textKey, main = isMain;
     const sentId = sent?.requestId;
     const parallel = !readOnly && !!sent?.chatId && !sent.mode && !sent.attachment;
@@ -801,10 +810,12 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
         // A receipt in history is authoritative even if this request timed out.
         if (!readOutbox(key).some(body => body.requestId === sentId)) return;
         const unknown = !(e instanceof MonitorApiError) || e.status === 408 || e.status >= 500;
-        if (rev === sessionRevision.current && !readDraft(key) && !readDraft(key + ":reply") && !currentQuote.current) {
+        if (rev === sessionRevision.current && draft === toolRevision.current &&
+            !readDraft(key) && !readDraft(key + ":reply") && !currentQuote.current) {
           if (!unknown) {
             clearOutgoing(key, sentId);
             setTextFor(sentKey, sent.message);
+            if (sent.attachments) setTools(prev => ({ ...prev, [sentKey]: { attachments: sent.attachments! } }));
           }
           if (sent.replyTo) saveReply(key, reply ?? sent.replyTo);
           if (sent.eventId) quoteEvent(sent.eventId);
@@ -874,6 +885,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     if (!retry) {
       saveOutgoing(inputKey, body);
       if (trimRequest(text) === body.message) setText("");
+      // A group is a single ordinary turn. Do not attach it again to an immediate follow-up.
+      if (body.attachments) setTools(prev => ({ ...prev, [textKey]: {} }));
     }
     // Detach context now. A later response must never clear the next quote or draft.
     if (reply && (!retry || (body.replyTo?.text === reply.text && body.replyTo.author === reply.author &&
@@ -882,7 +895,20 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     if (body.eventId && body.eventId === eventId) quoteEvent("");
     if (!retry) field.current?.focus({preventScroll:true});
     redrawOutgoing(n => n + 1);
-    void exchange(chatApi.send(body), "正在发送…", false, body);
+    // A short follow-up can overtake a large request on another HTTP connection.
+    // Keep the editor live and the turns distinct, but wait for the preceding
+    // main-chat upload's receipt (not the model response) before dispatching.
+    const prior = isMain ? uploadTail.current : undefined;
+    const operation = prior ? prior.then(() => {
+      // A receipt from history or a sign-out can retire the queued request.
+      if (!readOutbox(inputKey).some(b => b.requestId === body.requestId)) throw new Error("消息已不在发件箱。");
+      return chatApi.send(body);
+    }) : chatApi.send(body);
+    const sent = exchange(operation, "正在发送…", false, body);
+    if (isMain && (body.attachments || prior)) {
+      uploadTail.current = sent;
+      void sent.then(() => { if (uploadTail.current === sent) uploadTail.current = undefined; });
+    }
   }
 
   function sendText(message: string) {
@@ -899,7 +925,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     setNotice(undefined);
     if (!isMain && !chat) { setProblem("这个子会话还没开始，稍后再试。"); return; }
     if (reply && raw === text) {
-      if (tool?.attachment || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再回复。"); return; }
+      if (hasFiles || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再回复。"); return; }
       const { author, text: excerpt, file } = reply;
       const requestId = beginMessage(inputKey, message, false);
       const chatId = chat?.id ?? mainId;
@@ -907,18 +933,18 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
       return;
     }
     if (isMain && !revising && eventId && raw===text) {
-      if (tool?.attachment || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再引用异常。"); return; }
+      if (hasFiles || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再引用异常。"); return; }
       if (!mainId) { setProblem("主会话暂不可用，引用和草稿已保留。"); return; }
       const requestId = beginMessage(inputKey, message, false);
       postMessage({ chatId: mainId, eventId, requestId, message });
       return;
     }
-    if (tool?.attachment || tool?.goal) {
+    if (hasFiles || tool?.goal) {
       if (!canUseTools || blocked) { setProblem("当前会话暂不能使用该工具。"); return; }
       const requestId = beginMessage(inputKey, message, false);
       postMessage({
         chatId: chat!.id, requestId, message,
-        ...(tool.goal ? { mode: "goal" } : {}), ...(tool.attachment ? { attachment: tool.attachment } : {}),
+        ...(tool?.goal ? { mode: "goal" } : attached.length === 1 ? { attachment: attached[0]! } : { attachments: attached }),
       });
       return;
     }
@@ -1170,7 +1196,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     if (!isMain) { void toMain(); return; }
     setReviewOpen(false);
     clearPrefill?.();
-    if (!text.trim() && !reply && !tool?.attachment && !tool?.goal && !eventId && !revising && !showReminder) setText(prefill);
+    if (!text.trim() && !reply && !hasFiles && !tool?.goal && !eventId && !revising && !showReminder) setText(prefill);
     else setNotice({ text: "已保留原草稿。处理完后可再从「" + prefill.trim() + "」开始。" });
     window.setTimeout(() => { const el = field.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0);
   }, [visible, page, prefill, mainResolved, isMain, reminder.busy]);
@@ -1188,6 +1214,9 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     if (!visible || !chat || autoWaiting || busy) return;
     const live = !readOnly || (row && statusMeta[row.status].group !== "done");
     if (!live && !paused) return;
+    const deliveries = new Map(chat.messages.filter(m => m.localDelivery).map(m => [m.id, m.localDelivery]));
+    const following = [...deliveries.values()].some(d => d?.watch &&
+      ["new", "pending", "active"].includes(d.watch.state));
     const rev = sessionRevision.current;
     let cancelled = false;
     const pollHistory = async () => {
@@ -1196,11 +1225,13 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
         const next = await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
         if (digestRevision) setDigestRevision(0);
-        if (JSON.stringify(next.streams)!==JSON.stringify(chat.streams) || next.updatedAt !== chat.updatedAt || next.lookingUp !== chat.lookingUp || next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id || next.messages.some(m => m.files && !chat.messages.some(old => old.id === m.id))) setChat(mergeRecent(chat, next));
+        // Checks and file revisions can update the original card without a new turn.
+        const changed = next.messages.some(m => JSON.stringify(m.localDelivery) !== JSON.stringify(deliveries.get(m.id)));
+        if (changed || JSON.stringify(next.streams)!==JSON.stringify(chat.streams) || next.updatedAt !== chat.updatedAt || next.lookingUp !== chat.lookingUp || next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id || next.messages.some(m => m.files && !chat.messages.some(old => old.id === m.id))) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
     };
     if (missingDelivery || digestRevision) void pollHistory();
-    const timer = setInterval(pollHistory, paused ? 500 : chat.lookingUp ? 1500 : isMain ? 12000 : 5000);
+    const timer = setInterval(pollHistory, paused ? 500 : chat.lookingUp || following ? 1500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [visible, chat, autoWaiting, busy, paused, isMain, readOnly, row?.status, outbound.length, missingDelivery,digestRevision]);
   const polledTurn = useRef<string | undefined>(undefined);
@@ -1431,7 +1462,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   }
   function checkComposer(){
     if(locked||blocked||preparing)throw Error("当前正在处理消息，稍后再试。");
-    if(hasContext||tool?.goal||tool?.attachment)throw Error("输入框已有引用、附件或其他操作，请先完成或移除。草稿已保留。");
+    if(hasContext||tool?.goal||hasFiles)throw Error("输入框已有引用、附件或其他操作，请先完成或移除。草稿已保留。");
   }
   function quoteFile(file:{deliveryId:string;index:number},original:string,author:string,version?:number){
     checkComposer();
@@ -1474,7 +1505,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
       checkComposer();
       if (!canUseTools) throw Error("连接本机 Bot 后可附加文件。");
       closeFiles(false);
-      updateTool({ attachment });
+      updateTool({ attachments: [attachment] });
       requestAnimationFrame(() => field.current?.focus());
     }} />;
   const reminderLinks = { openFile:(result:string,name:string)=>openFile({result,name}), messageTools, openTask: openTaskSession, openEvent: viewEvent, openGoal: showGoal, openTarget, openTriage };
@@ -1723,7 +1754,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
             {insertions(placed.at[i]!)}
             {m.responseFailure ? <div className="mb-progress" role="status">
               <span>{m.content}</span>{" "}
-              {!!m.responseFailure.length && !text && !readOnly && !reply && !revising && !eventId && !tool?.attachment && !tool?.goal &&
+              {!!m.responseFailure.length && !text && !readOnly && !reply && !revising && !eventId && !hasFiles && !tool?.goal &&
                 m.responseFailure.every(id=>all.some(input=>input.role==="USER" && input.id===id)) &&
                 <button className="text-link" type="button" onClick={()=>{
                   const source=all.find(input=>input.id===m.responseFailure![0])?.quotedEvent;
@@ -1782,6 +1813,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                     // Single-memory receipts include the plain-text action for non-interactive clients.
                     m.configChange?.startsWith("preference:") && m.content.endsWith(" · 撤回")
                       ? m.content.slice(0, -" · 撤回".length) : m.content)}
+                    {m.localDelivery && <LocalDelivery value={m.localDelivery} open={openFile} />}
                     {m.configChange && m.configChange === recentEdit && !editReversed && <div className="bc-receipt">
                       {m.configChange.startsWith("preference:") ? <a className="text-link" href={mineHash("prefs")}>管理记忆</a>
                         : m.configChange.startsWith("tool:") ? <a className="text-link" href={mineHash("tools")}>管理工具</a>
@@ -1795,11 +1827,15 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                         finally{setReversing(undefined)}
                       }}>{reversing===m.id?"正在核对…":"撤回"}</button>
                     </div>}
-                  </> : m.attachment ? <>
-                  <button className="chat-file" onClick={()=>openFile({id:m.attachment!.id,name:m.attachment!.name})}>
-                    <Icon name="paperclip"/><span>{m.attachment.name}</span>{m.attachment.missing&&<small>仅有记录</small>}
-                  </button>{m.content.replace("附件 · "+m.attachment.name+"\n","")}
-                </> : m.content}{refs(m.references, true)}
+                  </> : <>
+                  {(m.attachment || m.attachments) && <div className="source-files">
+                    {(m.attachments ?? [m.attachment!]).map(file =>
+                      <button key={file.id} className="chat-file" onClick={()=>openFile({id:file.id,name:file.name})}>
+                        <Icon name="paperclip"/><span>{file.name}</span>{file.missing&&<small>仅有记录</small>}
+                      </button>)}
+                  </div>}
+                  {m.attachment ? m.content.replace("附件 · "+m.attachment.name+"\n","") : m.content}
+                </>}{refs(m.references, true)}
                 {m.filePreview && <div className="mb-markdown"><pre tabIndex={0}>{m.filePreview}</pre></div>}
                 {m.id === chat?.toolsUnavailable && <small className="mb-receipt" role="status">
                   <button className="text-link" onClick={() => navigate("tasks")}>打开任务列表</button>
@@ -1822,7 +1858,10 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           </Fragment>)}
           {insertions(placed.after)}
           {isMain && <LocalReminders state={notes} items={[]} status {...reminderLinks} />}
-          {outbound.map(body => <article key={body.requestId} className="mb-mine" role="status"><div>{body.message}
+          {outbound.map(body => <article key={body.requestId} className="mb-mine" role="status"><div>
+            {body.attachments && <div className="source-files">{body.attachments.map((file,i) =>
+              <button key={i} className="chat-file" onClick={()=>previewDraft(file)}><Icon name="paperclip"/><span>{file.name}</span></button>
+            )}</div>}{body.message}
             <small className="mb-receipt">{sending.current.has(body.requestId) ? "发送中…" : "还没确认发出"}</small>
             {!sending.current.has(body.requestId) && <><button onClick={() => postMessage(body, true)}>重试原消息</button>
               <button onClick={() => { clearOutgoing(inputKey, body.requestId); setSendError(undefined); redrawOutgoing(n => n + 1); }}>不再重试</button></>}
@@ -1891,7 +1930,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           {/* R9: while a decision waits, 去主会话决定 is the one primary button on the page. */}
           <button className={activeTask && liveCard(activeTask) ? "mb-secondary" : "mb-primary"} onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
         </div> : <>
-          <input hidden ref={fileInput} type="file" aria-label="选择附件" onChange={e => {
+          <input hidden ref={fileInput} type="file" multiple={multipleFiles} aria-label="选择附件" onChange={e => {
             if (e.target.files?.length) void attach(e.target.files);
             e.target.value = "";
           }} />
@@ -1906,13 +1945,20 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
             <Icon name="edit" /><span>修改 {revising.receipt}「{revising.title}」 · 基于第 {revising.revision} 版</span>
             <button aria-label="取消修改" onClick={stopRevise}><Icon name="close" /></button>
           </div>}
-          {(tool?.goal || tool?.attachment) && <div className="composer-choice">
-            {tool.attachment?.mime.startsWith("image/") ?
-              <img src={`data:${tool.attachment.mime};base64,${tool.attachment.data}`} alt="待发送图片预览" /> :
-              <Icon name={tool.goal ? "target" : "paperclip"} />}
-            <span>{tool.goal ? "做到完成" : tool.attachment&&<button type="button" className="fp-draft"
-              onClick={()=>previewDraft(tool.attachment!)}>{tool.attachment.name}</button>}</span>
+          {tool?.goal && <div className="composer-choice">
+            <Icon name="target" /><span>做到完成</span>
             <button disabled={locked} aria-label="移除对话工具" onClick={() => updateTool({})}><Icon name="close" /></button>
+          </div>}
+          {hasFiles && <div className="draft-files" role="group" aria-label="待发送附件">
+            {attached.map((file,i) => <div className="composer-choice" key={i}>
+              {file.mime.startsWith("image/") ?
+                <img src={`data:${file.mime};base64,${file.data}`} alt="待发送图片预览" /> :
+                <Icon name="paperclip" />}
+              <span><button type="button" className="fp-draft" title={file.name}
+                onClick={()=>previewDraft(file)}>{file.name}</button></span>
+              <button disabled={locked} aria-label={attached.length === 1 ? "移除对话工具" : "移除 "+file.name}
+                onClick={() => updateTool({ attachments: attached.filter((_,index) => index !== i) })}><Icon name="close" /></button>
+            </div>)}
           </div>}
           <form onSubmit={(e) => { e.preventDefault(); send(); }}
             onDragOver={e => {
@@ -1941,7 +1987,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                 : isMain && revising ? "写下要怎么改，例如：加一列客户名称"
                 : isMain && eventId ? "想了解这次检查的什么情况？"
                 : tool?.goal ? "描述要完成的目标…"
-                : tool?.attachment ? "说明要对附件做什么…"
+                : hasFiles ? "说明要对附件做什么…"
                 : isMain && liveCount > 0 ? "输入消息…"
                 : showReminder && reminder.draft ? "补充或修改提醒条件…"
                 : !empty ? "输入消息…"
@@ -2024,12 +2070,14 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
       </div>
       : drawer === "对话工具" ? <div className="mb-list">
         <button disabled={!canAttach} onClick={() => { close(); fileInput.current?.click(); }}><Icon name="paperclip" />附加文件</button>
-        <button disabled={!canUseTools || locked || !!blocked || !!tool?.attachment || hasContext} aria-pressed={!!tool?.goal}
+        <button disabled={!canUseTools || locked || !!blocked || hasFiles || hasContext} aria-pressed={!!tool?.goal}
           onClick={() => { close(); updateTool({ goal: !tool?.goal }); }}><Icon name="target" />做到完成</button>
-        <button disabled={!canAttach} onClick={() => void attach()}><Icon name="point" />截屏说明</button>
+        <button disabled={!canAttach || hasFiles} onClick={() => void attach()}><Icon name="point" />截屏说明</button>
         {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
-          : hasContext || tool?.attachment ? <small>请先移除附件、引用或取消修改。</small>
+          : attached.length === 8 ? <small>一条消息最多附加 8 个文件。</small>
+          : hasContext || (hasFiles && !canAttach) ? <small>请先移除附件、引用或取消修改。</small>
+          : hasFiles ? <small>可以继续附加 CSV、TSV、XLSX 或 JSON，合计不超过 8 MB。</small>
           : tool?.goal ? <small>做到完成仅支持文字目标。</small> : null}
       </div>
       : drawer === "任务详情" ? <>

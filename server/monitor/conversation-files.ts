@@ -80,7 +80,7 @@ export function describeFile(r: VersionRow): FileVersion {
     id: r.id,
     groupId: r.gid,
     name: basename(r.filename),
-    source: r.task ? "delivery" : "mine",
+    source: r.task || r.delivery ? "delivery" : "mine",
     at: r.at.toISOString(),
     ...(r.size != null ? { size: r.size } : {}),
     ...(r.title ? { task: r.title } : {}),
@@ -105,15 +105,21 @@ const catalog = `WITH ctx AS (
     (CASE WHEN $4::uuid IS NULL THEN kind='main' ELSE id=$4 END)
   UNION ALL SELECT NULL::uuid,true WHERE $4 IS NULL AND NOT EXISTS (SELECT FROM monitor_chats WHERE ${scope} AND kind='main')
 ), files AS (
-  SELECT 'a-'||f.id AS id,'a-'||f.id AS gid,f.filename,NULL::text AS title,NULL::uuid AS task,NULL::integer AS version,NULL::integer AS based_on,
-    coalesce(m.created_at,f.created_at) AS at,NULL::uuid AS delivery,0 AS idx,'ready' AS state,m.id AS message,octet_length(f.content) AS size,
-    NULL::text AS path,NULL::int AS attempt,NULL::text AS workspace,NULL::uuid AS workspace_id,NULL::text AS digest,NULL::jsonb AS checks
+  SELECT 'a-'||f.id AS id,CASE WHEN e.id IS NULL THEN 'a-'||f.id ELSE
+    'g-'||encode(sha256(convert_to('local/'||e.case_id,'UTF8')),'hex') END AS gid,
+    f.filename,NULL::text AS title,NULL::uuid AS task,e.revision AS version,NULL::integer AS based_on,
+    coalesce(e.at,m.created_at,f.created_at) AS at,e.id AS delivery,0 AS idx,'ready' AS state,
+    coalesce(e.turn_id::text||'-reply',e.id::text,m.id::text,c.id::text) AS message,octet_length(f.content) AS size,
+    NULL::text AS path,NULL::int AS attempt,NULL::text AS workspace,NULL::uuid AS workspace_id,e.evidence->>'output' AS digest,NULL::jsonb AS checks
   FROM monitor_chat_files f JOIN ctx ON f.chat_id=ctx.id OR (f.chat_id IS NULL AND ctx.main)
+  LEFT JOIN monitor_local_events e ON (e.organization_id,e.project_id,e.user_id,e.file_id)=(f.organization_id,f.project_id,f.user_id,f.id)
+  LEFT JOIN monitor_local_cases c ON (c.organization_id,c.project_id,c.user_id,c.chat_id)=(f.organization_id,f.project_id,f.user_id,f.chat_id)
+    AND f.id=ANY(c.inputs)
   LEFT JOIN LATERAL (SELECT id,created_at FROM monitor_chat_turns WHERE ${scope} AND attached_file_id=f.id AND chat_id=ctx.id
     ORDER BY created_at DESC LIMIT 1) m ON true
-  WHERE f.organization_id=$1 AND f.project_id=$2 AND f.user_id=$3
+  WHERE f.organization_id=$1 AND f.project_id=$2 AND f.user_id=$3 AND f.request_id NOT LIKE 'local-basis:%'
   UNION ALL
-  SELECT 'l-'||m.id,'l-'||m.id,m.native_run->>'filename',NULL,NULL,NULL,NULL,m.created_at,NULL,0,'missing',m.id,NULL,
+  SELECT 'l-'||m.id,'l-'||m.id,m.native_run->>'filename',NULL,NULL,NULL,NULL,m.created_at,NULL,0,'missing',m.id::text,NULL,
     NULL,NULL,NULL,NULL,NULL,NULL FROM monitor_chat_turns m JOIN ctx ON m.chat_id=ctx.id
   WHERE m.organization_id=$1 AND m.project_id=$2 AND m.user_id=$3 AND m.attached_file_id IS NULL AND m.native_run->>'filename' IS NOT NULL
   UNION ALL
@@ -124,7 +130,7 @@ const catalog = `WITH ctx AS (
       WHERE i->>'edit'='true' AND i->>'path'=p.path AND i->>'revision' ~ '^[0-9]{1,9}$' LIMIT 1),
     coalesce(v.result_at,s.checked_at),
     v.result_id,p.idx,CASE WHEN s.changed THEN coalesce(s.choice,'decide') WHEN v.result_id IS NULL THEN 'passed' ELSE 'ready' END,
-    CASE WHEN v.result_chat_id=ctx.id OR (v.reply_chat_id IS NULL AND t.parent_chat_id=ctx.id) THEN v.result_id END,NULL,
+    CASE WHEN v.result_chat_id=ctx.id OR (v.reply_chat_id IS NULL AND t.parent_chat_id=ctx.id) THEN v.result_id::text END,NULL,
     p.path,ar.attempt,ac.workspace_path,v.workspace_id,
     (SELECT a->>'sha256' FROM jsonb_array_elements(ar.checks) a WHERE a->>'path'=p.path AND a->>'ok'='true' LIMIT 1),ac.checks
   FROM monitor_task_revisions v JOIN monitor_tasks t ON t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=v.task_id
@@ -160,7 +166,7 @@ export async function listFiles(tx: StoreTransaction, q: FileFilter) {
     await tx.query<VersionRow>(
       catalog +
         `SELECT * FROM ranked WHERE pos=1 AND archived=($5='archived')
-    AND ($5<>'starred' OR starred) AND ($6::text IS NULL OR (task IS NULL)=($6='mine'))
+    AND ($5<>'starred' OR starred) AND ($6::text IS NULL OR (task IS NULL AND delivery IS NULL)=($6='mine'))
     AND gid IN (SELECT gid FROM ranked WHERE strpos(lower(concat_ws(' ',filename,alias,title,
       alias||substring(filename from '[.][^.]+$'))),lower($7))>0)
     AND ($8::text IS NULL OR (date_trunc('milliseconds',at),gid)<($8::timestamptz,$9))
@@ -233,6 +239,7 @@ export async function readSelection(tx: StoreTransaction, root: string | undefin
         [...owner(tx), r.id.slice(2)]
       )
     ).rows[0];
+    if(r.digest && (!stored || hash(stored.content)!==r.digest))fail(409,"此版本的文件与验收记录不一致。");
     bytes = stored?.content;
     mime = stored?.mime;
   } else if (r.path && r.task && r.version && checkedPaths(r.checks ?? [])[r.idx] === r.path) {
