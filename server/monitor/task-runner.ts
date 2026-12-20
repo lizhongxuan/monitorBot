@@ -9,7 +9,7 @@ import {
   appendAudit, beginExternalSubmission, completeJob, finishExternalSubmission, rescheduleJob,
 } from "./store/repositories.ts";
 import { bindings, prefix, type Binding } from "../routes/monitor/native-bots.ts";
-import { issueTaskKey } from "./tools/gateway.ts";
+import { authorizedTaskRead, issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../routes/monitor/shared.ts";
@@ -22,7 +22,7 @@ import { reviewSnapshot } from "./review-history.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
+  enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, sandboxHint, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
 import { selectionRuleWords } from "./managed-bots/selection-input.ts";
@@ -376,7 +376,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     ? "\n\n本版交办以此为准，替换之前的说明和验收条件：\n" + ctx.assignment : "";
   const rule = p.reason === "revise" ? selectionRuleWords(task.spec) : undefined;
   const same = (p.reason === "revise"
-    ? `${head}${rule ? `\n\n这一版的完整规则（替换之前的规则，每一组都按它重新选，不要沿用上一版的结果）：${rule}` : ""}\n\n${change}` : head) + update;
+    ? `${head}${rule ? `\n\n这一版的完整规则（替换之前的规则，每一组都按它重新选，不要沿用上一版的结果）：${rule}` : ""}\n\n${change}` : head) + update +
+    (task.managed_bot_id && task.workspace_path && p.reason === "rework" ? sandboxHint(task.workspace_path) : "");
   const resume = p.reason === "revise"
     ? `${head}${kept}下面是更新后的完整任务说明，以此为准。\n\n${full}`
     : `${head}${p.reason === "resume" || !p.reason ? "" : kept}\n\n${full}`;
@@ -562,8 +563,13 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     // PA-02b: only the current holder may answer a card, and only inside the task's scope.
     authorize: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
       const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
-        AND revision=$5 AND holder_seq=$6 FOR UPDATE`, [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq]);
-      return !!current.rowCount && (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action)).decision === "auto";
+        AND revision=$5 AND holder_seq=$6 AND attempt=$7 AND status='RUNNING' FOR UPDATE`,
+        [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq, task.attempt]);
+      if (!current.rowCount) return false;
+      if (profile.managed?.server && await authorizedTaskRead(tx, {
+        origin: origin!, botId: profile.id, server: profile.managed.server, taskId: p.taskId, revision: p.revision, attempt: task.attempt,
+      }, action)) return true;
+      return (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action)).decision === "auto";
     }),
     // D10 定法 22: code_write turned off is refused on the engine's write card; the task's owner gets 打开它 / 换个做法.
     refuse: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {

@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit } from "../store/repositories.ts";
-import { consumeActionConfirmation, requestActionConfirmation } from "../authorization.ts";
+import { consumeActionConfirmation, requestActionConfirmation, queryAccess } from "../authorization.ts";
 import { ensureMainSession } from "../tasks.ts";
 import type { Actor, Role } from "../domain.ts";
 import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
@@ -287,6 +287,31 @@ async function taskOfKey(tx: StoreTransaction, bot: TokenRow, key: unknown): Pro
     version: t.managed_version, capability: t.capability, thread: t.thread_id, maxTokens: t.max_tokens ?? DEFAULT_TASK_TOKENS };
 }
 
+// An engine may present a gateway read under its short name. A matching
+// name alone is not authority. Bind the live Bot, task key, attempt, tool
+// scope and source exactly as the gateway does. Never return or log the key.
+export async function authorizedTaskRead(tx: StoreTransaction, key: {
+  origin: string; botId: string; server: string; taskId: string; revision: number; attempt: number;
+}, card: { id: string; tool: string; input: string; canAllow: boolean }): Promise<boolean> {
+  if (!card.canAllow) return false;
+  const name = card.tool.replace(/^remote\//, "");
+  const def = entry(name);
+  if (!def || def.kind !== "tool" || def.risk !== "read" || def.effect !== "none" || def.confirm ||
+      !def.roles.includes("sub") || !["data_query", "asset_search", "task_progress", "ledger_query"].includes(name)) return false;
+  let args: Record<string, unknown>;
+  try { args = checkArgs(def, "sub", JSON.parse(card.input)); } catch { return false; }
+  const token = await liveToken(tx, { origin: key.origin, botId: key.botId });
+  if (!token || token.role !== "sub" || token.server !== key.server || !token.tools?.includes(name) || await isOff(tx, name)) return false;
+  const task = await taskOfKey(tx, token, args.task_key);
+  if (typeof task === "string" || task.id !== key.taskId || task.revision !== key.revision || task.attempt !== key.attempt) return false;
+  const grant = name === "data_query" ? await queryAccess(tx, task.id, args.source) : undefined;
+  if (grant && !grant.grantId) return false;
+  await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: task.id, outcome: "ALLOWED",
+    authorizationRef: grant?.grantId ?? token.id, details: { revision: task.revision, attempt: task.attempt, actionId: card.id,
+      tool: name, kind: "read", reason: "本次任务已授权的只读工具", grantIds: grant?.grantId ? [grant.grantId] : [] } });
+  return true;
+}
+
 /** The spec default (LIMIT_DEFAULTS.maxTokensPerTask) for a version that predates limits. */
 const DEFAULT_TASK_TOKENS = 200_000;
 /** Design 4.5 / 9.3: what one call may still add to the thread (its result read back by the model, about 4 bytes a token). */
@@ -504,7 +529,9 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
           ORDER BY ($7 AND outcome <> 'OK') DESC,at DESC,id DESC LIMIT 1`,
         [...owner(tx), row.bot_id, task?.id ?? null, env.dedupeMs ?? DEDUPE_MS, once, dedupe, def.name, argsHash])).rows[0];
       const unresolved = once && prior && prior.outcome !== "OK";
-      const replay = prior?.dedupe_key === dedupe && (prior.fresh || (once && (task || request)));
+      // A grant receipt may have been answered or revoked since the last
+      // call. Re-read under the task lock, still blocking unresolved calls.
+      const replay = def.name !== "grant_issue" && prior?.dedupe_key === dedupe && (prior.fresh || (once && (task || request)));
       if (prior && (unresolved || replay)) {
         const last = prior;
         const said = { OK: "同样的调用这个任务已经做过，没有再做一次，下面是上次的结果：\n" + (last.result ?? ""),

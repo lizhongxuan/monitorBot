@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { lstat, mkdir } from "node:fs/promises";
@@ -499,10 +500,23 @@ export function previewWritePath(input: unknown): string | undefined {
   try { const p = JSON.parse(m[1]!) as string; return isAbsolute(p) && !/[\0\r\n]/.test(p) ? p : undefined; } catch { return; }
 }
 
-/**
- * What an executor's permission card asks for, read only from its tool name
- * and full input. Anything not recognised is "tool.permission", which asks.
- */
+// Some engines put the complete shell invocation in the tool name. Treat it
+// as transport only when both copies agree and there are no other arguments.
+// Do not unquote general shell syntax or infer a working directory.
+function engineCommand(tool: string, args: unknown) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return;
+  const input = args as Record<string, unknown>;
+  if (input.command !== tool || typeof input.cwd !== "string" || !isAbsolute(input.cwd) ||
+      Object.keys(input).some(k => k !== "command" && k !== "cwd")) return;
+  const inner = /^\/bin\/(?:zsh|bash|sh) -(?:lc|c) '([^'\r\n]+)'$/u.exec(tool)?.[1];
+  if (!inner || SHELL_META.test(inner)) return;
+  const parsed = shellAction(inner, input.cwd);
+  // Unwrapped scripts/builds still need a real decision. The normal evaluator
+  // verifies paths and the exact task sandbox, including the working directory.
+  if (parsed?.sandbox || parsed?.kind === "inspect" || (parsed && alwaysConfirm(parsed.kind))) return parsed;
+}
+
+/** Classify from the tool and full input. Unrecognised requests stay manual. */
 export function permissionAction(tool: string, input: string): AuthorizationAction {
   // Engines name the same tool differently: "write_file", "Write File" (kiro-cli), "write-file".
   const name = tool.toLowerCase().replace(/^remote\//, "").trim().replace(/[\s-]+/g, "_");
@@ -514,6 +528,8 @@ export function permissionAction(tool: string, input: string): AuthorizationActi
   }
   let args: unknown;
   try { args = JSON.parse(input); } catch { args = undefined; }
+  const engine = engineCommand(tool, args);
+  if (engine) return { ...base, ...engine };
   const parsed: Parsed = { paths: [] };
   if (args && typeof args === "object" && !Array.isArray(args)) collect(args, parsed);
   else if (READ_TOOLS.has(name) || WRITE_TOOLS.has(name)) parsed.paths.push(input);
@@ -722,14 +738,54 @@ async function openRequest(tx: StoreTransaction, task: TaskBinding, action: stri
     expiresAt: row.expires_at.toISOString() };
 }
 
-/** Ask the owner to widen one task's scope. Nothing is granted until they approve it. */
-export async function requestGrant(tx: StoreTransaction, input: { taskId: string; kind: unknown; scope: unknown; expiresInMs?: number }) {
+type GrantInput = { taskId: string; kind: unknown; scope: unknown; expiresInMs?: number };
+async function prepareGrant(tx: StoreTransaction, input: GrantInput) {
   const scope = normalizeGrantScope(input.kind, input.scope);
   const kind = input.kind as GrantKind;
   const ttl = input.expiresInMs ?? GRANT_TTL_MS.default;
   if (!Number.isInteger(ttl) || ttl < GRANT_TTL_MS.min || ttl > GRANT_TTL_MS.max) reject(400, "有效期需在 1 分钟到 7 天之间。");
   const task = await lockTask(tx, input.taskId);
-  return openRequest(tx, task, "scope.expand", { category: "expand_scope", target: grantTarget(scope, ttl).slice(0, 200), grant: { kind, scope, expiresInMs: ttl } });
+  const request = { category: "expand_scope", target: grantTarget(scope, ttl).slice(0, 200), grant: { kind, scope, expiresInMs: ttl } };
+  return { task, request };
+}
+
+/** Explicit owner request. No permission is issued until the owner approves it. */
+export async function requestGrant(tx: StoreTransaction, input: GrantInput) {
+  const { task, request } = await prepareGrant(tx, input);
+  return openRequest(tx, task, "scope.expand", request);
+}
+
+function coversScope(current: GrantScope, needed: GrantScope): boolean {
+  if (isDeepStrictEqual(current, needed)) return true;
+  if (current.branch !== needed.branch) return false;
+  if ("path" in current && "path" in needed) {
+    const granted = canonicalPath(current.path);
+    return !!granted && (needed.access === "read" || current.access === "write") && insidePath(needed.path, granted);
+  }
+  if (!("action" in current) || !("action" in needed) ||
+      current.action !== "query" || needed.action !== "query") return false;
+  return !current.sources || !!needed.sources?.every(s => current.sources!.includes(s));
+}
+
+/** The Bot needs access for the current task, not a new lease on each retry.
+ * Serialize with owner decisions. Never combine scopes, renew, or re-open a refusal. */
+export async function ensureTaskGrant(tx: StoreTransaction, input: GrantInput) {
+  const { task, request } = await prepareGrant(tx, input);
+  const { kind, scope } = request.grant;
+  const grants = (await listGrants(tx, task.id)).items;
+  const live = grants.find(g => g.kind === kind && g.state === "active" && coversScope(g.scope, scope));
+  if (live) return { grant: live };
+  const previous = (await tx.query<{ id: string; state: string; target: string; expires_at: Date }>(`
+    SELECT id,state,request->>'target' AS target,expires_at FROM monitor_confirmations
+    WHERE ${scoped} AND task_id=$4 AND task_revision=$5 AND action='scope.expand'
+      AND request->>'executor' IS NOT DISTINCT FROM $6 AND request->'grant'->>'kind'=$7
+      AND request->'grant'->'scope'=$8::jsonb AND (state='DENIED' OR (state='PENDING' AND expires_at>clock_timestamp()))
+    ORDER BY created_at DESC,id DESC LIMIT 1`, [...owner(tx), task.id, task.revision, task.executor, kind, JSON.stringify(scope)])).rows[0];
+  if (previous?.state === "DENIED") return { refused: true };
+  if (previous) return { card: { id: previous.id, target: previous.target, expiresAt: previous.expires_at.toISOString() } };
+  if (grants.some(g => g.revision === task.revision && g.state === "revoked" && g.kind === kind && coversScope(g.scope, scope)))
+    return { refused: true };
+  return { card: await openRequest(tx, task, "scope.expand", request) };
 }
 
 /** A per-use action (merge, release, alert criteria or recipient). Each use needs its own approval. */
@@ -842,17 +898,24 @@ export async function listGrants(tx: StoreTransaction, taskId?: string): Promise
 
 /** The executor's one-call permission cannot broaden the task's data scope.
  * Check before prompting and again at the actual read, including expiry and revocation. */
-export async function queryRefusal(tx: StoreTransaction, taskId: string, source: unknown) {
+export async function queryAccess(tx: StoreTransaction, taskId: string, source: unknown) {
   const allowed = new Set<string>();
   for (const grant of (await listGrants(tx, taskId)).items) {
     const scope = grant.scope;
-    if (grant.state !== "active" || !("action" in scope) || scope.action !== "query") continue;
-    if (!scope.sources) return;
+    // data_query cannot constrain the result to a branch. Such a grant is
+    // never sufficient for a source-wide read, even for a repeated call.
+    if (grant.state !== "active" || grant.kind !== "action" || !("action" in scope) ||
+        scope.action !== "query" || scope.branch !== undefined) continue;
+    if (!scope.sources || (typeof source === "string" && scope.sources.includes(source))) return { grantId: grant.id };
     for (const id of scope.sources) allowed.add(id);
   }
-  if (!allowed.size) return "这项任务没有查数据的授权。请先由主 Bot 申请所需监控记录的只读权限。";
-  if (typeof source !== "string" || !allowed.has(source))
-    return `这项任务只授权查这些数据源：${[...allowed].join("、")}。请指定其中一个。`;
+  return { refusal: allowed.size
+    ? "这项任务只授权查这些数据源：" + [...allowed].join("、") + "。请指定其中一个。"
+    : "这项任务没有查数据的授权。请先由主 Bot 申请所需监控记录的只读权限。" };
+}
+
+export async function queryRefusal(tx: StoreTransaction, taskId: string, source: unknown) {
+  return (await queryAccess(tx, taskId, source)).refusal;
 }
 
 /** Revoke a grant (idempotent) and void the task's open confirmations with it. */
@@ -905,7 +968,7 @@ export async function authorizeCard(tx: StoreTransaction, root: string | null | 
   // Tool final audit P1-10: the exact card the owner already allowed in this revision (a sub-Bot running the same
   // check again) is not asked twice, unless it writes, runs something, or is a class that always asks.
   if (result.decision !== "auto" && !alwaysConfirm(action.kind) && !action.executes && !(action.paths ?? []).some(p => p.access === "write")
-    && action.kind !== "tool.permission") {
+    && action.kind !== "tool.permission" && !action.sandbox && !card.tool.startsWith("/bin/")) {
     const seen = await tx.query(`SELECT 1 FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND task_revision=$5 AND action='tool.permission'
       AND content_digest=$6 AND state IN ('APPROVED','CONSUMED') AND (decision IS NULL OR decision->>'behavior'='allow') LIMIT 1`,
       [...owner(tx), key.taskId, key.revision, cardContentDigest(card)]);
@@ -913,7 +976,7 @@ export async function authorizeCard(tx: StoreTransaction, root: string | null | 
   }
   if (result.decision === "auto")
     await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: key.taskId, outcome: "ALLOWED",
-      authorizationRef: result.grantIds.join(","), details: { revision: key.revision, actionId: card.id, tool: card.tool, kind: action.kind,
+      authorizationRef: result.grantIds.join(","), details: { revision: key.revision, actionId: card.id, tool: card.tool.startsWith("/bin/") ? "run_command" : card.tool, kind: action.kind,
         paths: (action.paths ?? []).map(p => p.path), grantIds: result.grantIds, reason: result.reason } });
   return result;
 }

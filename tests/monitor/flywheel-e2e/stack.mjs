@@ -25,11 +25,11 @@ export const sha = v => createHash("sha256").update(typeof v === "string" || Buf
  * OpenCode (a local agent with file tools, run by OpenMausBot's opencodeGo driver) pointed at the relay only.
  * Its hosted providers are switched off, so a sub-Bot can never be planned onto a free hosted tier.
  */
-export function openCodeConfig(relayUrl, token) {
+export function openCodeConfig(relayUrl, token, reviewCommands = false) {
   // shortcut: only the flash model; deepseek-v4-pro stalled a tool turn past 170 s in run r02.
   const models = Object.fromEntries((process.env.FLYA_SUB_MODELS ?? "deepseek-flash").split(",").map(id => [id, { name: id, tool_call: true, limit: { context: 128000, output: 16000 } }]));
   return { $schema: "https://opencode.ai/config.json", enabled_providers: ["flya"], autoupdate: false, share: "disabled",
-    permission: { external_directory: "deny", webfetch: "deny", websearch: "deny", bash: "deny" },
+    permission: { external_directory: "deny", webfetch: "deny", websearch: "deny", bash: reviewCommands ? "ask" : "deny" },
     provider: { flya: { npm: "@ai-sdk/openai-compatible", name: "DeepSeek (relay)", options: { baseURL: relayUrl, apiKey: token }, models } } };
 }
 
@@ -204,7 +204,7 @@ export async function withStack(out, work, options = {}) {
     // 3. Our own OpenMausBot (source read-only), own HOME/data/ports, only the relay as model service.
     const ombHome = join(tmp, "omb-home"); await mkdir(join(ombHome, ".config/opencode"), { recursive: true });
     // Sub-Bots need an agent with file tools in the task folder; OpenCode gets DeepSeek through the same relay.
-    await writeFile(join(ombHome, ".config/opencode/opencode.json"), JSON.stringify(openCodeConfig(`http://127.0.0.1:${relayPort}/v1`, proxyToken)), { mode: 0o600 });
+    await writeFile(join(ombHome, ".config/opencode/opencode.json"), JSON.stringify(openCodeConfig(`http://127.0.0.1:${relayPort}/v1`, proxyToken, options.reviewCommands === true)), { mode: 0o600 });
     const ombPort = await freePort(), ombHook = await freePort();
     const model = options.model ?? process.env.FLYA_MODEL ?? "deepseek-chat";
     procs.omb = daemon("openmausbot", process.execPath, ["--experimental-strip-types", join(omb, "server/index.ts")], { cwd: ombHome, logs,

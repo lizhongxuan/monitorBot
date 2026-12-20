@@ -193,6 +193,22 @@ describe("P0-01 pieces of a hand-over and the business project (pure)", () => {
     expect(projectOf(["没说项目", "甲项目"], known)).toEqual({ project: "甲", ambiguous: false, named: true });
   });
 
+  it("keeps identical decisions with their own question, without making the question citable", () => {
+    const pair = (id: string, title: string) => [
+      piece(title, { kind: "sub_bot_question", id, speaker: "unknown", role: "context" }),
+      piece("第二个", { kind: "card_answer", id, requirementKey: "same" }),
+    ];
+    const sources = [...pair("q1", "文件选哪份"), ...pair("q2", "用哪列排序")];
+    const out = renderSources(sources).text;
+    expect(out.match(/第二个/g)).toHaveLength(2);
+    expect(out).toContain("文件选哪份");
+    expect(out).toContain("用哪列排序");
+    expect(ok("用哪列排序", sources)).toBeUndefined();
+    expect(ok("第二个", sources)).toBe("第二个");
+    sources[0]!.superseded = true;
+    expect(renderSources(sources).text).not.toContain("文件选哪份");
+  });
+
   it("renders the newest requirement first, keeps limits of a long piece and marks every cut", () => {
     const long = piece("背景".repeat(300) + "，不要附上客户明细，" + "背景".repeat(300) + "，最后一句");
     const out = renderSources([piece("旧要求", { revision: 1 }), piece("新要求", { revision: 2 }), long], 4000).text;

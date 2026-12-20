@@ -3,6 +3,8 @@
 export interface OptionCard {
   requestId?: string; requestType?: string; tool?: string; title?: string; subtitle?: string;
   options?: string[]; questionRequest?: unknown;
+  commandAllowlist?: { command: string; cwd: string; providerInstanceId: string };
+  held?: unknown; heldCode?: unknown;
   answered?: unknown; answeredText?: string; answeredBy?: { kind?: string };
   expired?: boolean; stopped?: boolean; dismissed?: boolean; autoApplied?: boolean; undone?: boolean;
 }

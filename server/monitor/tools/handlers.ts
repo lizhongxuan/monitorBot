@@ -8,7 +8,7 @@ import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, lis
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, revokeTaskKeys, taskChanges, type CommandOptions } from "../tasks.ts";
 import { editableQuestion, editQuestion } from "../ledger/edit-question.ts";
 import { recordSources } from "../provenance.ts";
-import { listGrants, queryRefusal, requestGrant, revokeGrant } from "../authorization.ts";
+import { ensureTaskGrant, listGrants, queryRefusal, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
 import { invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
@@ -182,9 +182,13 @@ const taskReject: Handler = async (ctx, args) => inTx(ctx, async tx => {
 const grantIssue: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
   const hours = typeof args.expiresHours === "number" ? args.expiresHours : 8;
-  const card = await requestGrant(tx, { taskId: t.id, kind: args.kind, scope: args.scope, expiresInMs: Math.round(hours * 3_600_000) });
+  const result = await ensureTaskGrant(tx, { taskId: t.id, kind: args.kind, scope: args.scope, expiresInMs: Math.round(hours * 3_600_000) });
+  if (result.grant) return json({ task: line(t), alreadyAuthorized: true, grant: result.grant.id,
+    scope: result.grant.scope, expiresAt: result.grant.expiresAt, note: "已有有效授权。直接在原范围内继续，有效期不变。" });
+  if (!result.card) return json({ task: line(t), refused: true, note: "用户已拒绝或撤销授权。不要再次申请或绕行。" });
+  const card = result.card;
   return json({ task: line(t), confirmation: card.id, target: card.target, expiresAt: card.expiresAt,
-    note: "已在这项任务上请主人确认授权；主人同意前不生效。告诉主人去任务卡上确认。" });
+    note: "等待用户在原卡片确认，确认前没有权限。不要另发提问。" });
 });
 
 const grantNarrow: Handler = async (ctx, args) => inTx(ctx, async tx => {

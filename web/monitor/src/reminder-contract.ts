@@ -15,7 +15,14 @@ export interface ReminderTaskRef {
   title: string | null;
 }
 
+export interface CommitUpdate {
+  repository: string;
+  branch: string | null;
+  sha: string;
+}
+
 export interface ReminderView {
+  update?: CommitUpdate;
   patrol?: true;
   deliveryId?: string;
   id: string;

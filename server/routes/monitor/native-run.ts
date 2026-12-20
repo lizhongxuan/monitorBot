@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import {stopRequest} from "./stop-request.ts";
 import { reviewAnswer, reviewDelivery, reviewSnapshot } from "../../monitor/review-history.ts";
 import {questionSet,answerSet} from "../../../web/monitor/src/question-set.ts";
@@ -183,6 +184,23 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   // to ~80 characters, so it never matched the card and every shell card asked. The activity's step says it is a
   // command and its input holds the full command; the card must show exactly that command to be answerable.
   const {tool,input,shell}=permissionContent(card,activity);
+  // ACP's activity may contain only the launch directory. The descriptor
+  // is the engine's exact command and effective directory, not a grant.
+  // Never reconstruct an executable command from the display subtitle.
+  if (card.tool === "shell" && tool === "shell" && activity) {
+    let raw: Record<string, unknown> | undefined;
+    try { raw = JSON.parse(input); } catch { /* no structured arguments */ }
+    if (raw && typeof raw === "object" && Object.keys(raw).length === 1 && typeof raw.cwd === "string") {
+      const cmd = card.commandAllowlist;
+      const valid = cmd && cmd.providerInstanceId === profile.instanceId &&
+        isAbsolute(raw.cwd) && !raw.cwd.includes("\0") &&
+        typeof cmd.cwd === "string" && isAbsolute(cmd.cwd) && !cmd.cwd.includes("\0") &&
+        typeof cmd.command === "string" && !!cmd.command && cmd.command === card.subtitle &&
+        !cmd.command.includes("\0") && !activity.clipped;
+      if (!valid) return {kind:"permission",id,turnId,tool,input,canAllow:false};
+      return {kind:"permission",id,turnId,tool:"run_command",input:JSON.stringify({command:cmd.command,cwd:cmd.cwd}),canAllow:true};
+    }
+  }
   if(shell!==undefined){
     // R6 (real base): kiro cuts the card's subtitle to 200 characters, so a longer command never matched and even the
     // owner's "同意" was refused (409). A cut subtitle must be exactly the first 200 characters of the command.
@@ -192,6 +210,13 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   }
   if(generic && !activity && WRITE_ACTIVITY.test(text(card.subtitle)))return unlinkedWrite(lines,text(card.subtitle),id,turnId);
   if(!tool)return;
+  // A short MCP name or a shell command may not borrow an unrelated
+  // activity's arguments. Generic cards are matched by subtitle below.
+  if (!generic && activity && tool !== card.tool &&
+      (tool.startsWith("/bin/") || entry(tool.replace(/^remote\//, ""))) &&
+      tool.replace(/^remote\//, "") !== card.tool.replace(/^remote\//, "") &&
+      !(card.tool === "shell" && card.subtitle === tool))
+    return {kind:"permission",id,turnId,tool,input,canAllow:false};
   // R7: a cut input is answerable only as a write whose whole path is still there (the cut is in its content).
   const cut=input.endsWith(PREVIEW_CUT) && !(WRITE_ACTIVITY.test(tool) && previewWritePath(input));
   const canAllow=!!input && !cut && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
@@ -755,7 +780,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     // Only permission cards are ever answered automatically: a public-page read,
     // or (PA-02b) an action the task's scope covers, decided and audited by
     // out.authorize. A card with clipped or unknown input always asks.
-    const eligible=!decision && !out.manual && action.kind==="permission" && lines.filter(l=>l.card?.answered).length<24;
+    const eligible=!decision && !out.manual && !card?.held && !card?.heldCode && action.kind==="permission" && lines.filter(l=>l.card?.answered).length<24;
     // R7 (user run): a card whose arguments cannot be checked was shown with only 拒绝. Denying is the only safe
     // answer, so the server gives it and the Bot hears no and can retry or say why; the owner never sees it.
     // Tool registry LC (review P0-A): the main Bot's own gateway tools are allowed here without a card, for the
@@ -765,7 +790,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const gateway=run.publicLookup ? undefined : judged || undefined;
     const foreign=!gateway && action.kind==="permission" && GATEWAY_TOOL.test(action.tool.trim());
     // D10 定法 22: a native tool the owner turned off is refused here, before any owner card or automatic allow.
-    const switchedOff=!decision && action.kind==="permission" && !gateway && !!out.refuse ? await out.refuse(action).catch(()=>undefined) : undefined;
+    // A failed policy read is not clearance. Leave the card unanswered for the next refresh.
+    const switchedOff=!decision && action.kind==="permission" && !gateway && !!out.refuse ? await out.refuse(action) : undefined;
     // A parallel public lookup never expands the native browser permission allowlist.
     const browserAllowed=eligible && browserPermission(lines,p.instanceId==="kiro",run.publicLookup || run.conversation);
     const outsideSearch=run.publicLookup && !browserAllowed;

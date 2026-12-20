@@ -94,7 +94,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["取消", "不做了", "停掉任务", "撤销任务", "cancel", "abort"],
     inputSchema: obj({ task: taskArg, reason: str(300) }, ["task", "reason"]) },
   { no: 8, name: "grant_issue", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "confirm", effect: "db",
-    description: "Ask the owner to widen one task's scope (a folder, a project or an action, with an expiry); nothing is granted until they approve the card. 申请授权。",
+    description: "Check access for one task (folder, project or action). Reuse active scope without renewal, otherwise request one owner card. A pending card or a text answer is not permission. Never retry a refusal. 申请授权。",
     keywords: ["授权", "开权限", "给权限", "申请权限", "放开目录", "grant", "permission", "扩权"],
     inputSchema: obj({ task: taskArg, kind: { enum: ["path", "project", "action"] }, scope: { type: "object" },
       expiresHours: { type: "number", minimum: 0.02, maximum: 168 } }, ["task", "kind", "scope"]) },

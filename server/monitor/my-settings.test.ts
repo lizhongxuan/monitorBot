@@ -1388,9 +1388,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
         const [op] = await q<{result:{results:{eventId:string;outcome:string}[]}}>(
           "SELECT result FROM operations WHERE id=$1", [job.operation_id]);
         expect(op?.result.results).toMatchObject([{outcome:index ? "RISK" : "PASS"}]);
-        const notification = await q("SELECT id FROM notifications WHERE notification_key=$1",
+        const notification = await q<{ id: string }>("SELECT id FROM notifications WHERE notification_key=$1",
           ["event:"+op!.result.results[0]!.eventId+":initial"]);
         expect(notification).toHaveLength(index ? 1 : 0);
+        if (index) {
+          const { generateNoticeReminders, listReminders, markReminderShown } = await import("./local-reminders.ts");
+          const nid = notification[0]!.id;
+          await database.transaction(worker, t => generateNoticeReminders(t, nid));
+          const notice = (await tx(t => listReminders(t))).items.find(i => i.notificationId === nid)!;
+          const update = { repository: repo, branch: null, sha: event.payload.sha };
+          expect(notice).toMatchObject({ kind: "ALERT", update });
+          expect(await tx(t => markReminderShown(t, notice.id))).toMatchObject({ update, state: "SHOWN" });
+        }
         distinctEvents.add(op!.result.results[0]!.eventId);
       }
       expect(distinctEvents.size).toBe(3);

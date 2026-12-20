@@ -20,6 +20,7 @@ import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import { githubUpdates } from "../../monitor/github-update.ts";
 import { pairs } from "../../monitor/github-watch.ts";
 import { ASSISTANT_NOT_CONNECTED, type ChatDecision, type ChatDetail, type ChatMessage, type ChatReference, type ChatSummary, type SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
 import type { AppConfig } from "../../config.ts";
@@ -284,6 +285,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     `SELECT gateway_turn_id AS id FROM monitor_native_bots WHERE ${scoped} AND 'native:'||origin||'/bots/'||bot_id=$4
       AND gateway_recovered_at IS NULL AND gateway_turn_id IN (
         SELECT id FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$5)`, [...owner(tx), chat.botId, id])).rows[0]?.id : undefined;
+  const updates = await githubUpdates(tx, turns.filter(row => row.message === null && row.noticeKind === "ALERT").map(row => row.id));
   const messages: ChatMessage[] = [];
   const active=chat.lookingUp ? await lookupStreams(tx,id) : [];
   if (chat.routing.length) active.push(...await replyStreams(tx,id));
@@ -310,7 +312,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     }
     if (row.message===null) {
       if (row.noticeKind==="ERROR") continue;
-      messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
+      const update = updates.get(row.id);
+      messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,...(update && { update }),content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
       continue;
     }
     if (!row.isReply) messages.push({ id: row.id, role: "USER", ...(row.replyTo ? {replyTo: row.replyTo} : {}), ...(row.quotedEvent ? {quotedEvent:row.quotedEvent} : {}),

@@ -32,6 +32,25 @@ describe("Kiro ACP integration",()=>{
       detail:"任务文件夹是哪个路径？",options:["就在当前工作文件夹里新建一个"]});
     expect(currentAction([parent,q([...one,...one])] as never,"t","th",profile as never)).toMatchObject({kind:"question",questions:[one[0],one[0]].map(q=>({question:q!.question,options:q!.options}))});
   });
+  it("does not borrow a linked read to authorize a different tool", () => {
+    const activity = {...parent, tool:{name:"data_query", input:JSON.stringify({source:"events"})}};
+    const action = (tool: string) => currentAction([activity, {...ask, card:{...permission,tool}}] as never, "t","th",profile as never);
+    expect(action("remote/data_query")).toMatchObject({canAllow:true});
+    expect(action("another_tool")).toMatchObject({canAllow:false});
+  });
+  it("uses an exact provider shell descriptor, never the launch directory or display preview as the command", () => {
+    const activity = { ...parent, tool:{name:"shell", input:JSON.stringify({cwd:"/work"})} };
+    const command = "sandbox-exec -f /sandbox/profile.sb node check.mjs";
+    const descriptor = { command, cwd:"/work/task", providerInstanceId:"opencodeGo" };
+    const action = (commandAllowlist: unknown, subtitle = command) => currentAction([activity, {...ask, card:{
+      ...permission, tool:"shell", subtitle, commandAllowlist
+    }}] as never, "t","th",{...profile, instanceId:"opencodeGo"} as never);
+    expect(action(descriptor)).toMatchObject({kind:"permission",tool:"run_command",
+      input:JSON.stringify({command,cwd:descriptor.cwd}),canAllow:true});
+    for (const bad of [undefined, {...descriptor,command:"ls"}, {...descriptor,cwd:"."},
+      {...descriptor,providerInstanceId:"other"}]) expect(action(bad)).toMatchObject({canAllow:false});
+    expect(action(descriptor,command.slice(0,20))).toMatchObject({canAllow:false});
+  });
   it("R5 merge: reads Kiro's generic shell card from its command activity, answerable only when the card shows that command",()=>{
     const command="cd /work/t1 && ls -la && cat -A in.csv | head -50";
     const input=JSON.stringify({command,run_in_background:false});
@@ -451,6 +470,11 @@ describe("Kiro ACP integration",()=>{
     expect(asked).toEqual(["write_file"]);
     expect(answered).toEqual([{requestId:"w",behavior:"deny"}]);
     expect(result.run?.receipts).toEqual(["这个工具你关了（写代码和文件），已自动拒绝 · write_file"]);
+    const authorize = vi.fn(async()=>true);
+    await expect(nativeTurn(origin,{thread:send.thread,turnId:send.turnId,profile,run:{since:1,request:"q",steps:[]},
+      authorize,refuse:async()=>{throw Error("policy unavailable");}})).rejects.toThrow("policy unavailable");
+    expect(authorize).not.toHaveBeenCalled();
+    expect(answered).toHaveLength(1);
   });
 
   // Flywheel P0-08 (reproduced by the code review): the send was on page 11, only 10 pages were read, and it was

@@ -150,7 +150,8 @@ export function citable(sources: readonly TaskSource[]): TaskSource[] {
   const rank = (s: TaskSource) => s.role === "requirement" ? 0 : s.role === "proposal" ? 1 : 2;
   const seen = new Set<string>();
   return [...ok].sort((a, b) => rank(a) - rank(b) || b.revision - a.revision || b.seq - a.seq)
-    .filter(s => !seen.has(s.requirementKey) && !!seen.add(s.requirementKey));
+    // Identical short answers to different questions are independent decisions.
+    .filter(s => s.kind === "card_answer" || (!seen.has(s.requirementKey) && !!seen.add(s.requirementKey)));
 }
 
 /**
@@ -342,11 +343,16 @@ const LIMIT = /不|别|勿|禁止|只|必须|务必|一定|不能|不要|不许|
 export function renderSources(sources: readonly TaskSource[], budget = 4000): { text: string; omitted: number } {
   const lines: string[] = [];
   let used = 0, omitted = 0;
+  const questions = new Map(sources.filter(q => q.kind === "sub_bot_question" && !q.superseded)
+    .map(q => [q.revision + ":" + q.id, q.body]));
   for (const s of citable(sources)) {
+    const question = s.kind === "card_answer" && questions.get(s.revision + ":" + s.id);
     const label = s.role === "proposal" ? "你同意的 moni 提议" : s.role === "requirement" ? `第 ${s.revision} 版的话` : "之前对话里说的";
     let body = s.body;
     if (body.length > 800) body = shorten(body, 800);
-    const line = `- ${label}：${body}`;
+    const line = question
+      ? "- 提问背景（不能引用）" + JSON.stringify(shorten(question, 300)) + "，主人回答（仅此问题，不授予权限）" + JSON.stringify(body)
+      : `- ${label}：${body}`;
     if (used + line.length + 1 > budget) { omitted++; continue; }
     lines.push(line);
     used += line.length + 1;

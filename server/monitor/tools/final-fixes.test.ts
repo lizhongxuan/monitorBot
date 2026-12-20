@@ -131,7 +131,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,owner_kind='sub',managed_bot_id=$1,managed_version=1,workspace_path=$3 WHERE id=$2`, [bot, t.id, ws]);
     const token = (await database.transaction(user, tx => issueToken(tx, { origin, botId: up, server: "moni000000f1", role: "sub", tools: versionTools(tools) }))).token;
     const key = await database.transaction(user, tx => issueTaskKey(tx, env.secret, { origin, botId: up, server: "moni000000f1", taskId: t.id, revision: 1, attempt: 1 }));
-    return { bot, up, t, sub: (name: string, args: object = {}) => call(token, name, { task_key: key, ...args }) };
+    return { bot, up, t, key, sub: (name: string, args: object = {}) => call(token, name, { task_key: key, ...args }) };
   };
 
   beforeAll(async () => {
@@ -600,6 +600,90 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(await q("SELECT status,summary FROM monitor_tasks WHERE id=$1",[t.id]))
       .toEqual([{status:"FAILED",summary:expect.stringContaining("只读权限")}]);
     expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='task.improve'",[t.id])).toEqual([]);
+  });
+
+  it("reuses a scoped approval only on matching, verified, read-only engine calls", async () => {
+    const { authorizedTaskRead } = await import("./gateway.ts");
+    const { revokeGrant, listGrants } = await import("../authorization.ts");
+    const { t, up, key, sub } = await subTask(["data_query"]);
+    const binding = { origin, botId: up, server: "moni000000f1", taskId: t.id, revision: 1, attempt: 1 };
+    const read = (tool: string, args: object, override = {}) => database.transaction(user, tx =>
+      authorizedTaskRead(tx, { ...binding, ...override }, { id:randomUUID(), canAllow:true, tool, input: JSON.stringify({ task_key:key,...args }) }));
+    const source = "release-events";
+    expect(await read("data_query", {source})).toBe(false);
+    const issue = async (sources = [source], expiresHours = 1) => JSON.parse(text(await moni("grant_issue",
+      {task:t.receipt, kind:"action", scope:{action:"query", sources}, expiresHours})));
+    const result = await issue([source, "builds"]);
+    expect((await issue(["builds", source], 2)).confirmation).toBe(result.confirmation);
+    expect(await read("data_query", {source})).toBe(false);
+    await api("POST", `/tasks/${t.id}/confirmations/${result.confirmation}`, { behavior:"allow" });
+    const original = await issue([source, "builds"]);
+    expect(original.alreadyAuthorized).toBe(true);
+    expect(await issue([source], 10)).toMatchObject({grant:original.grant, expiresAt:original.expiresAt});
+    expect(await q("SELECT state FROM monitor_confirmations WHERE task_id=$1", [t.id])).toEqual([{state:"CONSUMED"}]);
+    const other = await issue(["other"]);
+    expect(other.confirmation).toBeTruthy();
+    await api("POST", `/tasks/${t.id}/confirmations/${other.confirmation}`, {behavior:"deny"});
+    expect(await issue(["other"], 2)).toMatchObject({refused:true});
+    expect(await read("data_query", {source,limit:2})).toBe(true);
+    expect(await read("remote/data_query", {source,limit:4})).toBe(true);
+    expect(await read("data_query", {source:"other"})).toBe(false);
+    expect(await read("data_query", {source,limit:9999})).toBe(false);
+    expect(await read("data_query", {source,task_key:"bogus"})).toBe(false);
+    expect(await read("data_query", {source}, {attempt:2})).toBe(false);
+    expect(await read("data_query", {source}, {taskId:randomUUID()})).toBe(false);
+    expect(await read("data_query", {source}, {server:"other"})).toBe(false);
+    expect(await read("asset_search", {})).toBe(false);
+    expect(await read("sandbox_exec", {})).toBe(false);
+    const [grant] = await database.transaction(user, async tx => (await listGrants(tx, t.id)).items);
+    const audits = await q("SELECT details FROM audit_log WHERE action='task.permission.auto' AND object_id=$1", [t.id]);
+    expect(audits).toHaveLength(2);
+    expect(JSON.stringify(audits)).not.toContain(key);
+    await q("UPDATE monitor_grants SET created_at=now()-interval '2 hours',expires_at=now()-interval '1 second' WHERE id=$1", [grant!.id]);
+    expect(await read("data_query", {source})).toBe(false);
+    await q("UPDATE monitor_grants SET expires_at=$2 WHERE id=$1", [grant!.id, grant!.expiresAt]);
+    await database.transaction(user, tx => revokeGrant(tx, grant!.id));
+    expect(await read("data_query", {source})).toBe(false);
+    expect(await issue([source])).toMatchObject({refused:true});
+    expect(text(await sub("data_query", {source}))).toContain("没有查数据的授权");
+  });
+
+  it("reuses a covered subdirectory read but asks before widening it to write", async () => {
+    const t = await accept("只读目录");
+    const grant = async (path: string, access = "read") => JSON.parse(text(await moni("grant_issue",
+      {task:t.receipt,kind:"path",scope:{path,access}})));
+    const first = await grant("/tmp/demo-shared");
+    await api("POST", `/tasks/${t.id}/confirmations/${first.confirmation}`, { behavior:"allow" });
+    const child = "/tmp/demo-shared/daily";
+    expect((await grant(child)).alreadyAuthorized).toBe(true);
+    expect((await grant(child, "write")).confirmation).toBeTruthy();
+    expect((await grant("/tmp/demo-shared-2")).confirmation).toBeTruthy();
+  });
+
+  it("honors a refused call even with a broader active grant and a fresh request id", async () => {
+    const { nativeRefusal } = await import("../tool-prefs.ts");
+    const { cardContentDigest, requestConfirmation, answerConfirmation } = await import("../authorization.ts");
+    const { t, key } = await subTask(["data_query"]);
+    const card = (source: string) => ({ tool:"data_query", input:JSON.stringify({task_key:key, source}) });
+    const check = (source: string) => database.transaction(user, tx => nativeRefusal(tx, card(source), t));
+    const grant = JSON.parse(text(await moni("grant_issue", {task:t.receipt,kind:"action",scope:{action:"query"}})));
+    await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, {behavior:"allow"});
+    expect(await check("events")).toBeUndefined();
+    await database.transaction(user, async tx => {
+      const id = await requestConfirmation(tx, {taskId:t.id, revision:1, action:"tool.permission", actionDigest:randomUUID(),
+        targetDigest:randomUUID(), ttlMs:60_000, contentDigest:cardContentDigest(card("events"))});
+      await answerConfirmation(tx, id, false);
+    });
+    expect(await check("events")).toContain("已被你拒绝");
+    expect(await check("builds")).toBeUndefined();
+  });
+
+  it("does not convert a branch grant into a whole-source read", async () => {
+    const { t, sub } = await subTask(["data_query"]);
+    const grant = JSON.parse(text(await moni("grant_issue", { task: t.receipt, kind: "action",
+      scope: { action: "query", branch:"release", sources:["events"] } })));
+    await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, {behavior:"allow"});
+    expect(text(await sub("data_query", {source:"events"}))).toContain("没有查数据的授权");
   });
 
   it("P2-8: a query grant that names its sources covers only those", async () => {

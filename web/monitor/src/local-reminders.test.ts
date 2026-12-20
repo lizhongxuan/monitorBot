@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ring, ringPending, ringSeen, toRing } from "./ring";
-import { mergeReceipt, reminderTimeline, placeReminders, REMINDER_STATE_LABEL, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { groupUpdates, pinnedUpdates, mergeReceipt, reminderTimeline, placeReminders, REMINDER_STATE_LABEL, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import { eventLabel, noticeBrief } from "./monitor-notice";
 import type { ReminderView } from "./reminder-contract";
 
@@ -10,6 +10,41 @@ const item = (id: string, state: ReminderView["state"]): ReminderView => ({
 });
 
 describe("PA-15 local reminder display rules", () => {
+  it("folds only displayed, adjacent updates of the same branch and keeps each receipt", () => {
+    const update = { repository: "demo/app", branch: "release", sha: "b".repeat(40) };
+    const first = { ...item("first", "SHOWN"), update };
+    const next = { ...item("next", "GENERATED"), update: { ...update, sha: "c".repeat(40) } };
+    expect(groupUpdates([first, next])).toEqual([{ item: next, earlier: [first] }]);
+    for (const state of ["UNKNOWN", "GENERATED"] as const)
+      expect(groupUpdates([{ ...first, state }, next])).toHaveLength(2);
+    for (const changed of [{branch:null}, {branch:"dev"}, {repository:"demo/b"}])
+      expect(groupUpdates([first, { ...next, update:{ ...update, ...changed } }])).toHaveLength(2);
+    expect(groupUpdates([first, item("issue", "GENERATED"), next])).toHaveLength(3);
+    expect(groupUpdates([first, { ...next, state:"UNKNOWN" }])).toHaveLength(2);
+    expect(toRing([next], new Set())).toHaveLength(1);
+  });
+
+  it("keeps pinned updates grouped after history loads without crossing a card, a message or missing evidence", () => {
+    const updates = ["one", "two", "three"].map((id, i) => ({
+      ...item(id, i === 2 ? "GENERATED" : "SHOWN"), notificationId: "pin-" + id,
+      update: { repository: "demo/app", branch: "release", sha: String(i).repeat(40) }
+    }));
+    const messages = updates.map(r => ({id:r.notificationId, role:"NOTICE" as const, noticeKind:"ALERT" as const,
+      content:r.title, createdAt:r.createdAt}));
+    const { receipts, shown } = reminderTimeline(messages, updates);
+    expect(shown).toHaveLength(0);
+    const group = pinnedUpdates(messages, receipts, () => false);
+    expect([...group.folded]).toEqual(["pin-one","pin-two"]);
+    expect(group.earlier.get("pin-three")).toEqual(updates.slice(0,2));
+    expect([...pinnedUpdates(messages, receipts, i => i === 1).folded]).toEqual(["pin-two"]);
+    const withChat = [messages[0]!, {...messages[0]!,id:"chat",role:"USER" as const}, ...messages.slice(1)];
+    expect([...pinnedUpdates(withChat, receipts, () => false).folded]).toEqual(["pin-two"]);
+    receipts.set("pin-two", {...updates[1]!, reviewRequired:true});
+    expect(pinnedUpdates(messages, receipts, () => false).folded.size).toBe(0);
+    receipts.delete("pin-two");
+    expect(pinnedUpdates(messages, receipts, () => false).folded.size).toBe(0);
+  });
+
   it("attaches the delivery receipt to a persistent daily edition without a second bubble",()=>{
     const result={...item("daily","GENERATED"),kind:"RESULT" as const};
     const timeline=reminderTimeline([{id:result.id,role:"ASSISTANT",content:"提交简报",createdAt:result.createdAt,digestTask:"task"}],[result]);

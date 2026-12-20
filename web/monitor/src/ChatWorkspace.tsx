@@ -30,7 +30,7 @@ import { REVISE_TOO_LONG, type TaskCommandKind, type TaskCommandView, type TaskV
 import { ReviewRecord, TaskConfirmCard, taskHeaderControls, type CardDraft } from "./TaskControls";
 import { eventLabel, noticeBrief } from "./monitor-notice";
 import { MonitorActivity, LocalReminders, useLocalReminders } from "./LocalReminders";
-import { pendingApi, placeReminders } from "./local-reminders";
+import { pendingApi, pinnedUpdates, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
 import { useUnreadReviews } from "./review-reads";
 import { PENDING_CHANGED, PENDING_POLL_MS, reviewCount, type PendingView } from "./pending-contract";
@@ -204,7 +204,7 @@ function MessageActions({ at, onReply, disabled, children, copied, onEdit }: Act
   children: ReactNode; copied?: boolean; onEdit?: (() => void) | undefined;
 }) {
   return <div className="message-tools">
-    <time dateTime={at} title={date(at)} aria-live="polite">{copied ? "已复制" : clock(at)}</time>
+    <time dateTime={at} title={date(at)} aria-live="polite" data-copied={copied || undefined}>{copied ? "已复制" : clock(at)}</time>
     {children}
     <button type="button" title="引用消息" aria-label="引用消息" disabled={disabled} onClick={onReply}><Icon name="quote" /></button>
     {onEdit && <button type="button" title="重新编辑" aria-label="重新编辑" disabled={disabled} onClick={onEdit}><Icon name="edit" /></button>}
@@ -1525,6 +1525,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     return task?.status === "FAILED" && task.summary ? { ...item, body: task.summary } : item;
   })) : undefined;
 
+  const updates = pinnedUpdates(feedMessages, notes.receipts, i =>
+    !!(decisions.at[i]?.length || reports.at[i]?.length || placed?.at[i]?.length));
   // Event polling may finish before either the reminder or the pinned message.
   // A preview only bridges that gap. Never merge two actual notifications by event id.
   const previewEvent = isMain && incoming &&
@@ -1702,9 +1704,9 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                 }}>放回输入框</button>}{" "}
               <a className="text-link" href={mineHash("bot")}>检查 Bot 设置</a>
             </div> : m.role === "NOTICE" ?
-            <section className="activity-log" aria-label="监控动态">
-              {(all[i-1]?.role !== "NOTICE" || !!reports.at[i]?.length) && <h4>动态</h4>}
-              {m.noticeKind ? <MonitorActivity kind={m.noticeKind} at={m.createdAt} content={m.content}
+            updates.folded.has(m.id) ? null : <section className="activity-log" aria-label="监控动态">
+              {!m.update && !notes.receipts.get(m.id)?.update && (all[i-1]?.role !== "NOTICE" || !!reports.at[i]?.length) && <h4>动态</h4>}
+              {m.noticeKind ? <MonitorActivity kind={m.noticeKind} update={m.update} earlier={updates.earlier.get(m.id)} at={m.createdAt} content={m.content}
                 item={notes.receipts.get(m.id)} links={reminderLinks} read={notes.read}
                 eventId={m.references?.find(ref => ref.kind === "event")?.id}
                 eventTitle={m.references?.find(ref => ref.kind === "event")?.title} />

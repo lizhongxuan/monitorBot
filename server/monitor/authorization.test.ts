@@ -176,6 +176,25 @@ describe("PA-02b scope decisions", () => {
       expect(decide(run(bad), task, ctx()), bad).toBe("ask");
   });
 
+  it("normalizes only verified engine envelopes and still checks the exact sandbox and paths", () => {
+    const profile = join(base, "sandbox", "task.sb");
+    const box = { root, grants: [], sandbox: profile };
+    const wrap = (body: string) => "/bin/zsh -lc '" + body + "'";
+    const sb = (body: string) => wrap("sandbox-exec -f " + profile + " " + body);
+    const call = (command: string, extra = {}) => decide(card(command, { command, cwd: home, ...extra }), task, box);
+    expect(call(sb("node check.mjs"))).toBe("auto");
+    expect(call(sb("ls -la"))).toBe("auto");
+    expect(call(wrap("cat result.txt"))).toBe("auto");
+    for (const cmd of [wrap("node check.mjs"), wrap("cat ../result.txt"), sb("node ../other/check.mjs"),
+      sb("cat file && node other.mjs"), sb("node check.mjs; echo"), sb("git push"), sb("npm publish"),
+      sb("node check.mjs") + " > result", sb("node check.mjs").replace("task.sb", "foreign.sb")]) {
+      expect(call(cmd), cmd).toBe("ask");
+    }
+    expect(call(sb("ls"), {command: sb("pwd")})).toBe("ask");
+    expect(call(sb("ls"), {env: {}})).toBe("ask");
+    expect(call(sb("node test.mjs"), {cwd: outside})).toBe("ask");
+  });
+
   it("runs tests, builds and git inside the task's sandbox by default, otherwise only with a grant (P0-2)", () => {
     const profile = join(base, "sandbox", "task.sb");
     const boxed = (grants: LiveGrant[] = []): AuthorizationContext => ({ root, grants, sandbox: profile });

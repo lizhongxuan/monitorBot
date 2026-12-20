@@ -18,7 +18,7 @@ import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
 import {
-  authorizationContext, evaluate, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
+  authorizationContext, evaluate, listGrants, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { briefPreferences } from "../memory/owner-memory.ts";
@@ -381,7 +381,7 @@ export function carriedFiles(rows: { checks: Check[]; results: CheckResult[] | n
 /** P0-2: how a sub-Bot runs tests, builds and git without asking. */
 export function sandboxHint(ws: string) {
   const profile = taskSandbox(ws);
-  return profile ? `\n\n运行测试、构建、自检脚本或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`、` +
+  return profile ? `\n\n核对文件优先用文件读取工具。每次运行测试、构建、自检脚本或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`、` +
     `\`sandbox-exec -f ${profile} node .scratch/check.mjs\`），工作目录用 ${ws}。沙箱里只能写这个目录和临时目录，不能联网。不加前缀的命令需要用户确认。` : "";
 }
 
@@ -999,6 +999,14 @@ export const planAsk = (key: { taskId: string; revision: number; attempt: number
   ({ kind: "question", id: askCardId(key), turnId: sendIdOf(key), title: question, plain: question, plainBy: "moni",
     detail: "", options: [], ...(card ? { card } : {}) });
 
+// Never send tokens, confirmation payloads, raw commands or previous executors' grants to the planner.
+async function currentGrants(tx: StoreTransaction, taskId: string, revision: number) {
+  const active = (await listGrants(tx, taskId)).items.filter(g => g.state === "active" && g.revision === revision);
+  const lines = active.slice(0, 10).map(g => JSON.stringify({ scope: g.scope, expiresAt: g.expiresAt }));
+  if (active.length > lines.length) lines.push("其余授权已省略");
+  return lines;
+}
+
 async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;
   const p = payloadOf(job);
@@ -1036,7 +1044,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (round && !fixed) return failTask(deps, user, job, p, "未找到本版的原始交办说明，已停止重新派发", "QUEUED");
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ redesign: !!fixed, spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
-      quotes, subjectProject: subjectProjectOf(quotes),
+      quotes, subjectProject: subjectProjectOf(quotes), grants: await database.transaction(user, tx => currentGrants(tx, p.taskId, p.revision)),
       // Memory line L3: the same list the sub-Bot's brief gets (managedBrief), so the brief and the checks agree.
       preferences: await database.transaction(user, tx => briefPreferences(tx, subjectProjectOf(quotes))),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
@@ -1365,6 +1373,7 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
     (brief ? `\n\n${brief}\n` : "") + table +
+    "\n主人已经决定的事直接照做。工作目录内的实现细节和自检自行安排。只使用本次任务已有权限，不要用澄清问题向主人索取权限，缺权限向主助手报告具体缺口。" +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
     (standing.length ? `\n\n${OWNER_REQUIREMENTS_BRIEF}\n${standing.map(l => "- " + l).join("\n")}` : "") +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
@@ -1786,7 +1795,8 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   // No main Bot (or it cannot answer in time): the owner gets the card, as before R9. D3: nor when moni may not answer it.
   const planned = skip ? { state: "done" as const, value: { owner: skip } }
     : main ? await drivePlan<ProxiedAnswer | { answer: string } | { owner: string; card?: QuestionCard }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
-      round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources }),
+      round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources,
+        grants: await database.transaction(user, tx => currentGrants(tx, p.taskId, p.revision)) }),
       parse: async text => parseAnswer(text, sources, asked.options) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
   if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
   // Roles review P2-7: the answer itself is checked as well (a question that read harmless can still be answered with a

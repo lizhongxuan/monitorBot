@@ -62,6 +62,49 @@ export function mergeReceipt(current: ReminderView | undefined, incoming: Remind
   return incoming;
 }
 
+function canFoldUpdate(old: ReminderView, item: ReminderView) {
+  return old.kind === "ALERT" && (old.state === "SHOWN" || old.state === "READ") && !!old.update &&
+    !old.problem && !old.reviewRequired && item.kind === "ALERT" && !!item.update && !item.problem &&
+    !item.reviewRequired && item.state !== "UNKNOWN" && old.update.repository === item.update.repository &&
+    old.update.branch === item.update.branch && item.createdAt >= old.createdAt;
+}
+
+// Pinned history uses notification IDs, not receipt IDs. Keep all timeline
+// slots in place so an intervening decision, report or message stays put.
+export function pinnedUpdates(messages: readonly ChatMessage[], receipts: ReadonlyMap<string, ReminderView>,
+  interrupted: (index: number) => boolean) {
+  const folded = new Set<string>();
+  const earlier = new Map<string, ReminderView[]>();
+  let previous: ReminderView | undefined;
+  for (const [i, m] of messages.entries()) {
+    const item = m.role === "NOTICE" && m.noticeKind === "ALERT" ? receipts.get(m.id) : undefined;
+    if (previous?.notificationId && item && !interrupted(i) && canFoldUpdate(previous, item)) {
+      const history = earlier.get(previous.notificationId) ?? [];
+      history.push(previous);
+      folded.add(previous.notificationId);
+      earlier.delete(previous.notificationId);
+      earlier.set(m.id, history);
+    }
+    previous = item;
+  }
+  return { folded, earlier };
+}
+
+/** The latest change stays visible. Older changes can fold only after
+ * display was acknowledged, never across another notice or chat message. */
+export function groupUpdates(items: readonly ReminderView[]) {
+  const groups: { item: ReminderView; earlier: ReminderView[] }[] = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    const old = last?.item;
+    if (last && old && canFoldUpdate(old, item)) {
+      last.earlier.push(old);
+      last.item = item;
+    } else groups.push({ item, earlier: [] });
+  }
+  return groups;
+}
+
 /** What the stack shows: everything not read yet, newest first, at most `max`. */
 export function visibleReminders(items: readonly ReminderView[], max = 5): { shown: ReminderView[]; more: number } {
   const open = items.filter((item) => item.state !== "READ");

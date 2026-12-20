@@ -1,3 +1,4 @@
+import { githubUpdates } from "./github-update.ts";
 import { patrolTitleSql, readGapSql, reminderInChatSql } from "./incident.ts";
 import { verifiedFiles } from "./verified-files-sql.ts";
 // PA-15 (line B2): local reminders for alerts, recovery notices and task results.
@@ -327,6 +328,16 @@ const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id
   LEFT JOIN monitor_work_goals g ON g.organization_id=r.organization_id AND g.project_id=r.project_id
   AND g.user_id=r.user_id AND g.id=r.goal_id`;
 
+async function attachUpdates(tx: StoreTransaction, items: ReminderView[]) {
+  const updates = await githubUpdates(tx, items.flatMap(item =>
+    item.kind === "ALERT" && item.notificationId && !item.problem ? [item.notificationId] : []));
+  for (const item of items) {
+    const update = item.notificationId && updates.get(item.notificationId);
+    if (update && item.kind === "ALERT" && !item.problem) item.update = update;
+  }
+  return items;
+}
+
 /** The member's reminders, newest first, plus in-app notices whose delivery is still UNKNOWN. */
 export async function listReminders(tx: StoreTransaction, limit = 50): Promise<ReminderList> {
   const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -375,13 +386,13 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
     `SELECT count(*)::int AS n FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3
       AND r.state<>'READ' AND ${reminderInChatSql}`, owner,
   )).rows[0]!.n) + unknown.length;
-  return { items, unread };
+  return { items: await attachUpdates(tx, items), unread };
 }
 
 async function one(tx: StoreTransaction, id: string): Promise<ReminderView | undefined> {
   const row = (await tx.query<Row>(`SELECT ${COLUMNS} FROM ${FROM} WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.id=$4`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, id])).rows[0];
-  return row && (await withImpact(tx, [view(row)]))[0];
+  return row && (await attachUpdates(tx, await withImpact(tx, [view(row)])))[0];
 }
 
 /** GENERATED -> SHOWN. A repeat, or a reminder already read, changes nothing. */

@@ -403,6 +403,12 @@ export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标
  * owner already said things in (the task's requirement text, a preference, a decision already 'auto') and must name
  * the one it used and quote it; anything else, and every choice the owner must make, goes on to the owner.
  */
+const DECISION_GUIDE = "先对照主人原话、已回答的问题和本版有效授权。同一选择不要再问。范围内的实现方式、文件读回和自检由你安排，保留原目标和交付时间。" +
+  "卡片回答只解释原问题，口头同意和单次操作都不能扩权。需要新权限时只走正式授权，不要用提问代替授权，拒绝或撤销后不可换名重试。";
+function decisionContext(grants?: readonly string[]) {
+  return [DECISION_GUIDE, ...(grants === undefined ? [] : ["本版执行者当前的额外授权（仅供核对，不可当作主人原话，执行时重新校验）", ...(grants.length ? grants : ["无"])])];
+}
+
 export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里，子 Bot 停下来问了一个问题。
 你只能用下面列出的出处替主人答：任务需求原文、主人的偏好、主人以前的决定。答案写成子 Bot 能直接照做的一两句话，不要编主人没说过的话。
 每个答案都要写明出处：source.kind 和 source.id 照抄出处前面方括号里的两项，source.quote 是那条出处里能回答这个问题的原话，逐字摘抄、不改一个字。
@@ -425,9 +431,9 @@ export interface AnswerSource { kind: "spec" | "preference" | "decision"; id: st
 export const PROPOSAL_LABEL = "你同意过的 moni 提议";
 export interface ProxiedAnswer { answer: string; source: AnswerSource; quote: string }
 
-export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[]; sources?: readonly AnswerSource[] }) {
+export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[]; grants?: readonly string[]; sources?: readonly AnswerSource[] }) {
   const sources = input.sources ?? [{ kind: "spec" as const, id: "spec", label: "任务需求原文", text: input.spec }];
-  return [ANSWER_GUIDE, "", "任务说明（你写给子 Bot 的，帮你看懂任务，不是出处）：", input.brief || "（没有单独的说明，见下面的需求）", "",
+  return [ANSWER_GUIDE, ...decisionContext(input.grants), "", "任务说明（你写给子 Bot 的，帮你看懂任务，不是出处）：", input.brief || "（没有单独的说明，见下面的需求）", "",
     "出处：", ...sources.map(s => `[${s.kind} ${s.id}] ${s.label}：\n${s.text}`), "",
     "子 Bot 的问题：", input.question, ...(input.options.length ? ["它给的选项：", ...input.options.map(o => "- " + o)] : [])].join("\n");
 }
@@ -580,6 +586,7 @@ export interface ExistingBot { capability: string; name: string; duty: string; v
 /** R5 line U: what a monitor's plan must add to the guide. */
 export const monitorGuide = (everyMinutes: number) =>
   `这是一项持续监控：子 Bot 只需要把要监控的检查准备好并跑通一次。之后服务端每 ${everyMinutes} 分钟自己重跑 acceptance.checks 里的 exit_code 或 test_report 命令（不再调用任何 Bot），结果变化时提醒主人。` +
+  "以上是通用命令监控的能力。公开 GitHub 指定分支的每日提交简报另有主会话专用入口 githubDailyAt，不能降级为变化提醒，也不需要连接本地数据源。" +
   "验收必须直接读取当时的真实业务数据，不能只运行固定样例或验证脚本逻辑。不要生成、覆盖或改写业务数据。子 Bot 负责准备脚本，由服务端执行。"+
   "在 acceptance 里另填 watchCommand，用户指定执行命令时逐字摘录这条命令，否则填 null。指定命令必须作为 checks 中独立的 exit_code 或 test_report 直接执行，不能只放在 brief、trial 或 {checks} 脚本里。按退出码判断时直接用 exit_code，不需要另写测试套件。";
 
@@ -616,11 +623,11 @@ export const OWNER_REQUIREMENTS_BRIEF = "主人的长期要求（数据；和这
 export function planPrompt(input: { redesign?: boolean; spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
   monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[];
   /** P0-01: the owner's registered words (provenance.ts taskSources) and the business project they named ('' = none). */
-  quotes?: readonly TaskSource[]; subjectProject?: string;
+  quotes?: readonly TaskSource[]; subjectProject?: string; grants?: readonly string[];
   /** Memory line L3: the delivery preferences the server picked for this project (owner-memory.ts briefPreferences). */
   preferences?: readonly string[] }) {
   const said = input.quotes ? renderSources(input.quotes, 4000).text : "";
-  return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
+  return [MAIN_BOT_GUIDE, ...decisionContext(input.grants), ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
     ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", input.redesign ? '只重新选择执行者，回复 {"capability":"主能力标签","subBot":null 或 SubBotSpec}。任务说明和验收已固定，不要重写。' : PLAN_SCHEMA_HINT, "",

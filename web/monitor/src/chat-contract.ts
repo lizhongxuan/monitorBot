@@ -42,6 +42,7 @@ export interface ChatMessage {
   replyTo?: MessageQuote;
   id: string;
   role: "USER" | "ASSISTANT" | "NOTICE";
+  update?: import("./reminder-contract").CommitUpdate;
   noticeKind?: "RECOVERY" | "ALERT";
   responseFailure?: string[];
   content: string;

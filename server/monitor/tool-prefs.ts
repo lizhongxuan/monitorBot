@@ -253,7 +253,18 @@ export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; 
       details: task ? { taskId: task.id } : {} });
     return secret;
   }
-  const { permissionAction, queryRefusal } = await import("./authorization.ts");
+  const { cardContentDigest, permissionAction, queryRefusal } = await import("./authorization.ts");
+  // A concrete refusal has priority over a broader grant. Bind it to the
+  // current revision, not the transient request id assigned on each retry.
+  if (task) {
+    const refused = await tx.query(`SELECT 1 FROM monitor_confirmations c JOIN monitor_tasks t
+      ON t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id
+        AND t.id=c.task_id AND t.revision=c.task_revision
+      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.task_id=$4 AND c.action='tool.permission'
+        AND c.content_digest=$5 AND (c.state='DENIED' OR (c.state='CONSUMED' AND c.decision->>'behavior'='deny'))
+      LIMIT 1`, [...owner(tx), task.id, cardContentDigest(card)]);
+    if (refused.rowCount) return "这项操作已被你拒绝，本版任务不再重复申请。";
+  }
   if (task && (card.tool === "data_query" || card.tool === "remote/data_query")) {
     let source: unknown;
     try { source = JSON.parse(card.input)?.source; } catch { /* cannot prove a restricted source */ }

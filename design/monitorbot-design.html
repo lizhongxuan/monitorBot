@@ -1302,6 +1302,8 @@ details.source-details>summary:is(:hover,:focus-visible),details.source-details[
 .review-list .card-dot{display:none}
 .review-list .role-card:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .activity-log{margin:4px 0 12px;min-width:0}
+.activity-log:has(>.activity-line[data-kind="update"]:only-of-type)>h4{display:none}
+.activity-line[data-kind="update"] code{font-size:12px;color:var(--muted)}
 .activity-log h4{display:flex;align-items:center;gap:12px;margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
 .activity-log h4:after{content:"";height:1px;background:var(--line);flex:1}
 .activity-log .activity-line{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr) auto;column-gap:9px;align-items:start;padding:9px 0;color:var(--muted);font-size:13px;line-height:1.65;white-space:normal;overflow-wrap:anywhere}
@@ -2929,7 +2931,7 @@ function roleSeed(){
   }
   roleHost.seedJobs();
   db.roles.cards.rv1={keys:roleKeys(),pick:0,time:'10:56'};
-  roleHost.main().messages.push(['bot','','tell',['repair']],['bot','','roleCard',['ask']],['bot','','tell',['risk']],
+  roleHost.main().messages.push(['bot','','tell',['repair']],['bot','','tell',['commit']],['bot','','roleCard',['ask']],['bot','','tell',['risk']],
     ['bot','','roleCard',['unknown']],['bot','','tell',['quota']],['bot','','roleCard',['subask']],['bot','','roleCard',['repair']],['bot','','tell',['small']],['me','不对，改回去',null,null,'10:56'],['bot','','roleCard',['rv1']]);
 }
 const roleBy=by=>({fix:roleName()+' 自动修理',tune:roleName()+' 自动调整',you:'你说的',agreed:'你同意的',proxy:roleName()+' 替你答的'})[by];
@@ -3134,6 +3136,8 @@ function roleTellData(id){
       undo:'撤回改名对应',undoNote:'重新连上不用撤回',
       merged:[['10:41:02','数据来源断开了一下，已重新连上'],['10:41:05','金额那一栏改了名，已对上'],['10:41:09','改完复查：最近 24 条记录用改前、改后各算一遍，结论和提醒对象都一样']],
       links:[['为什么说结果没变','roleWhy:repair'],['看监控','live:'+pay]]},
+    // 订阅的提交变化即时显示，只有连续更新才展开历史。保留真实异常的红色图标。
+    commit:{tone:'update',head:'GitHub 更新',time:'10:43',title:'demo/project · release 分支有新提交',sha:'9ab7c81'},
     risk:{tone:'alert',head:'监控通知 · 细查后告警',time:'10:50',title:'敏感报表访问异常 · demo-user-02',
       body:'规则判不了：设备记录缺 10:20–10:30 这一段，算不出风险分。\n又查了登录日志：同一台没登记的设备 10 分钟内认证失败 6 次，判为风险。',
       links:[['看这条异常','roleAnomaly:EVT-2410'],['看依据','roleWhy:triage'],['看细查记录','jobInfo:'+job.triage]]},
@@ -3148,6 +3152,7 @@ function roleTell(id){
   if(!x)return '';
   const r=db.roles,gone=x.change&&r.revoked[x.change];
   const title=esc(gone?x.title+'（已撤回）':x.title);
+  if(x.tone==='update')return `<div class="chat-bubble"><div class="bubble"><b>${title}</b> <code>${esc(x.sha)}</code></div></div>`;
   const body=x.merged?x.merged.map(([t,v])=>t+'　'+v).join('\n'):x.body;
   const event=x.links?.find(([,action])=>action.startsWith('roleAnomaly:'))?.[1].split(':')[1];
   return `<div class="chat-bubble"><div class="bubble"><b>${event?`<a class="link" href="#desk/events/${esc(event)}">${title}</a>`:title}</b>${body?`<br>${esc(body)}`:''}</div></div>`;
@@ -3910,10 +3915,11 @@ function bubble(t,row,i){
   if(!html||!/^<[^>]*class="(?:chat-bubble|chat-notice)/.test(html))return html;
   const mine=row[0]==='me',stamp=row[2]==='tell'?roleTellData(row[3][0])?.time:row[2]==='modelErr'?row[3][2]:row[4];
   const tool=(label,path,key)=>`<button type="button" title="${label}" aria-label="${label}" data-do="${key}:${i}">${icon(path)}</button>`;
-  const state=row[2]==='mine'&&row[3][0]==='quietAlert'?'alert':row[2]==='mine'&&row[3][0].startsWith('quiet')?'restored':row[2]==='tell'&&['alert','restored'].includes(roleTellData(row[3][0])?.tone)?roleTellData(row[3][0]).tone:'info';
+  const state=row[2]==='mine'&&row[3][0]==='quietAlert'?'alert':row[2]==='mine'&&row[3][0].startsWith('quiet')?'restored':row[2]==='tell'&&['alert','restored','update'].includes(roleTellData(row[3][0])?.tone)?roleTellData(row[3][0]).tone:'info';
   const log=row[2]==='tell'||row[2]==='mine'&&row[3][0].startsWith('quiet');
   const time=`<time>${esc(stamp||'时间未知')}</time>`;
   const tools=`<div class="msg-tools">${log?'':time}${tool('复制消息','copy','messageCopy')}${tool('引用消息','reply','messageQuote')}${mine?tool('重新编辑','edit','reuse'):''}</div>`;
+  if(state==='update')return `<div class="activity-line" data-msg="${i}" data-kind="update"><svg viewBox="0 0 24 24" aria-label="GitHub 更新"><path d="M2 12h5m10 0h5"/><circle cx="12" cy="12" r="5"/></svg>${html}${time}${tools}</div>`;
   if(log)return `<div class="activity-line" data-msg="${i}" data-kind="${state}">${icon(state==='alert'?'risk':state==='restored'?'done':'clock')}${html}${time}${tools}</div>`;
   const end=html.lastIndexOf('</');
   const message=html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
