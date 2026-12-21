@@ -362,7 +362,7 @@ export async function todayAttention(
             )
           )
         )
-      ORDER BY COALESCE(due_at, until_at, next_at) ASC NULLS LAST, id ASC`,
+      ORDER BY CASE WHEN state = 'pending' THEN 0 ELSE 1 END ASC, COALESCE(due_at, until_at, next_at) ASC NULLS LAST, id ASC`,
     [scope.organizationId, scope.projectId, scope.userId, horizonDate],
   );
   const candidatesRes = await tx.query<AttentionCandidate>(

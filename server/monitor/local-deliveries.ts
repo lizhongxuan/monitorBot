@@ -629,7 +629,6 @@ async function checkDeadlinePlanRisk(tx: StoreTransaction, c: Case, now: Date, s
   const riskNotice = `按当前步骤倒推，最早完成时间为 ${planResult.earliestFinishAt ?? "未知"}，晚于目标时间 ${planResult.targetAt}${shortfall ? `（预计超出 ${shortfall} 分钟）` : ""}，按现有安排已无法按时完成，请决定是否调整时间或精简步骤。`;
   await log(tx, c, "deadline_risk", {
     at: now,
-    ...(slot ? { slot } : {}),
     notice: riskNotice,
     decisionKey: riskKey,
     evidence: { deadlinePlan: planResult },
@@ -945,7 +944,6 @@ async function inspect(
           const expiringNotice = `${vendorNames}的报价有效期将于 ${validUntilStr} 到期（早于计划截止时间 ${deliveryStr}）。系统不会自动预订，请确认是否提前锁单或按原计划继续等待。`;
           await log(tx, c, "expiring", {
             at: now,
-            slot,
             notice: expiringNotice,
             decisionKey: expiringKey,
             evidence: { expiringAlert },

@@ -305,7 +305,7 @@ const pageLimit = (m: Manifest) => Math.min(20, m.endpoints[0]?.rateLimitPerMinu
 
 // Only response metadata can delay a poll. Do not retain arbitrary headers,
 // let ordinary 403s masquerade as quota errors, or let a server stall us forever.
-function readFailure({status,headers}:Awaited<ReturnType<PluginFetch>>):SourceReadFailure {
+export function readFailure({status,headers}:Awaited<ReturnType<PluginFetch>>):SourceReadFailure {
   const now=Date.now();
   const value=headers?.get("retry-after")?.trim() ?? "";
   const after=/^\d+$/.test(value) ? now+Number(value)*1000 : value.endsWith("GMT") ? Date.parse(value) : NaN;

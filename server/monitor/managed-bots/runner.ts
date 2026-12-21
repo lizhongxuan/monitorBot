@@ -26,7 +26,7 @@ import { askCardId, blockedRoute, reportRule, verifiedBlocker } from "../ledger/
 import { NO_ANSWER, openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
 import { prepareResearch, settleResearch, unavailableEdition } from "../scheduled-research.ts";
-import { digestEnabled, prepareDigest, settleDigest } from "../github-digest.ts";
+import { digestEnabled, prepareDigest, RestrictedRead, settleDigest } from "../github-digest.ts";
 import { TASK_WITHHELD, WATCH_ENDED, endWatchIfDue, taskFollow, sameGuard, watchReminder, type FollowBrief, type FollowBaseline } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
@@ -935,7 +935,9 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (ctx.digest) {
     const due = Date.parse(ctx.task.watch_state!.nextAt!);
     const result = due>Date.now() ? undefined : !ctx.enabled ? {error:"数据源已停用。"} :
-      await prepareDigest(database,user,deps.origin,p.taskId+":"+due,ctx.digest,ctx.digest.sha).catch((e:unknown)=>({error:e instanceof Error ? e.message.slice(0,200) : "未能读取提交记录。"}));
+      await prepareDigest(database,user,deps.origin,p.taskId+":"+due,ctx.digest,ctx.digest.sha).catch((e:unknown)=>({
+        error:e instanceof Error ? e.message.slice(0,200) : "未能读取提交记录。",
+        ...(e instanceof RestrictedRead ? {failure:e.failure} : {})}));
     return database.transaction(user, async tx=>{
       const locked = await loadTask(tx,p.taskId,true);
       const lease = {jobId:job.id,leaseToken:job.lease_token!};

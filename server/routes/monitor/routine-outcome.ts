@@ -43,7 +43,7 @@ export function routineOutcomes<T extends Receipt>(runs:T[]) {
     const failed=code==="backoff" && run.skipped?.behind ? failures.get(run.skipped.behind) : undefined;
     const cause=failed && issue(failed);
     const n=run.skipped?.count ?? run.errorParams?.count;
-    const count=run.status==="missed" && Number.isSafeInteger(n) && n!>0 ? n : undefined;
+    const count=run.status==="missed" && typeof n==="number" && Number.isSafeInteger(n) && n>0 ? n : undefined;
     const [label,detail]=reasons[cause ?? code];
     const message=(count ? "跳过 "+count+" 次。" : "")+detail+(cause ? reasons.backoff[1] : "");
     return {run,code,cause,count,label,message};

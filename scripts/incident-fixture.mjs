@@ -52,7 +52,8 @@ export async function watchFixture({database,scope,repo,config,page,url,collecto
     if (!collector) {
       const plan=await watch();
       assert.equal(plan.checking,false);
-      assert(Math.abs(Date.parse(plan.nextAt)-Date.now()-300000)<10000);
+      const delay=status===429 ? 900000 : 300000;
+      assert(Math.abs(Date.parse(plan.nextAt)-Date.now()-delay)<10000);
     }
     return result;
   }

@@ -797,7 +797,7 @@ describe("Kiro ACP integration",()=>{
       job:{threadId:send.thread,state:"failed",nodes:[],roots:[]}
     });
     const failed=await call();
-    expect(failed.run?.startIssue).toMatchObject({detail:expect.stringContaining("HTTP 401"),retryHint:expect.stringContaining("kiro-cli login")});
+    expect(failed.run?.startIssue).toMatchObject({code:"authentication",detail:expect.stringContaining("HTTP 401"),retryHint:expect.stringContaining("kiro-cli login")});
     expect(JSON.stringify(failed.run?.startIssue)).not.toContain("private-value");
     lines.splice(1,0,{...parent,at:2,tool:{name:"write_file",ok:true}});
     expect((await call()).run?.startIssue?.retryHint).toBeUndefined();
@@ -809,6 +809,7 @@ describe("Kiro ACP integration",()=>{
     expect(startFailure("Unauthorized: please log in",kiro)).toContain("kiro 的登录过期了。在终端运行 kiro-cli login");
     expect(startFailure("401 Incorrect API key provided",ds)).toMatch(/^DeepSeek 的 Key 用不了了.*「连接设置」换一个/);
     expect(startFailure("401",{instanceId:"openai-compat",model:"qwen-max"})).toMatch(/^模型服务的 Key/);
+    expect(startFailure("401",{instanceId:"codex",model:"default"})).toContain("重新登录 Codex");
     // K3: quota or 429/402 is said as such, never as busy.
     expect(startFailure("429 rate limit exceeded",ds)).toMatch(/^DeepSeek 的额度用完了，或者请求太频繁。过一会儿再说一次/);
     expect(startFailure("402 Insufficient Balance",ds)).toContain("额度用完了");

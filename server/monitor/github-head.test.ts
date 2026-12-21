@@ -15,6 +15,27 @@ const refs="001e# service=git-upload-pack\n0000"+packet("HEAD\0symref=HEAD:refs/
   packet("refs/heads/"+branch)+"0000";
 
 describe("GitHub public branch source",()=>{
+  it("separates quota from access failure using only bounded HTTP metadata",async()=>{
+    const now=Date.UTC(2026,1,1);
+    const clock=vi.spyOn(Date,"now").mockReturnValue(now);
+    try {
+      const failure=async (status:number,headers:Record<string,string>={})=>
+        (await readSource(headManifest(repo,branch),{},async()=>new Response("private",{status,headers}))).failure;
+      expect(await failure(403)).toEqual({kind:"access_denied",status:403});
+      expect(await failure(403,{"X-RateLimit-Remaining":"0","X-RateLimit-Reset":String(now/1000+700),"Retry-After":"600"}))
+        .toMatchObject({kind:"rate_limit",retryAt:now+700000});
+      expect(await failure(429,{"Retry-After":"invalid"})).toMatchObject({kind:"rate_limit",retryAt:now+900000});
+      expect(await failure(429,{"Retry-After":"99999999"})).toMatchObject({retryAt:now+86400000});
+      expect(await failure(503,{"Retry-After":new Date(now+600000).toUTCString()})).toMatchObject({retryAt:now+600000});
+      const {readDigest}=await import("./github-digest.ts");
+      for (const throttleHistory of [false,true]) {
+        await expect(readDigest({repo,branch,at:"09:00"},undefined,async url=>
+          throttleHistory && url.startsWith("https://github.com/") ? new Response(refs) :
+            new Response(null,{status:429,headers:{"Retry-After":"3600"}})
+        )).rejects.toMatchObject({failure:{kind:"rate_limit",status:429,retryAt:now+3600000}});
+      }
+    } finally { clock.mockRestore(); }
+  });
   it("binds an exact branch to an immutable source and strips unrelated refs",async()=>{
     const m=headManifest(repo,branch);
     expect(validateManifest(m)).toEqual({ok:true,manifest:m});

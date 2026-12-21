@@ -13,13 +13,15 @@ const line=(...parts)=>parts.filter(p=>p!==undefined && p!==null && p!==false &&
 function summary(section,r) {
   if (section==="runs") return line(r.status,r.missed_count && "跳过 "+r.missed_count+" 次",r.issue,r.routine_id);
   if (r.seq && ["turn","turns","origins","batch"].includes(section)) return line("第 "+r.seq+" 轮",r.action??r.status,
-    r.verdicts?.map(code=>verdict[code]??code).join(" → "),r.lookup_failed && "查询失败",r.elapsed_ms+" ms",r.task_id);
+    r.verdicts?.map(code=>verdict[code]??code).join(" → "),r.start_issue,r.lookup_failed && "查询失败",r.elapsed_ms+" ms",r.task_id);
   if (section==="tasks") return line(r.watching?"监控中":r.status,r.id??r.task_id,r.daily_beijing && "每天 "+r.daily_beijing,
     r.watching && r.next_at && "下次 "+time(r.next_at),r.daily_beijing && r.active_slots!=null && "有效排期 "+r.active_slots,
     r.last_ok===false && "上次执行失败",r.acceptance && "验收 "+r.acceptance);
   if (section==="polls" || section==="poll") return line(r.outcome,r.error_code,r.failure_kind,r.http_status && "HTTP "+r.http_status,
     r.retry_at && "下次重试 "+time(r.retry_at),"读取 "+r.read,"新增 "+r.emitted,r.id);
-  if (section==="audit" || section==="routing") return line(r.action,r.decision,r.outcome,r.previous_time && r.previous_time+" →",
+  if (section==="audit" || section==="routing") return line(r.action,r.decision,r.outcome,r.summary_status,
+    r.failure_kind,r.http_status && "HTTP "+r.http_status,r.retry_at && "下次重试 "+time(r.retry_at),
+    r.token_cap && "用量 "+r.tokens_used+"/"+r.token_cap,r.previous_time && r.previous_time+" →",
     r.daily_beijing,r.runs && "第 "+r.runs+" 次",r.reminder_inserted===false && "无新增提醒",r.paused===true && "已暂停",r.due && "计划 "+time(r.due),r.revision && "版本 "+r.revision);
   if (section==="jobs" || section==="evaluation" || section==="job") return line(r.kind,r.closed_unclaimed?"未领取，已关闭":r.status,
     r.error_code,r.attempts>0 && "领取 "+r.attempts+" 次",r.available_at && "排期 "+time(r.available_at),r.id);

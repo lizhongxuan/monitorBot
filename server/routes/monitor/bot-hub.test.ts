@@ -63,6 +63,16 @@ describe("Bot settings projections", () => {
     expect(result[2]).toMatchObject({ frequency: "每 1 小时", schedule: null });
     expect(result[3]).toMatchObject({ frequency: "指定时段 · 每 15 分钟", schedule: null });
     expect(result[0]?.runs).toEqual([{ state: "已完成", time: 123, result: "token=***" }]);
+    const denied={...run,id:"original",status:"failed",error:"Stopped: nobody answered the approval to use private-value"};
+    const skipped={...run,status:"missed",scheduledFor:124,skipped:{count:8,behind:"failed:original"},
+      errorParams:{why:"routines.server.part.runsFailed"}};
+    const [pending]=routineList({routines:[plan],runs:[denied,skipped]},"mine");
+    expect(pending?.lastIssue).toBe("授权超时");
+    expect(pending?.runs[0]?.result).toContain("跳过 8 次");
+    expect(JSON.stringify(pending)).not.toContain("private-value");
+    expect(routineList({routines:[plan],runs:[skipped,{...denied,botId:"other"}]},"mine")[0]?.lastIssue).toBe("连续失败");
+    expect(routineList({routines:[plan],runs:[denied,skipped,{...run,scheduledFor:125}]},"mine")[0]?.lastIssue).toBeUndefined();
+    expect(routineList({routines:[plan],runs:[{...denied,errorCode:"routines.server.signedOut"}]},"mine")[0]?.lastIssue).toBe("模型未登录");
   });
 });
 

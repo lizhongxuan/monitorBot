@@ -14,6 +14,9 @@ const turnFields=`id,seq,chat_id,created_at,updated_at,status,routing->>'action'
   routing->'invalidPlan' AS invalid_plan,routing->'rejectedPlan' AS rejected_plan,
   routing->'lookupFailed' AS lookup_failed,routing->'published' IS NOT NULL AS has_publication,
   answer IS NOT NULL AS has_answer,
+  CASE WHEN native_run->'startIssue'->>'code' IN ('authentication','quota','timeout','startup')
+    THEN native_run->'startIssue'->>'code' END AS start_issue,
+  CASE WHEN jsonb_typeof(native_run->'handled')='array' THEN jsonb_array_length(native_run->'handled') END AS handled_requests,
   ARRAY(SELECT split_part(p->>'verdict',':',1) FROM jsonb_array_elements(routing->'planner') p) AS verdicts`;
 const visibleTurns=member+" AND forgotten_at IS NULL";
 const taskFields=`id,kind,status,revision,attempt,acceptance,created_at,updated_at,holder_seq,
@@ -110,6 +113,12 @@ async function tasks(t:Trace, linked:string[]) {
   await t.read("audit",`SELECT occurred_at,action,outcome,coalesce(details->>'taskId',object_id) AS task_id,
       details->>'turnId' AS turn_id,details->>'revision' AS revision,details->>'attempt' AS attempt,
       CASE WHEN action='task.reschedule' THEN details->>'before' END AS previous_time,
+      CASE WHEN action IN ('github.digest.start','github.digest.check') THEN details->>'summaryStatus' END AS summary_status,
+      CASE WHEN action='github.digest.check' THEN details->>'failureKind' END AS failure_kind,
+      CASE WHEN action='github.digest.check' THEN details->>'retryAt' END AS retry_at,
+      CASE WHEN action='github.digest.check' THEN details->'httpStatus' END AS http_status,
+      CASE WHEN action='task.tokens.over' THEN details->'used' END AS tokens_used,
+      CASE WHEN action='task.tokens.over' THEN details->'cap' END AS token_cap,
       CASE WHEN action IN ('task.reschedule','brief.start') THEN details->>'at' END AS daily_beijing,
       details->'paused' AS paused,details->>'due' AS due,details->>'jobId' AS job_id,
       details->'runs' AS runs,details->>'reminderId' AS reminder_id,

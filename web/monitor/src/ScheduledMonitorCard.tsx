@@ -22,7 +22,7 @@ function when(at:string) {
 const types = {reminder:"每日提醒", brief:"每日简报", digest:"GitHub 提交简报"};
 export function matchesSchedule(s:ScheduledMonitor, query:string, filter:string, focus:string) {
   const status=s.paused ? "已暂停" : s.lastOk===false ? "上次未完成" : "运行中";
-  return (!focus || focus===s.id) && (!filter || filter===status || (filter==="采集异常" && s.lastOk===false)) &&
+  return (!focus || focus===s.id) && (!filter || filter===status || (filter==="采集异常" && !s.paused && s.lastOk===false)) &&
     [s.title,types[s.kind],"定时任务","每天",s.at,"北京时间","发回原对话",status].join(" ").toLowerCase().includes(query.trim().toLowerCase());
 }
 

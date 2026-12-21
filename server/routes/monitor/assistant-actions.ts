@@ -363,7 +363,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
           lines.push(no(i)+name+"的数据源未启用，请先在监控里核对。简报尚未开启。");
         } else {
           refs.push(proposal);
-          lines.push(no(i)+name+"每天 "+target.at+"（北京时间）发简报到这里，没有新提交也会告知。开启后先看最近 24 小时，由当前模型整理公开提交标题。");
+          lines.push(no(i)+name+"每天 "+target.at+"（北京时间）发简报到这里，没有新提交也会告知。首期查看最近 24 小时。模型无法安全生成摘要时，只列公开提交标题和编号。");
         }
         continue;
       }

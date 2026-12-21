@@ -6090,7 +6090,7 @@ function publicWatchExample(){
     <details class="watch-log"><summary><small>${times}</small>检查记录 ﹀</summary>
       ${interrupted?'<p>最近失败　14:05</p><p>提交变化　13:40　59fe178 → a91c3e2</p><p>13:55 起　读取中断</p><p>12:30 至 12:42　已恢复，期间的变化无法确认</p><details><summary>更早的中断记录（1）</summary><p>09:21 至 09:25　已恢复</p></details>':''}
     <details><summary>对话确认示例</summary>${btn('从确认提醒条件开始','publicWatch:draft','compact')}${branchProposalExample()}
-      <p>example/project · release 分支每天 09:00（北京时间）发简报到这里，没有新提交也会告知。开启后先看最近 24 小时，由当前模型整理公开提交标题。</p>
+      <p>example/project · release 分支每天 09:00（北京时间）发简报到这里，没有新提交也会告知。首期查看最近 24 小时。模型无法安全生成摘要时，只列公开提交标题和编号。</p>
       <button class="btn primary compact digest-confirm">${icon('clock')}开启每日简报</button>
       <details><summary>GitHub 限制公开读取时</summary>
         <p>GitHub 读取受限，简报任务还没创建。</p>

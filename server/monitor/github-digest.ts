@@ -6,7 +6,8 @@ import { randomUUID } from "node:crypto";
 import { validDailyTime } from "./clock-time.ts";
 import { headManifest, validBranch, validRepository, validSha } from "./github-head.ts";
 import { check, Conflict, pairs, probeBranch } from "./github-watch.ts";
-import { getPlugin, manifestHash, type PluginFetch } from "./plugins.ts";
+import { getPlugin, manifestHash, readFailure, type PluginFetch } from "./plugins.ts";
+import type { SourceReadFailure } from "./adapters/source/contract.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { acceptTask, enqueueWatch, type WatchState } from "./tasks.ts";
 import type { ChatReference, DigestAlternative, DigestDecision } from "../../web/monitor/src/chat-contract.ts";
@@ -16,12 +17,14 @@ type Target = { repo:string; branch:string; at:string };
 export type Digest = Target & { sha?:string; failures?:number };
 export class RestrictedRead extends Conflict {
   readonly snapshot?: {sha:string;checkedAt:string};
-  constructor(sha?:string) {
+  readonly failure?: SourceReadFailure;
+  constructor(sha?:string, failure?:SourceReadFailure) {
     super("GitHub 暂时限制了公开读取，请稍后再试。");
+    if (failure) this.failure=failure;
     if (sha) this.snapshot={sha,checkedAt:new Date().toISOString()};
   }
 }
-type Edition = { sha:string; body:string };
+type Edition = { sha:string; body:string; summaryStatus?:Awaited<ReturnType<typeof commitBrief>>["status"] };
 type CommitWindow = { sha:string; label:string; commits:{sha:string;title:string}[] };
 const DAY = 86_400_000;
 const owner = (tx:StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -47,7 +50,7 @@ export async function readDigest(target:Target, previous?:string, read:PluginFet
   const {repo,branch} = target;
   check(validRepository(repo) && validBranch(branch));
   const {trial} = await probeBranch(repo,branch,read);
-  if (trial.githubRestricted) throw new RestrictedRead();
+  if (trial.githubRestricted) throw new RestrictedRead(undefined,trial.failure);
   const sha = trial.ok && validSha(String(trial.sample[0]?.sha));
   check(sha,trial.reason || "没有读到分支记录。");
   if (previous===sha) return {sha,label:"分支与上次相同，没有新提交。",commits:[]};
@@ -57,7 +60,10 @@ export async function readDigest(target:Target, previous?:string, read:PluginFet
   const incomplete = "没有读到完整的 GitHub 提交记录，请稍后再试。";
   try {
     const res = await read(url.href,{method:"GET",redirect:"error",headers:{accept:"application/json"},signal:AbortSignal.timeout(10_000)});
-    if (res.status===403 || res.status===429) throw new RestrictedRead(sha);
+    if (res.status===403 || res.status===429) {
+      await res.body?.cancel().catch(()=>{});
+      throw new RestrictedRead(sha,readFailure(res));
+    }
     check(res.status===200,incomplete);
     const raw = await res.text();
     check(raw.length<=2_000_000,incomplete);
@@ -99,11 +105,13 @@ export async function prepareDigest(database:MonitorDatabase, user:StoreScope, o
     target:Target, previous?:string, read?:PluginFetch) {
   const {sha,label,commits}=await readDigest(target,previous,read);
   if (!commits.length) return {sha,body:label};
-  const points=origin ? await commitBrief(database,user,origin,key,commits.map(c=>c.title)).catch(()=>undefined) : undefined;
-  const summary=points?.map(p=>p.text).join("\n") ?? "未生成摘要，可直接查看提交标题。";
+  const brief=origin ? await commitBrief(database,user,origin,key,commits.map(c=>c.title)).catch(()=>undefined) : undefined;
+  const points=brief?.status==="summarized" ? brief.points : undefined;
+  const summary=points?.map(p=>p.text).join("\n") ?? (brief?.status==="tools_not_isolated"
+    ? "当前模型无法关闭工具，未生成摘要。以下为公开提交标题和编号。" : "未生成摘要，可直接查看提交标题。");
   const selected=[...new Set([...(points ?? []).map(p=>p.source-1),...commits.keys()])].slice(0,8);
   const sources=selected.map(i=>commits[i]!.title+" · "+commits[i]!.sha.slice(0,10));
-  return {sha,body:label+"\n"+summary+"\n\n"+sources.join("\n")};
+  return {sha,body:label+"\n"+summary+"\n\n"+sources.join("\n"),summaryStatus:brief?.status ?? "unavailable"};
 }
 
 async function digestProposal(tx:StoreTransaction, id:string, declining:boolean) {
@@ -255,7 +263,7 @@ export async function confirmDigest(tx:StoreTransaction, id:string, prepared?:Pr
     await save(tx,task.id,{runs:edition ? 1 : 0,digest,...(edition && {lastRunAt:now.toISOString(),lastOk:true}),
       nextAt:new Date(next).toISOString()},summary);
     await enqueueWatch(tx,{taskId:task.id,revision:1,attempt:1,holderSeq:0},next-now.getTime());
-    await appendAudit(tx,{action:"github.digest.start",objectType:"task",objectId:task.id,outcome:"SUCCEEDED",details:{...target,proposal:ref.id,first:"first" in prepared ? prepared.first : "full"}});
+    await appendAudit(tx,{action:"github.digest.start",objectType:"task",objectId:task.id,outcome:"SUCCEEDED",details:{...target,proposal:ref.id,first:"first" in prepared ? prepared.first : "full",summaryStatus:edition?.summaryStatus}});
     ref.taskId=task.id;
   }
   delete ref.limited;
@@ -267,7 +275,7 @@ export async function confirmDigest(tx:StoreTransaction, id:string, prepared?:Pr
 // Called under the same task lock and lease as the watch job. Keep the last
 // successful cursor on failure so the next edition can cover the gap.
 export async function settleDigest(tx:StoreTransaction, taskId:string, revision:number, state:WatchState,
-    result:Edition | {error:string}, now:number, jobId?:string) {
+    result:Edition | {error:string; failure?:SourceReadFailure}, now:number, jobId?:string) {
   const digest = state.digest!;
   let next = nextDigestAt(digest.at,now);
   const ok = "sha" in result && await digestEnabled(tx,digest);
@@ -276,9 +284,12 @@ export async function settleDigest(tx:StoreTransaction, taskId:string, revision:
   const summary = ok ? "每天 "+digest.at+"（北京时间）发送提交简报"
     : ("error" in result ? result.error : "数据源已停用。");
   if (!ok && failures<=2) next = Math.min(next,now+failures*15*60_000);
+  const failure="error" in result ? result.failure : undefined;
+  if (failure?.retryAt) next=Math.max(next,failure.retryAt);
   await save(tx,taskId,{runs:state.runs+1,digest:{...digest,...(sent && {sha:result.sha}),failures},
     lastRunAt:new Date(now).toISOString(),lastOk:ok,lastDetail:summary,nextAt:new Date(next).toISOString()},summary);
   await appendAudit(tx,{action:"github.digest.check",objectType:"task",objectId:taskId,outcome:ok ? "SUCCEEDED" : "FAILED",
-    details:{revision,sent,failures,jobId,due:state.nextAt,runs:state.runs+1}});
+    details:{revision,sent,failures,jobId,due:state.nextAt,runs:state.runs+1,summaryStatus:"sha" in result ? result.summaryStatus : undefined,
+      ...(failure ? {failureKind:failure.kind,httpStatus:failure.status,retryAt:new Date(next).toISOString()} : {})}});
   return next;
 }

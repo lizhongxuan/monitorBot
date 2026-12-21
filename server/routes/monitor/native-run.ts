@@ -30,7 +30,7 @@ export interface NativeRun {
   progress?: string;
   // Older saved replies contain MonitorBot's per-link annotations.
   linksAsWritten?: boolean;
-  startIssue?: { detail: string; retryHint?: string };
+  startIssue?: { detail: string; retryHint?: string; code?: "authentication" | "quota" | "timeout" | "startup" };
   // Review #2/E (real base D16): absolute file paths the owner denied on a card for this task. A later card over the
   // same path (even through cat / head / another read tool) is refused without asking again.
   deniedPaths?: string[];
@@ -747,6 +747,7 @@ export function startFailure(message:string,p:Pick<BotProfile,"instanceId"|"mode
   if(LEVEL_UNSET.test(message))return "这次没回上：kiro 刚启动，还没准备好。再说一次试试；还不行，在「Bot 设置」里把思考强度选成「默认」。";
   if(QUOTA_FAILED.test(message))
     return of+"额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。";
+  if(AUTH_FAILED.test(message) && p.instanceId==="codex") return "Codex 未通过登录验证。请先在本机重新登录 Codex，然后重试。";
   if(AUTH_FAILED.test(message))return kiro
     ? "我现在用不了模型：kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次，我接着做。"
     : of+" Key 用不了了（没填、填错或已失效）。打开「Bot 设置」，点「连接设置」换一个，再把这句说一次。";
@@ -1021,9 +1022,11 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       (reason.startsWith("本机助手服务报错")?"无法启动模型":reason);
     const retryHint = !safeToRetry || LEVEL_UNSET.test(failure) || QUOTA_FAILED.test(failure) ? undefined
       : AUTH_FAILED.test(failure) ? kiro ? "Kiro 登录已过期。请在终端运行 kiro-cli login，登录后回复「重试」。"
+        : p.instanceId==="codex" ? "请在本机重新登录 Codex，登录后回复「重试」。"
         : service+" 的 API Key 无法使用。请在连接设置里更新，再回复「重试」。"
       : START_TIMEOUT.test(failure) ? "模型启动超时。回复「重试」，我会接着查。" : undefined;
-    run.startIssue=retryHint ? {detail,retryHint} : {detail};
+    run.startIssue={detail,...(retryHint ? {retryHint} : {}),code:QUOTA_FAILED.test(failure) ? "quota"
+      : AUTH_FAILED.test(failure) ? "authentication" : START_TIMEOUT.test(failure) ? "timeout" : "startup"};
     return {...partial,status:"FAILED",answer:startFailure(failure,p)};
   }
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
