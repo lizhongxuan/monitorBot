@@ -405,3 +405,156 @@ export const chatApi = {
   },
   task: (id: string) => request<ChatTask>(chatPath + "/tasks/" + encodeURIComponent(id)),
 };
+
+export type OwnerConstraintKind =
+  | "no_remind"
+  | "no_suggest"
+  | "no_execute"
+  | "stop_check"
+  | "stop_follow"
+  | "no_store_category";
+
+export type OwnerConstraintScopeType =
+  | "global"
+  | "project"
+  | "task"
+  | "local_case"
+  | "topic";
+
+export type OwnerConstraintStatus = "active" | "revoked" | "expired";
+
+export interface OwnerConstraintItem {
+  id: string;
+  kind: OwnerConstraintKind;
+  scopeType: OwnerConstraintScopeType;
+  scopeRef: string;
+  subject: string;
+  quote: string;
+  chatId?: string | null;
+  turnId?: string | null;
+  expiresAt: string | null;
+  exceptionOnceRef?: string | null;
+  exceptionOnceUsedAt?: string | null;
+  status: OwnerConstraintStatus;
+  version: number;
+  revokedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MemoryExposureTargetType = "chat_turn" | "task_attempt" | "local_case";
+
+export interface MemoryExposureEntry {
+  id: string;
+  topic?: string;
+  category?: "fact" | "preference" | "decision" | "inference";
+  version?: number;
+  project?: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface MemoryExposureRecord {
+  id: string;
+  targetType: MemoryExposureTargetType;
+  targetId: string;
+  revision: number;
+  memoryEpoch: number;
+  candidates: MemoryExposureEntry[];
+  injected: MemoryExposureEntry[];
+  cited: MemoryExposureEntry[];
+  createdAt: string;
+}
+
+export interface TodayAttentionDecision {
+  id: string;
+  task_id: string;
+  task_revision: number;
+  action: string;
+  state: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface TodayAttentionDeadline {
+  id: string;
+  chat_id: string;
+  state: string;
+  due_at: string | null;
+  until_at: string | null;
+  next_at: string | null;
+  problem: string | null;
+}
+
+export interface TodayAttentionCandidate {
+  id: string;
+  source_kind: string;
+  account_ref: string;
+  external_id: string;
+  sender_id: string;
+  sender_name: string;
+  is_owner: boolean;
+  raw_ref: string;
+  raw_excerpt: string;
+  model_reason: string | null;
+  user_corrected: boolean;
+  source_at: string | null;
+  created_at: string;
+}
+
+export interface TodayAttentionCoverageGap {
+  grant_id: string;
+  account_ref: string;
+  resource_id: string;
+  last_status: "partial_page" | "disconnected" | "unauthorized";
+  last_checked_at: string | null;
+  last_error: string | null;
+}
+
+export interface TodayAttentionView {
+  decisions: TodayAttentionDecision[];
+  deadlines: TodayAttentionDeadline[];
+  candidates: TodayAttentionCandidate[];
+  coverageGaps: TodayAttentionCoverageGap[];
+}
+
+export async function listOwnerConstraints(options?: MonitorRequestOptions): Promise<OwnerConstraintItem[]> {
+  const res = await request<
+    OwnerConstraintItem[] | { items?: OwnerConstraintItem[]; constraints?: OwnerConstraintItem[] }
+  >("/api/monitor/constraints", options);
+  if (Array.isArray(res)) return res;
+  if (res && typeof res === "object") {
+    if (Array.isArray(res.items)) return res.items;
+    if (Array.isArray(res.constraints)) return res.constraints;
+  }
+  return [];
+}
+
+export async function revokeOwnerConstraint(id: string, options?: MonitorRequestOptions): Promise<void> {
+  await request<unknown>("/api/monitor/constraints/" + encodeURIComponent(id) + "/revoke", {
+    ...options,
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export async function getMemoryExposures(
+  targetType: MemoryExposureTargetType,
+  targetId: string,
+  options?: MonitorRequestOptions,
+): Promise<MemoryExposureRecord[]> {
+  const query = new URLSearchParams({ targetType, targetId });
+  const res = await request<
+    MemoryExposureRecord[] | { items?: MemoryExposureRecord[]; exposures?: MemoryExposureRecord[] }
+  >("/api/monitor/memory/exposures?" + query.toString(), options);
+  if (Array.isArray(res)) return res;
+  if (res && typeof res === "object") {
+    if (Array.isArray(res.items)) return res.items;
+    if (Array.isArray(res.exposures)) return res.exposures;
+  }
+  return [];
+}
+
+export function getTodayAttention(options?: MonitorRequestOptions): Promise<TodayAttentionView> {
+  return request<TodayAttentionView>("/api/monitor/today-attention", options);
+}

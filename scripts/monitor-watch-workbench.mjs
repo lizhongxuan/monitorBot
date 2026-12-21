@@ -58,6 +58,16 @@ try {
   await shot("pending");
   await page.goto(url + "/#monitors/requests");
   await page.locator(".request-row").getByText("尚未开始").waitFor();
+  const tabButton=name=>page.getByRole("button",{name,exact:true});
+  await tabButton("搜索与筛选需求").click();
+  await page.getByLabel("需求状态").selectOption({label:"尚未开始"});
+  await page.getByLabel("搜索需求").fill("默认分支");
+  await tabButton("查看对话记录").click();
+  await page.locator(".conversation-panel").waitFor();
+  await tabButton("收起对话").click();
+  await page.getByLabel("搜索需求").press("Escape");
+  assert.equal(await page.locator(".monitor-search").count(),0);
+  await shot("request-watch");
   await page.getByRole("button",{name:"查看监控",exact:true}).click();
   await button("允许采集并开始监控").waitFor();
   const source = headManifest(repo).id;
@@ -129,6 +139,21 @@ try {
   const versionButtons = card.getByRole("button",{name:"创建新版本"});
   await versionButtons.nth(1).waitFor();
   assert.equal(await versionButtons.count(),2);
+  for(const kind of ["提醒条件","采集方式"]){
+    const version=card.locator(".watch-versions > div").filter({hasText:kind});
+    await version.getByRole("button",{name:"创建新版本"}).click();
+    const json=version.getByLabel(/定义 JSON/);
+    const original=await json.inputValue();
+    await json.fill("{");
+    await version.getByRole("alert").waitFor();
+    assert(await version.getByRole("button",{name:"保存为待审核新版本"}).isDisabled());
+    await json.fill(original);
+    if(kind==="提醒条件"){
+      await version.getByText("通知策略（JSON）").click();
+      await version.getByLabel("通知策略 JSON").waitFor();
+    }
+    await version.getByRole("button",{name:"取消"}).click();
+  }
   await card.getByText("版本与高级设置",{exact:true}).click();
   await button("暂停监控").click();
   await state("已暂停");
@@ -330,6 +355,21 @@ try {
   assert.equal(await page.locator(".daily-watch").count(),5);
   assert.equal(await pager.getByRole("button").count(),0);
   console.log("PASS remove, keep, Escape, paired retirement, retained delivery, last page clamps after deletion, reload");
+  const other="example/decline";
+  await seedWatch(database,scope,other);
+  await page.reload();
+  await tabButton("搜索与筛选监控").click();
+  await search.fill(other);
+  const pending=page.getByRole("article",{name:other,exact:true});
+  await pending.getByText("检查记录",{exact:true}).click();
+  await pending.getByRole("button",{name:"退回并保持关闭"}).click();
+  await pending.getByText("已退回",{exact:true}).first().waitFor();
+  await page.reload();
+  await tabButton("搜索与筛选监控").click();
+  await page.getByLabel("监控状态",{exact:true}).selectOption({label:"已退回"});
+  await pending.waitFor();
+  assert.equal(await pending.getByRole("button",{name:"恢复监控"}).count(),0);
+  console.log("PASS linked request, matching status, version validation, decline and reload");
   assert.deepEqual(errors,[]);
   console.log("PASS: settings and monitor share one decision, branch validation and switch, filter and Escape, direct link, reload, scheduled first read, live evidence, failed read, pause/resume and automatic recovery, baseline deep link, reminder, quoted check after immediate reload, comparison, 360 dark");
 } finally {

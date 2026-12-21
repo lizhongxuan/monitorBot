@@ -851,8 +851,6 @@
     color: #8f9aad;
   }
   /* styles.css */
-  :root .request-row,
-  :root .gap-row,
   :root .event-row {
     border-bottom: 1px solid #2b3035;
   }
@@ -915,10 +913,6 @@
   }
   /* styles.css */
   :root .gap-details b {
-    color: #8f9aad;
-  }
-  /* styles.css */
-  :root .gap-row .record-main > small {
     color: #8f9aad;
   }
   /* styles.css */

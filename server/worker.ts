@@ -85,9 +85,10 @@ import { PATROL_REMAP, PATROL_RUN, enqueuePatrol, runPatrol } from "./monitor/pa
 import { runFieldRemap, verifyRemapRead } from "./monitor/field-remap.ts";
 import { collectorCadence } from "./monitor/settings.ts";
 import { memberPluginSource, type PluginFetch } from "./monitor/plugins.ts";
-import { channelPass, coalesced, listenChannelWake } from "./monitor/channels.ts";
-import { ownerScope } from "./monitor/member-scope.ts";
+import { channelPass, coalesced, inspectChannelSendReceipt, listenChannelWake, type ChannelReceiptLookupFn } from "./monitor/channels.ts";
+import { memberScopes, ownerScope } from "./monitor/member-scope.ts";
 import { settingNumber } from "./monitor/settings.ts";
+import { findStalledCommitments, reconcileCommitmentsOnRestart } from "./monitor/task-commitments.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -4489,13 +4490,49 @@ export async function ownerLimit(database: MonitorDatabase, scope: StoreScope, c
   return owner ? database.transaction(owner, (tx) => settingNumber(tx, key)) : undefined;
 }
 
+/** OPT-04: Periodically inspect UNKNOWN channel sends when a receipt lookup is configured. Never auto-resends. */
+export async function sweepUnknownChannelSends(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  lookupFn?: ChannelReceiptLookupFn,
+): Promise<number> {
+  if (!lookupFn) return 0;
+  const targets = scope.userId === "system:monitor-worker" ? await memberScopes(database, scope) : [scope];
+  let inspected = 0;
+  for (const member of targets) {
+    const rows = await database.transaction(member, async (tx) => (await tx.query<{ id: string }>(
+      `SELECT id FROM monitor_channel_sends
+        WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
+          AND outcome = 'UNKNOWN'
+          AND (receipt_checked_at IS NULL OR receipt_checked_at < clock_timestamp() - interval '60 seconds')
+        ORDER BY created_at ASC
+        LIMIT 20`,
+      [member.organizationId, member.projectId, member.userId],
+    )).rows);
+    for (const row of rows) {
+      const res = await inspectChannelSendReceipt(database, member, row.id, lookupFn);
+      if (res.inspected) inspected += 1;
+    }
+  }
+  return inspected;
+}
+
 /** The worker's sweep for one project: the patrol slot (owner's interval), then each member's channel relay and sends. */
-export async function sweepProject(database: MonitorDatabase, scope: StoreScope, config: Pick<AppConfig, "localTaskOrigin" | "sessionSecret">, now = new Date()) {
+export async function sweepProject(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  config: Pick<AppConfig, "localTaskOrigin" | "sessionSecret">,
+  now = new Date(),
+  channelReceiptLookup?: ChannelReceiptLookupFn,
+) {
   const interval = await ownerLimit(database, scope, config, "patrol.interval_seconds");
   // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
   await database.transaction(scope, (tx) => enqueuePatrol(tx, now, interval));
   // D9: what the server's notice paths told goes out to the member's channels (飞书) here; nothing else sends to them.
   await channelPass(database, scope, config.sessionSecret);
+  if (channelReceiptLookup) {
+    await sweepUnknownChannelSends(database, scope, channelReceiptLookup);
+  }
 }
 
 async function run(): Promise<void> {
@@ -4549,10 +4586,36 @@ async function run(): Promise<void> {
   // B3: task sends touch their job every few seconds, so a crashed send is
   // found within SUBMIT_STALE_MS, checked on the task loop, not after a minute.
   const taskSweep = async () => {
-    for (const scope of scopes) await reconcileInterruptedTaskDispatches(database, scope, SUBMIT_STALE_MS);
+    for (const scope of scopes) {
+      await reconcileInterruptedTaskDispatches(database, scope, SUBMIT_STALE_MS);
+      // OPT-03: detect stalled task commitments per member without crashing the sweep loop.
+      try {
+        const members = await memberScopes(database, scope);
+        for (const member of members) {
+          const stalled = await database.transaction(member, (tx) =>
+            findStalledCommitments(tx, member, new Date(), SUBMIT_STALE_MS));
+          if (stalled.length > 0) {
+            process.stderr.write(`stalled commitments detected (${stalled.length}) for member ${member.userId}\n`);
+          }
+        }
+      } catch (error: unknown) {
+        process.stderr.write(`stalled commitment sweep failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);
+      }
+    }
   };
   // PA-18: record in-flight work and cursors before any loop claims a job.
   process.stdout.write(`monitor worker startup check ${JSON.stringify(await runStartupChecks(database, scopes))}\n`);
+  // OPT-03: reconcile expired & in-flight task commitments on worker startup (safe per scope).
+  for (const scope of scopes) {
+    try {
+      const members = await memberScopes(database, scope);
+      for (const member of members) {
+        await database.transaction(member, (tx) => reconcileCommitmentsOnRestart(tx, member));
+      }
+    } catch (error: unknown) {
+      process.stderr.write(`commitment restart reconciliation failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);
+    }
+  }
   process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} configured project scopes\n`);
   let stopping = false;
   const schedulerKey = process.env.MONITOR_WORKER_SCHEDULER_KEY ?? "monitor-worker-default";

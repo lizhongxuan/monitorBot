@@ -6,7 +6,8 @@ import { growthDirectory } from "../growth.ts";
 import { verifiedBlockerSql } from "../ledger/report.ts";
 import { localScope } from "../personal.ts";
 import type { MonitorDatabase } from "../store/database.ts";
-import type { StoreTransaction } from "../store/types.ts";
+import type { StoreScope, StoreTransaction } from "../store/types.ts";
+import { recordRepeatedOmission } from "../improvement-loop.ts";
 
 // A developer-facing projection, never an instruction for an executor. Only
 // allow-listed labels, counts and dates cross the filesystem boundary.
@@ -228,12 +229,59 @@ export async function publishReview(root: string, body: string) {
   }
 }
 
+async function recordObservedOmissions(
+  tx: StoreTransaction,
+  scope: StoreScope,
+  rows: readonly Observation[],
+): Promise<void> {
+  const grouped = new Map<string, { topic: Topic; attempts: Set<string>; tasks: Set<string>; lastDay: string }>();
+  for (const row of rows) {
+    const attempt = `${row.task}/${row.revision}/${row.attempt}`;
+    for (const item of row.items) {
+      const topic = keys.get(item) ?? "other";
+      const defectKey = keys.has(item) ? `check_omission:${item}` : "check_omission:other";
+      const entry = grouped.get(defectKey) ?? {
+        topic,
+        attempts: new Set<string>(),
+        tasks: new Set<string>(),
+        lastDay: "",
+      };
+      entry.attempts.add(attempt);
+      entry.tasks.add(row.task);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.day > entry.lastDay) entry.lastDay = row.day;
+      grouped.set(defectKey, entry);
+    }
+  }
+  for (const [defectKey, entry] of grouped) {
+    if (entry.attempts.size < 2) continue;
+    try {
+      await tx.query("SAVEPOINT mechanism_review_omission");
+      await recordRepeatedOmission(tx, scope, {
+        defectKey,
+        scopeRef: "mechanism_review",
+        reproSample: {
+          topic: entry.topic,
+          label: topics[entry.topic][0],
+          attempts: entry.attempts.size,
+          tasks: entry.tasks.size,
+          lastDay: entry.lastDay || null,
+        },
+      });
+      await tx.query("RELEASE SAVEPOINT mechanism_review_omission");
+    } catch {
+      await tx.query("ROLLBACK TO SAVEPOINT mechanism_review_omission").catch(() => undefined);
+    }
+  }
+}
+
 export async function refreshReview(database: MonitorDatabase, config: Pick<AppConfig, "personal" | "learning">) {
   if (!config.personal || config.learning === false) return;
   const root = growthDirectory(config.personal);
-  await database.transaction(localScope(config.personal), async (tx) => {
+  const scope = localScope(config.personal);
+  await database.transaction(scope, async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["review:" + config.personal]);
     const rows = await observations(tx);
+    await recordObservedOmissions(tx, scope, rows);
     await publishReview(root, renderReview(rows));
   });
 }

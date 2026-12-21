@@ -21,6 +21,7 @@ import { registerLineERoutes } from "./line-e.ts";
 import { registerToolGatewayRoutes } from "./tool-mcp.ts";
 import { registerToolAdminRoutes } from "./tool-admin.ts";
 import { registerMySettingsRoutes } from "./my-settings.ts";
+import { registerProactivityRoutes } from "./proactivity.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -50,4 +51,6 @@ export async function registerMonitorRoutes(
   await registerToolAdminRoutes(app, deps);
   // D8-D10: 「我的设置」, moni's asks, plugins and the tool switch (owner only).
   await registerMySettingsRoutes(app, deps);
+  // P1 & P2 proactivity capabilities (constraints, commitments, explain-judgment, experts, delivery-graph, item-sync, attention/inbox, impact-graph, defects).
+  await registerProactivityRoutes(app, deps);
 }

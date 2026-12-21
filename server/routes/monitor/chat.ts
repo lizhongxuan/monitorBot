@@ -57,6 +57,15 @@ import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { checkedChatReply, withReplyFacts } from "../../monitor/reply-facts.ts";
 import { ownerCard } from "../../monitor/memory/owner-memory.ts";
+import { currentMemoryEpoch, recordMemoryExposure } from "../../monitor/memory/memory-provenance.ts";
+import {
+  grantOnceException,
+  listActiveConstraints,
+  recordConstraint,
+  type OwnerConstraintView,
+} from "../../monitor/owner-constraints.ts";
+import { validateScopedToolCall } from "../../monitor/item-sync.ts";
+import type { Choice } from "./turn-decision.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 import { handoverPieces, knownProjects, projectOf, recordSources, taskSources, withHanded } from "../../monitor/provenance.ts";
 import { childRequestId, fixChildren } from "../../monitor/dispatch-keys.ts";
@@ -293,7 +302,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       FROM monitor_local_events l JOIN monitor_local_cases c
         ON (l.organization_id,l.project_id,l.user_id,l.case_id)=(c.organization_id,c.project_id,c.user_id,c.id)
       WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.chat_id=$4
-        AND l.turn_id IS NULL AND (l.file_id IS NOT NULL OR l.notice IS NOT NULL)
+        AND l.turn_id IS NULL AND l.superseded_at IS NULL AND (l.file_id IS NOT NULL OR l.notice IS NOT NULL)
     ), events AS (
       -- Page by publication, not by the user turn which started a response.
       -- The stable event id doubles as the client's history merge anchor.
@@ -919,14 +928,137 @@ const FORGOTTEN_NOTE = "已忘掉的别用以前的说法，也别复述。";
  * only when this thread has not had this card yet: its digest is kept on the turn, as the scripted path keeps its own.
  * R0d: this path carried every general preference on every turn, never a project's. A saving turn keeps its hint.
  */
+export type ConstraintChoiceResult =
+  | {
+      action: "constrain";
+      saved: boolean;
+      constraints: OwnerConstraintView[];
+      errors: string[];
+      answer: string;
+    }
+  | {
+      action: "allow_once";
+      granted: boolean;
+      constraints: OwnerConstraintView[];
+      answer: string;
+    };
+
+/**
+ * OPT-01: Transactional write path for structured owner prohibitions (`constrain`)
+ * and one-off exceptions (`allow_once`). Never claims "已记住" when persistence or
+ * read-back verification fails.
+ */
+export async function applyOwnerConstraintChoice(
+  tx: StoreTransaction,
+  choice: Extract<Choice, { action: "constrain" | "allow_once" }>,
+  ctx: { chatId?: string; turnId?: string; now?: Date } = {},
+): Promise<ConstraintChoiceResult> {
+  if (choice.action === "constrain") {
+    const savedConstraints: OwnerConstraintView[] = [];
+    const errors: string[] = [];
+    for (const item of choice.constraints) {
+      const res = await recordConstraint(tx, tx.scope, {
+        kind: item.kind,
+        scopeType: item.scopeType,
+        ...(item.scopeRef !== undefined ? { scopeRef: item.scopeRef } : {}),
+        subject: item.subject,
+        quote: item.quote,
+        chatId: ctx.chatId ?? null,
+        turnId: ctx.turnId ?? null,
+        ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
+      });
+      if (res.saved) savedConstraints.push(res.constraint);
+      else errors.push(res.error);
+    }
+    if (errors.length > 0) {
+      return {
+        action: "constrain",
+        saved: false,
+        constraints: savedConstraints,
+        errors,
+        answer: `这条限制保存未核实（${errors.join("；")}），我不能声称已经记住；在确认保存前，相关主动提醒和建议会先暂停。`,
+      };
+    }
+    const subjects = savedConstraints.map(c => c.subject).join("、");
+    return {
+      action: "constrain",
+      saved: true,
+      constraints: savedConstraints,
+      errors: [],
+      answer: `已记住你的限制：${subjects}。后续会按此执行，你随时可以撤回。`,
+    };
+  }
+
+  const now = ctx.now ?? new Date();
+  let active = await listActiveConstraints(tx, tx.scope, {
+    ...(choice.scopeRef ? { scopeRef: choice.scopeRef } : {}),
+    now,
+  });
+  let matched = active.filter(
+    c => c.subject === choice.subject || (choice.scopeRef ? c.scopeRef === choice.scopeRef : false),
+  );
+  if (!matched.length && choice.scopeRef) {
+    active = await listActiveConstraints(tx, tx.scope, { now });
+    matched = active.filter(c => c.subject === choice.subject || c.scopeRef === choice.subject);
+  }
+  const ref = choice.exceptionRef ?? ctx.turnId ?? randomUUID();
+  const granted: OwnerConstraintView[] = [];
+  for (const constraint of matched) {
+    const updated = await grantOnceException(tx, tx.scope, constraint.id, ref);
+    if (updated) granted.push(updated);
+  }
+  if (!granted.length) {
+    return {
+      action: "allow_once",
+      granted: false,
+      constraints: [],
+      answer: `当前没有生效中的「${choice.subject}」限制，无需添加一次性例外。`,
+    };
+  }
+  return {
+    action: "allow_once",
+    granted: true,
+    constraints: granted,
+    answer: `已为「${choice.subject}」放行这一次；长期限制仍然有效。`,
+  };
+}
+
 export async function mainBotMessage(tx: StoreTransaction, turnId: string, thread: string | null, message: string, preference: boolean): Promise<string> {
   const said = (await tx.query<{ message: string; chat_id: string }>(`SELECT message,chat_id FROM monitor_chat_turns WHERE ${scoped} AND id=$4`,
     [...owner(tx), turnId])).rows[0];
-  const card = await ownerCard(tx, { project: projectOf([said?.message ?? message], await knownProjects(tx)).project });
+  const project = projectOf([said?.message ?? message], await knownProjects(tx)).project;
+  const card = await ownerCard(tx, { project });
   const last = thread && said ? (await tx.query<{ preferences_digest: string }>(`SELECT preferences_digest FROM monitor_chat_turns
     WHERE ${scoped} AND chat_id=$4 AND id<>$5 AND preferences_digest IS NOT NULL AND status<>'FAILED' ORDER BY seq DESC LIMIT 1`,
     [...owner(tx), said.chat_id, turnId])).rows[0]?.preferences_digest : undefined;
   await tx.query(`UPDATE monitor_chat_turns SET preferences_digest=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), turnId, card.digest]);
+  // OPT-10: record memory exposure (candidates vs actually injected) for this chat turn.
+  try {
+    await tx.query("SAVEPOINT memory_exposure_audit");
+    const prefs = await preferencesFor(tx, project);
+    const epoch = await currentMemoryEpoch(tx, tx.scope);
+    const candidates = prefs.map(p => ({ id: p.id, topic: p.topic, project: p.project }));
+    const injectedTopics = new Set(card.card.偏好.map(([topic]) => topic));
+    const injectedFocus = new Set(card.card.关注);
+    const injected = last === card.digest
+      ? []
+      : prefs
+          .filter(p => (p.kind === "name" && Boolean(card.card.主人的称呼))
+            || (p.kind === "preference" && injectedTopics.has(p.topic))
+            || (p.kind === "focus" && injectedFocus.has(p.topic)))
+          .map(p => ({ id: p.id, topic: p.topic, project: p.project }));
+    await recordMemoryExposure(tx, tx.scope, {
+      targetType: "chat_turn",
+      targetId: turnId,
+      memoryEpoch: epoch,
+      candidates,
+      injected,
+      cited: [],
+    });
+    await tx.query("RELEASE SAVEPOINT memory_exposure_audit");
+  } catch {
+    await tx.query("ROLLBACK TO SAVEPOINT memory_exposure_audit").catch(() => undefined);
+  }
   const carried = last === card.digest ? message
     : `${message}\n\n${last !== undefined ? CARD_CHANGED : ""}${card.text}${card.card.已忘掉.length ? "\n" + FORGOTTEN_NOTE : ""}`;
   return preference ? carried + "\n\n" + PREFERENCE_HINT : carried;
@@ -1064,7 +1196,7 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
   // grant allows only its named reads. Re-check it at each permission card, never "always".
   const current = out.profile as Binding | undefined;
   const apps = current?.main?.apps;
-  const authorize = async ({tool}:{tool:string}) => {
+  const authorize = async ({tool,input}:{tool:string;input?:string}) => {
     const read = appRead(tool,apps);
     if (!read) return false;
     const origin = config.localTaskOrigin;
@@ -1074,6 +1206,41 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     if (!appRead(tool,grantedApps(servers,current.id))) return "skip" as const;
     return database.transaction(storeScope(actor),async tx=>{
       if (await mainBotId(tx,origin)!==current.id) return "skip" as const;
+      // OPT-13: when a single-item resource sync grant is active for this member + service,
+      // enforce strict single-item tool & parameter isolation (deny broad listing / sibling reads).
+      const activeGrants = (await tx.query<{ id: string; account_ref: string }>(
+        `SELECT id, account_ref FROM monitor_resource_sync_grants
+          WHERE ${scoped} AND app_slug=$4 AND revoked_at IS NULL AND expires_at > clock_timestamp()
+          ORDER BY created_at DESC`,
+        [...owner(tx), read.slug],
+      )).rows;
+      if (activeGrants.length > 0) {
+        let parsedInput: Record<string, unknown> | null = null;
+        if (typeof input === "string" && input.trim()) {
+          try {
+            const parsed: unknown = JSON.parse(input);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              parsedInput = parsed as Record<string, unknown>;
+            }
+          } catch {
+            parsedInput = null;
+          }
+        }
+        let scopedAllowed = false;
+        for (const grant of activeGrants) {
+          const check = await validateScopedToolCall(tx, tx.scope, {
+            grantId: grant.id,
+            tool,
+            input: parsedInput,
+            currentAccountRef: grant.account_ref,
+          });
+          if (check.ok) {
+            scopedAllowed = true;
+            break;
+          }
+        }
+        if (!scopedAllowed) return "skip" as const;
+      }
       await appendAudit(tx,actor,{action:"bot.connectors.read",objectType:"assistant",objectId:"main",outcome:"ALLOWED",
         details:{service:read.slug,tool:read.action,turnId:out.turnId}});
       return true;

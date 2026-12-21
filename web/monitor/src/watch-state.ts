@@ -25,8 +25,8 @@ export function watchState(w: GithubWatch, gaps?: ReadGap[]) {
 
 function collectionState(w: GithubWatch) {
   if (w.rule === "REJECTED" || w.collection === "REJECTED") return {title:"已退回",tone:"quiet",note:"当前版本未启用。"};
-  if (!w.collecting && w.paused) return {title: "已暂停", tone: "quiet", note: w.ready
-    ? "暂停期间不检查。恢复后会沿用上次记录。" : "数据源不可用，请在设置中确认 GitHub 访问权限后再恢复。"};
+  if (!w.collecting && w.paused) return {title: "已暂停", tone: "quiet",
+    note: w.ready ? "" : "数据源不可用，请在设置中确认 GitHub 访问权限后再恢复。"};
   if (!w.ready) return { title: "数据源不可用", tone: "error", note: "请在设置中核对 GitHub 数据源和授权，暂时无法确认最新提交。" };
   if (!w.collecting) {
     const note = w.rule === "PENDING" ? "请先确认提醒条件。确认后还需单独允许定时读取。"

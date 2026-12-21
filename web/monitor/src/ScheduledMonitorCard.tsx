@@ -50,10 +50,10 @@ export function ScheduledMonitorCard({schedule:s, disabled, change}:{
       <summary>
         <span className="watch-times">
           {s.lastRunAt && <span data-failed={s.lastOk===false || undefined}>{s.lastOk===false ? "上次未完成" : "上次执行"} {when(s.lastRunAt)}</span>}
-          {s.paused ? <span>恢复后按原计划执行</span> :
-            s.nextAt ? <span>下次执行 {Date.parse(s.nextAt)<=Date.now() ? "等待执行" : when(s.nextAt)}</span> : <span>下次执行时间待确认</span>}
+          {!s.paused && (
+            s.nextAt ? <span>下次执行 {Date.parse(s.nextAt)<=Date.now() ? "等待执行" : when(s.nextAt)}</span> : <span>下次执行时间待确认</span>)}
         </span>
-        <span className="watch-disclosure"><span>管理</span><Glyph name="right"/></span>
+        <span className="watch-disclosure"><span>修改时间</span><Glyph name="right"/></span>
       </summary>
       <div className="watch-log">
         <p>定时任务 · 结果发回原对话</p>
@@ -137,8 +137,8 @@ export function RoutineMonitorCard({routine:r, disabled, change}:{
     <div className="watch-history routine-footer">
       <span className="watch-times">{r.next && r.enabled && !r.held ? <>下次执行 <time dateTime={new Date(r.next).toISOString()}>
         {new Date(r.next).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}
-      </time></> : r.held ? "服务已暂停计划" : r.enabled ? "下次时间待确认" : "已暂停后续执行"}</span>
-      <a className="text-link" href={mineHash("routines",r.id)} aria-label="管理与运行记录">管理<Glyph name="right"/></a>
+      </time></> : r.held ? "服务已暂停计划" : r.enabled ? "下次时间待确认" : null}</span>
+      <a className="text-link" href={mineHash("routines",r.id)} aria-label="管理与运行记录">管理与记录<Glyph name="right"/></a>
     </div>
   </article>;
 }

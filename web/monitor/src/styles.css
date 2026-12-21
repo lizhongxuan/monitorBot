@@ -79,9 +79,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .empty-state p { max-width: 440px; margin: 6px 0 0; color: #657289; font-size: 13px; line-height: 1.55; }
 
 .record-list { display: flex; flex-direction: column; }
-.request-row, .gap-row, .event-row { display: flex; align-items: center; gap: 14px; padding: 15px 1px; border-bottom: 1px solid #eef1f4; }
-.request-row:first-child, .gap-row:first-child, .event-row:first-child { padding-top: 4px; }
-.request-row:last-child, .gap-row:last-child, .event-row:last-child { border-bottom: 0; padding-bottom: 4px; }
+.event-row { display: flex; align-items: center; gap: 14px; padding: 15px 1px; border-bottom: 1px solid #eef1f4; }
+.event-row:first-child { padding-top: 4px; }
+.event-row:last-child { border-bottom: 0; padding-bottom: 4px; }
 .record-main { flex: 1; min-width: 0; }
 .record-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .record-title-line h3 { margin: 0; color: #2d3a4e; font-size: 14px; font-weight: 700; }
@@ -102,7 +102,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .gap-details { display: flex; flex-wrap: wrap; gap: 7px 18px; margin: 8px 0; }
 .gap-details span { color: #657289; font-size: 12px; }
 .gap-details b { color: #657289; margin-right: 5px; font-weight: 500; }
-.gap-row .record-main > small { color: #657289; font-size: 12px; }
 
 .request-form label { display: block; color: #647183; font-size: 13px; font-weight: 600; }
 
@@ -380,8 +379,8 @@ dialog.detail-drawer { margin: 0 0 0 auto; max-height: 100dvh; max-width: 100%; 
   .overview-stats button:nth-child(3)::before { display: none; }
   .overview-stats button:nth-child(n+3) { border-top: 1px solid var(--edge); }
   .panel { padding: 14px; }
-  .event-row, .request-row, .gap-row { flex-wrap: wrap; gap: 10px; align-items: flex-start; }
-  .event-row .record-main, .request-row .record-main { order: -1; flex: 1 1 100%; }
+  .event-row { flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+  .event-row .record-main { order: -1; flex: 1 1 100%; }
   .event-row > button { margin-left: auto; }
   .list-filters button { padding: 7px; }
   .list-filters { gap: 2px; }

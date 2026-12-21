@@ -41,7 +41,7 @@ try {
     "monitors/rules": ".sheet-content .ux-start",
     "monitors/requests": ".sheet-content .ux-start",
     "monitors/gaps": ".sheet-content .ux-start",
-    "monitors/catalog": ".source-reason",
+    "monitors/catalog": ".capability-row",
     "health/overview": ".hp-summary",
     "health/notifications": ".sheet-content .ux-start",
     "health/audit": ".audit-list",
@@ -64,6 +64,11 @@ try {
       await page.goto(url+"/#"+route);
       await page.waitForFunction(()=>!document.querySelector("main button[aria-label='刷新数据']:disabled"));
       await page.locator(ready).first().waitFor();
+      if(route==="monitors/catalog"){
+        const source=page.locator(".capability-row").filter({has:page.locator(".source-reason")}).first();
+        await source.locator("summary").click();
+        await source.locator(".source-reason").waitFor();
+      }
       await page.evaluate(() => document.fonts.ready);
       const report=await page.evaluate(()=>{
         const nodes = [...document.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea, summary, [role=button]')].filter(e=>e.checkVisibility() && e.getBoundingClientRect().width);

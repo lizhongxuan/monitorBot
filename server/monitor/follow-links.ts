@@ -7,7 +7,15 @@ import { acceptedDir, readKept } from "./managed-bots/acceptance.ts";
 import { readResultBytes } from "./task-files.ts";
 import { redactSecrets } from "../routes/monitor/shared.ts";
 import { appendAudit } from "./store/repositories.ts";
-import type { StoreTransaction } from "./store/types.ts";
+import type { StoreScope, StoreTransaction } from "./store/types.ts";
+import {
+  propagateFactChange,
+  registerImpactLink,
+  type FactPropagationResult,
+  type ImpactLink,
+  type PropagateFactChangeInput,
+  type RegisterImpactLinkInput,
+} from "./impact-graph.ts";
 import type { ReminderView } from "../../web/monitor/src/reminder-contract.ts";
 import type { TaskFollowView } from "../../web/monitor/src/task-contract.ts";
 
@@ -636,4 +644,31 @@ export async function endWatchIfDue(tx: StoreTransaction, taskId: string): Promi
     [...keys, taskId, WATCH_ENDED]);
   if (ended.rowCount) await appendAudit(tx, { action: "task.watch.ended", objectType: "task", objectId: taskId, outcome: "SUCCEEDED", details: { reason: "deadline" } });
   return true;
+}
+
+export { registerImpactLink };
+
+/**
+ * Shared entry point connecting follow-links and the cascading impact graph.
+ * Optionally registers impact links before propagating a fact change within member RLS scope.
+ */
+export async function propagateFollowFactChange(
+  tx: StoreTransaction,
+  scope: StoreScope,
+  input: PropagateFactChangeInput & { registerLinks?: readonly RegisterImpactLinkInput[] },
+): Promise<FactPropagationResult & { registeredLinks: ImpactLink[] }> {
+  const registeredLinks: ImpactLink[] = [];
+  if (input.registerLinks?.length) {
+    for (const link of input.registerLinks) {
+      registeredLinks.push(await registerImpactLink(tx, scope, link));
+    }
+  }
+  const propagated = await propagateFactChange(tx, scope, {
+    eventKey: input.eventKey,
+    factKey: input.factKey,
+    newValue: input.newValue,
+    newVersion: input.newVersion,
+    ...(input.note !== undefined ? { note: input.note } : {}),
+  });
+  return { ...propagated, registeredLinks };
 }

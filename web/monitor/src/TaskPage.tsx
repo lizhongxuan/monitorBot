@@ -15,6 +15,7 @@ import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
 import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
 import { batchLabel, briefView, failedTaskIds, failedTasksAt, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
+import { getMemoryExposures, type MemoryExposureEntry, type MemoryExposureRecord } from "./api";
 import { taskApi } from "./task-api";
 import { dailyScheduleText } from "./task-contract";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
@@ -207,6 +208,71 @@ function StepIo({ taskId, itemId }: { taskId: string; itemId: string }) {
 
 const Sec = ({ title, children }: { title: string; children: ReactNode }) => <section className="work-sec"><h3>{title}</h3>{children}</section>;
 
+const MEMORY_CATEGORY_LABEL: Record<string, string> = {
+  fact: "事实",
+  preference: "偏好",
+  decision: "决定",
+  inference: "推断",
+};
+
+function mergeExposureEntries(records: MemoryExposureRecord[], key: "candidates" | "injected" | "cited"): MemoryExposureEntry[] {
+  const seen = new Set<string>();
+  const out: MemoryExposureEntry[] = [];
+  for (const record of records) {
+    for (const entry of record[key] ?? []) {
+      const dedupeKey = `${entry.id}:${entry.version ?? ""}:${entry.topic ?? ""}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+function exposureEntryLabel(entry: MemoryExposureEntry): string {
+  const parts: string[] = [entry.topic || entry.id];
+  if (entry.category) parts.push(MEMORY_CATEGORY_LABEL[entry.category] ?? entry.category);
+  if (entry.project) parts.push("项目 " + entry.project);
+  if (entry.reason) parts.push(entry.reason);
+  return parts.join(" · ");
+}
+
+/** OPT-10: Collapsed-by-default memory exposure audit for the current task attempt. */
+function TaskMemoryExposures({ taskId }: { taskId: string }) {
+  const [records, setRecords] = useState<MemoryExposureRecord[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setRecords([]);
+    getMemoryExposures("task_attempt", taskId, { signal: controller.signal })
+      .then(items => { if (!controller.signal.aborted) setRecords(items); })
+      .catch(() => { /* Gracefully no-op when endpoint unavailable or fails */ });
+    return () => controller.abort();
+  }, [taskId]);
+  if (!records.length) return null;
+  const candidates = mergeExposureEntries(records, "candidates");
+  const injected = mergeExposureEntries(records, "injected");
+  const cited = mergeExposureEntries(records, "cited");
+  if (!candidates.length && !injected.length && !cited.length) return null;
+  return <details className="source-details work-raw">
+    <summary><span>这次参考了什么</span><Glyph name="right" /></summary>
+    <div className="source-body">
+      <p>候选记忆 {candidates.length} 条 · 实际注入 {injected.length} 条 · 结果引用 {cited.length} 条</p>
+      {candidates.length > 0 && <div>
+        <b>候选记忆（{candidates.length}）</b>
+        <ul>{candidates.map((e, i) => <li key={"c-" + e.id + "-" + i}>{exposureEntryLabel(e)}</li>)}</ul>
+      </div>}
+      {injected.length > 0 && <div>
+        <b>实际注入（{injected.length}）</b>
+        <ul>{injected.map((e, i) => <li key={"i-" + e.id + "-" + i}>{exposureEntryLabel(e)}</li>)}</ul>
+      </div>}
+      {cited.length > 0 && <div>
+        <b>结果引用（{cited.length}）</b>
+        <ul>{cited.map((e, i) => <li key={"r-" + e.id + "-" + i}>{exposureEntryLabel(e)}</li>)}</ul>
+      </div>}
+    </div>
+  </details>;
+}
+
 /** Layer 3: one work item. */
 function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
   task: TaskView; work: TaskWorkView | undefined; error: boolean; itemId: string; card: ReactNode; name: string; back: () => void; reload: () => void;
@@ -247,6 +313,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
     {d.card?.review ? <ReviewRecord key={d.card.review.id} review={d.card.review} title={task.title} receipt={task.receipt} taskId={task.id} />
       : d.card && d.card.state !== "open" && <Sec title="卡的结果"><p>{CARD_TEXT[d.card.state]}{d.card.reason && " · " + d.card.reason}</p></Sec>}
     {!!d.raw?.length && <SourceDetails className="work-raw" label="看原话"><ul>{d.raw.map((r, i) => <li key={i}><code>{r}</code></li>)}</ul></SourceDetails>}
+    <TaskMemoryExposures taskId={task.id} />
     {d.selfReported && <small>这是子 Bot 自己说的，做没做好以验收为准。</small>}
     {d.proxyId && <ProxyFix id={d.proxyId} question={item.line} name={name} exec={exec} saved={reload} />}
   </div>;

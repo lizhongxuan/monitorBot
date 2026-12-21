@@ -24,7 +24,9 @@ describe("public GitHub monitor",()=>{
     expect(watchState(live,[gap])).toMatchObject({title:"读取中断",tone:"error"});
     expect(watchState(live,[{...gap,recoveredAt:live.checkedAt}]).title).toBe("监控中");
     expect(watchState(live,[{...gap,switchedAt:live.checkedAt!}]).title).toBe("监控中");
-    expect(watchState({...live,active:false,collecting:false,paused:true},[gap]).title).toBe("已暂停");
+    const paused={...live,active:false,collecting:false,paused:true};
+    expect(watchState(paused,[gap])).toMatchObject({title:"已暂停",note:""});
+    expect(watchState({...paused,ready:false}).note).toContain("数据源不可用");
   });
   it.each<[Partial<GithubWatch>,string]>([
     [{}, "监控中"],

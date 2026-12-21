@@ -197,6 +197,31 @@ try {
   await card.getByText(/首批验证通过/).waitFor();
   assert.equal((await pool.query("SELECT running_version FROM rules WHERE id=$1",[rule.id])).rows[0].running_version,1);
   assert.equal((await pool.query("SELECT count(*) FROM collectors")).rows[0].count,"1");
+  // A preview or an edit may not change what is running. Only a reviewed version can replace it.
+  const ruleAction = name=>card.getByRole("button",{name,exact:true}).click();
+  await ruleAction("预览命中");
+  await card.locator(".rule-preview-counts").waitFor();
+  const editRule=async()=>{
+    await ruleAction("创建新版本");
+    await card.getByLabel("风险恢复时发送站内通知").click();
+    await action("保存为待审核新版本",201);
+    await card.getByRole("button",{name:"批准版本"}).waitFor();
+  };
+  await editRule();
+  await ruleAction("退回");
+  await card.getByText("退回时请填写原因。").waitFor();
+  await card.getByLabel(/审核意见/).fill("只验证退回流程，继续使用前一版");
+  await action("退回",200);
+  await card.locator(".review-topline").getByText("已退回").waitFor();
+  await action("暂停",200);
+  await action("启用已批准版本 v1",200);
+  await editRule();
+  await action("批准版本",200);
+  await action("启用",200);
+  await card.getByLabel("选择已批准版本").selectOption("1");
+  await action("回滚并启用",200);
+  await card.getByText(/运行版本 v1/).waitFor();
+  console.log("PASS preview, save, reject, keep approved version, pause, enable, rollback");
   await page.setViewportSize({width:375,height:812});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),375);
   console.log("PASS: reason required, restored binding, stale selection rejected, disabled collector rejected, rechecked batch, one collector");

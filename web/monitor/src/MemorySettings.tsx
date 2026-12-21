@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { TaskPreference } from "./BotConfig";
 import { Glyph } from "./Navigation";
 import { Records } from "./Records";
-import { request } from "./api";
+import { listOwnerConstraints, request, revokeOwnerConstraint, type OwnerConstraintItem, type OwnerConstraintKind } from "./api";
 import type { DecisionPatternView, DecisionRecordView, MemoryItemView, MemoryPage, MemoryUse, PreferenceView } from "./memory-contract";
 import "./memory.css";
 
@@ -16,6 +16,22 @@ const ACTION_LABEL: Record<string, string> = {
   "code.merge": "合并代码",
   "question.export-format": "导出格式",
 };
+const CONSTRAINT_KIND_LABEL: Record<OwnerConstraintKind, string> = {
+  no_remind: "不再提醒",
+  no_suggest: "不再建议",
+  no_execute: "不执行",
+  stop_check: "已停查",
+  stop_follow: "停止跟进",
+  no_store_category: "不记录该类信息",
+};
+function constraintScopeLabel(c: OwnerConstraintItem): string {
+  if (c.scopeType === "global") return "适用全部范围";
+  if (c.scopeType === "project") return c.scopeRef ? `项目「${c.scopeRef}」` : "指定项目";
+  if (c.scopeType === "task") return c.scopeRef ? `任务 ${c.scopeRef}` : "指定任务";
+  if (c.scopeType === "local_case") return c.scopeRef ? `本地事件 ${c.scopeRef}` : "指定事件";
+  if (c.scopeType === "topic") return c.scopeRef ? `主题「${c.scopeRef}」` : "指定主题";
+  return c.scopeRef || "已限定范围";
+}
 const IMPACT_LABEL: Record<string, string> = { "task-folder": "只动任务自己的文件夹" };
 export const actionLabel = (action: string) => ACTION_LABEL[action] ?? (/^[a-z0-9_.:-]+$/i.test(action) ? "其他决定" : action);
 export const scopeLabel = (project: string) => project === "personal" ? "适用全部任务" : `适用「${project}」这类任务`;
@@ -90,6 +106,38 @@ export function MemorySettings({ name, revoke, active, row, back, navigate }: {
   const [undoId, setUndoId] = useState("");
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState("");
+  const [constraints, setConstraints] = useState<OwnerConstraintItem[]>([]);
+  const [revokingConstraintId, setRevokingConstraintId] = useState<string>();
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    listOwnerConstraints({ signal: controller.signal })
+      .then(items => {
+        if (!controller.signal.aborted) {
+          setConstraints(items.filter(c => c.status === "active"));
+        }
+      })
+      .catch(() => {
+        // Ignore 404/network errors gracefully (e.g. older server or unit tests)
+      });
+    return () => controller.abort();
+  }, [active]);
+  const visibleConstraints = constraints.filter(c =>
+    contains(query, CONSTRAINT_KIND_LABEL[c.kind], constraintScopeLabel(c), c.subject, c.scopeRef, c.quote),
+  );
+  async function handleRevokeConstraint(item: OwnerConstraintItem) {
+    setNotice("");
+    setRevokingConstraintId(item.id);
+    try {
+      await revokeOwnerConstraint(item.id);
+      setConstraints(prev => prev.filter(c => c.id !== item.id));
+      setNotice("已撤回边界限制「" + (item.subject || CONSTRAINT_KIND_LABEL[item.kind]) + "」。");
+    } catch (e) {
+      setNotice(errorText(e));
+    } finally {
+      setRevokingConstraintId(undefined);
+    }
+  }
   const undoItem = data?.forgotten.find(item=>item.id===undoId);
   const current = typeof editing === "object" ? editing : undefined;
   const isPreference = current ? current.kind === "preference" : editing !== "name";
@@ -218,7 +266,7 @@ export function MemorySettings({ name, revoke, active, row, back, navigate }: {
       {tab==="saved" && editing && form}
       {tab==="suggestions" && !!data?.candidates.length && <p className="mine-note">你选择记下后才会生效。</p>}
       {tab==="deleted" && !!data?.forgotten.length && <p className="mine-note">已删除的记忆不再使用，7 天内可以恢复。</p>}
-      {data && !visible.length && !(tab==="saved" && editing) && <div className="memory-empty">
+      {data && !visible.length && !(tab==="saved" && visibleConstraints.length > 0) && !(tab==="saved" && editing) && <div className="memory-empty">
         <Glyph name={query ? "search" : "heart"}/>
         {query ? <><strong>没有匹配的记忆</strong><button className="text-link" onClick={()=>setQuery("")}>清除搜索</button></> :
           tab==="deleted" ? <strong>最近 7 天没有删除的记忆</strong> :
@@ -242,6 +290,35 @@ export function MemorySettings({ name, revoke, active, row, back, navigate }: {
           </li>)}
         </ul>}
       </Records>}
+      {tab==="saved" && !editing && visibleConstraints.length > 0 && <details className="memory-rules" open>
+        <summary>我的边界限制（{visibleConstraints.length}）</summary>
+        <ul className="memory-list" aria-label="我的边界限制">
+          {visibleConstraints.map(c => <li key={c.id}>
+            <div className="memory-copy">
+              <b>{CONSTRAINT_KIND_LABEL[c.kind] ?? c.kind} · {c.subject || "未指定对象"}</b>
+              <div className="memory-source">
+                <small>
+                  {constraintScopeLabel(c)}
+                  {c.expiresAt && " · " + when(c.expiresAt) + " 前有效"}
+                  {" · "}{when(c.updatedAt)}
+                </small>
+                {c.quote && <details><summary>查看原话</summary>{c.quote}</details>}
+              </div>
+            </div>
+            <span className="memory-row-actions">
+              <button
+                type="button"
+                className="text-link"
+                disabled={busy || revokingConstraintId === c.id}
+                onClick={() => void handleRevokeConstraint(c)}
+                aria-label={"撤回边界限制 " + (c.subject || CONSTRAINT_KIND_LABEL[c.kind])}
+              >
+                {revokingConstraintId === c.id ? "撤回中…" : "撤回"}
+              </button>
+            </span>
+          </li>)}
+        </ul>
+      </details>}
     </>}
     <small className="memory-local">仅保存在这台电脑</small>
   </div>;

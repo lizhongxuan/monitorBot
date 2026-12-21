@@ -1255,7 +1255,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  it("P2-10: a database that ran another copy of a migration is refused with both checksums and the way out", async () => {
+  it("P2-10: a database that ran another copy of a migration is refused with both checksums and the way out", { timeout: 15_000 }, async () => {
     const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");

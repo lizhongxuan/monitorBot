@@ -12,6 +12,12 @@ import { redactSecrets, SECRET } from "./shared.ts";
 import type { TimelineOrder } from "./timeline.ts";
 import type { MemoryItem } from "../../monitor/memory/owner-memory.ts";
 import { CONTACT_READINGS, SENSITIVITIES, type Sensitivity } from "../../monitor/memory/preferences.ts";
+import {
+  OWNER_CONSTRAINT_KINDS,
+  OWNER_CONSTRAINT_SCOPE_TYPES,
+  type OwnerConstraintKind,
+  type OwnerConstraintScopeType,
+} from "../../monitor/owner-constraints.ts";
 
 export type WorkItem =
   | { kind:"task"; quote:string; contextTurns?:number[]; rowPolicy?:RowPolicy; policyTurn?:number; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
@@ -105,6 +111,36 @@ function workOrForget(rawItems:unknown[], extra:unknown[]): Choice | undefined {
 
 const LABELS: ReadonlySet<unknown> = new Set<Sensitivity>(SENSITIVITIES);
 const CONTACTS: ReadonlySet<unknown> = new Set(CONTACT_READINGS);
+const CONSTRAINT_KINDS: ReadonlySet<unknown> = new Set<OwnerConstraintKind>(OWNER_CONSTRAINT_KINDS);
+const CONSTRAINT_SCOPE_TYPES: ReadonlySet<unknown> = new Set<OwnerConstraintScopeType>(OWNER_CONSTRAINT_SCOPE_TYPES);
+
+export interface PlannedConstraint {
+  kind: OwnerConstraintKind;
+  scopeType: OwnerConstraintScopeType;
+  scopeRef?: string;
+  subject: string;
+  quote: string;
+  expiresAt?: string;
+}
+
+function constraintItem(raw: unknown): PlannedConstraint | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const { kind, scopeType, scopeRef, subject, quote, expiresAt } = raw as Record<string, unknown>;
+  const size = Object.values(raw).filter(v => v != null).length;
+  if (!CONSTRAINT_KINDS.has(kind) || !CONSTRAINT_SCOPE_TYPES.has(scopeType)) return;
+  if (!string(subject, 240) || !string(quote, 240)) return;
+  if (scopeRef != null && (typeof scopeRef !== "string" || scopeRef.length > 200 || scopeRef.includes("\0"))) return;
+  if (expiresAt != null && (typeof expiresAt !== "string" || !expiresAt.trim() || expiresAt.length > 64 || expiresAt.includes("\0") || Number.isNaN(Date.parse(expiresAt)))) return;
+  if (size !== 4 + Number(scopeRef != null) + Number(expiresAt != null)) return;
+  return {
+    kind: kind as OwnerConstraintKind,
+    scopeType: scopeType as OwnerConstraintScopeType,
+    ...(typeof scopeRef === "string" && scopeRef.trim() ? { scopeRef: scopeRef.trim() } : {}),
+    subject: subject.trim(),
+    quote: quote.trim(),
+    ...(typeof expiresAt === "string" ? { expiresAt: expiresAt.trim() } : {}),
+  };
+}
 /** Older planners may omit contact. Only an explicit 自己 permits saving a contact. */
 export type PlannedItem = Omit<MemoryItem, "contact"> & Partial<Pick<MemoryItem, "contact">>;
 // Memory L2: one remember item, its kind always named (L1 no longer guesses a name from the topic). The server checks the
@@ -176,6 +212,7 @@ function dailyIssue(record:Record<string,unknown>) {
 }
 
 export type Choice = Decision & {follow?: FollowUse};
+export type TurnChoice = Choice;
 type Decision =
   | { action:"daily_lookup"; at:string; title:string; query:string; quote:string; ack:string; questionTurn?:number }
   | { action:"daily_reminder"; at:string; title:string; text:string; quote:string; ack:string; questionTurn?:number }
@@ -191,6 +228,9 @@ type Decision =
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
   | { action:"remember"; items:PlannedItem[] }
   | { action:"forget"; memory?:number; topic?:string; quote:string }
+  // OPT-01: explicit owner prohibitions and one-off exceptions (strict structural JSON only).
+  | { action:"constrain"; constraints:PlannedConstraint[] }
+  | { action:"allow_once"; subject:string; scopeRef?:string; exceptionRef?:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
   | { action:"task_access"; target:number; mode:"existing"|"ask"; evidence:string; ack:string }
@@ -323,6 +363,24 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
     if (kept.every((entry):entry is PlannedItem=>!!entry)) return {action,items:kept};
     return;
   }
+  if (size===2 && action==="constrain" && Array.isArray(value.constraints) && value.constraints.length>0 && value.constraints.length<=5) {
+    const parsed=value.constraints.map(constraintItem);
+    if (parsed.every((entry):entry is PlannedConstraint=>!!entry)) return {action,constraints:parsed};
+    return;
+  }
+  if (action==="allow_once") {
+    const {subject,scopeRef,exceptionRef}=value as Record<string,unknown>;
+    if (!string(subject,240)) return;
+    if (scopeRef!=null && (typeof scopeRef!=="string" || scopeRef.length>200 || scopeRef.includes("\0"))) return;
+    if (exceptionRef!=null && !string(exceptionRef,200)) return;
+    if (size!==2+Number(scopeRef!=null)+Number(exceptionRef!=null)) return;
+    return {
+      action,
+      subject:subject.trim(),
+      ...(typeof scopeRef==="string" && scopeRef.trim() ? {scopeRef:scopeRef.trim()} : {}),
+      ...(typeof exceptionRef==="string" ? {exceptionRef:exceptionRef.trim()} : {}),
+    };
+  }
   if (action==="forget") {
     const {action:_a,items:withItems,...part}=value as Record<string,unknown>;
     if (withItems==null) { const only=forgetPart(part); return only && {action,...only}; }
@@ -397,6 +455,7 @@ const FIELDS: Record<string, readonly string[]> = {
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
   cancel:["target","evidence"], task_access:["target","mode","evidence","ack"], clarify:["target","option"], task_card_edit:["target","slot","card"], lookup:["order","ack"], refine:["order"], update:["target","delta","consolidated"],
   same:["target","evidence"], progress:["target","text"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
+  constrain:["constraints"], allow_once:["subject","scopeRef","exceptionRef"],
 };
 /**
  * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;

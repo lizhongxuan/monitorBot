@@ -10,7 +10,15 @@ import {
   type LocalTableFile,
   type LocalTableRule,
 } from "./local-tables.ts";
-import { compareLocalQuotes, verifyLocalComparison, type ComparisonSnapshot } from "./local-comparison.ts";
+import {
+  compareLocalQuotes,
+  detectExpiringWinningOffer,
+  verifyLocalComparison,
+  type ComparisonFacts,
+  type ComparisonSnapshot,
+} from "./local-comparison.ts";
+import { planDeadlines, type DeadlineStepInput } from "./deadline-plan.ts";
+import { isBlockedByConstraint } from "./owner-constraints.ts";
 import {
   identifyDirectory,
   readApprovedDirectory,
@@ -217,6 +225,7 @@ type Verified = {
   signature: string;
   proof: unknown;
   snapshot?: ComparisonSnapshot;
+  compared?: { facts: ComparisonFacts; vendors: string[] };
 };
 function comparison(
   files: LocalTableFile[],
@@ -249,6 +258,7 @@ function comparison(
     signature: v.digest,
     snapshot: v.snapshot,
     proof: v.facts,
+    compared: { facts: v.facts, vendors: v.vendors },
     receipt: {
       type: "compare",
       recommended: v.facts.recommended.map(label),
@@ -589,6 +599,43 @@ async function isRemindSuppressed(tx: StoreTransaction, c: Case, now: Date): Pro
   return !!res.rowCount;
 }
 
+async function checkDeadlinePlanRisk(tx: StoreTransaction, c: Case, now: Date, slot: Date | null): Promise<void> {
+  const rawPlan = c.deadline_plan;
+  if (!rawPlan || typeof rawPlan !== "object") return;
+  const rawSteps = (rawPlan as { steps?: unknown }).steps;
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return;
+  const targetAt = (rawPlan as { targetAt?: string | Date }).targetAt ?? c.until_at;
+  if (!targetAt) return;
+  const rawTz = (rawPlan as { timezone?: unknown }).timezone;
+  const timezone = typeof rawTz === "string" && rawTz.trim() ? rawTz.trim() : "Asia/Shanghai";
+  const earliestEvidenceAt = (rawPlan as { earliestEvidenceAt?: string | Date | null }).earliestEvidenceAt;
+  let planResult;
+  try {
+    planResult = planDeadlines({
+      targetAt,
+      timezone,
+      now,
+      steps: rawSteps as DeadlineStepInput[],
+      ...(earliestEvidenceAt !== undefined ? { earliestEvidenceAt } : {}),
+      ...(c.next_at ? { nextCheckAt: c.next_at } : {}),
+    });
+  } catch {
+    return;
+  }
+  if (planResult.status !== "impossible") return;
+  const riskKey = "deadline_risk:" + c.id;
+  if (await hasDecisionKey(tx, c.id, riskKey)) return;
+  const shortfall = planResult.shortfallMinutes != null ? Math.ceil(planResult.shortfallMinutes) : null;
+  const riskNotice = `按当前步骤倒推，最早完成时间为 ${planResult.earliestFinishAt ?? "未知"}，晚于目标时间 ${planResult.targetAt}${shortfall ? `（预计超出 ${shortfall} 分钟）` : ""}，按现有安排已无法按时完成，请决定是否调整时间或精简步骤。`;
+  await log(tx, c, "deadline_risk", {
+    at: now,
+    ...(slot ? { slot } : {}),
+    notice: riskNotice,
+    decisionKey: riskKey,
+    evidence: { deadlinePlan: planResult },
+  });
+}
+
 async function inspectCollection(
   tx: StoreTransaction,
   c: Case,
@@ -788,6 +835,7 @@ async function inspectCollection(
   }
 
   // Coverage complete, not yet all ready.
+  await checkDeadlinePlanRisk(tx, c, now, slot);
   const missingKey = "missing:" + c.id;
   const shouldRemind =
     now >= c.due_at &&
@@ -869,6 +917,45 @@ async function inspect(
         ? "之前有检查未按时完成，结果以本轮实际读到的报价为准。"
         : null;
   const stamps = files.map((f) => sha(f.bytes));
+  // OPT-05: early quote expiry warning before scheduled delivery (deduped, respects no_remind, never auto-books).
+  if (v.compared && c.until_at) {
+    const expiringAlert = detectExpiringWinningOffer(v.compared, c.until_at, now);
+    if (expiringAlert.shouldWarnEarly && expiringAlert.earliestValidUntil) {
+      const expiringKey = `expiring:${c.id}:${expiringAlert.earliestValidUntil}`;
+      if (!(await hasDecisionKey(tx, c.id, expiringKey))) {
+        const constraintCheck = await isBlockedByConstraint(tx, tx.scope, {
+          kind: "no_remind",
+          localCaseId: c.id,
+          now,
+        });
+        if (!constraintCheck.blocked) {
+          const vendorNames = expiringAlert.expiringVendors.length
+            ? expiringAlert.expiringVendors.join("、")
+            : "当前领先报价";
+          const validUntilStr = new Date(expiringAlert.earliestValidUntil).toLocaleTimeString("zh-CN", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          });
+          const deliveryStr = c.until_at.toLocaleTimeString("zh-CN", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          });
+          const expiringNotice = `${vendorNames}的报价有效期将于 ${validUntilStr} 到期（早于计划截止时间 ${deliveryStr}）。系统不会自动预订，请确认是否提前锁单或按原计划继续等待。`;
+          await log(tx, c, "expiring", {
+            at: now,
+            slot,
+            notice: expiringNotice,
+            decisionKey: expiringKey,
+            evidence: { expiringAlert },
+          });
+        }
+      }
+    }
+  }
+  // OPT-05: backward deadline risk check when deadline_plan steps are present.
+  await checkDeadlinePlanRisk(tx, c, now, slot);
   let notice: string | undefined;
   const pending = v.receipt.missing.length + v.receipt.otherIssues.length;
   if (now >= c.due_at && !c.reminded_at && pending) {

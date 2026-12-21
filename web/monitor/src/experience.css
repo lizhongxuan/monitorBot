@@ -43,10 +43,9 @@
 .tool-lookup button {white-space:nowrap}
 .main-area .text-link, .main-area a.text-link {color:var(--accent);font-size:13px;line-height:1.6;font-weight:550}
 .main-area .text-link:hover {text-decoration:underline;text-underline-offset:3px}
-.main-area .source-reason summary {cursor:pointer;color:var(--accent)}
+.monitor-row .source-reason {display:block;color:var(--subtle);font-size:13px;margin-top:4px}
 .gap-requests summary {color:var(--accent);cursor:pointer}
 .gap-requests .text-link {display:block;text-align:left;overflow-wrap:anywhere;padding:5px 0}
-.main-area .source-reason summary {font-size:12px;margin-top:4px;min-height:26px}
 .main-area .receipt-settings {display:inline-flex;align-items:center;min-height:28px}
 .main-area .receipt-settings {margin-left:auto}
 .main-area .add-watch {white-space:nowrap;gap:5px}
@@ -63,7 +62,7 @@
   .tab-strip:has(.add-watch) .page-actions {width:100%;padding-block:6px;justify-content:flex-end;border-top:1px solid var(--edge)}
   .tab-strip .page-actions .add-watch {margin-right:auto}
   .main-area .ux-start p {max-width:22em}
-  .main-area .mine-block summary,.main-area .source-reason summary {padding-block:8px}
+  .main-area .mine-block summary {padding-block:8px}
   .main-area .records-foot button,.main-area .desk-list footer button {min-width:36px;min-height:36px}
 }
 @media(max-width:420px){

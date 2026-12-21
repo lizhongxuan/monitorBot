@@ -6068,7 +6068,7 @@ function publicWatchExample(){
     first:['等待首次检查','已安排首次检查，暂时没有读到提交编号。','live','模拟检查完成'],
     live:['监控中','','paused','暂停监控'],
     interrupted:['读取中断','暂时无法确认是否有新提交，已安排自动重试。','paused','暂停监控'],
-    paused:['已暂停','暂停期间不再安排检查。恢复后与上次的提交编号比较。','resuming','恢复监控'],
+    paused:['已暂停','','resuming','恢复监控'],
     resuming:['等待恢复检查','已重新安排检查，尚未取得新的提交记录。','live','模拟检查完成']
   }[state];
   const interrupted=state==='interrupted';
@@ -6145,16 +6145,27 @@ function library(){
   // 设置里新建的单次、每日和每周任务沿用原执行器。列表只显示时间和状态，管理直达原任务和运行记录。
   // 间隔计划直接显示频率，例如「每 1 小时」。有日期或时段限制时注明「指定时段」，不开放简化的每日时间编辑。
   if(tab==='rules'&&exampleDaily&&(!filter||filter==='运行中')&&searchMatch('个人助理新闻简报','定时任务','每天 09:00')){
-    rows.unshift(['个人助理新闻简报<small>定时任务 · 发回原对话</small>','每天 09:00（北京时间）','下次执行 · 明天 09:00',pill('运行中','green'),'<details><summary>管理</summary>修改时间 · 暂停</details>'+exampleRemove('daily')]);
+    rows.unshift(['个人助理新闻简报<small>定时任务 · 发回原对话</small>','每天 09:00（北京时间）','下次执行 · 明天 09:00',pill('运行中','green'),'<details><summary>修改时间</summary>每天 09:00 · 保存时间</details>'+exampleRemove('daily')]);
   }
   const repoVisible=tab==='rules'&&!filter&&!query&&publicWatchStage!=='removed';
   const {start,end,foot}=pager(rows.length+Number(repoVisible),tab==='rules'?watchSize:8,tab==='rules');
   const slice=rows.slice(Math.max(0,start-Number(repoVisible)),end-Number(repoVisible));
-  return `<section class="panel column grow"><div class="tools between">${nav}${tab==='rules'||tab==='requests'?btn('添加监控','startWatch','compact','plus'):''}${tab==='rules'?square(showSearch?'清除监控筛选':'搜索与筛选监控',showSearch?'close':'search','search'):''}</div>
-    ${tab==='rules'&&!showSearch&&!query&&!filter?'':`<div class="filters"><input id="query" aria-label="搜索" type="search" placeholder="${placeholder}" value="${esc(query)}">
+  // 保存新版本后仍展开当前监控。审核意见和授权只属于原版本，不带入下一版。
+  // 搜索栏关闭即清空筛选。定时卡直接标注「修改时间」，已解决的缺口以关联监控为标题，原原因和范围收进详情。
+  // 四页共用搜索。只在列表添加监控，需求保留对话，缺口先看原因，目录按需展开接入信息。
+  const compact=slice.map(([name,meta,info,state,action,more])=>{
+    const catalogRow=tab==='catalog';
+    return `<article style="padding:16px;border-bottom:1px solid var(--line);overflow-wrap:anywhere">
+      <div class="line between"><strong>${name}</strong>${catalogRow?action:state}</div>
+      <div class="line between"><span>${catalogRow?state:info}</span>${catalogRow?more:action}</div>
+      ${catalogRow?`<details><summary>接入详情</summary>${meta} · ${info}</details>`:meta}
+    </article>`;
+  }).join('');
+  return `<section class="panel column grow"><div class="tools between">${nav}<div class="line tight">${tab==='rules'?btn('添加监控','startWatch','compact','plus'):tab==='catalog'?btn('登记能力','catalogAdd','compact','plus'):''}${square(showSearch?'清除监控筛选':'搜索与筛选监控',showSearch?'close':'search','search')}</div></div>
+    ${!showSearch&&!query&&!filter&&!domain?'':`<div class="filters"><input id="query" aria-label="搜索" type="search" placeholder="${placeholder}" value="${esc(query)}">
     ${tab==='catalog'?select('domain','业务域',['全部业务域',...new Set(catalog().map(x=>x.domain))],domain):''}${select('filter','筛选',['全部',...filters],filter)}
-    ${query||filter||domain?link('清除筛选','clear'):''}${tab==='catalog'?btn('登记能力','catalogAdd','primary compact','plus'):''}</div>`}
-    <div class="scroll ${tab==='rules'?'watch-library':''}">${repoVisible&&page===1?publicWatchExample():''}${slice.length?table(heads,slice):tab==='rules'&&!filter&&!query?'':empty('没有符合条件的记录',link('清除筛选','clear'))}</div>${foot}</section>`;
+    </div>`}
+    <div class="scroll watch-library">${repoVisible&&page===1?publicWatchExample():''}${slice.length?(tab==='rules'?table(heads,slice):compact):tab==='rules'&&!filter&&!query?'':empty(query||filter||domain?'没有符合条件的记录':tab==='gaps'?'暂无缺口':'暂无记录',query||filter||domain?link('清除筛选','clear'):'')}</div>${tab==='rules'||rows.length>8?foot:''}</section>`;
 }
 function capability(type,kind){
   const s=specs[type],skill=kind==='Skill';
@@ -7538,7 +7549,7 @@ function action(value){
     }
     case 'back':if(view==='tasks'&&workSel)return workBack();selected='';render();rememberRoute(true);return $('.item')?.focus();
     case 'page':page+=Number(id);selected='';render();rememberRoute(true);return $('.foot button:not(:disabled)')?.focus({preventScroll:true});
-    case 'search':showSearch=!showSearch;query=filter=selected='';page=1;render();return $('#query')?.focus();
+    case 'search':showSearch=!showSearch;query=filter=domain=selected='';page=1;render();return $('#query')?.focus();
     case 'clear':query=filter=domain=selected='';page=1;render();return $('#query')?.focus();
     case 'open':return openRecord(id);
     case 'askRemoveWatch':watchDeleting=id;return render(true);

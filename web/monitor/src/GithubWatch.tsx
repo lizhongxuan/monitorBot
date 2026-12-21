@@ -187,7 +187,7 @@ export function GithubWatchCard({watch:w, canManage, disabled, onAction, onSwitc
     </div>
     {canSwitch && editing && <BranchEditor key={w.revision} id={editorId} current={w.branch ?? ""}
       disabled={disabled} onSwitch={onSwitch} close={()=>{setEditing(false); branchButton.current?.focus();}}/>}
-    {state.note && !(w.paused && w.ready && state.title==="已暂停") && <div className="watch-note" data-state={state.tone}>
+    {state.note && <div className="watch-note" data-state={state.tone}>
       {state.tone==="error" && <Glyph name="risk"/>}
       <span>{state.note}{!w.collecting && !w.paused && pending && " 匿名只读公开仓库，首次检查不提醒。"}</span>
     </div>}
@@ -200,7 +200,7 @@ export function GithubWatchCard({watch:w, canManage, disabled, onAction, onSwitc
         <span className="watch-disclosure"><span>检查记录</span><Glyph name="right"/></span>
       </summary>
       <div className="watch-log">
-        <p>GitHub · 有新提交时在应用内提醒。{w.paused && w.ready && state.title==="已暂停" && state.note}</p>
+        <p>GitHub · 有新提交时在应用内提醒。</p>
         {(w.failure || w.sha) && <dl className="watch-facts">
           {w.failure && <><dt>最近失败</dt><dd>{w.failedAt ? when(w.failedAt) : "时间未知"}<code>{w.failure}</code></dd></>}
           {w.sha && <><dt>{!w.observedAt ? "最近提交" : w.previous ? "提交变化" : "首次记录"}</dt>
@@ -214,7 +214,7 @@ export function GithubWatchCard({watch:w, canManage, disabled, onAction, onSwitc
         <details className="watch-versions" onToggle={event=>setAdvanced(event.currentTarget.open)}>
           <summary>版本与高级设置</summary>
           {advanced && <>
-            <p>首次检查不提醒，之后只比较最新一条提交。有变化时可在「异常」查看。关机或本机服务停止时暂停检查，恢复后沿用上次记录。</p>
+            <p>首次检查不提醒，之后只比较最新一条提交。有变化时可在「异常」查看。关机或本机服务停止时暂停检查。</p>
             <p>仅读取公开仓库，不下载代码，不保存作者或提交说明。</p>
             {versions()}
           </>}

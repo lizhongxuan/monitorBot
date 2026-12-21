@@ -128,6 +128,15 @@ try {
   await click("搜索与筛选监控");
   await page.getByLabel("搜索监控").waitFor();
   await click("清除监控筛选");
+  await click("添加监控");
+  await field.waitFor();
+  assert.equal(await field.inputValue(),"保存未发草稿\n");
+  await field.fill("");
+  await visit("监控");
+  await click("添加监控");
+  await field.waitFor();
+  await page.waitForFunction(()=>document.querySelector(".mb-compose textarea")?.value==="帮我关注");
+  await field.fill("保存未发草稿\n");
   // The user guide is gone from the header and the account menu.
   assert.equal(await page.getByRole("button",{name:"使用指南"}).count(),0);
   await click("Bot 对话");
@@ -179,9 +188,12 @@ try {
         await fits(width);
         await summary.press("Space");
         await body.waitFor({state:"hidden"});
+        await click("搜索与筛选能力");
         await click("筛选条件");
         await fits(width);
         await click("收起筛选");
+        await page.getByLabel("搜索能力").press("Escape");
+        assert.equal(await page.locator(".monitor-search").count(),0);
       }
     }
   }
@@ -236,9 +248,14 @@ try {
   assert.equal(await by("新建需求").count(),0);
   assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='request.trial'")).rows[0].count,"0");
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/request-inbox.png"});
-  await page.getByLabel("需求状态").selectOption("READY");
+  await page.getByLabel("需求状态").selectOption({label:"待补条件"});
+  await page.getByLabel("搜索需求").fill("不存在的需求");
   await page.getByText("没有匹配的需求").waitFor();
-  await click("清除筛选");
+  await click("清除需求筛选");
+  assert.equal(await page.locator(".records-foot").count(),0);
+  await click("补充说明");
+  await page.locator(".conversation-message").first().waitFor();
+  await click("收起对话");
   await click("发起试跑");
   await page.locator(".request-row").getByText("试跑中",{exact:true}).waitFor();
   assert.equal(await by("发起试跑").count(),0);
@@ -253,18 +270,86 @@ try {
   await click("重新试跑");
   await page.locator(".request-row").getByText("试跑中",{exact:true}).waitFor();
   assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='request.trial'")).rows[0].count,"2");
+  // One outstanding gap and eight historical entries exercise sorting, paging,
+  // related requests and mutations without changing any user-owned records.
+  const extra=randomUUID();
+  await pool.query(`INSERT INTO monitor_requests(id,organization_id,project_id,submitted_by,title,description,object_type,status)
+    SELECT $1,organization_id,project_id,submitted_by,'查发货进度','每周核对一次','订单','GAPS'
+    FROM monitor_requests WHERE id=$2`,[extra,trial.aggregate_id]);
+  await pool.query(`INSERT INTO gaps(id,organization_id,project_id,gap_key,kind,title,reason,recommendation,related_request_ids,status,created_by)
+    SELECT gen_random_uuid(),organization_id,project_id,'fixture-'||n,'DATA','缺少发货记录 '||n,'还没有发货单','请连接订单来源',
+      ARRAY[id],CASE WHEN n=1 THEN 'OPEN' ELSE 'RESOLVED' END,submitted_by
+    FROM monitor_requests CROSS JOIN generate_series(1,9) n WHERE id=$1`,[extra]);
+  const gaps=()=>page.locator(".section-nav button").filter({hasText:"监控缺口"}).click();
+  await gaps();
+  await page.locator(".gap-row").nth(7).waitFor();
+  assert.match(await page.locator(".gap-row").first().innerText(),/待补充/);
+  await click("下一页");
+  assert.equal(await page.locator(".gap-row").count(),2);
+  await page.getByText("原始原因",{exact:true}).first().click();
+  await page.locator(".gap-row details[open]").getByText("还没有发货单",{exact:true}).waitFor();
+  await click("上一页");
+  await click("搜索与筛选缺口");
+  await page.getByLabel("搜索缺口").fill("查发货进度");
+  await page.getByLabel("缺口状态").selectOption("OPEN");
+  assert.equal(await page.locator(".gap-row").count(),1);
+  if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/gap-open.png"});
+  await page.getByRole("link",{name:"查看数据来源"}).click();
+  await page.waitForURL(/#settings\/mine\/sources/);
+  await page.goBack();
+  await page.locator(".gap-row").first().getByRole("button",{name:"查看需求"}).click();
+  assert.equal(await page.getByLabel("搜索需求").inputValue(),"查发货进度");
+  await click("查看监控缺口");
+  await click("复检");
+  await page.locator(".gap-row").getByText("复检中",{exact:true}).waitFor();
+  await page.locator(".operation-banner").waitFor();
+  assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='gap.recheck'")).rows[0].count,"1");
+  await visit("监控需求");
+  assert.equal(await page.locator(".operation-banner").count(),0);
+  await click("搜索与筛选需求");
+  await page.getByLabel("搜索需求").fill("发货");
+  await click("补充说明");
+  await page.getByLabel("补充答复").fill("只要本周发货的订单");
+  await click("提交答复并复检");
+  await page.locator(".request-row").getByText("试跑中",{exact:true}).waitFor();
+  assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE aggregate_id=$1 AND kind='request.trial'",[extra])).rows[0].count,"1");
   await visit("能力目录");
   await click("登记能力");
+  await modal.locator('[name="sourceType"]').selectOption("skill");
+  await modal.locator('[name="skillContent"]').waitFor();
+  await modal.locator('[name="sourceType"]').selectOption("tool");
+  assert.equal(await modal.locator('[name="skillContent"]').count(),0);
+  await modal.locator('[name="sourceType"]').selectOption("sample");
+  await modal.locator('[name="sourceType"]').selectOption("api");
   for (const [name,value] of Object.entries({name:"读取测试记录",objectType:"候选版本",domain:"测试",scope:"本周",tags:"新登记"})) await fill(name,value);
   await click("保存能力");
   await modal.waitFor({state:"hidden"});
   await page.getByText("读取测试记录",{exact:true}).waitFor();
+  await click("搜索与筛选能力");
+  await page.getByLabel("搜索能力").fill("新登记");
+  await page.getByLabel("能力状态").selectOption("AVAILABLE");
+  await page.locator(".capability-row").getByText("接入详情").click();
+  await page.getByText("更新时效",{exact:true}).waitFor();
+  await click("清除能力筛选");
+  await click("搜索与筛选能力");
   await click("筛选条件");
   await page.locator(".capability-filters").getByLabel("标签").fill("不存在的标签");
   await visit("筛选");
   await page.getByText("没有匹配的能力").waitFor();
   await visit("清除");
   await page.getByText("读取测试记录",{exact:true}).waitFor();
+  await page.locator(".capability-filters").getByLabel("业务域").fill("测试");
+  await page.locator(".capability-filters").getByLabel("对象类型").fill("候选版本");
+  await visit("筛选");
+  assert.equal(await page.locator(".capability-row").count(),1);
+  await visit("监控列表");
+  await visit("能力目录");
+  assert.ok(await page.locator(".capability-row").count()>1);
+  await click("模拟采集");
+  await modal.waitFor();
+  await fill("userId","demo-order");
+  await click("创建模拟采集器");
+  await modal.waitFor({state:"hidden"});
   await click("模拟采集");
   await modal.waitFor();
   await page.keyboard.press("Escape");
