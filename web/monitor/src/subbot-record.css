@@ -20,4 +20,3 @@
 .sbr-ghost { flex: none; border-color: transparent; color: var(--subtle); }
 .sbr-ghost:hover, .sbr-ghost:focus-visible { border-color: var(--edge); color: inherit; }
 .sbr-status { margin: 0; font-size: 13px; }
-.bot-sub-record { font-size: 13px; }

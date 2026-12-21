@@ -190,7 +190,7 @@ describe("R2b: 学习 (design 3.3): does the same check item fail again the firs
   it("counts the first applicable draft of each new task, with delivery, missing tests, scope and the excluded source apart", () => {
     const l = reconcile(world().f).learning;
     expect(l.items).toEqual([expect.objectContaining({ capability: "orders", checkKey: CSV, learnedAt: at(2), applicable: 4, recurred: 1,
-      delivered: { complete: 1, unclear: 1, notCarried: 1, unknown: 1 }, untested: 1, outOfScope: 1, excluded: 1 })]);
+      delivered: { complete: 1, unclear: 1, notCarried: 1, unknown: 1, ineffective: 1 }, untested: 1, outOfScope: 1, excluded: 1 })]);
     // No 截断 count: a lesson line is sent whole or not at all (lessons.ts fitTemplates), so it could never be non-zero.
     expect(Object.keys(l.items[0]!.delivered)).not.toContain("clipped");
     expect(l.items[0]!.rate.text).toBe("1/4（25%）");

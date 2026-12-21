@@ -36,7 +36,7 @@
 .mine-block { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
 #mine-panel-bot { gap: 16px; }
 #mine-panel-bot .bot-settings { padding: 0; grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
-#mine-panel-bot :is(input, select, textarea, form, label, .bot-model, .bot-subs, .bot-subs span) { min-width: 0; max-width: 100%; }
+#mine-panel-bot :is(input, select, textarea, form, label, .bot-model) { min-width: 0; max-width: 100%; }
 #mine-panel-bot .bot-name { grid-template-columns: minmax(0, 390px) auto; align-items: end; justify-content: start; gap: 8px 12px; }
 #mine-panel-bot .bot-name > :is(small, p) { grid-column: 1 / -1; }
 #mine-panel-bot .bot-name label, #mine-panel-bot .bot-model label { color: var(--ink); font-size: 14px; gap: 6px; }
@@ -98,8 +98,6 @@
 .mine-install small { font-size: 13px; color: var(--muted); }
 .mine-tool { align-items: center; }
 .mine-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mine-resident ul { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
-.mine-resident li { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; display: flex; gap: 6px; font-size: 13px; }
 .mine-install textarea, .mine-key input { width: 100%; box-sizing: border-box; font-family: inherit; }
 .mine-confirm p, .mine-card .said, .mine-line { margin: 0; font-size: 13.5px; }
 .mine-line b { margin-right: 4px; }
@@ -115,7 +113,6 @@
 .mine-page button.compact.mb-primary, .mine-cards button.compact.mb-primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
 .mine-page button.compact:disabled, .mine-cards button.compact:disabled { opacity: .55; cursor: default; }
 .mine-page button.compact:focus-visible, .mine-cards button.compact:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mine-more .mine-rows { margin-top: 6px; }
 .role-flash { animation: mine-flash 1.2s ease-out; }
 @keyframes mine-flash { from { background: var(--wash); } to { background: transparent; } }
 @media (prefers-reduced-motion: reduce) { .role-flash { animation: none; } }
@@ -162,7 +159,6 @@
 .mine-page :is(.general-value,.general-edit input,.general-edit select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mine-page .mine-install summary { cursor: pointer; padding-block: 10px; }
 .mine-page .tool-lookup input::-webkit-search-cancel-button { display: none; }
-.mine-page .tool-lookup input { min-width: 0; }
 .mine-page .mine-card .mb-line { flex-wrap: wrap; }
 .mine-page .mine-card { min-width: 0; }
 .mine-install .tool-endpoint-form > details { grid-column: 1 / -1; }
@@ -196,3 +192,138 @@
 #mine-panel-sources .mine-cards { margin: 4px 0; }
 .mine-page .mine-key .mb-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .mine-page .mine-key small { color: var(--muted); }
+
+/* The tools directory and its subpages share a single settings scroll area. */
+#mine-panel-tools { gap: 12px; }
+.tool-heading {
+  --tool-tone: var(--accent);
+  display: flex; width: 100%; text-align: left; align-items: center; gap: 15px;
+  color: var(--ink); background: var(--panel); padding: 18px 20px; min-width: 0;
+  border: 1px solid var(--edge); border-radius: 16px; cursor: pointer;
+}
+#mine-row-skills { --tool-tone: var(--amber); }
+#mine-row-apps { --tool-tone: var(--green); }
+.tool-heading:hover { background: var(--soft); }
+.tool-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tool-mark {
+  display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 13px;
+  color: var(--tool-tone); background: color-mix(in srgb, currentColor 10%, var(--panel));
+}
+.tool-mark svg { width: 21px; height: 21px; }
+.tool-heading > span + span { display: grid; gap: 4px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tool-heading strong { font-size: 15px; font-weight: 600; line-height: 22px; }
+.tool-heading small { font-size: 13px; line-height: 20px; font-weight: 400; color: var(--muted); }
+.tool-heading > svg { flex: none; color: var(--muted); width: 17px; height: 17px; }
+.tool-header {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; white-space: nowrap;
+  gap: 6px 14px; padding-block: 8px; margin-top: -8px; background: var(--panel);
+}
+.tool-header h2 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em; outline: 0; }
+.tool-header button.text-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; min-height: 36px; }
+.tool-header > button:first-child { color: var(--subtle); }
+.tool-header > button:first-child svg { transform: rotate(180deg); }
+.tool-header .work-icon { width: 15px; height: 15px; }
+.tool-header h2::before { content: ""; display: inline-block; height: .85em; margin-right: 14px; border-left: 1px solid var(--edge); }
+#mine-panel-tools :is(button, input, li) { scroll-margin-top: 76px; }
+#mine-panel-tools .tool-lookup {
+  position: relative; margin: 0 0 0 auto; min-width: 0; flex: 0 1 280px; color: var(--muted);
+}
+.tool-lookup > svg { position: absolute; left: 12px; pointer-events: none; }
+#mine-panel-tools .tool-lookup input {
+  width: 100%; min-height: 40px; padding: 0 34px; background: var(--panel);
+  border: 1px solid var(--edge); border-radius: 10px; font-size: 14px; text-overflow: ellipsis;
+}
+.tool-lookup input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.tool-header .tool-lookup button {
+  position: absolute; right: 2px; width: 34px; height: 36px; border: none; padding: 0;
+  border-radius: 8px; background: transparent; color: var(--muted); font-size: 19px; cursor: pointer;
+}
+.tool-header .tool-lookup button:hover { color: var(--ink); }
+.mine-wrap:has(#mine-panel-tools:not([hidden]) .tool-header) { padding-bottom: 14px; }
+:is(#mine-panel-tools,#mine-panel-prefs) .records-foot {
+  display: flex; margin: 0; padding: 0; min-height: 36px; border: none; font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+:is(#mine-panel-tools,#mine-panel-prefs) .records-foot > div { display: flex; align-items: center; gap: 12px; }
+:is(#mine-panel-tools,#mine-panel-prefs) .records-foot button {
+  color: var(--ink); background: var(--panel); border: 1px solid var(--edge); border-radius: 9px;
+  margin: 0; min-height: 36px; padding: 0 12px; font: inherit; cursor: pointer;
+}
+:is(#mine-panel-tools,#mine-panel-prefs) .records-foot button:enabled:hover { color: var(--accent); border-color: currentColor; }
+:is(#mine-panel-tools,#mine-panel-prefs) .records-foot button:disabled { opacity: .45; cursor: default; }
+.builtin-tools { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+.tool-section h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.skill-directory h3 { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.skill-directory h3 .tool-state { font-weight: 400; }
+.tool-section .mine-rows { list-style: none; margin: 0; padding: 0; }
+.tool-section .mine-rows > * + * { border-top: 1px solid var(--edge); }
+.mine-page .tool-section .mine-tool {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; padding: 0;
+}
+.tool-section .mine-switch { margin-inline: 6px 12px; }
+.tool-section .mine-tool > small { grid-column: 1/-1; padding: 0 16px 10px; }
+.tool-open {
+  display: flex; gap: 14px; width: 100%; min-width: 0; align-items: center; padding: 13px 16px;
+  color: var(--ink); background: transparent; text-align: left; font: inherit; cursor: pointer;
+  border: none; min-height: 50px;
+}
+.tool-section .mine-rows > :first-child, .tool-section .mine-rows > :first-child .tool-open { border-start-start-radius: 13px; border-start-end-radius: 13px; }
+.tool-section .mine-rows > :last-child, .tool-section .mine-rows > :last-child .tool-open { border-end-start-radius: 13px; border-end-end-radius: 13px; }
+.tool-open:hover { background: var(--soft); }
+.tool-copy { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.tool-copy strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+#mine-panel-tools .tool-copy strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-copy small { font-size: 13px; line-height: 1.55; color: var(--subtle); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.tool-open > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.tool-state { flex: none; font-size: 12px; color: var(--muted); }
+.tool-state[data-state="ready"] { color: var(--green); }
+.tool-state[data-state="blocked"] { color: var(--red); }
+#mine-panel-tools .bc-dialog-head { margin: 0; }
+#mine-panel-tools .bc-dialog-head h2 { font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
+#mine-panel-tools .bc-dialog-head button { flex: none; }
+.tool-description { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; color: var(--ink); }
+.tool-facts {
+  display: grid; grid-template-columns: auto minmax(0,1fr); align-items: baseline; gap: 10px 20px;
+  margin: 0 0 16px; padding: 15px; border-radius: 12px; background: var(--soft);
+}
+.tool-description + .tool-facts { margin-top: 16px; }
+.tool-facts dt { color: var(--subtle); font-size: 13px; }
+.tool-facts dd { margin: 0; overflow-wrap: anywhere; }
+.tool-facts code { font-size: 13px; }
+.connector-row { display: flex; align-items: center; gap: 6px; }
+.connector-row .bh-line { min-width: 0; flex: 1; }
+.connector-row > .text-link { flex: none; min-height: 42px; }
+.connector-info { display: grid; gap: 14px; overflow-wrap: anywhere; }
+.connector-info p { color: var(--subtle); }
+.connector-info .tool-description { color: var(--ink); }
+.tool-endpoints .tool-endpoint-list > li { padding: 0; }
+.tool-endpoints .tool-open { border-radius: inherit; border: 0; background: transparent; }
+.tool-endpoints, .tool-endpoint-list { grid-template-columns: minmax(0,1fr); }
+.bot-settings .tool-endpoints { border: 0; padding: 0; gap: 14px; }
+.bot-settings .tool-endpoints .mb-primary { background: var(--accent); color: white; border-color: transparent; }
+.tool-endpoints .mine-note + button { margin-top: 14px; }
+@media (max-width: 540px) {
+  .tool-heading { gap: 10px; padding: 15px 12px; }
+  .tool-mark { width: 36px; height: 36px; border-radius: 11px; }
+  .tool-mark svg { width: 19px; height: 19px; }
+  .tool-heading small { font-size: 12px; line-height: 18px; }
+  #mine-panel-tools .tool-lookup input { font-size: 16px; padding-left: 10px; padding-right: 8px; }
+  #mine-panel-tools .tool-lookup:has(button) input { padding-right: 32px; }
+  .tool-lookup > svg { display: none; }
+  .tool-lookup input::placeholder { font-size: 13px; }
+  :is(#mine-panel-tools,#mine-panel-prefs) .records-foot > div { gap: 8px; }
+  :is(#mine-panel-tools,#mine-panel-prefs) .records-foot button { padding-inline: 8px; }
+  .tool-header { column-gap: 8px; }
+  .tool-header h2 { font-size: 16px; }
+  .tool-header h2::before { margin-right: 8px; }
+  .tool-header button.text-link { font-size: 12px; }
+  .tool-open { gap: 7px; padding: 12px; }
+  .tool-copy small { font-size: 12px; }
+  .tool-section .mine-switch { margin-inline: 0 6px; }
+  .tool-facts { padding: 12px; gap: 8px 12px; }
+  .mine-install .tool-endpoint-form { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 430px) {
+  .mine-tabs [role=tablist]:has(> :nth-child(5)) { flex: 1; justify-content: space-between; gap: 4px; }
+  .mine-tabs [role=tablist]:has(> :nth-child(5)) button { font-size: clamp(12px,3.35vw,14px); padding-inline: 0; }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import Papa from "papaparse";
-import { compareLocalQuotes, verifyLocalComparison } from "./local-comparison.ts";
+import { compareLocalQuotes, detectExpiringWinningOffer, verifyLocalComparison } from "./local-comparison.ts";
 
 const criteria = { people: 20, budget: 5000, date: "2026-12-11", preferFreeCancellation: true };
 const first = "2026-12-09T14:30:00+08:00";
@@ -269,4 +269,65 @@ it("独立重读原件及交付 CSV，拒绝调差价、删行、改人数、改
   );
   const swapped = [...files, json({ ...revised, taxIncluded: null }, "补价.json")];
   expect(verifyLocalComparison(swapped, criteria, next, result.bytes, before.snapshot)).toBe(false);
+});
+
+describe("OPT-05 报价有效期与提前预警 (4A)", () => {
+  const at1400 = "2026-12-09T14:00:00+08:00";
+  const delivery1600 = "2026-12-09T16:00:00+08:00";
+
+  it("4A: 14:00 发现便宜 150 元的报价 14:30 失效 -> 针对 16:00 交付触发提前提醒；到 16:00 排除已过期报价", () => {
+    const expiringQuote = { ...quote, vendor: "乙", price: 4650, validUntil: "2026-12-09T14:30:00+08:00" };
+    const source = [json([quote, expiringQuote])];
+
+    const atCheck = compareLocalQuotes(source, criteria, at1400);
+    expect(atCheck.facts.recommended).toEqual([2]);
+    expect(atCheck.facts.savingCents).toBe(15000);
+    expect(atCheck.facts.rows[1]?.eligible).toBe(true);
+    expect(verifyLocalComparison(source, criteria, at1400, atCheck.bytes)).toBe(true);
+
+    const alert = detectExpiringWinningOffer(atCheck, delivery1600, at1400);
+    expect(alert.shouldWarnEarly).toBe(true);
+    expect(alert.expiringWinnerIds).toEqual([2]);
+    expect(alert.expiringVendors).toEqual(["乙"]);
+    expect(alert.savingCents).toBe(15000);
+    expect(alert.earliestValidUntil).toBe("2026-12-09T06:30:00.000Z");
+
+    // At 16:00 scheduled delivery, the 14:30 offer is expired and excluded from recommendations
+    const atDelivery = compareLocalQuotes(source, criteria, delivery1600, atCheck.snapshot);
+    expect(atDelivery.facts.recommended).toEqual([1]);
+    expect(atDelivery.facts.rows[1]?.eligible).toBe(false);
+    expect(atDelivery.facts.rows[1]?.issues).toContain("expired");
+    expect(atDelivery.bytes.toString()).toContain("报价已过有效期");
+    expect(verifyLocalComparison(source, criteria, delivery1600, atDelivery.bytes, atCheck.snapshot)).toBe(true);
+  });
+
+  it("4A 对照: 14:00 发现便宜 150 元的报价有效期到 18:00 -> 16:00 交付前保持安静不提前打扰", () => {
+    const validLaterQuote = { ...quote, vendor: "乙", price: 4650, quoteValidUntil: "2026-12-09T18:00:00+08:00" };
+    const source = [json([quote, validLaterQuote])];
+
+    const atCheck = compareLocalQuotes(source, criteria, at1400);
+    expect(atCheck.facts.recommended).toEqual([2]);
+    expect(atCheck.facts.savingCents).toBe(15000);
+
+    const alert = detectExpiringWinningOffer(atCheck, delivery1600, at1400);
+    expect(alert.shouldWarnEarly).toBe(false);
+    expect(alert.expiringWinnerIds).toEqual([]);
+    expect(alert.expiringVendors).toEqual([]);
+    expect(alert.earliestValidUntil).toBeNull();
+  });
+
+  it("支持中文列名「报价有效期」并拒绝缺少时区的报价有效期", () => {
+    const csvWithValidity = {
+      name: "乙.csv",
+      bytes: Buffer.from(
+        "\ufeff商家,服务范围,活动日期,人数,币种,报价,含税,其他必付费用,免费取消截止,报价有效期,版本\r\n" +
+          '乙,场地、茶歇,2026-12-11,20,人民币,"4,650.00",是,0,2026-12-10T18:00:00+08:00,2026-12-09T14:30:00+08:00,1\r\n',
+      ),
+    };
+    const result = compareLocalQuotes([csv, csvWithValidity], criteria, at1400);
+    expect(detectExpiringWinningOffer(result, delivery1600, at1400).shouldWarnEarly).toBe(true);
+
+    const badValidity = { ...quote, vendor: "丙", validUntil: "2026-12-09 14:30:00" };
+    expect(() => compareLocalQuotes([json([quote, badValidity])], criteria, at1400)).toThrow();
+  });
 });

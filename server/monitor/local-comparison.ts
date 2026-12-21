@@ -10,7 +10,18 @@ export type ComparisonCriteria = {
   date: string;
   preferFreeCancellation: boolean;
 };
-type Issue = "people" | "date" | "scope" | "currency" | "tax" | "fees" | "price" | "conflict" | "missing" | "budget";
+type Issue =
+  | "people"
+  | "date"
+  | "scope"
+  | "currency"
+  | "tax"
+  | "fees"
+  | "price"
+  | "conflict"
+  | "missing"
+  | "budget"
+  | "expired";
 type Row = {
   id: number;
   people: number | null;
@@ -18,6 +29,7 @@ type Row = {
   totalCents: number | null;
   freeCancellation: boolean | null;
   freeUntil: number | null;
+  validUntil: number | null;
   withinBudget: boolean | null;
   eligible: boolean;
   issues: Issue[];
@@ -45,6 +57,7 @@ type Quote = Stamp & {
   included: boolean | null;
   tax: number | null;
   until: string;
+  validUntil: string;
   free: boolean | null;
   source: string;
   sha256: string;
@@ -130,8 +143,10 @@ function parseQuote(record: unknown, source: string, sha256: string): Quote {
     included: included === "含税" ? true : included === "未含税" ? false : flag(included),
     tax: cents(get("taxAmount", "税费", "税额")),
     until: get("freeCancellationUntil", "免费取消截止", "免费取消期限"),
+    validUntil: get("validUntil", "quoteValidUntil", "报价有效期"),
     free: flag(get("freeCancellation", "可免费取消")),
   };
+  if (data.validUntil && !Number.isFinite(instant(data.validUntil))) invalid();
   return { ...data, source, sha256, key: hash(JSON.stringify(data)) };
 }
 
@@ -259,6 +274,7 @@ function evaluate(e: Evidence, entry: Entry, i: number): Row {
   let totalCents: number | null = null;
   let freeCancellation: boolean | null = null;
   let freeUntil: number | null = null;
+  let validUntil: number | null = null;
   if (!q) issues.push(entry.conflict ? "conflict" : "missing");
   else {
     if (q.people !== e.criteria.people) issues.push("people");
@@ -279,6 +295,12 @@ function evaluate(e: Evidence, entry: Entry, i: number): Row {
       freeUntil = deadline;
       freeCancellation = deadline > e.now;
     } else if (!q.until) freeCancellation = q.free;
+    if (q.validUntil) {
+      const offerUntil = instant(q.validUntil);
+      if (!Number.isFinite(offerUntil)) invalid();
+      validUntil = offerUntil;
+      if (offerUntil <= e.now) issues.push("expired");
+    }
   }
   return {
     id: i + 1,
@@ -287,6 +309,7 @@ function evaluate(e: Evidence, entry: Entry, i: number): Row {
     totalCents,
     freeCancellation,
     freeUntil,
+    validUntil,
     issues,
     eligible: !issues.length,
     withinBudget: totalCents === null ? null : totalCents <= e.budget,
@@ -353,6 +376,7 @@ const reasons: Record<Issue, string> = {
   conflict: "版本关系或内容冲突，待核实",
   missing: "本次未见报价",
   budget: "超预算",
+  expired: "报价已过有效期",
 };
 function table(e: Evidence, facts: ComparisonFacts): string[][] {
   const { criteria, entries, previous } = e;
@@ -476,7 +500,7 @@ export function compareLocalQuotes(
   const unverified = rows.filter((r) => r.issues.includes("conflict") || !e.scope).map((r) => r.id);
   // "Received" includes over-budget offers. A quote for a different event is still pending.
   const missingTax = rows
-    .filter((r) => !unverified.includes(r.id) && r.issues.some((x) => x !== "budget"))
+    .filter((r) => !unverified.includes(r.id) && r.issues.some((x) => x !== "budget" && x !== "expired"))
     .map((r) => r.id);
   const entries = e.entries.map(({ vendor, history, key }) => ({ vendor, history, key }));
   const snapshot: ComparisonSnapshot = { criteria: { ...criteria }, scope: e.scope, entries, facts };
@@ -523,7 +547,10 @@ export function verifyLocalComparison(
           ? BigInt(q.price) + BigInt(q.fees) + BigInt(tax)
           : null;
       const under = total !== null && total <= BigInt(e.budget);
-      const eligible = under && q?.date === criteria.date && q.people === criteria.people && q.scope === e.scope;
+      const offerUntil = q?.validUntil ? instant(q.validUntil) : null;
+      const notExpired = offerUntil === null || (Number.isFinite(offerUntil) && offerUntil > e.now);
+      const eligible =
+        under && notExpired && q?.date === criteria.date && q.people === criteria.people && q.scope === e.scope;
       if (
         body[i]?.[1] !== String(q?.people ?? "未知") ||
         body[i]?.[8] !== money(total === null ? null : Number(total)) ||
@@ -556,4 +583,64 @@ export function verifyLocalComparison(
   } catch {
     return false;
   }
+}
+
+export interface ExpiringWinningOfferAlert {
+  shouldWarnEarly: boolean;
+  expiringWinnerIds: number[];
+  expiringVendors: string[];
+  earliestValidUntil: string | null;
+  savingCents: number | null;
+  scheduledDeliveryAt: string;
+  now: string;
+}
+
+function parseOfferInstant(value: string | Date, label: string): number {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    if (!Number.isFinite(ms)) throw new Error(`无效的${label}时间。`);
+    return ms;
+  }
+  const ms = instant(value);
+  if (!Number.isFinite(ms)) throw new Error(`${label}必须包含完整日期、时间和时区。`);
+  return ms;
+}
+
+/**
+ * OPT-05: Detects when a winning eligible quote's offer validity expires strictly
+ * between `now` and `scheduledDeliveryAt`, so the assistant can warn early instead
+ * of waiting until scheduled delivery when the offer would already be expired.
+ */
+export function detectExpiringWinningOffer(
+  comparison: { facts: ComparisonFacts; vendors?: readonly string[] },
+  scheduledDeliveryAt: string | Date,
+  now: string | Date,
+): ExpiringWinningOfferAlert {
+  const deliveryMs = parseOfferInstant(scheduledDeliveryAt, "计划交付时间");
+  const nowMs = parseOfferInstant(now, "当前时间");
+  const recommendedSet = new Set(comparison.facts.recommended);
+  const expiring = comparison.facts.rows.filter(
+    (row) =>
+      recommendedSet.has(row.id) &&
+      row.eligible &&
+      row.validUntil !== null &&
+      row.validUntil > nowMs &&
+      row.validUntil < deliveryMs,
+  );
+
+  const earliestMs = expiring.length > 0 ? Math.min(...expiring.map((r) => r.validUntil!)) : null;
+  const expiringWinnerIds = expiring.map((r) => r.id);
+  const expiringVendors = expiringWinnerIds
+    .map((id) => comparison.vendors?.[id - 1])
+    .filter((v): v is string => Boolean(v));
+
+  return {
+    shouldWarnEarly: expiring.length > 0,
+    expiringWinnerIds,
+    expiringVendors,
+    earliestValidUntil: earliestMs !== null ? new Date(earliestMs).toISOString() : null,
+    savingCents: comparison.facts.savingCents,
+    scheduledDeliveryAt: new Date(deliveryMs).toISOString(),
+    now: new Date(nowMs).toISOString(),
+  };
 }

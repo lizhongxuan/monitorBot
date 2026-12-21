@@ -7,9 +7,9 @@ import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
 import { CONFIRMATION_CATEGORY, cardTarget, confirmationTarget, type ConfirmationRequest, taskGrants, taskReadOffer, optionalTaskRead, revokeGrant } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
-  DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
+  dailyScheduleText, DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
   type TaskCommandBody, type TaskCommandView, type TaskConfirmationExplain, type TaskCounts, type TaskStatus, type TaskStepView, type TaskView,
-  type TaskWorkView,
+  type TaskWorkView, type ScheduledMonitor, type ScheduleChange,
 } from "../../web/monitor/src/task-contract.ts";
 import { workFor } from "./work-items.ts";
 import { checkName } from "./managed-bots/acceptance.ts";
@@ -182,14 +182,14 @@ const GOAL_COLUMN = `,(SELECT jsonb_build_object('id',g.id,'title',g.title,'tota
 
 /** What the last watch run of a monitor found (monitor_tasks.watch_state). */
 // Liveliness v1: ended = the time the owner wrote has passed (follow-links.ts endWatchIfDue); the checks stopped for good.
-export interface WatchState { digest?: import("./github-digest.ts").Digest; runs: number; changeRun?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
+export interface WatchState { brief?: import("./scheduled-research.ts").DailyDelivery; digest?: import("./github-digest.ts").Digest; runs: number; changeRun?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string; ended?: "deadline" }
 
 function monitorView(row: Pick<TaskRow, "kind" | "watch_every_minutes" | "watch_state" | "status" | "acceptance">): TaskView["monitor"] {
   if (row.kind !== "monitor") return undefined;
   const w = row.watch_state ?? { runs: 0 };
   const watching = row.status === "DONE" && row.acceptance === "PASSED" && !w.paused && !w.ended;
   return { everyMinutes: row.watch_every_minutes ?? DEFAULT_WATCH_MINUTES,
-    ...(w.digest ? { dailyAt:w.digest.at } : {}), watching, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}), ...(w.ended ? { ended: true } : {}),
+    ...(w.brief ? {dailyAt:w.brief.at,...("reminder" in w.brief ? {dailyReminder:true} : {publicBrief:true})} : w.digest ? { dailyAt:w.digest.at } : {}), watching, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}), ...(w.ended ? { ended: true } : {}),
     ...(w.lastRunAt ? { lastRunAt: w.lastRunAt } : {}), ...(typeof w.lastOk === "boolean" ? { lastOk: w.lastOk } : {}),
     ...(w.lastDetail ? { lastDetail: w.lastDetail.slice(0, 300) } : {}),
     ...(w.nextAt && watching ? { nextAt: w.nextAt } : {}) };
@@ -618,10 +618,16 @@ export const COUNT_KEYS: Record<TaskStatus, keyof TaskCounts> = {
   CHECKING: "checking", DONE: "done", FAILED: "failed", UNKNOWN: "unknown", CANCELLED: "cancelled",
 };
 
-export async function taskCounts(tx: StoreTransaction): Promise<TaskCounts> {
+// A recurring delivery uses the task runner, but is managed as a monitor even
+// when paused or cancelled. Exclude before LIMIT and from counts, never from
+// the planner's active targets or the worker's visibility.
+export const dailyMonitorSql = `(t.kind='monitor' AND coalesce(t.watch_state ?| array['brief','digest'],false))`;
+const workFilter = (workOnly?:boolean) => workOnly ? " AND NOT "+dailyMonitorSql : "";
+
+export async function taskCounts(tx: StoreTransaction, workOnly=false): Promise<TaskCounts> {
   const counts: TaskCounts = { total: 0, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0, cancelled: 0 };
   const rows = await tx.query<{ status: TaskStatus; n: number }>(
-    `SELECT status,count(*)::int AS n FROM monitor_tasks WHERE ${scoped} GROUP BY status`, owner(tx));
+    `SELECT status,count(*)::int AS n FROM monitor_tasks t WHERE ${scoped}${workFilter(workOnly)} GROUP BY status`, owner(tx));
   for (const { status, n } of rows.rows) { counts.total += n; counts[COUNT_KEYS[status]] += n; }
   return counts;
 }
@@ -632,10 +638,10 @@ export async function taskCounts(tx: StoreTransaction): Promise<TaskCounts> {
  * returned again next time. Rows may repeat, none are missed.
  */
 const CHANGE_LIMIT = 500;
-export async function taskChanges(tx: StoreTransaction, since?: string, options: { ledger?: boolean } = {}): Promise<TaskChanges> {
+export async function taskChanges(tx: StoreTransaction, since?: string, options: { ledger?: boolean; workOnly?: boolean } = {}): Promise<TaskChanges> {
   const snapshotXmin = (await tx.query<{ c: string }>("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS c")).rows[0]!.c;
   // shortcut: no paging; a full list is the 200 most recent and a change set is capped at CHANGE_LIMIT rows.
-  const where = "t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3";
+  const where = "t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3" + workFilter(options.workOnly);
   const columns = TASK_COLUMNS + (options.ledger ? GOAL_COLUMN : "");
   const result = since === undefined
     ? await tx.query<TaskRow>(`SELECT ${columns} FROM monitor_tasks t WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT 200`, owner(tx))
@@ -651,7 +657,7 @@ export async function taskChanges(tx: StoreTransaction, since?: string, options:
   const cursor = capped && last !== first ? last! : snapshotXmin;
   const name = await assistantName(tx);
   const items = result.rows.map(r => taskView(r, name));
-  const counts = await taskCounts(tx);
+  const counts = await taskCounts(tx,options.workOnly);
   // A planner or trial can move independently of monitor_tasks.change_xid.
   // Re-read these rows together, after reserving the page and cursor for real
   // task changes. The ranges are disjoint even when the cursor repeats.
@@ -743,6 +749,93 @@ export async function listCommands(tx: StoreTransaction, taskId: string): Promis
 interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown;
   kind: "task" | "monitor" | "triage.run"; acceptance: string; watch_state: WatchState | null; sending: boolean }
 
+export const liveDaily = `${dailyMonitorSql} AND t.acceptance='PASSED' AND t.watch_until IS NULL
+  AND NOT (t.watch_state ? 'ended') AND t.status IN ('DONE','PAUSED')`;
+
+export async function scheduledMonitors(tx:StoreTransaction):Promise<ScheduledMonitor[]> {
+  const {rows}=await tx.query<{id:string;title:string;version:string;status:string;watch_state:WatchState}>(
+    `SELECT id,title,holder_seq::text AS version,status,watch_state FROM monitor_tasks t
+      WHERE ${scoped} AND ${liveDaily} ORDER BY created_at DESC,id DESC`,owner(tx));
+  return rows.map(({id,title,version,status,watch_state:w})=>{
+    const paused=status==="PAUSED";
+    return {id,title,version,paused,at:(w.brief ?? w.digest!).at,
+      kind:w.brief ? ("reminder" in w.brief ? "reminder" : "brief") : "digest",
+      ...(!paused && w.nextAt && {nextAt:w.nextAt}),
+      ...(w.lastRunAt && {lastRunAt:w.lastRunAt}),
+      ...(typeof w.lastOk==="boolean" && {lastOk:w.lastOk})};
+  });
+}
+
+// Lock and compare the observed schedule generation. A stale browser tab
+// cannot resume, overwrite or cancel an arrangement since changed in chat.
+export async function changeScheduledMonitor(tx:StoreTransaction,id:string,change:ScheduleChange,origin:string|undefined,learning:boolean) {
+  const row=(await tx.query<{revision:number;parent_chat_id:string;status:string}>(`
+    SELECT revision,parent_chat_id,status FROM monitor_tasks t WHERE ${scoped} AND id=$4
+      AND holder_seq=$5 AND ${liveDaily} FOR UPDATE`,[...owner(tx),id,change.version])).rows[0];
+  if (!row) reject(409,"定时安排已变化，请核对最新状态。");
+  if (change.action==="time") {
+    const bot=origin && await mainBotId(tx,origin);
+    if (!bot || !origin || !await rescheduleDaily(tx,origin,{id,chat:row.parent_chat_id,bot,
+      revision:row.revision,version:change.version,at:change.at})) reject(409,"无法确认原助手，执行时间未改动。");
+  } else if (change.action==="cancel") {
+    await cancelTask(tx,id,{requestId:randomUUID(),reason:"在监控列表取消定时任务",learning});
+  } else {
+    await commandTask(tx,id,{requestId:randomUUID(),kind:change.action,expectedRevision:row.revision});
+  }
+  return {id};
+}
+
+type DailyTask = Pick<LockedTask,"revision"|"holder_seq"|"attempt"|"watch_state">;
+
+// The caller holds the task lock. Retire queued wake-ups now. A leased worker
+// must check the old holder again before publishing, even after pause → resume.
+async function saveDailySchedule(tx:StoreTransaction, taskId:string, task:DailyTask, at:string, paused:boolean) {
+  const state=task.watch_state!;
+  const schedule=state.brief ?? state.digest!;
+  const {nextDigestAt}=await import("./github-digest.ts");
+  const next=nextDigestAt(at,Date.now());
+  schedule.at=at;
+  if (paused) {
+    state.paused=true;
+    delete state.nextAt;
+  } else {
+    delete state.paused;
+    state.nextAt=new Date(next).toISOString();
+  }
+  const summary=dailyScheduleText({dailyAt:at,publicBrief:!!state.brief,dailyReminder:!!state.brief && "reminder" in state.brief});
+  await tx.query(`UPDATE monitor_tasks SET status=$5,summary=$6,watch_state=$7::jsonb,holder=NULL,holder_seq=holder_seq+1
+    WHERE ${scoped} AND id=$4`,[...owner(tx),taskId,paused ? "PAUSED" : "DONE",paused ? "已暂停 · "+summary : summary,JSON.stringify(state)]);
+  await tx.query(`UPDATE jobs SET status='DONE',version=version+1,updated_at=now()
+    WHERE organization_id=$1 AND project_id=$2 AND payload->>'userId'=$3 AND payload->>'taskId'=$4
+      AND kind=$5 AND status='QUEUED' AND dedupe_key=$6 AND operation_id IS NULL`,
+    [...owner(tx),taskId,TASK_WATCH,watchKey(taskId,task.revision,task.holder_seq)]);
+  if (!paused) await enqueueWatch(tx,{taskId,revision:task.revision,holderSeq:Number(task.holder_seq)+1,
+    attempt:task.attempt},Math.max(0,next-Date.now()));
+}
+
+// Only an independently reviewed change to an existing daily delivery. Never
+// replace the query, branch cursor, execution history, or delivery destination.
+export async function rescheduleDaily(tx:StoreTransaction, origin:string, input:{
+  id:string; chat:string; bot:string; revision:number; version:string; at:string; state?:"pause"|"resume"|undefined
+}) {
+  const task=(await tx.query<DailyTask & {status:string;title:string}>(`SELECT revision,holder_seq,attempt,watch_state,status,title
+    FROM monitor_tasks t WHERE ${scoped} AND id=$4 AND parent_chat_id=$5 AND revision=$6 AND holder_seq=$7
+    AND kind='monitor' AND acceptance='PASSED' AND watch_until IS NULL AND NOT (watch_state ? 'ended')
+    AND (${watchingSql("t")} OR (status='PAUSED' AND watch_state->>'paused'='true')) FOR UPDATE`,
+    [...owner(tx),input.id,input.chat,input.revision,input.version])).rows[0];
+  const schedule=task?.watch_state?.brief ?? task?.watch_state?.digest;
+  if (!task || !schedule || (task.watch_state?.brief && task.watch_state.brief.bot!==input.bot) ||
+      await mainBotId(tx,origin)!==input.bot) return;
+  const paused=input.state ? input.state==="pause" : task.status==="PAUSED";
+  const before=schedule.at;
+  if (before!==input.at || paused!==(task.status==="PAUSED")) {
+    await saveDailySchedule(tx,input.id,task,input.at,paused);
+    await appendAudit(tx,{action:"task.reschedule",objectType:"task",objectId:input.id,outcome:"SUCCEEDED",
+      details:{before,at:input.at,paused}});
+  }
+  return {at:input.at,paused,title:task.title};
+}
+
 /**
  * Commands on one task. Each one is idempotent by requestId, checks
  * expectedRevision, and retires the current holder (holder_seq + 1) so results
@@ -773,10 +866,12 @@ export async function scheduleWatchEnd(tx:StoreTransaction,taskId:string,deadlin
     availableAt:deadline.at,maxAttempts:TASK_JOB_MAX_ATTEMPTS});
 }
 
+const watchKey=(taskId:string, revision:number, holderSeq:number|string)=>`${TASK_WATCH}:${taskId}:${revision}:${holderSeq}`;
+
 export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
   await enqueueJob(tx, { id: randomUUID(), kind: TASK_WATCH, aggregateType: "task", aggregateId: input.taskId,
-    dedupeKey: `${TASK_WATCH}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
+    dedupeKey: watchKey(input.taskId,input.revision,input.holderSeq), payload,
     maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
 }
 
@@ -962,7 +1057,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE OF t`, [...keys, taskId, TASK_DISPATCH])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
   if ((task.native_run as { mainTurn?: string } | null)?.mainTurn) reject(409, "请在主对话里补充查询要求。");
-  if (body.kind==="revise" && task.watch_state?.digest) reject(409, "要更换简报安排，请先取消原简报，再确认新安排。");
+  if (body.kind==="revise" && (task.watch_state?.digest || task.watch_state?.brief)) reject(409, "请在原对话里调整时间。修改内容需要重新安排。");
   if (task.expired) reject(409, "这项检查已到截止时间。需要再次检查时，请新建一项检查。");
   if (task.status === "CANCELLED") reject(409, "任务已取消，不能再暂停、继续或修改；要做就新交代一件事。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
@@ -1041,14 +1136,14 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1,
         ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) }, 0, TASK_COMMAND_PRIORITY);
     }
+  } else if ((task.watch_state?.brief || task.watch_state?.digest) &&
+      ((body.kind==="pause" && watching(task)) || (body.kind==="resume" && task.status==="PAUSED" && task.watch_state.paused))) {
+    await saveDailySchedule(tx,taskId,task,(task.watch_state.brief ?? task.watch_state.digest)!.at,body.kind==="pause");
   } else if (body.kind === "pause" && watching(task)) {
-    // A passed monitor only stops re-running its checks; nothing runs upstream.
     await set(`status='PAUSED',summary='监控已暂停，不再定时检查',watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||'{"paused":true}'::jsonb`, []);
   } else if (body.kind === "resume" && task.kind === "monitor" && task.status === "PAUSED" && task.watch_state?.paused) {
-    const digest = task.watch_state.digest;
-    await set(`status='DONE',summary=$6,watch_state=watch_state-'paused'`, [digest ? "每天 "+digest.at+"（北京时间）发送提交简报" : "监控已继续，马上检查一次"]);
-    const delay = digest && task.watch_state.nextAt ? Math.max(0,Date.parse(task.watch_state.nextAt)-Date.now()) : 0;
-    await enqueueWatch(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt },delay);
+    await set(`status='DONE',summary='监控已继续，马上检查一次',watch_state=watch_state-'paused'`, []);
+    await enqueueWatch(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
   } else if (body.kind === "pause") {
     if ((task.status === "QUEUED" || task.status === "NEEDS_CONFIRM") && !dispatched) {
       // Concurrency round 1: moni's own question (nothing sent to a sub-Bot yet) pauses like a queued task; its card
@@ -1123,7 +1218,7 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
   const stopping = (await tx.query<{ status: string }>(`SELECT status FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...keys, taskId])).rows[0]!.status === "PAUSING";
   if (!stopping) {
     await tx.query(`UPDATE monitor_tasks SET status='CANCELLED',holder=NULL,holder_seq=holder_seq+1,summary=$5,
-        watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE watch_state||'{"paused":true}'::jsonb END
+        watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE (watch_state-'nextAt')||'{"paused":true}'::jsonb END
       WHERE ${scoped} AND id=$4`, [...keys, taskId, ("已取消：" + reason).slice(0, 500)]);
     // D6: a task the owner ended still counts towards retiring the capability's lessons when it was accepted without the miss.
     await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId, input.learning);

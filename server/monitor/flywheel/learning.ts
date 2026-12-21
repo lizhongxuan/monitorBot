@@ -22,7 +22,7 @@ export interface LearningFacts {
  * false), so a clipped delivery cannot exist. A line that does not fit is left out (manifest.skipped) and counts here as
  * 没带上. Design 3.3's 截断 is printed as that fact under the report (LIMITS).
  */
-export interface Delivered { complete: number; unclear: number; notCarried: number; unknown: number }
+export interface Delivered { complete: number; unclear: number; notCarried: number; unknown: number; ineffective: number }
 export interface LearningItem {
   capability: string; checkKey: string; learnedAt: Date; sourceTask: string;
   applicable: number; recurred: number; rate: Ratio;
@@ -52,7 +52,7 @@ export function learningTally(f: LearningFacts): LearningReport {
   const items: LearningItem[] = [];
   for (const l of lessons.values()) {
     const learned = l.first.at.getTime();
-    const delivered: Delivered = { complete: 0, unclear: 0, notCarried: 0, unknown: 0 };
+    const delivered: Delivered = { complete: 0, unclear: 0, notCarried: 0, unknown: 0, ineffective: 0 };
     let applicable = 0, recurred = 0, untested = 0, outOfScope = 0, excluded = 0;
     for (const t of tasks) {
       if (capOf.get(t.id) !== l.capability) continue;
@@ -65,9 +65,13 @@ export function learningTally(f: LearningFacts): LearningReport {
       if (!draft) { untested++; continue; }
       if (!(l.checkKey in draft.items)) { if (carrying.length) outOfScope++; continue; }
       applicable++;
-      if (draft.items[l.checkKey] === false) recurred++;
+      const didRecur = draft.items[l.checkKey] === false;
+      if (didRecur) recurred++;
       if (!sent.length) delivered.unknown++;
-      else if (carrying.some(d => d.carry === "new" && CONFIRMED.has(d.receipt))) delivered.complete++;
+      else if (carrying.some(d => d.carry === "new" && CONFIRMED.has(d.receipt))) {
+        delivered.complete++;
+        if (didRecur) delivered.ineffective++;
+      }
       else if (carrying.length) delivered.unclear++;
       else delivered.notCarried++;
     }

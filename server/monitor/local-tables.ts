@@ -9,6 +9,7 @@ type Origin = { file: number; row: number };
 type Evidence = Origin & { decision: "keep" | "review" | "drop" };
 
 // The existing reader previews at most 200 columns / 500,000 cells. Never deliver a truncated table.
+export const MAX_FILES = 32;
 const MiB = 1024 * 1024;
 const maxRows = 100_000,
   maxColumns = 200,
@@ -115,7 +116,7 @@ async function readTable({ name, bytes }: LocalTableFile, headerOnly: boolean) {
 
 // This is the only data needed to resolve the rule. File contents stay in the local processor.
 export async function localTableHeaders(files: readonly LocalTableFile[]) {
-  if (files.length > 8) throw tooLarge();
+  if (files.length > MAX_FILES) throw tooLarge();
   const headers: string[][] = [];
   for (const file of files) headers.push((await readTable(file, true)).header);
   return headers;
@@ -154,7 +155,7 @@ const kept = "合并结果",
   review = "需要核对";
 
 async function inputs(files: readonly LocalTableFile[], rule: LocalTableRule) {
-  if (files.length < 2 || files.length > 8) throw new Error("一次可以合并 2 到 8 份表格。");
+  if (files.length < 2 || files.length > MAX_FILES) throw new Error(`一次可以合并 2 到 ${MAX_FILES} 份表格。`);
   if (files.reduce((n, f) => n + f.bytes.length, 0) > 8 * MiB) throw tooLarge();
   const { groupBy, latestBy, sourceFirst } = rule;
   if (groupBy === latestBy || typeof sourceFirst !== "boolean")

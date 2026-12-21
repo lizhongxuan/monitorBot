@@ -1,5 +1,5 @@
 // Local browser regression. Uses the compiled workbench and an isolated PostgreSQL schema.
-import { sessionTools } from "./chat-navigation.mjs";
+import { openBotSettings } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -105,17 +105,19 @@ try {
     }
     const side = width >= 1160 ? page.locator(".mb-workspace > .mb-side") : page.getByRole("dialog",{name:"会话"});
     await side.getByRole("button",{name:"主会话 · moni"}).waitFor();
+    assert.equal(await side.getByText(/^(会话记录|Bot 设置)$/).count(), 0);
+    assert.equal(await side.locator(".mb-session-tools").count(), 0);
+    assert.ok(await side.locator(".mb-session-nav").evaluate(nav =>
+      nav.querySelector(".mb-session-scroll").clientHeight === nav.clientHeight));
     assert.equal((await side.boundingBox()).x,0);
     assert.equal(await side.getByRole("button",{name:/^(新对话|历史对话|查看任务记录|长任务|使用指南|工具|置顶.*)$/}).count(),0);
     if (process.env.MONITOR_VISUAL_CHECK && [1112,375].includes(width))
       await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-sessions.png"});
     if (width < 1160) await page.keyboard.press("Escape");
   };
-  await (await sessionTools(page)).getByRole("button",{name:"Bot 设置"}).click();
-  const settings=page.getByRole("dialog").filter({hasText:"Bot 设置"});
-  await settings.waitFor();
+  const settings = await openBotSettings(page);
   assert.doesNotMatch(await settings.innerText(),/发送方式|按 Enter 发送|对话指南|退出登录后重置/);
-  await page.keyboard.press("Escape");
+  await click("Bot 对话");
   const field=page.getByLabel("给 moni 发消息");
   await field.fill("保存未发草稿");
   await field.press("Shift+Enter");

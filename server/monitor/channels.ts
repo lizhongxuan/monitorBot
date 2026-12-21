@@ -11,6 +11,7 @@ import { appendAudit } from "./store/repositories.ts";
 import { readCredentials, type ChannelAuth } from "./plugins.ts";
 import { memberScopes } from "./member-scope.ts";
 import { inQuietHours, settingValue } from "./settings.ts";
+import { isBlockedByConstraint } from "./owner-constraints.ts";
 import { describeAction } from "../../web/monitor/src/action-text.ts";
 
 // alert and decision (等你决定的卡) go out in quiet hours too; notice (一行告知) and result (任务结果, D1 告知档) do not (定法 18).
@@ -24,7 +25,17 @@ export const CHANNEL_WAKE = "monitor_channel_wake";
 export async function queueChannelSend(tx: StoreTransaction, input: { ref: string; tier: ChannelTier; title: string; body?: string; quiet?: boolean;
   /** Only channels that were on when the thing was told get it (a channel added or started later gets no catch-up). */
   toldAt?: Date | string }): Promise<number> {
-  const skipped = (input.tier === "notice" || input.tier === "result") && input.quiet;
+  const nonAlert = input.tier === "notice" || input.tier === "result";
+  const blocked = nonAlert
+    ? (await isBlockedByConstraint(tx, tx.scope, { kind: "no_remind", subject: input.ref, topic: input.title, consumeException: false })).blocked
+    : false;
+  const skipped = nonAlert && input.quiet;
+  const outcome = blocked ? "SKIPPED_STALE" : skipped ? "SKIPPED_QUIET" : "PENDING";
+  const detail = blocked
+    ? "主人已要求不再提醒，未发送"
+    : skipped
+      ? "安静时段里的一行告知不发到渠道，事后也不补发"
+      : null;
   const r = await tx.query(`INSERT INTO monitor_channel_sends
       (organization_id,project_id,user_id,id,plugin_id,ref,tier,title,body,outcome,detail,activated_at,target_hash)
     SELECT $1,$2,$3,gen_random_uuid(),id,$4,$5,$6,$7,$8,$9,active_since,manifest_hash
@@ -32,7 +43,7 @@ export async function queueChannelSend(tx: StoreTransaction, input: { ref: strin
       AND ($10::timestamptz IS NULL OR active_since <= $10)
     ON CONFLICT (organization_id,project_id,user_id,plugin_id,ref) DO NOTHING`,
     [...owner(tx), input.ref.slice(0, 200), input.tier, input.title.slice(0, 300) || "MonitorBot 提醒", (input.body ?? "").slice(0, 2000),
-      skipped ? "SKIPPED_QUIET" : "PENDING", skipped ? "安静时段里的一行告知不发到渠道，事后也不补发" : null, input.toldAt ?? null]);
+      outcome, detail, input.toldAt ?? null]);
   return r.rowCount ?? 0;
 }
 
@@ -291,6 +302,11 @@ async function claimSend(tx: StoreTransaction, secret: string) {
       [...owner(tx), p.id, p.unresolved ? "UNKNOWN" : "SKIPPED_STALE", p.unresolved ? "回执不明，请核对渠道记录" : "渠道已更改、归属不明或决定已失效，未发送"]);
     return null;
   }
+  if ((p.tier === "notice" || p.tier === "result") && (await isBlockedByConstraint(tx, tx.scope, { kind: "no_remind", subject: p.ref, topic: p.title })).blocked) {
+    await tx.query(`UPDATE monitor_channel_sends SET outcome='SKIPPED_STALE',detail='主人已要求不再提醒，未发送',claim_id=NULL WHERE ${scoped} AND id=$4`,
+      [...owner(tx), p.id]);
+    return null;
+  }
   const claim = randomUUID();
   const keys = await readCredentials(tx, secret, p.plugin_id).catch(() => null);
   await tx.query(`UPDATE monitor_channel_sends SET outcome='SENDING',claim_id=$5,attempts=attempts+1,
@@ -334,4 +350,85 @@ export async function flushChannelSends(database: MonitorDatabase, scope: StoreS
     });
   }
   return sent;
+}
+
+export type ChannelReceiptLookupResult =
+  | { status: "delivered"; providerRef?: string; detail?: string }
+  | { status: "not_delivered"; detail?: string }
+  | { status: "unknown"; detail?: string };
+
+export type ChannelReceiptLookupFn = (sendId: string, providerRef: string | null) => Promise<ChannelReceiptLookupResult | null>;
+
+/**
+ * Inspect an UNKNOWN channel send receipt (X2): queries lookupFn outside any DB lock,
+ * updates receipt_checked_at, CAS-transitions outcome to SENT if confirmed delivered,
+ * and leaves UNKNOWN if lookup is unavailable or inconclusive. NEVER auto-resends or switches channels.
+ */
+export async function inspectChannelSendReceipt(
+  db: MonitorDatabase,
+  scope: StoreScope,
+  sendId: string,
+  lookupFn: ChannelReceiptLookupFn,
+): Promise<{ inspected: boolean; outcome: string; checkedAt?: string }> {
+  const row = await db.transaction(scope, async tx => (await tx.query<{
+    id: string; plugin_id: string; outcome: string; provider_ref: string | null; detail: string | null;
+  }>(`SELECT id, plugin_id, outcome, provider_ref, detail FROM monitor_channel_sends WHERE ${scoped} AND id=$4`,
+    [...owner(tx), sendId])).rows[0]);
+
+  if (!row) return { inspected: false, outcome: "NOT_FOUND" };
+  if (row.outcome !== "UNKNOWN") return { inspected: false, outcome: row.outcome };
+
+  let lookup: ChannelReceiptLookupResult | null;
+  try {
+    lookup = await lookupFn(row.id, row.provider_ref);
+  } catch {
+    lookup = { status: "unknown" };
+  }
+
+  return db.transaction(scope, async tx => {
+    if (lookup?.status === "delivered") {
+      const confirmed = (await tx.query<{ outcome: string; receipt_checked_at: Date }>(
+        `UPDATE monitor_channel_sends
+            SET outcome='SENT', sent_at=coalesce(sent_at, clock_timestamp()), receipt_checked_at=clock_timestamp(),
+                uncertain=false, provider_ref=coalesce($5, provider_ref), detail=$6
+          WHERE ${scoped} AND id=$4 AND outcome='UNKNOWN'
+          RETURNING outcome, receipt_checked_at`,
+        [...owner(tx), row.id, lookup.providerRef?.slice(0, 240) ?? null, lookup.detail?.slice(0, 300) ?? null],
+      )).rows[0];
+      if (confirmed) {
+        await appendAudit(tx, {
+          action: "channel.send.receipt_confirmed",
+          objectType: "plugin",
+          objectId: row.plugin_id,
+          outcome: "SUCCEEDED",
+          details: { sendId: row.id, providerRef: lookup.providerRef ?? row.provider_ref },
+        });
+        return { inspected: true, outcome: confirmed.outcome, checkedAt: confirmed.receipt_checked_at.toISOString() };
+      }
+      const latest = (await tx.query<{ outcome: string }>(`SELECT outcome FROM monitor_channel_sends WHERE ${scoped} AND id=$4`, [...owner(tx), row.id])).rows[0];
+      return { inspected: false, outcome: latest?.outcome ?? "NOT_FOUND" };
+    }
+
+    const checked = (await tx.query<{ outcome: string; receipt_checked_at: Date }>(
+      `UPDATE monitor_channel_sends
+          SET receipt_checked_at=clock_timestamp(),
+              detail=coalesce($5, detail)
+        WHERE ${scoped} AND id=$4 AND outcome='UNKNOWN'
+        RETURNING outcome, receipt_checked_at`,
+      [...owner(tx), row.id, lookup?.detail?.slice(0, 300) ?? null],
+    )).rows[0];
+
+    if (checked) {
+      await appendAudit(tx, {
+        action: "channel.send.receipt_checked",
+        objectType: "plugin",
+        objectId: row.plugin_id,
+        outcome: "SUCCEEDED",
+        details: { sendId: row.id, lookupStatus: lookup?.status ?? "unavailable" },
+      });
+      return { inspected: true, outcome: checked.outcome, checkedAt: checked.receipt_checked_at.toISOString() };
+    }
+    const latest = (await tx.query<{ outcome: string }>(`SELECT outcome FROM monitor_channel_sends WHERE ${scoped} AND id=$4`, [...owner(tx), row.id])).rows[0];
+    return { inspected: false, outcome: latest?.outcome ?? "NOT_FOUND" };
+  });
 }

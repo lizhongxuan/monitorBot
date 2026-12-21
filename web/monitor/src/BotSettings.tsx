@@ -1,14 +1,16 @@
-import { useEffect, useState } from "react";
-import { Glyph } from "./Navigation";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { emptyEndpoint, ToolEndpoints } from "./ToolEndpoints";
+import { Dialog, Glyph } from "./Navigation";
 import { request } from "./api";
 import { validateAssistantName } from "./assistant";
 import { createMainBot } from "./assistant-status";
 import { engineName, levelName, modelLine, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
-import { SubBotRecord } from "./SubBotRecord";
+import { SubBotRecordBody } from "./SubBotRecord";
 import "./upstream.css";
-import { BotConfigPanel, BotSetting, type StyleDraft } from "./BotConfig";
+import "./sub-bots.css";
+import { BotAccess, BotConfigPanel, BotSetting, type StyleDraft } from "./BotConfig";
 
 const directoryPath = "/api/monitor/chats/bots";
 
@@ -23,7 +25,7 @@ export function mainProfile<T extends { id: string }>(items: readonly T[], nativ
 }
 
 /** A sub-Bot as /api/monitor/managed-bots lists it: only what Bot 设置 shows. */
-interface ManagedBot { id: string; name: string; duty: string; model?: { instanceId: string; model: string; intensity: string } }
+interface ManagedBot { id: string; capability?: string; name: string; duty: string; model?: { instanceId: string; model: string; intensity: string } }
 
 /**
  * The draft after the owner picks a service or a model: a model the service
@@ -42,7 +44,7 @@ export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engi
   if (!m) return "模型未记录";
   const engine = engines?.find(e => e.id === m.instanceId);
   const label = engine?.models.find(x => x.id === m.model)?.label;
-  // Bot 设置 always names the level ("思考 默认" too), as the design draft's sub-Bot rows do.
+  // Keep the full model and thinking level in the detail view.
   return [engineName(engine?.name ?? m.instanceId), modelName(m.model, label), "思考 " + levelName(m.intensity)].join(" · ");
 }
 
@@ -50,17 +52,26 @@ export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engi
 // Sub-Bots are created and managed by the main Bot; the member sees them, and
 // what they run on, read-only. UI P0-2: without a main Bot, the owner creates one here.
 type Sub = { name: string; live: number; paused?: number; total: number };
+export interface SubBotNavigation {
+  page: "subs" | "endpoints" | undefined;
+  go: (page: SubBotNavigation["page"]) => void;
+}
 interface BotSettingsProps {
+  navigation?: SubBotNavigation | undefined;
   visible?: boolean;
+  openMemory: () => void;
   styleDraft: {current:StyleDraft | undefined};
   name: string;
   save: (name: string) => Promise<void>;
   nativeBot: string | undefined;
   subs: Sub[];
-  pickBot: (name: string) => void;
 }
 
-export function BotSettings({ name, save, nativeBot, subs, pickBot, styleDraft, visible=true }: BotSettingsProps) {
+export function BotSettings({ name, save, nativeBot, subs, styleDraft, openMemory, navigation, visible=true }: BotSettingsProps) {
+  // The chat drawer uses the same screens without changing the conversation URL.
+  const [drawerPage, showDrawerPage] = useState<SubBotNavigation["page"]>();
+  const nav = navigation ?? { page: drawerPage, go: showDrawerPage };
+  const [endpoint, setEndpoint] = useState(emptyEndpoint);
   const [draft, setDraft] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -134,9 +145,11 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, styleDraft, 
     : unreachable ? "模型服务未连接" : !directory ? "正在读取模型…" : directory.items.length ? "未识别主 Bot" : directory.settings ? "未配置主 Bot" : "本机默认服务";
   return (
     <section className="bot-settings" aria-label="主 Bot">
-      <BotConfigPanel styleDraft={styleDraft} botId={profile?.id} name={name} active={visible}
-        subBots={subs.length ? <SubBots name={name} subs={subs} pickBot={pickBot} engines={directory?.engines} /> : null}>
-        <BotSetting active={visible} profile title="编辑主 Bot" trigger={<>
+      <BotConfigPanel openMemory={openMemory} styleDraft={styleDraft} name={name} active={visible}
+        openSubBots={() => nav.go("subs")}
+        subBots={visible && nav.page && <SubBots nav={nav} name={name} subs={subs} engines={directory?.engines}
+          endpoint={endpoint} setEndpoint={setEndpoint}/>}>
+        {personal => <BotSetting active={visible} profile title="编辑主 Bot" trigger={<>
             <span className="bc-avatar" aria-hidden="true">
               <Glyph name="spark" />
             </span>
@@ -196,44 +209,151 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot, styleDraft, 
                 {modelState.saved && <p role="status" className="bot-saved">已保存，下一轮生效</p>}
               </div>
               : null}
+            {personal && profile && <BotAccess/>}
             {directory?.settings && <a className="bc-connection" href={directory.settings} target="_blank" rel="noreferrer">模型连接设置 ↗</a>}
           </div>
-        </BotSetting>
+        </BotSetting>}
       </BotConfigPanel>
     </section>
   );
 }
 
-function SubBots({ name, subs, pickBot, engines }: Pick<BotSettingsProps, "name" | "subs" | "pickBot"> & {
+// Icons describe the saved capability, independent of the user-visible Bot name.
+const marks = {
+  "monitor-incident": ["indigo", "M2 12h5l3-8 4 16 3-8h5"],
+  "csv-export": ["mint", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 9h18M3 15h18M10 9v12"],
+  "web-page": ["blue", "M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM2.5 12h19M12 2.5c6 5 6 14 0 19-6-5-6-14 0-19Z"],
+  "text-note": ["amber", "M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M9 14l1-4 8-8 3 3-8 8-4 1ZM9 17h6"],
+  "github-watch": ["slate", "M6 3v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM18 9q0 9-9 9"],
+  assistant: ["orchid", "M10 3q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5"],
+} as const;
+
+function SubBotMark({ capability }: { capability: string | undefined }) {
+  const key = capability === "github-monitor" ? "github-watch" : capability;
+  const [tone, path] = key && Object.hasOwn(marks, key) ? marks[key as keyof typeof marks] : marks.assistant;
+  return <span className="sb-mark" data-tone={tone} aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path d={path} /></svg>
+  </span>;
+}
+
+function SubBots({ name, subs, engines, nav, endpoint, setEndpoint }: Pick<BotSettingsProps, "name" | "subs"> & {
   engines: BotDirectory["engines"] | undefined;
+  nav: SubBotNavigation;
+  endpoint: typeof emptyEndpoint;
+  setEndpoint: (value: typeof emptyEndpoint) => void;
 }) {
+  const endpoints = nav.page === "endpoints";
   const [managed, setManaged] = useState<ManagedBot[]>();
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [query, search] = useState("");
   const [recordOf, setRecordOf] = useState<ManagedBot>();
+  const returnTo = useRef<HTMLButtonElement | null>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const interfaces = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (endpoints) returnTo.current = interfaces.current;
+    if (recordOf || endpoints) back.current?.focus({ preventScroll: true });
+    else if (returnTo.current) {
+      returnTo.current.focus({ preventScroll: true });
+      returnTo.current = null;
+    }
+  }, [recordOf, endpoints]);
   useEffect(() => {
+    if (!subs.length) return;
     const controller = new AbortController();
     setFailed(false);
     request<{ items: ManagedBot[] }>("/api/monitor/managed-bots", { signal: controller.signal })
-      .then(r => setManaged(r.items))
+      .then(r => { if (!controller.signal.aborted) setManaged(r.items); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [revision, subs.length]);
   const bots = new Map(managed?.map(b => [b.name, b]));
-  return <>
-    <small>由 {name} 按任务分派。子 Bot 信息只读。</small>
-    {failed && <div className="bc-error" role="alert">暂时无法读取模型和档案。
-      <button className="text-link" onClick={() => setRevision(n => n + 1)}>重试</button>
-    </div>}
-    <div className="bot-subs">
-      {subs.map(s => <div className="mb-line" key={s.name}>
-        <span><b>{s.name}</b><small>{botLoad(s)}</small>
-          {managed && <small className="bot-sub-model">{subModelLine(bots.get(s.name)?.model, engines)}</small>}
-          {bots.has(s.name) && <button className="text-link bot-sub-record" onClick={() => setRecordOf(bots.get(s.name))}>改进档案</button>}
-        </span>
-        {s.total > 0 && <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button>}
-      </div>)}
+  const searchable = subs.length > 5;
+  const needle = searchable ? query.trim().toLowerCase() : "";
+  const visible = subs.filter(s => !needle || [s.name, bots.get(s.name)?.duty].join(" ").toLowerCase().includes(needle));
+  const goBack = () => endpoints ? nav.go("subs") : setRecordOf(undefined);
+  const close = () => nav.go(undefined);
+  const closeButton = <button className="sb-close" type="button" aria-label="关闭" onClick={close}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+  </button>;
+  const current = subs.find(s => s.name === recordOf?.name);
+  const detail = !!recordOf || endpoints;
+  return <Dialog title={endpoints ? "子 Bot 可调的接口" : recordOf ? "子 Bot · " + recordOf.name : "子 Bot"} busy={false}
+    close={detail ? goBack : close} dismissOnBackdrop>
+    <header hidden={detail} className="sb-head">
+      <div className="sb-heading">
+        <h2 tabIndex={-1}>子 Bot <span>{subs.length}</span></h2>
+        <p>{subs.length ? `由 ${name} 自动分派任务 · 分工只读` : "暂无子 Bot"}</p>
+      </div>
+      <button type="button" className="text-link sb-endpoints" ref={interfaces} onClick={() => nav.go("endpoints")}>
+        子 Bot 可调的接口<Glyph name="right"/>
+      </button>
+      {searchable && <div className="sb-search">
+        <Glyph name="search" />
+        <input type="search" placeholder="搜索名称或分工" aria-label="搜索子 Bot"
+          value={query} onChange={e => search(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              search("");
+            }
+          }}/>
+      </div>}
+      {closeButton}
+    </header>
+    <div hidden={detail || !subs.length} className="sb-body" style={{ height: subs.length * 84 + 16 }}>
+      {failed && <div className="bc-error" role="alert">暂时无法读取分工和档案。
+        <button className="text-link" onClick={() => setRevision(n => n + 1)}>重试</button>
+      </div>}
+      {!visible.length && <div className="sb-empty" role="status">
+        <Glyph name="search" />
+        {managed || failed ? "没有匹配的子 Bot。" : "正在读取分工…"}
+      </div>}
+      <ul className="sb-list" aria-label="子 Bot 分工">
+        {visible.map(s => {
+          const bot = bots.get(s.name);
+          const status = botLoad(s);
+          const loading = !managed && !failed;
+          const intro = <>
+            <SubBotMark capability={bot?.capability} />
+            <span className="sb-info">
+              <span className="sb-name">
+                <strong>{s.name}</strong>
+                {(s.live > 0 || !!s.paused) && <span className="sb-state" data-active={s.live > 0}>{status}</span>}
+              </span>
+              <span className="sb-duty">{bot?.duty || (loading ? "正在读取分工…" : bot ? "查看改进档案" : "暂无分工说明")}</span>
+            </span>
+          </>;
+          return <li key={s.name}>
+            {bot ? <>
+              <button type="button" className="sb-profile"
+                aria-label={s.name + " · 改进档案"}
+                aria-description={[status,bot.duty].filter(Boolean).join("。")}
+                title="查看完整分工与改进档案"
+                onClick={e => {
+                  returnTo.current = e.currentTarget;
+                  setRecordOf(bot);
+                }}>{intro}</button>
+              <span className="sb-arrow" aria-hidden="true"><Glyph name="right"/></span>
+            </> : <div className="sb-profile">{intro}</div>}
+          </li>;
+        })}
+      </ul>
     </div>
-    {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} />}
-  </>;
+    {detail && <header className="sb-head sb-detail">
+        <button type="button" className="sb-back" aria-label="返回子 Bot 列表" ref={back} onClick={goBack}><Glyph name="right"/></button>
+        <h2>{endpoints ? "子 Bot 可调的接口" : "改进档案"}</h2>
+        {closeButton}
+      </header>}
+    {endpoints && <div className="bc-dialog-body mine-install">
+      <ToolEndpoints draft={endpoint} setDraft={setEndpoint}/>
+    </div>}
+    {recordOf && !endpoints && <SubBotRecordBody key={recordOf.id} bot={recordOf} main={name}
+        summary={<div className="sb-summary">
+          <SubBotMark capability={recordOf.capability}/>
+          <div><strong>{recordOf.name}</strong><span>{subModelLine(recordOf.model, engines)}</span></div>
+          {current && botLoad(current) && <small>{botLoad(current)}</small>}
+        </div>} />}
+  </Dialog>;
 }

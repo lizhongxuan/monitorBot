@@ -75,7 +75,7 @@ type TaskRow = {
   researched: boolean; main_query: boolean; query_result: string | null;
   id: string; title: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
   owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
-  watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; digest?: { at: string } } | null;
+  watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; brief?: { at: string }; digest?: { at: string } } | null;
   pending: ChatAction | null; timeline: TimelineSteps; ended_at: Date | null;
   approval: TaskConfirmationExplain | null;
 };
@@ -358,15 +358,16 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       const [state, status] = COMMAND_STATE[c.status] ?? ["没确认结果", "failed"];
       moni.push({ id: "command:" + c.id, kind: "command", at: iso(c.acked_at ?? c.requested_at), status, title: COMMAND_TITLE[c.kind as "pause" | "resume"], line: state });
     }
-    // 10. A monitor the server keeps re-checking (no Bot runs these).
+    // 10. Recurring checks and daily deliveries.
     const w = t.watch_state;
+    const daily=w?.brief ?? w?.digest;
     if (t.kind === "monitor" && w?.runs) moni.push({ id: "watch", kind: "check", at: w.lastRunAt ?? iso(t.updated_at), status: w.lastOk === false ? "failed" : "done",
-      ...(w.digest ? {
-        title: w.lastOk === false ? "暂时无法发送简报" : "已送达提交简报",
-        line: w.lastOk === false ? cut(w.lastDetail ?? "", 120) : "每天 " + w.digest.at + "（北京时间）"
+      ...(daily ? {
+        title: w.lastOk === false ? "暂时无法发送简报" : w.brief ? "已送达资料简报" : "已送达提交简报",
+        line: w.lastOk === false ? cut(w.lastDetail ?? "", 120) : "每天 " + daily.at + "（北京时间）"
       } : { title: `定时检查了 ${w.runs} 次`, line: cut(w.lastDetail ?? "", 120) || (w.lastOk === false ? "最近一次没过" : "最近一次通过") }) });
     // 11. What moni told you at the end.
-    if (["DONE", "FAILED", "CANCELLED"].includes(t.status) && !(w?.digest && t.status === "DONE")) {
+    if (["DONE", "FAILED", "CANCELLED"].includes(t.status) && !(daily && t.status === "DONE")) {
       // Earlier versions used the retry limit for every failure, even if the model never started.
       const stoppedPlan = t.status === "FAILED" && /^(主 Bot )?6 次都没排出能执行的安排/.test(t.summary)
         ? of(plans, t.id).findLast(p => p.task_revision === t.revision && p.purpose === "assign") : undefined;

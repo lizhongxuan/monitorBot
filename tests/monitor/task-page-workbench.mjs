@@ -205,6 +205,11 @@ try {
     shown = await chatHidden();
     assert.equal(shown.display, "none", name + " page draws no chat workspace");
   }
+  // Health links to the failed task even when other tasks were updated later.
+  await page.locator(".hp-summary").getByRole("link", {name:"查看任务"}).click();
+  await reader.locator("h1").getByText("写一个五子棋小游戏", {exact:true}).waitFor();
+  assert.equal(await page.getByLabel("筛选任务阶段").inputValue(), "failed");
+  assert.equal(await page.locator(".task-list-panel .task-row").count(), 1);
   await page.evaluate(() => { location.hash = "#settings/mine"; });
   await page.waitForFunction(() => !!document.querySelector(".mine-main"));
   assert.equal((await chatHidden()).display, "none", "我的设置 draws no chat workspace");

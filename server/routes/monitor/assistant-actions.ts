@@ -31,6 +31,8 @@ export interface Candidate {
   linked?:boolean;
   /** R2-test F7: a check still re-running though DONE (concurrent-messages.ts activeTargets); the planner sees WATCHING. */
   watching?:boolean|null;
+  dailyAt?:string|null;
+  scheduleVersion?:string|null;
   minutes?:number|null;
   confirmation?:string;
   questionVersion?:string;
@@ -354,8 +356,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
         const {active,proposal}=await offerDigest(tx,row.chat_id,target);
         if (active) {
           const sameChat=active.parent_chat_id===row.chat_id;
-          if (sameChat) refs.push({kind:"task",id:active.id,title:active.title});
-          lines.push(no(i)+name+(active.status==="PAUSED" ? "的简报已暂停，可在任务中继续。" :
+          lines.push(no(i)+name+(active.status==="PAUSED" ? "的简报已暂停，可在监控中恢复。" :
             "已安排每天 "+active.at+"（北京时间）发简报到"+(sameChat?"这里。":"原会话。")+
             (active.ok===null ? "等待首次完整检查。" : active.ok ? "" : "上次读取未成功。"))+(active.at!==target.at ? "原时间未改动。" : ""));
         } else if (!proposal) {
@@ -605,10 +606,10 @@ async function unfinishedMonitors(tx:StoreTransaction,chat:string) {
 export async function conversationTasks(tx:StoreTransaction,chat:string) {
   const s=tx.scope;
   const {rows}=await tx.query<{title:string;status:string;ended:boolean;checks:FileCheck[]|null;total:number;
-    digest:{repo:string;branch:string;at:string}|null}>(`
+    daily_at:string|null;reminder:boolean;digest:{repo:string;branch:string;at:string}|null}>(`
     WITH scoped AS (
       -- R2-test F7: a check still re-running is not over though DONE (the planner read it as ended and found nothing to stop).
-      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,t.watch_state->'digest' AS digest,
+      SELECT t.id,t.parent_chat_id,t.title,t.status,t.revision,t.updated_at,t.watch_state->'digest' AS digest,t.watch_state->'brief'->>'at' AS daily_at,t.watch_state->'brief' ? 'reminder' AS reminder,
         t.status IN ('DONE','FAILED','CANCELLED') AND NOT ${watchingSql("t")} AS ended,
         ${taskPhaseSql} AS shown
       FROM monitor_tasks t
@@ -617,17 +618,18 @@ export async function conversationTasks(tx:StoreTransaction,chat:string) {
     ), ranked AS (
       SELECT *,count(*) OVER (PARTITION BY ended)::int AS total,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
     )
-    SELECT t.title,t.shown AS status,t.ended,t.total,t.digest,files.checks FROM ranked t
+    SELECT t.title,t.shown AS status,t.ended,t.total,t.digest,t.daily_at,t.reminder,files.checks FROM ranked t
     JOIN monitor_task_revisions v ON v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
       AND v.task_id=t.id AND v.revision=t.revision
     LEFT JOIN LATERAL (${verifiedFiles}) files ON t.status='DONE'
       AND (v.result_chat_id=$4 OR (t.parent_chat_id=$4 AND v.reply_chat_id IS NULL))
     WHERE t.rank<=CASE WHEN t.ended THEN 6 ELSE 32 END
     ORDER BY t.ended,t.rank`,[s.organizationId,s.projectId,s.userId,chat]);
-  const describe=({title,status,checks,digest}:typeof rows[number])=>{
+  const describe=({title,status,checks,digest,daily_at,reminder}:typeof rows[number])=>{
     // Keep only verified basenames, never file contents, workspace paths or worker output.
     const files=checks && checkedPaths(checks).slice(0,5).map(path=>redactSecrets(basename(path)).slice(0,100));
     return {title:redactSecrets(title),status,...(files?.length ? {已验收文件:files} : {}),
+      ...(daily_at && {[reminder ? "每日提醒" : "每日公开查询"]:{北京时间:daily_at,送达:"原对话"}}),
       ...(digest && {每日简报:{仓库:digest.repo,分支:digest.branch,北京时间:digest.at}})};
   };
   const active=rows.filter(t=>!t.ended);

@@ -365,8 +365,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET routing=$2 WHERE id=$1",
         [last,{state:"done",action:"unavailable",inputIds:[last],...detail}]));
       const notice=(await get("/"+first.id)).json<ChatDetail>().messages.at(-1);
+      expect(notice?.retryVersion).toBeUndefined(); // grouped or historical notices cannot be replayed
       expect(notice).toMatchObject({role:"NOTICE",invalidPlan:true,responseFailure:[last],
-        content:"模型返回的操作格式有误，未创建任务，也未更改设置。原消息已保留。"});
+        content:"这次没能处理，尚未执行任何操作。原消息已保留。"});
       expect(JSON.stringify(notice)).not.toContain("private output");
     }
   });
@@ -398,6 +399,49 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(await set(true,id,true)).toEqual([{id,queued:false}]);
     expect((await get("/"+chat.id+"/stream/"+id,await login("fixture-operator"))).statusCode).toBe(404);
     await database.transaction(scope,tx=>tx.query("UPDATE monitor_chat_turns SET routing=$2,answer='答复' WHERE id=$1",[id,{state:"done",action:"answer"}]));
+  });
+
+  it("pages a lookup introduction, read receipts and a late answer independently and only for their owner", async () => {
+    const operator = await login("fixture-operator");
+    const first = (await send("查未关闭的告警", undefined, randomUUID(), operator)).json<ChatDetail>();
+    const other = (await send("查未关闭的告警", undefined, randomUUID(), operator)).json<ChatDetail>();
+    const turn = first.messages[0]!.id;
+    const ack = {id:randomUUID(), text:"我去核对最新记录。", at:new Date(Date.now()+1000).toISOString()};
+    const member = {...scope, userId:"fixture-operator"};
+    const read = async (cursor = "") => (await get("/"+first.id+cursor, operator)).json<ChatDetail>();
+    await database.transaction(member, async tx => {
+      await tx.query("UPDATE monitor_chats SET kind='main' WHERE id=$1", [first.id]);
+      await tx.query("UPDATE monitor_chat_turns SET answer=$2, routing=$3 WHERE id=$1",
+        [turn, ack.text, {action:"lookup", state:"done", lookupAck:ack}]);
+    });
+    try {
+      const pending = await read();
+      expect(pending.messages.map(m=>m.id)).toEqual([turn, ack.id]);
+      expect(pending.messages[1]).toMatchObject({role:"ASSISTANT", content:ack.text, lookupFor:turn});
+      await database.transaction(member, async tx => {
+        await tx.query(`INSERT INTO monitor_reminders (organization_id,project_id,user_id,id,kind,dedupe_key,
+          title,body,state,created_at,read_at,shown_at,notice_event,target_type,target_id)
+          SELECT $1,$2,$3,gen_random_uuid(),'NOTICE','history-'||i,'已调整间隔 '||i,'','READ',
+            $4::timestamptz+i*interval '1 second',now(),now(),'SETTING_CHANGED','setting','interval'
+          FROM generate_series(1,49) i`, [member.organizationId, member.projectId, member.userId, ack.at]);
+        await tx.query(`UPDATE monitor_chat_turns SET answer='核对完毕',routing=routing||'{"published":true}'::jsonb,
+          updated_at=$2::timestamptz + interval '1 minute' WHERE id=$1`,[turn,ack.at]);
+      });
+      const latest = await read();
+      expect(latest.messages).toHaveLength(50);
+      expect(latest.messages[0]?.reminder).toMatchObject({kind:"NOTICE",state:"READ",title:"已调整间隔 1"});
+      expect(latest.messages.at(-1)).toMatchObject({id:turn+"-reply",content:"核对完毕"});
+      expect((await read("?before="+latest.nextCursor)).messages).toEqual(pending.messages);
+      expect((await read("?before="+ack.id)).messages).toEqual([first.messages[0]]);
+      expect((await read()).messages).toEqual(latest.messages);
+      expect((await get("/"+other.id, operator)).json<ChatDetail>().messages).toEqual(other.messages);
+      expect((await get("/"+first.id)).statusCode).toBe(404);
+    } finally {
+      await database.transaction(member, async tx => {
+        await tx.query("DELETE FROM monitor_reminders WHERE user_id=$1 AND dedupe_key LIKE 'history-%'",[member.userId]);
+        await tx.query("UPDATE monitor_chats SET kind='sub' WHERE id=$1", [first.id]);
+      });
+    }
   });
 
   it("binds a queued lookup to its own message, then replaces it only with that task's result",async()=>{

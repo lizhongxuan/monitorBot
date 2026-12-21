@@ -6,6 +6,8 @@ import { applyMigrations } from "../../monitor/store/migrations.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { readBotOptions, editBotConfig, restoreBotPatch } from "../../monitor/bot-settings.ts";
+import { ownerCard } from "../../monitor/memory/owner-memory.ts";
+import { botContext } from "./conversation-settings.ts";
 import { turnOff } from "../../monitor/tool-prefs.ts";
 import { revocableMine } from "../../monitor/revoke.ts";
 import { commitSetting } from "./conversation-settings.ts";
@@ -30,6 +32,7 @@ describe("主 Bot 的配置决策协议", () => {
       { frequency: "monthly" },
       { idleDays: 3, autoApprove: true },
       { model: "x" },
+      { identity: "另一个身份" },
       { permissions: ["*"] },
     ])
       expect(decode({ patch })).toBeUndefined();
@@ -84,6 +87,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("对话修改和界面保存�
     await expect(
       db.transaction(owner, (tx) => restoreBotPatch(tx, { frequency: "week" }, { frequency: "night" })),
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("旧身份无损分离，编辑与撤回人设都不会覆盖身份，其他成员读不到", async () => {
+    const legacy = "# IDENTITY.md\n- 角色 · 工作搭档\n- 语气 · 温和\n- 签名 · 🌿\n\n先给结论。";
+    const original = "- 角色 · 工作搭档\n- 语气 · 温和\n- 签名 · 🌿";
+    const identity = "跟进项目。\n维护清单。";
+    await db.transaction(owner, async tx => {
+      await tx.query("UPDATE monitor_bot_settings SET voice=$1, identity_doc=NULL WHERE organization_id=$2 AND project_id=$3 AND user_id=$4",
+        [legacy,owner.organizationId,owner.projectId,owner.userId]);
+      const opts = await readBotOptions(tx);
+      expect(opts).toMatchObject({voice:"先给结论。", identity:original});
+      await editBotConfig(tx,{action:"save",requestId:randomUUID(),revision:opts.revision,patch:{identity}});
+      expect((await botContext(tx)).options).not.toHaveProperty("identity");
+      await editBotConfig(tx,{action:"save",requestId:randomUUID(),revision:opts.revision+1,patch:{voice:"直说。"}});
+      await restoreBotPatch(tx,{voice:"直说。"},{voice:"先给结论。"});
+      expect((await ownerCard(tx)).card).toMatchObject({主助手身份:identity,主会话风格:"先给结论。"});
+    });
+    await db.transaction({...owner,userId:"fixture-load-0001"}, async tx=>{
+      expect((await readBotOptions(tx)).identity).toBe("");
+    });
   });
   it("关闭说着改设置后，模型拿到的提议不能再写入", async () => {
     await db.transaction(owner, async (tx) => {

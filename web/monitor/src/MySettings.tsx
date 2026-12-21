@@ -4,7 +4,11 @@ import { SourceDetails } from "./SourceDetails";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MonitorApiError, monitorApi, request } from "./api";
 import { cadence, startAction, watchReceipt, watchState } from "./watch-state";
-import { ToolEndpoints } from "./ToolEndpoints";
+import { SettingDialog } from "./SettingDialog";
+import { ToolDirectory, ToolRecords, toolTitles, type ToolArea } from "./ToolDirectory";
+import type { SubBotNavigation } from "./BotSettings";
+import { ConnectionsPage, Routines } from "./BotHub";
+import { SkillList, TaskPreference } from "./BotConfig";
 import { MemorySettings } from "./MemorySettings";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingAskView, SettingRowView, ToolRowView } from "./my-settings-contract";
 import { mineHash, SETTINGS_PATH } from "./my-settings-contract";
@@ -57,55 +61,119 @@ function meta(m: ChangeMeta | null, name: string, tail: string) {
   return `${byText(m, name)} · ${when(m.at)}${m.words ? ` · 你的原话「${m.words}」` : ""}${suffix}`;
 }
 
-const sections = [
+const standardSections = [
   ["settings", "通用", "sliders"], ["sources", "来源与通知", "plug"],
-  ["tools", "工具", "wrench"], ["prefs", "偏好", "heart"], ["bot", "Bot 设置", "spark"],
+  ["tools", "工具", "wrench"], ["bot", "Bot 设置", "spark"],
 ] as const;
-type Section = typeof sections[number][0];
+const personalSections = [
+  standardSections[0], standardSections[3], standardSections[2], ["routines", "定时任务", "tasks"],
+  ["sources", "来源与通知", "capabilities"],
+] as const;
+type Section = typeof personalSections[number][0] | "prefs" | "credentials";
+const parentTab = (section:Section) => section==="prefs"?"bot":section==="credentials"?"tools":section;
 
-function useMineTabs(ready: boolean) {
-  const [hash, setHash] = useState(() => location.hash);
-  const [, block, row] = hash.slice(1 + SETTINGS_PATH.length).split("/");
-  const active = sections.find(([id]) => id === block)?.[0] ?? "settings";
+// Read the hash and its history state together. During Back the browser switches
+// history entries before hashchange, and a render in between must keep the directory mounted.
+const readMineRoute = () => ({ hash: location.hash, fromApps: history.state?.fromApps === true });
+
+function useMineTabs(ready: boolean, personal: boolean) {
+  const sections = personal ? personalSections : standardSections;
+  const [{ hash, fromApps }, setRoute] = useState(readMineRoute);
+  const [, block, target] = hash.slice(1 + SETTINGS_PATH.length).split("/");
+  // Keep existing bookmarks and OAuth return links in the same settings tab.
+  const legacyApps = personal && block === "apps";
+  const active: Section = block === "tools" && target === "endpoints" ? "bot" : legacyApps ? "tools" : block === "prefs" ? "prefs" :
+    personal && block === "credentials" ? "credentials" : sections.find(([id]) => id === block)?.[0] ?? "settings";
+  const row = legacyApps ? "apps" : target;
+  const area: ToolArea | undefined = active !== "tools" || !row ? undefined :
+    row === "skills" ? row : row === "apps" ? (personal ? "apps" : undefined) : "builtin";
+  const general = active === "settings" || active === "sources" || area === "builtin";
   useEffect(() => {
-    const changed = () => setHash(location.hash);
+    const changed = () => setRoute(readMineRoute());
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   }, []);
-  const panelReady = ready || active === "bot" || active === "prefs";
-  const positions = useRef<Partial<Record<Section, number>>>({});
+  const panelReady = ready || !general || row === "builtin";
+  const page = area ?? active;
+  const positions = useRef<Partial<Record<Section | ToolArea, number>>>({});
+  const lastPage = useRef(page);
   useLayoutEffect(() => {
     if (!panelReady) return;
     const panel = document.getElementById("mine-panel-" + active);
     const content = panel?.closest(".mine-content");
-    if (content) content.scrollTop = positions.current[active] ?? 0;
+    const previous = lastPage.current;
+    lastPage.current = page;
+    if (content) content.scrollTop = positions.current[page] ?? 0;
+    if (active==="tools" && (!area || row===area)) {
+      const returning = !area && (previous==="skills" || previous==="apps" || previous==="builtin");
+      const focus = returning ? "mine-row-"+previous : area==="apps" && previous==="credentials" ? "tool-vault" : area ? "tool-page-title" : "";
+      if (focus) document.getElementById(focus)?.focus({preventScroll:true});
+      return;
+    }
     // Both the prototype's tool-api_call and the application's api_call identify the same row.
     const key = active === "tools" ? row?.replace(/^tool-/, "") : row;
     const el = key && document.getElementById("mine-row-" + rowId(key));
     if (!el || !panel?.contains(el)) return;
-    const more = el.closest("details");
-    if (more) more.open = true;
+    for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.focus({ preventScroll: true });
     el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
     el.classList.add("role-flash");
     const timer = window.setTimeout(() => el.classList.remove("role-flash"), 1300);
     return () => { window.clearTimeout(timer); el.classList.remove("role-flash"); };
-  }, [panelReady, active, row]);
+  }, [panelReady, active, row, area, page]);
   const select = (id: Section) => {
     if (id === active && !row) return;
     // Switching a local panel needs no workspace-wide refresh. Back and search still use hashchange.
-    history.pushState(null, "", mineHash(id));
-    setHash(location.hash);
+    const openVault = id === "credentials" && area === "apps";
+    history.pushState(openVault ? { fromApps: true } : null, "", mineHash(id));
+    setRoute(readMineRoute());
+  };
+  function setMemoryPage(id: string) {
+    history.replaceState(history.state, "", mineHash("prefs", id === "saved" ? undefined : id));
+    setRoute(readMineRoute());
+  }
+  const vaultFromApps = active === "credentials" && fromApps;
+  const leaveVault = () => {
+    if (vaultFromApps) return history.back();
+    // A direct link to the vault may not have a previous settings page.
+    history.replaceState(null, "", mineHash("tools", "apps"));
+    setRoute(readMineRoute());
+  };
+  const enterArea = (id: ToolArea) => {
+    history.pushState({toolParent:"tools"}, "", mineHash("tools",id));
+    setRoute(readMineRoute());
+  };
+  const leaveArea = () => {
+    if (history.state?.toolParent === "tools") return history.back();
+    // Bookmarks and search results may have no directory behind them.
+    history.replaceState(null, "", mineHash("tools"));
+    setRoute(readMineRoute());
+  };
+  const subBots: SubBotNavigation = {
+    page: active === "bot" && (row === "subs" || row === "endpoints") ? row : undefined,
+    go(next) {
+      const depth = history.state?.botDepth ?? 0;
+      const url = mineHash("bot", next);
+      if (next === "endpoints" || (next === "subs" && row !== "endpoints")) {
+        history.pushState({botDepth: depth + 1}, "", url);
+      } else if (depth) {
+        return history.go(next ? -1 : -depth);
+      } else {
+        // Direct links have no sub-Bot list in their history.
+        history.replaceState(null, "", url);
+      }
+      setRoute(readMineRoute());
+    },
   };
   const panel = (id: Section) => ({
-    role:"tabpanel", id:"mine-panel-" + id, "aria-labelledby":"mine-h-" + id, tabIndex:0, hidden:active !== id,
+    role:"tabpanel", id:"mine-panel-" + id, "aria-labelledby":"mine-h-" + parentTab(id), tabIndex:0, hidden:active !== id,
   });
-  const rememberScroll = (top: number) => { positions.current[active] = top; };
-  return { active, select, panel, rememberScroll };
+  const rememberScroll = (top: number) => { positions.current[page] = top; };
+  return { active, select, panel, rememberScroll, sections, area, row, setMemoryPage, subBots, enterArea, leaveArea, general, vaultFromApps, leaveVault };
 }
 
-function MineTabs({ active, select }: Pick<ReturnType<typeof useMineTabs>, "active" | "select">) {
+function MineTabs({ active, select, sections }: Pick<ReturnType<typeof useMineTabs>, "active" | "select" | "sections">) {
   const [vertical, setVertical] = useState(() => matchMedia("(min-width: 860px)").matches);
   useEffect(() => {
     const wide = matchMedia("(min-width: 860px)");
@@ -113,11 +181,12 @@ function MineTabs({ active, select }: Pick<ReturnType<typeof useMineTabs>, "acti
     wide.addEventListener("change", sync);
     return () => wide.removeEventListener("change", sync);
   }, []);
+  const current = parentTab(active);
   return <header className="mine-tabs">
     <h1>设置</h1>
     <div role="tablist" aria-label="设置分类" aria-orientation={vertical ? "vertical" : "horizontal"}>
       {sections.map(([id, label, glyph], index) => <button key={id} type="button" role="tab" id={"mine-h-" + id}
-        aria-controls={"mine-panel-" + id} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+        aria-controls={"mine-panel-" + (current===id?active:id)} aria-selected={current === id} tabIndex={current === id ? 0 : -1}
         onClick={() => select(id)} onKeyDown={e => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key) &&
               !(vertical && ["ArrowDown", "ArrowUp"].includes(e.key))) return;
@@ -132,11 +201,12 @@ function MineTabs({ active, select }: Pick<ReturnType<typeof useMineTabs>, "acti
   </header>;
 }
 
-export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
+export function MySettings({ personal, name, say, toMain, botSettings, onBotActive }: {
+  personal:boolean;
   name: string;
   say: (text: string) => void;
   toMain: (askId?: string) => void;
-  botSettings: ReactNode;
+  botSettings: (nav: SubBotNavigation) => ReactNode;
   onBotActive: (active: boolean) => void;
 }) {
   const [systemRing, setRing] = useState(systemRingOn);
@@ -151,22 +221,15 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
   }, [feedback]);
   const [askingPermission, setAskingPermission] = useState(false);
   const [ringError, setRingError] = useState("");
-  const [openedEndpoints, setOpenedEndpoints] = useState(false);
   const [tick, setTick] = useState(0);
   const [confirmOff, setConfirmOff] = useState<{ id: string; monitors: string[] }>();
   const [retryKeys, setRetryKeys] = useState<Record<string, string>>({});
   const installPanel = useRef<HTMLDetailsElement>(null);
   const submittedAsk = useRef<string | undefined>(undefined);
   const [manifest, setManifest] = useState("");
-  const searchInput = useRef<HTMLInputElement>(null);
-  const [toolQuery, setToolQuery] = useState("");
   const [manifestError, setManifestError] = useState("");
-  const { active, select, panel, rememberScroll } = useMineTabs(!!view);
-  useEffect(()=>{
-    const reset=()=>{if(location.hash.startsWith(mineHash("tools")+"/"))setToolQuery("");};
-    window.addEventListener("hashchange",reset);
-    return ()=>window.removeEventListener("hashchange",reset);
-  },[]);
+  const { active, select, panel, rememberScroll, sections, area, row, setMemoryPage, subBots, enterArea, leaveArea, general, vaultFromApps, leaveVault } = useMineTabs(!!view,personal);
+  const directory = vaultFromApps ? "apps" : area;
   useEffect(() => {
     if (active !== "sources" || !submittedAsk.current || !view) return;
     const card = document.querySelector<HTMLElement>(`#mine-panel-sources [data-ask="${CSS.escape(submittedAsk.current)}"]`);
@@ -176,7 +239,6 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     card.focus({preventScroll:true});
     card.scrollIntoView({block:"nearest"});
   }, [active, view]);
-  const general = active !== "bot" && active !== "prefs";
   useEffect(() => {
     if (!general || busy) return;
     const c = new AbortController();
@@ -199,6 +261,8 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     return () => { c.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", sync); };
   }, [tick, general, active, busy]);
   // Load each panel on first visit and keep drafts across tab switches.
+  const [openedRoutines, setOpenedRoutines] = useState(false);
+  useEffect(() => { if (active === "routines") setOpenedRoutines(true); }, [active]);
   const [openedPrefs, setOpenedPrefs] = useState(false);
   useEffect(() => { if (active === "prefs") setOpenedPrefs(true); }, [active]);
   const [openedBot, setOpenedBot] = useState(false);
@@ -318,18 +382,6 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
     </div>;
   };
 
-  const toolRow = (t: ToolRowView) => <div className="mine-row mine-tool" id={"mine-row-" + rowId(t.name)} tabIndex={-1} key={t.name}>
-    <div className="grow"><div className="mine-name">{t.label}</div>
-      {t.use && t.use !== t.label && <small className="mine-meta">{t.use}</small>}
-      {t.last && <small className="mine-meta">{byText(t.last, name)} · {when(t.last.at)}{t.last.words && ` · 你的原话「${t.last.words}」`}</small>}
-      {result(t.name)}
-    </div>
-    <div className="mine-acts">
-      <button type="button" className="mine-switch" role="switch" aria-checked={!t.off} disabled={!!busy} aria-label={`允许使用${t.label}`}
-        onClick={() => void run(t.name, () => mineApi.tool(t.name, !t.off))} />
-    </div>
-  </div>;
-
   const ringRow = <div className="mine-row mine-tool" id="mine-row-ring" tabIndex={-1}>
     <div className="grow"><div className="mine-name">系统通知</div>
       <small className="mine-meta">在这台电脑上提醒异常、恢复和需要你决定的事。</small>
@@ -343,27 +395,34 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
         setRingError(!systemRing && !next ? "未开启系统通知，请在浏览器里允许本站发送通知后重试。" : "");
       }} />
   </div>;
-  const term = toolQuery.trim().toLowerCase();
-  const visibleTools = view?.tools.filter(t => term ? [t.name,t.label,t.use].join(" ").toLowerCase().includes(term) : t.main) ?? [];
-  const otherTools = term ? [] : view?.tools.filter(t => !t.main) ?? [];
-  const resident = view?.resident.filter(t => !term || [t.name,t.label].join(" ").toLowerCase().includes(term)) ?? [];
+  const menu = (id: ToolArea, hint: string, icon: "wrench" | "spark" | "plug") =>
+    <button type="button" id={"mine-row-" + id} className="tool-heading" aria-label={toolTitles[id]}
+      aria-describedby={"tool-hint-" + id} onClick={() => enterArea(id)}>
+      <span className="tool-mark"><Glyph name={icon} /></span>
+      <span><strong>{toolTitles[id]}</strong><small id={"tool-hint-" + id}>{hint}</small></span>
+      <Glyph name="right" />
+    </button>;
   const settings = view?.settings ?? [];
   const limits = settings.filter(s => s.control?.kind === "limit");
   const monitors = settings.filter(s => s.key.startsWith("monitor.cadence_seconds:"));
   const regular = settings.filter(s => !s.key.startsWith("monitor.cadence_seconds:") && s.control?.kind !== "limit")
     .sort((a,b) => Number(b.control?.kind === "quiet") - Number(a.control?.kind === "quiet"));
-  return <section className="panel mine-page" aria-label="设置">
-    <MineTabs active={active} select={select} />
-    <div className="mine-content" onScroll={event => rememberScroll(event.currentTarget.scrollTop)}><div className="mine-wrap">
-    {general && loadError && <p className="mb-error" role="alert">{loadError}
+  const loadStatus = <>
+    {loadError && <p className="mb-error" role="alert">{loadError}
       <button className="compact" onClick={() => setTick(t => t + 1)}>重试</button></p>}
-    {general && !view && !loadError && <p role="status">正在读取…</p>}
+    {!view && !loadError && <p role="status">正在读取…</p>}
+  </>;
+  return <section className="panel mine-page" aria-label="设置">
+    <MineTabs sections={sections} active={active} select={select} />
+    <div className="mine-content" onScroll={event => rememberScroll(event.currentTarget.scrollTop)}><div className="mine-wrap">
+    {(active === "settings" || active === "sources") && loadStatus}
     {view && <>
     {active === "settings" && view.quietNow && <p className="mine-note">现在是安静时段，告警、审核和澄清问题仍会提醒。</p>}
     <section className="mine-block" {...panel("settings")}>
       <section className="mine-group"><h2>通知与巡检</h2>
         <div className="mine-rows">{ringRow}{regular.map(settingRow)}</div>
       </section>
+      <TaskPreference area="idle" active={active==="settings"}/>
       {!!limits.length && <section className="mine-group"><h2>每日用量上限</h2>
         <div className="mine-rows">{limits.map(settingRow)}</div>
       </section>}
@@ -404,36 +463,94 @@ export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
           {manifestError && <small className="mine-fail" role="alert">{manifestError}</small>}
           <button className="mb-primary compact" disabled={!!busy || !manifest.trim()}>提交审核</button>
           <small>仅接受 JSON 配置，不执行代码。</small>{result("install")}</form></details></section>
+    </>}
     <section className="mine-block" {...panel("tools")}>
-      <p className="mine-note">关闭后，{name} 和子 Bot 都不能再使用该工具。任务需要时会停下来问你。</p>
-      <div className="tool-lookup">
-        <input ref={searchInput} type="search" aria-label="搜索工具" placeholder="搜索工具名称或用途" value={toolQuery}
-          onChange={e=>setToolQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Escape")setToolQuery("");}}/>
-        {term && <button className="text-link" onClick={()=>{setToolQuery(""); searchInput.current?.focus();}}>清除筛选</button>}
-      </div>
-      {term && !visibleTools.length && !resident.length && <p className="mine-note" role="status">没有匹配的工具。</p>}
-      {!!visibleTools.length && <div className="mine-rows">{visibleTools.map(toolRow)}</div>}
-      {!!otherTools.length && <details className="mine-install mine-more"><summary>其他工具（{otherTools.length}）{otherTools.some(t => t.off) && ` · ${otherTools.filter(t => t.off).length} 项已关闭`}</summary>
-        <div className="mine-rows">{otherTools.map(toolRow)}</div></details>}
-      {!!resident.length && (term ?
-        <div className="mine-resident"><p className="mine-note">始终可用</p>
-          <ul>{resident.map(r => <li key={r.name}>{r.label}</li>)}</ul></div> :
-        <details className="mine-install mine-resident"><summary>始终可用（{resident.length}）</summary>
-          <ul>{resident.map(r => <li key={r.name}>{r.label}</li>)}</ul></details>)}
-      <details hidden={!!term} className="mine-install" onToggle={e => { if (e.currentTarget.open) setOpenedEndpoints(true); }}>
-        <summary id="mine-row-endpoints">子 Bot 可调的接口</summary>
-        {openedEndpoints && <ToolEndpoints />}
-      </details>
+      {!area && !vaultFromApps && <>
+        {menu("builtin", `管理 ${name} 和子 Bot 的权限`, "wrench")}
+        {menu("skills", "查看日常协助和监控核验插件", "spark")}
+        {personal && menu("apps", "连接应用，管理授权和安全凭证", "plug")}
+      </>}
+      {directory && <ToolDirectory key={directory === "builtin" ? row : directory} area={directory} back={leaveArea}>
+        {term => directory === "skills" ? <div className="bot-config bh-page"><SkillList term={term}/></div>
+          : directory === "apps" ? <ConnectionsPage openVault={() => select("credentials")} term={term}/>
+          : <>
+            {loadStatus}
+            {view && <BuiltinTools view={view} name={name} term={term} target={row?.replace(/^tool-/, "") ?? ""}
+              busy={!!busy} result={result} toggle={t=>void run(t.name,()=>mineApi.tool(t.name,!t.off))}/>}
+          </>}
+      </ToolDirectory>}
     </section>
+    {personal && <>
+      <section className="mine-block" {...panel("credentials")}>
+        {active==="credentials" && <ConnectionsPage name={name} back={leaveVault}/>}
+      </section>
+      <section className="mine-block" {...panel("routines")}>
+        {(active==="routines" || openedRoutines) && <div className="bot-config bh-page"><Routines active={active==="routines"} target={active==="routines" ? row : undefined}/></div>}
+      </section>
     </>}
     <section className="mine-block" {...panel("prefs")}>
       {(active === "prefs" || openedPrefs) && <MemorySettings name={name} active={active === "prefs"}
+        row={active==="prefs" ? row : undefined} navigate={setMemoryPage} back={()=>{
+          select("bot");requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>("#mine-panel-bot .bc-memory")?.focus());
+        }}
         revoke={async key => { await mineApi.revoke(key); toMain(); }} />}
     </section>
     <section className="mine-block" {...panel("bot")}>
-      {(active === "bot" || openedBot) && botSettings}
+      {(active === "bot" || openedBot) && botSettings(subBots)}
     </section>
   </div></div></section>;
+}
+
+type Builtin = ToolRowView | MySettingsView["resident"][number];
+
+function BuiltinTools({view,name,term,target,busy,result,toggle}: {
+  view:MySettingsView; name:string; term:string; target:string; busy:boolean;
+  result:(id:string)=>ReactNode; toggle:(tool:ToolRowView)=>void;
+}) {
+  const [selected,select] = useState("");
+  const matches = (t:Builtin) => [t.name,t.label,"use" in t ? t.use : ""].join(" ").toLowerCase().includes(term);
+  const tools = view.tools.filter(matches);
+  const groups = [
+    { title: term ? "可调整权限" : "常用工具", rows: term ? tools : tools.filter(t=>t.main) },
+    { title: "其他工具", rows: term ? [] : tools.filter(t=>!t.main) },
+    { title: "始终可用", rows: view.resident.filter(matches), fixed: true },
+  ];
+  const items = groups.flatMap<Builtin>(g=>g.rows);
+  const adjustable = view.tools.find(t=>t.name===selected);
+  const current = adjustable ?? view.resident.find(t=>t.name===selected);
+  const row = (t:Builtin) => <li className="mine-tool" key={t.name} id={"mine-row-"+rowId(t.name)} tabIndex={-1}>
+    <button type="button" className="tool-open" aria-haspopup="dialog" aria-label={"查看"+t.label} onClick={()=>select(t.name)}>
+      <span className="tool-copy"><strong>{t.label}</strong>
+        {"use" in t && t.use!==t.label && <small>{t.use}</small>}
+      </span><Glyph name="right"/>
+    </button>
+    {"off" in t && <button type="button" className="mine-switch" role="switch" aria-checked={!t.off} disabled={busy}
+      aria-label={"允许使用"+t.label} onClick={()=>toggle(t)}/>}
+    {result(t.name)}
+  </li>;
+  return <div className="bot-config builtin-tools">
+    {!items.length && <p className="mine-note" role="status">{term ? "没有匹配的工具。" : "暂无内置工具。"}</p>}
+    <ToolRecords key={term} items={items} initialIndex={term ? 0 : items.findIndex(t=>t.name===target)}>
+      {page=>groups.map(({title,rows,fixed})=>{
+        const visible = rows.filter(t=>page.includes(t));
+        return visible.length > 0 && <section key={title} className={"tool-section"+(fixed?" mine-resident":"")}>
+          <h3>{title}</h3>
+          <ul className="mine-rows">{visible.map(row)}</ul>
+        </section>;
+      })}
+    </ToolRecords>
+    {current && <SettingDialog title={current.label} close={()=>select("")}>
+      {adjustable && adjustable.use!==current.label && <p className="tool-description">{adjustable.use}</p>}
+      <dl className="tool-facts">
+        <dt>权限</dt><dd>{adjustable ? adjustable.off ? "已关闭" : "已开启" : "始终可用"}</dd>
+        <dt>工具名</dt><dd><code>{current.name}</code></dd>
+        {adjustable?.last && <><dt>上次修改</dt><dd>{meta(adjustable.last,name,"")}</dd></>}
+      </dl>
+      <p className="mine-note">{adjustable
+        ? `关闭后，${name} 和子 Bot 都不能使用这项工具。任务需要时会先问你。`
+        : "这是基础工具，无需单独开启。"}</p>
+    </SettingDialog>}
+  </div>;
 }
 
 // The conversation and the review list share one snapshot, including while a card is being answered.
@@ -458,7 +575,7 @@ export function useSettingAsks(enabled: boolean, lastMessage?: string) {
 }
 
 export function SettingAskCards({ name, openTask, items, load, notify, inline }: ReturnType<typeof useSettingAsks> & {
-  inline?: boolean; name: string; openTask: (taskId: string) => void; notify: (text: string) => void;
+  inline?: boolean; name: string; openTask: (taskId: string) => void; notify: (text: string, ask: SettingAskView) => void;
 }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<Record<string, string>>({});
@@ -473,7 +590,7 @@ export function SettingAskCards({ name, openTask, items, load, notify, inline }:
     if (busy) return;
     setBusy(a.id); setError(e => ({ ...e, [a.id]: "" }));
     try { const r = await work() as { notice?: string; ok?: boolean; reason?: string | null; read?: number; ask?: SettingAskView };
-      if (r.notice && r.ask && r.ask.status !== "OPEN" && (inline || r.ask.reason !== r.notice)) notify(r.notice);
+      if (r.notice && r.ask && r.ask.status !== "OPEN" && (inline || r.ask.reason !== r.notice)) notify(r.notice, r.ask);
       setTold(t => ({ ...t, [a.id]: r.notice ?? (r.ok ? `装好了${r.read ? `，试读读到 ${r.read} 条` : ""}。` : `试读没读到：${r.reason}`) })); return true; }
     catch (e) { setError(x => ({ ...x, [a.id]: problem(e) })); }
     finally { setBusy(""); focus.current = a.id; void load(); pendingChanged(); }

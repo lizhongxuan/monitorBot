@@ -1,7 +1,7 @@
 // PA-03 browser regression: one main session with moni, editable task conversations,
 // rename, persisted drafts and request IDs, IME, keyboard, narrow screens and old links.
 // The task/session/assistant routes are mocked in the browser with the contract shapes.
-import { sessionTools } from "./chat-navigation.mjs";
+import { findAction, openBotSettings } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -208,6 +208,10 @@ try {
   assert.equal(await strip.count(),0);
   await expectValue("");
 
+  const download = page.waitForEvent("download");
+  await findAction(page, "导出会话");
+  assert.equal((await download).suggestedFilename(), "monitorbot-" + firstChat.id + ".txt");
+
   // Final verify P2-1/P2-2/P2-3: 上游会话 is the design draft's centred dialog; every row is titled by the task,
   // starts at the same left edge, and says the model as Bot 设置 does.
   const upItems = [["第 1 版安排", "moni·规划", "Kiro · claude-sonnet-5.5 · 高"], ["第 2 版安排", "moni·规划", "Kiro · claude-sonnet-5.5 · 高"],
@@ -220,8 +224,7 @@ try {
     { id: "d".repeat(32), at: Date.now() - 75000, kind: "card", title: "导出格式？", permission: false, question: true,
       answer: "answer", answerText: "用 CSV 格式", by: "monitorbot" },
     { id: "c".repeat(32), at: Date.now() - 70000, kind: "reply", text: "已安排订单导出。", final: true }] } }));
-  await sessionTools(page, true);
-  await page.getByRole("button", { name: "上游会话", exact: true }).click();
+  await findAction(page, "上游会话");
   const upDialog = page.getByRole("dialog", { name: "上游会话" });
   await upDialog.locator(".up-list button").first().waitFor();
   const box = await upDialog.boundingBox();
@@ -276,6 +279,19 @@ try {
   assert.equal(await side.locator(".sub-head h3").innerText(), "子会话");
   await side.getByRole("button", { name: "新建 moni 会话" }).waitFor();
   assert.equal(await side.locator(".mb-sub-row").count(), 21);
+  await page.setViewportSize({ width: 1144, height: 859 });
+  await click("查看会话");
+  const sessionDrawer = page.getByRole("dialog", { name:"会话", exact:true });
+  await sessionDrawer.locator(".mb-sub-row").first().waitFor();
+  assert.equal(await sessionDrawer.getByText(/^(会话记录|Bot 设置)$/).count(), 0);
+  if (shots) await page.screenshot({ path: shots + "/sessions-1144.png" });
+  const lastSession = sessionDrawer.locator(".mb-sub-row").last();
+  await lastSession.scrollIntoViewIfNeeded();
+  assert.ok(await lastSession.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.keyboard.press("Escape");
+  await sessionDrawer.waitFor({ state:"hidden" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await side.locator(".mb-sub-row").first().waitFor();
   assert.deepEqual(await side.locator(".mb-sub-row strong").evaluateAll(els => els.slice(0, 2).map(e => e.textContent)), ["示例任务 22", "示例任务 21"]);
   // Each row shows its name, its time and its Bot, and no state words.
   const first = side.locator(".mb-sub-row").first();
@@ -294,7 +310,7 @@ try {
   const mainList = await readList(rail);
   assert.equal(await rail.locator(".sub-group, details").count(), 0);
   assert.equal(await side.getByRole("button", { name: "工具", exact: true }).count(), 0);
-  await side.getByRole("button", { name: "Bot 设置", exact: true }).waitFor();
+  assert.equal(await side.getByText(/^(会话记录|Bot 设置)$/).count(), 0);
   assert.equal(mainList.length, 22);
   const taskTab = rail.getByRole("tab", { name: "任务，运行中 3" });
   assert.equal(await taskTab.getAttribute("aria-selected"), "true");
@@ -435,22 +451,31 @@ try {
   await field().fill("");
 
   // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
-  await side.getByRole("button", { name: "Bot 设置" }).click();
-  const settings = page.locator('.mb-dialog[data-view="Bot 设置"][open]');
+  const settings = await openBotSettings(page);
   const botId = randomUUID();
   await page.route("**/api/monitor/managed-bots", route => route.fulfill({json:{
-    items:[{id:botId, name:"代码助手", duty:"编写代码"}],
+    items:[{id:botId, name:"代码助手", duty:"编写代码", model:{instanceId:"kiro",model:"demo-model",intensity:""}}],
   }}), {times:1});
   await page.route("**/api/monitor/managed-bots/" + botId + "/record", route => route.fulfill({json:{
     capability:"代码助手", lessons:[], total:0, invalidated:0, retired:0,
-  }}), {times:1});
+  }}), {times:2});
   await settings.locator("button.bc-row").filter({hasText:"子 Bot"}).click();
   const subPanel = page.getByRole("dialog", {name:"子 Bot", exact:true});
   await subPanel.getByText("代码助手", {exact:true}).waitFor();
   assert.match(await subPanel.innerText(), /只读/);
-  await subPanel.getByRole("button", {name:"改进档案"}).click();
+  const profileButton = subPanel.getByRole("button", {name:"代码助手 · 改进档案"});
+  await profileButton.waitFor();
+  assert.doesNotMatch(await subPanel.innerText(), /demo-model/);
+  assert.equal(await subPanel.locator('.sb-chat,[aria-label*="打开最近一次"]').count(),0);
+  await profileButton.click();
   const archive = page.getByRole("dialog", {name:"子 Bot · 代码助手"});
   await archive.getByRole("heading", {name:/改进档案/}).waitFor();
+  assert.equal(await settings.locator("dialog[open]").count(), 1);
+  assert.match(await archive.innerText(), /demo-model/);
+  await archive.getByRole("button",{name:"返回子 Bot 列表"}).click();
+  assert.equal(await profileButton.evaluate(button => button === document.activeElement), true);
+  await profileButton.click();
+  await archive.waitFor();
   await page.keyboard.press("Escape");
   await archive.waitFor({state:"hidden"});
   await subPanel.getByRole("button", {name:"改进档案"}).waitFor();
@@ -467,7 +492,7 @@ try {
   assert.deepEqual(patches, ["小助"]);
   await page.keyboard.press("Escape");
   await settings.locator(".bc-profile").getByText("小助").waitFor();
-  await page.keyboard.press("Escape");
+  await page.locator(".work-header nav").getByRole("button", { name:"Bot 对话" }).click();
   await page.getByLabel("给 小助 发消息").waitFor();
   assert.equal((await side.locator(".mb-main-entry b").innerText()).trim(), "小助");
   await side.getByRole("button", { name: "主会话 · 小助" }).waitFor();
@@ -562,6 +587,26 @@ try {
   const history = await page.locator(".mb-transcript").innerText();
   assert.match(history, /讲个故事[\s\S]*另外整理五月订单[\s\S]*小船靠岸[\s\S]*正在回复…/);
   const both=[{id:liveTurn,queued:false},{id:another.id,queued:true}];
+  // The query is still running throughout. Collapsing the rail must reclaim
+  // the space immediately, without a reload or waiting for the result.
+  const ack = {id:randomUUID(),role:"ASSISTANT",lookupFor:another.id,createdAt:afterInput(2),
+    content:"我去核对截至今天的近期新闻，带回几条有来源的要点，并附上原文链接。"};
+  pending={...working,lookingUp:true,streams:[both[0],{id:another.id,research:true,announced:true}],
+    messages:[...earlier,liveMessage,another,ack]};
+  const running = page.locator(`[data-message-id="${ack.id}"]`);
+  await running.locator(".lookup-running").waitFor();
+  await page.setViewportSize({width:814,height:758});
+  const lineCount = () => running.locator(".mb-markdown p").evaluate(p =>
+    Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight)));
+  await by("收起详情栏").waitFor();
+  assert.ok(await lineCount() > 1);
+  await click("收起详情栏");
+  assert.equal(await lineCount(), 1, "the query indicator must not force an extra line");
+  await click("展开详情栏");
+  assert.ok(await lineCount() > 1);
+  await page.setViewportSize({width:1440,height:900});
+  assert.equal(await lineCount(), 1);
+  await running.getByRole("status", {name:"正在查询"}).waitFor();
   pending={...working,lookingUp:true,streams:both,messages:[...earlier,liveMessage,another]};
   await page.getByText("已接收，等待执行…",{exact:true}).waitFor();
   await page.route(historyUrl+"/stream/"+another.id, route=>route.fulfill({

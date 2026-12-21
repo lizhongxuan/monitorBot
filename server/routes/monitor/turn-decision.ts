@@ -4,7 +4,8 @@ import { readQuestionCard } from "../../monitor/ledger/question-card.ts";
 import type { QuestionCard } from "../../../web/monitor/src/chat-contract.ts";
 import { validRowPolicy, type RowPolicy } from "../../monitor/managed-bots/selection-input.ts";
 import { validDeadline, type Deadline, type FollowUse, type ReuseWatch } from "../../monitor/follow-links.ts";
-import { validDailyTime, quotesRepository, validRepository, validBranch } from "../../monitor/github-head.ts";
+import { validDailyTime } from "../../monitor/clock-time.ts";
+import { quotesRepository, validRepository, validBranch } from "../../monitor/github-head.ts";
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
 import { redactSecrets, SECRET } from "./shared.ts";
@@ -110,15 +111,17 @@ export type PlannedItem = Omit<MemoryItem, "contact"> & Partial<Pick<MemoryItem,
 // quote against the owner's message and the do-not-remember list (L1).
 function memoryItem(raw:unknown): PlannedItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,topic,value,quote,project,sensitive,contact}=raw as Record<string,unknown>;
+  const {kind,topic,value,quote,project,sensitive,contact,explicitKeep}=raw as Record<string,unknown>;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if ((kind!=="name" && kind!=="preference" && kind!=="focus") || !string(topic,100) || !string(value,500) || !string(quote,300)) return;
   if (project!=null && (typeof project!=="string" || project.length>200 || project.includes("\0"))) return;
   if (sensitive!=null && !LABELS.has(sensitive)) return;
   if (contact!=null && !CONTACTS.has(contact)) return;
-  if (size!==4+Number(project!=null)+Number(sensitive!=null)+Number(contact!=null)) return;
+  if (explicitKeep!=null && typeof explicitKeep!=="boolean") return;
+  if (size!==4+Number(project!=null)+Number(sensitive!=null)+Number(contact!=null)+Number(explicitKeep!=null)) return;
   return {kind,topic:topic.trim(),value:value.trim(),quote:quote.trim(),...(typeof project==="string" && project.trim() ? {project:project.trim()} : {}),
-    ...(sensitive!=null ? {sensitive:sensitive as Sensitivity} : {}),...(contact!=null ? {contact:contact as MemoryItem["contact"]} : {})};
+    ...(sensitive!=null ? {sensitive:sensitive as Sensitivity} : {}),...(contact!=null ? {contact:contact as MemoryItem["contact"]} : {}),
+    ...(explicitKeep!=null ? {explicitKeep} : {})};
 }
 
 // A clarification or a verified GitHub follow-up can supply earlier fields.
@@ -150,8 +153,33 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
   return true;
 }
 
+// Examples, machine validation and the model's correction prompt share the same fields.
+// Only structured model output reaches these validators. Never infer a time from user prose.
+export const clockField = "使用北京时间的 24 小时制字符串 HH:mm，小时和分钟各两位，值里只写数字与半角冒号，不写时区、日期或单位。";
+export const dailyExample = {
+  action:"daily_lookup", at:"08:30", title:"每日天气", query:"查询当天北京的公开天气预报并附来源",
+  quote:"每天早上八点半告诉我北京今天的天气，附来源", ack:"每天早上八点半，我会把北京当天的天气预报和来源发到这里。"
+} satisfies Extract<Choice,{action:"daily_lookup"}>;
+const dailyFields = {
+  at: {valid:validDailyTime, help:clockField},
+  title: {valid:(v:unknown)=>string(v,80),help:"填不超过 80 字的简短任务名。"},
+  text: {valid:(v:unknown)=>string(v,400),help:"填每天直接显示的提醒正文，最多 400 字。"},
+  query: {valid:(v:unknown)=>string(v,800),help:"填不超过 800 字、每次独立执行的公开查询要求。"},
+  quote: {valid:(v:unknown)=>string(v,20000),help:"完整逐字复制本轮原话。"},
+  ack: {valid:(v:unknown)=>string(v,400),help:"填保存成功后才发给用户的简短回执，不超过 400 字。"},
+};
+const dailyKeys=["at","title","query","quote","ack"] as const;
+const reminderKeys=["at","title","text","quote","ack"] as const;
+function dailyIssue(record:Record<string,unknown>) {
+  const keys=record.action==="daily_reminder" ? reminderKeys : dailyKeys;
+  return keys.find(k=>!dailyFields[k].valid(record[k]));
+}
+
 export type Choice = Decision & {follow?: FollowUse};
 type Decision =
+  | { action:"daily_lookup"; at:string; title:string; query:string; quote:string; ack:string; questionTurn?:number }
+  | { action:"daily_reminder"; at:string; title:string; text:string; quote:string; ack:string; questionTurn?:number }
+  | { action:"reschedule"; target:number; at:string; quote:string; state?:"pause"|"resume" }
   | LocalChoice
   | { action:"superseded"; by:number }
   | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
@@ -179,16 +207,24 @@ type Decision =
   | { action:"progress"; target:number; text?:string }
   | { action:"ask" | "answer"; text:string; unverifiedFile?:true };
 
-// Model output cannot specify a command, tool, task ID, version, authorization or replacement spec.
-export function readChoice(raw: string): Choice | undefined {
-  // Allow a trailing explanation, but never pick one of several proposed actions.
+// Keep extraction identical for dispatch, diagnostics and safe correction hints.
+function decisionEnvelope(raw:string) {
   const warning=raw.startsWith(UNREAD_FILE) ? UNREAD_FILE : "";
   const source=raw.slice(warning.length).trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,"");
-  if (!source.startsWith("{") || source.includes("\x60\x60\x60")) return;
-  let value:unknown;
-  try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return; }
-  if (!value || typeof value!=="object" || Array.isArray(value)) return;
-  const record=value as Record<string,unknown>;
+  let record:Record<string,unknown>|undefined;
+  if (source.startsWith("{") && !source.includes("\x60\x60\x60")) {
+    try {
+      const value:unknown=JSON.parse(source.slice(0,source.lastIndexOf("}")+1));
+      if (value && typeof value==="object" && !Array.isArray(value)) record=value as Record<string,unknown>;
+    } catch { /* Invalid data never authorizes dispatch. */ }
+  }
+  return {warning,source,record};
+}
+
+// Model output cannot specify a command, tool, task ID, version, authorization or replacement spec.
+export function readChoice(raw: string): Choice | undefined {
+  const {warning,source,record}=decisionEnvelope(raw);
+  if (!record) return;
   if(record.action==="local_files")return parseLocal(record);
   if(["configure","source_off","tool_off","config_read"].includes(String(record.action)))return parseConfig(record);
   // A decision has its own protocol action. Publish its response in the same
@@ -201,6 +237,24 @@ export function readChoice(raw: string): Choice | undefined {
     const answer=readDecision({action:"answer",text},warning);
     if (answer?.action!=="answer") return;
     return {...answer,follow:{target,...(action==="choose" ? {choice:quote} : {detach:quote}),...(input ? {input}:{})}};
+  }
+  if (record.action==="daily_reminder" || record.action==="daily_lookup") {
+    const {action,at,title,quote,ack,questionTurn}=record;
+    if (questionTurn!==undefined && (typeof questionTurn!=="number" || !Number.isSafeInteger(questionTurn) || questionTurn<1)) return;
+    const keys=action==="daily_reminder" ? reminderKeys : dailyKeys;
+    if (warning || !source.endsWith("}") || Object.keys(record).length!==1+keys.length+Number(questionTurn!==undefined) || dailyIssue(record) ||
+        keys.some(k=>SECRET.test(String(record[k])))) return;
+    const common={...(questionTurn ? {questionTurn} : {}),at:String(at),title:String(title).trim(),quote:String(quote),ack:String(ack).trim()};
+    return action==="daily_reminder" ? {action,...common,text:String(record.text).trim()} :
+      {action,...common,query:String(record.query).trim()};
+  }
+  if (record.action==="reschedule") {
+    const {target,at,quote,state}=record;
+    if (warning || !source.endsWith("}") || typeof target!=="number" || !Number.isSafeInteger(target) || target<1 ||
+        !validDailyTime(at) || !string(quote,20000) || SECRET.test(quote) ||
+        (state!==undefined && state!=="pause" && state!=="resume") ||
+        Object.keys(record).length!==4+Number(state!==undefined)) return;
+    return {action:"reschedule",target,at,quote,...(state ? {state} : {})};
   }
   if (record.action==="github_cadence") {
     const {target,seconds,quote,questionTurn}=record;
@@ -334,6 +388,8 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
   local_files:["method","options","target","ack","track"],
+  daily_lookup:[...dailyKeys,"questionTurn"], daily_reminder:[...reminderKeys,"questionTurn"],
+  reschedule:["target","at","quote","state"],
   github_cadence:["target","seconds","quote","questionTurn"],
   configure:["patch","quote","ack"],config_read:[],source_off:["source","quote"],tool_off:["tool","quote","ack"],
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
@@ -348,16 +404,46 @@ const FIELDS: Record<string, readonly string[]> = {
  */
 export function verdictOf(raw: string, choice: Choice | undefined) {
   if (choice) return choice.action==="work" && choice.invalidTrack ? "invalid_track" : "ok";
-  const source=raw.slice(raw.startsWith(UNREAD_FILE) ? UNREAD_FILE.length : 0).trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,"");
+  return formatReason(decisionEnvelope(raw));
+}
+
+function formatReason({source,record}:ReturnType<typeof decisionEnvelope>) {
   if ((source.match(/"action"\s*:/g) ?? []).length>1) return "several_actions";
-  let value:unknown;
-  try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return "not_json"; }
-  if (!source.startsWith("{") || !value || typeof value!=="object" || Array.isArray(value)) return "not_json";
-  const action=(value as Record<string,unknown>).action;
+  if (!record) return "not_json";
+  const action=record.action;
   const allowed=typeof action==="string" && Object.hasOwn(FIELDS,action) ? FIELDS[action] : undefined;
   if (!allowed) return "unknown_action";
-  const extra=Object.entries(value).find(([k,v])=>k!=="action" && v!=null && !allowed.includes(k))?.[0];
+  const extra=Object.entries(record).find(([k,v])=>k!=="action" && v!=null && !allowed.includes(k))?.[0];
   return extra ? "extra_field:"+extra.slice(0,40) : "bad_field";
+}
+
+// Never echo invalid values or arbitrary keys into an instruction. Give the model
+// a field path only if the name comes from our protocol. Rebuild from current input.
+export function correctionFor(raw:string) {
+  const envelope=decisionEnvelope(raw);
+  const reason=formatReason(envelope);
+  const base="上次输出未通过格式校验，未执行。依据当前原话重新提出一个完整动作，不改变用户要求，不解释内部错误。";
+  if (reason==="not_json") return base+"只返回合法 JSON 对象，正确转义双引号与换行。";
+  if (reason==="several_actions") return base+"只允许一个 action。多个工作项放在同一个 work 的 items 内。";
+  if (reason==="unknown_action") return base+"action 必须是本轮列出的动作。";
+  const obj=envelope.record;
+  if (!obj) return base;
+  const action=obj.action;
+  if (typeof action!=="string" || !Object.hasOwn(FIELDS,action)) return base;
+  if (action==="reschedule" && !validDailyTime(obj.at)) return base+"reschedule.at 不合要求。"+clockField;
+  if (action==="daily_lookup" || action==="daily_reminder") {
+    const field=dailyIssue(obj);
+    if (field) return base+"上次 "+action+"."+field+" 不合要求。"+dailyFields[field].help;
+  }
+  if (action==="work") {
+    if (!Array.isArray(obj.items) || !obj.items.length) return base+"work.items 必须是非空工作项数组。";
+    for (const item of obj.items) {
+      if (item?.kind==="monitor" && item.githubDailyAt!=null && !validDailyTime(item.githubDailyAt))
+        return base+"work.items[].githubDailyAt 不合要求。"+clockField;
+      if (!workItem(item)) return base+"work.items 中有无效工作项。逐项核对 kind 所需字段、取值类型、范围及原文。";
+    }
+  }
+  return base+"上次 "+action+" 的字段不合要求。除 action 外只允许这些字段："+(FIELDS[action]!.join("、") || "无")+"。请按动作说明核对必填项、值和类型。";
 }
 
 // A separate inspection sees the two user requests without the first proposal.

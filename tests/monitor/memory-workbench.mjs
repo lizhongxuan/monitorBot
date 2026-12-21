@@ -11,7 +11,7 @@ import { createMonitorApp } from "../../server/main.ts";
 import { seedLocalFixture } from "../../server/monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
-import { remember } from "../../server/monitor/memory/owner-memory.ts";
+import { briefPreferences, remember } from "../../server/monitor/memory/owner-memory.ts";
 import { delegationFor } from "../../server/monitor/memory/decisions.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
@@ -84,35 +84,42 @@ try {
   assert.equal(await bot.locator(".memory-settings").count(), 0);
   assert.doesNotMatch(await bot.innerText(), /记忆与偏好|习惯决定|设置 · 偏好/);
   assert.equal(reads.length, 0);
+  const locationIsMemory = () => page.url().includes("#settings/mine/prefs");
   const openPrefs = async () => {
-    await tab("偏好").click();
+    if (!locationIsMemory()) await bot.locator(".bc-memory").click();
     const prefs = page.locator("#mine-panel-prefs");
     await prefs.waitFor();
     return prefs;
   };
   await page.route("**/memory/decisions", r => r.fulfill({status:503, json:{message:"暂时无法读取"}}), { times:1 });
   let mine = await openPrefs();
-  await mine.getByText(/还没有记下偏好。/).waitFor();
+  await mine.getByLabel("称呼与关注").waitFor();
 
   const profile = mine.getByLabel("称呼与关注");
   assert.match(await profile.innerText(), /小岚/);
   assert.match(await profile.innerText(), /星河测试版/);
   assert.equal(await mine.getByLabel("偏好列表").locator("li").count(),0);
-  const habitToggle = mine.locator("summary").filter({hasText:"习惯决定"});
+  const habitToggle = mine.locator("#mine-row-habits");
   await habitToggle.click();
+  await mine.getByRole("button", { name: "重试读取" }).waitFor();
+  const savedTab=mine.locator("#mine-row-saved");
+  await savedTab.click();
   const nameRow = profile.locator("li").filter({hasText:"小岚"});
   await nameRow.getByText("修改").click();
-  assert.equal(await profile.getByLabel("适用项目").count(),0);
-  await profile.getByLabel("我的称呼").fill("小澜");
-  await profile.getByText("保存",{exact:true}).click();
+  assert.equal(await mine.getByLabel("适用项目").count(),0);
+  await mine.getByLabel("我的称呼").fill("小澜");
+  await mine.getByText("保存",{exact:true}).click();
   await profile.getByText("小澜",{exact:true}).waitFor();
   // A failed history request leaves the preference editor usable.
+  await habitToggle.click();
   await mine.getByRole("button", { name: "重试读取" }).click();
   await mine.getByLabel("习惯决定列表").getByText(/已连续 3 次/).waitFor();
+  await savedTab.click();
   // Add, then change, a preference.
-  await mine.getByRole("button", { name: "新增偏好", exact: true }).click();
+  await mine.getByRole("button", { name: "新增记忆", exact: true }).click();
   await mine.getByLabel("名称").fill("报表格式");
   await mine.getByLabel("内容").fill("CSV，带表头");
+  await mine.getByRole("button",{name:"交办任务时也可用"}).click();
   await tab("Bot 设置").click();
   assert.equal(await bot.locator(".memory-settings").count(), 0);
   await openPrefs();
@@ -122,6 +129,13 @@ try {
   await prefs.getByText("CSV，带表头").waitFor();
   assert.match(await prefs.innerText(), /报表格式[\s\S]*全部项目/);
   assert.equal(await prefs.getByText(/撤回/).count(), 0);
+  assert.match(await prefs.innerText(),/交办任务时可用/);
+  const search=mine.getByRole("searchbox",{name:"搜索记忆"});
+  await search.fill("星河");
+  assert.equal(await prefs.locator("li").count(),0);
+  await profile.getByText("星河测试版",{exact:true}).waitFor();
+  await search.fill("无此条目");
+  await mine.getByRole("button",{name:"清除搜索"}).click();
   await prefs.getByRole("button", { name: "修改", exact: true }).click();
   await mine.getByLabel("内容").fill("Excel");
   assert.equal(await mine.getByLabel("适用项目").isVisible(), false);
@@ -131,8 +145,10 @@ try {
   await prefs.getByText("Excel").waitFor();
   assert.match(await prefs.innerText(), /项目 orders/);
   await prefs.getByText("撤回上次修改").waitFor();
-  await habitToggle.click();
-  if (shots) await page.screenshot({ path: shots + "/mine-prefs.png" });
+  if (shots) {
+    await page.setViewportSize({width:814,height:758});
+    await page.screenshot({ path: shots + "/mine-prefs.png" });
+  }
   await habitToggle.click();
 
   // The habit (in 偏好, in words, no internal codes): streak, delegation and its three bases; merges are always confirmed.
@@ -160,17 +176,19 @@ try {
   await startServer();
   await page.reload();
   mine = await openPrefs();
+  await mine.locator("#mine-row-habits[aria-pressed=true]").waitFor();
+  await savedTab.click();
   await mine.getByLabel("偏好列表").getByText("Excel").waitFor();
 
   // Delete the preference (asks once).
   await mine.getByRole("button", { name: "删除偏好 报表格式" }).click();
   await mine.getByRole("button", { name: "确认删除" }).click();
-  await mine.getByText(/还没有记下偏好。/).waitFor();
+  await mine.getByLabel("称呼与关注").waitFor();
 
-  await mine.locator("summary").filter({hasText:"最近删除"}).click();
+  await mine.locator("#mine-row-deleted").click();
   await mine.getByRole("button",{name:"恢复",exact:true}).click();
   await prefs.getByText("Excel").waitFor();
-  assert.equal(await mine.locator("summary").filter({hasText:"最近删除"}).count(),0);
+  assert.equal(await mine.locator("#mine-row-deleted span").count(),0);
   await habitToggle.click();
   // Forget the habit (two steps); the merge habit stays.
   const after = mine.getByLabel("习惯决定列表");
@@ -190,11 +208,43 @@ try {
   assert.equal(await mine.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   if (shots) await page.screenshot({ path: shots + "/390-prefs-decisions.png" });
   await page.emulateMedia({ colorScheme: "dark", reducedMotion:"reduce" });
-  await habitToggle.click();
+  await savedTab.click();
   if (shots) await page.screenshot({ path: shots + "/390-prefs-dark.png" });
+  await page.setViewportSize({width:814,height:758});
   await prefs.getByText("撤回上次修改").click();
   await page.waitForURL(/#chat\/main/);
   await page.locator(".revoke-card").last().getByRole("radio",{checked:true}).filter({hasText:"报表格式"}).waitFor();
+  // Cross-page filtering and suggestions are independent of the saved list.
+  for (let i=0;i<7;i++) assert.ok((await post("/preferences",{topic:"文档规范"+i,value:"页面格式"+i,use:"说话"})).ok());
+  await database.transaction(owner,tx=>tx.query(`INSERT INTO monitor_preferences
+    (organization_id,project_id,user_id,id,topic,value,source,status,kind)
+    SELECT $1,$2,$3,gen_random_uuid(),v,v,'records','candidate','focus' FROM (VALUES ('版本跟进'),('发布日程')) new(v)`,
+    [owner.organizationId,owner.projectId,owner.userId]));
+  await page.goto(url+"/#settings/mine/prefs");
+  await mine.locator("#mine-row-suggestions").waitFor();
+  for(const [width,height] of [[320,650],[390,844],[814,758],[1152,900]]){
+    await page.setViewportSize({width,height});
+    await mine.getByRole("button",{name:"下一页"}).waitFor();
+    assert.ok(await mine.evaluate(el=>el.scrollWidth<=el.clientWidth), "memory at " + width);
+  }
+  await page.setViewportSize({width:814,height:758});
+  await mine.getByRole("button",{name:"下一页"}).click();
+  await mine.getByRole("button",{name:"上一页"}).click();
+  await search.fill("页面格式6");
+  await prefs.getByText("页面格式6",{exact:true}).waitFor();
+  await prefs.getByText("修改",{exact:true}).click();
+  await mine.getByLabel("内容").fill("对花生过敏");
+  await mine.getByRole("button",{name:"交办任务时也可用"}).click();
+  await mine.getByRole("button",{name:"保存",exact:true}).click();
+  await prefs.getByText(/仅主 Bot 可用/).waitFor();
+  assert.ok(!(await database.transaction(owner,tx=>briefPreferences(tx,""))).join(" ").includes("过敏"));
+  await mine.locator("#mine-row-suggestions").click();
+  await mine.getByRole("button",{name:"不用记",exact:true}).first().click();
+  await mine.locator("#mine-row-suggestions").getByText("1",{exact:true}).waitFor();
+  await mine.getByRole("button",{name:"记下",exact:true}).click();
+  await mine.getByText("已记下这项关注。").waitFor();
+  await mine.locator("#mine-row-suggestions").waitFor({state:"hidden"});
+  await mine.locator("#mine-row-saved[aria-pressed=true]").waitFor();
   assert.deepEqual(errors, []);
   console.log("PASS: preference add/change/delete in 设置 across a server restart, habits in words with streak, delegation and three bases, merges always confirmed, forget");
 } finally {

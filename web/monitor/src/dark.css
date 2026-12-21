@@ -2,8 +2,40 @@
 :root { color-scheme: light dark; }
 @media (prefers-color-scheme: dark) {
   /* bot-config.css */
-  :root .bc-actions button.mb-primary {
+  :root .bc-profile .bc-avatar {
     color: #f3f4f7;
+    background: linear-gradient(145deg, #2c2277, #5146cf 82%);
+    box-shadow: inset 0 1px 1px rgba(31, 31, 31, 0.251), 0 3px 8px rgba(10, 8, 26, 0.11);
+  }
+  /* bot-hub.css */
+  :root .bot-config .bc-pair .bc-row {
+    --tint: #3f2772;
+  }
+  /* bot-hub.css */
+  :root .bot-config .bc-pair .bc-entry:first-child .bc-row {
+    --tint: #15ad86;
+  }
+  /* bot-hub.css */
+  :root .bot-config .bc-pair .bc-memory {
+    --tint: #219ed3;
+  }
+  /* bot-hub.css */
+  :root .bc-pair .bc-row::before {
+    mask-image: linear-gradient(135deg, transparent 25%, #cdd3e4);
+  }
+  /* bot-hub.css */
+  :root .bh-page button.mb-primary:not(.text-link),
+  :root .bh-page button.mb-primary:enabled:not(.text-link):hover {
+    color: #f3f4f7;
+  }
+  /* bot-hub.css */
+  :root .bh-page button.bh-danger:not(.text-link),
+  :root .bh-page button.bh-danger:enabled:hover {
+    color: #f3f4f7;
+  }
+  /* bot-hub.css */
+  :root .bh-page .bc-choices:not(.bh-days) button[aria-pressed="true"]:not(.text-link) {
+    box-shadow: 0 1px 4px rgba(2, 4, 7, 0.102);
   }
   /* bot-tasks.css */
   :root .mb-task-head small {
@@ -144,16 +176,6 @@
     color: #f3f4f7;
   }
   /* chat.css */
-  :root .mb-workspace .digest-proposal button.mb-primary:enabled {
-    color: #fff;
-    background: #594fcf;
-  }
-  :root .mb-workspace .digest-proposal button.mb-primary:enabled:hover {
-    background: #493dc1;
-  }
-  :root .mb-workspace .digest-proposal button:not(.mb-primary) {
-    color: #b8b1ff;
-  }
   :root .mb-workspace button.mb-primary:enabled:hover {
     background: #4036bc;
     color: #f3f4f7;
@@ -232,6 +254,10 @@
   :root .mb-arguments {
     background: #131620;
   }
+  /* github-watch.css */
+  :root .watch-removal .confirm-remove {
+    color: #f3f4f7;
+  }
   /* growth.css */
   :root .growth-sheet {
     background: var(--sheet, #0e121b);
@@ -286,33 +312,8 @@
     color: #8f9aad;
   }
   /* health-issues.css */
-  :root .hp-summary .hp-readings {
-    border-top: 1px solid #2a2d37;
-  }
-  /* health-issues.css */
   :root .hp-readings strong {
     color: #c7d0e6;
-  }
-  /* health-issues.css */
-  :root .hp-page summary:hover {
-    color: #695ce0;
-  }
-  /* health-issues.css */
-  :root .hp-page summary::after {
-    border-right: 1.5px solid #656b76;
-    border-bottom: 1.5px solid #656b76;
-  }
-  /* health-issues.css */
-  :root .hp-page details + details,
-  :root .hp-tasks article {
-    border-top: 1px solid #292e37;
-  }
-  /* health-issues.css */
-  :root .hp-metrics dt,
-  :root .hp-tasks small,
-  :root .hp-tasks summary span,
-  :root .hp-tasks footer {
-    color: #8f9aad;
   }
   /* health-issues.css */
   :root .hp-tasks button {
@@ -340,6 +341,22 @@
   /* health-issues.css */
   :root .hp-tasks p[role=alert] {
     color: #e48191;
+  }
+  /* health-issues.css */
+  :root .hp-summary.hp-error {
+    --signal: var(--red,#c43546);
+  }
+  /* health-issues.css */
+  :root .hp-summary.hp-warning {
+    --signal: var(--amber,#c26d00);
+  }
+  /* health-issues.css */
+  :root .hp-footer span:before {
+    background: var(--red,#c43546);
+  }
+  /* health-issues.css */
+  :root .hp-footer [data-online=true]:before {
+    background: var(--green,#1ba683);
   }
   /* incident.css */
   :root .incident {
@@ -410,6 +427,10 @@
   :root .mb-md-table th {
     background: #151720;
   }
+  /* memory.css */
+  :root .memory-settings button.mb-primary {
+    color: #f3f4f7;
+  }
   /* my-settings.css */
   :root #mine-panel-bot button.mb-primary {
     color: #f3f4f7;
@@ -421,6 +442,10 @@
   /* my-settings.css */
   :root .mine-switch[aria-checked=true]::before {
     background: radial-gradient(circle at 24px 50%, #0e121b 7px,transparent 7.5px),var(--accent);
+  }
+  /* my-settings.css */
+  :root .bot-settings .tool-endpoints .mb-primary {
+    color: #f3f4f7;
   }
   /* reminder-review.css */
   :root .mb-review-panel,
@@ -1294,6 +1319,40 @@
   :root .edit-dialog {
     box-shadow: 0 18px 60px rgba(4, 5, 12, 0.2);
   }
+  /* sub-bots.css */
+  :root .bot-config .edit-dialog:has(> .sb-head) {
+    box-shadow: 0 16px 58px rgba(2, 3, 8, 0.169), 0 3px 12px rgba(2, 3, 8, 0.051);
+  }
+  /* sub-bots.css */
+  :root .sb-mark[data-tone=indigo] {
+    --mark-ink: #675ede;
+    --mark-bg: #100d2d;
+  }
+  /* sub-bots.css */
+  :root .sb-mark[data-tone=mint] {
+    --mark-ink: #7af7d7;
+    --mark-bg: #1b3329;
+  }
+  /* sub-bots.css */
+  :root .sb-mark[data-tone=blue] {
+    --mark-ink: #7dade8;
+    --mark-bg: #0e1d32;
+  }
+  /* sub-bots.css */
+  :root .sb-mark[data-tone=amber] {
+    --mark-ink: #edb678;
+    --mark-bg: #3a2b11;
+  }
+  /* sub-bots.css */
+  :root .sb-mark[data-tone=orchid] {
+    --mark-ink: #a76ad2;
+    --mark-bg: #1e0f2d;
+  }
+  /* sub-bots.css */
+  :root .sb-mark[data-tone=slate] {
+    --mark-ink: #8999b3;
+    --mark-bg: #1a2028;
+  }
   /* upstream.css */
   :root .mb-dialog.up-dialog {
     box-shadow: 0 22px 90px rgba(3, 5, 10, 0.2);
@@ -1468,16 +1527,6 @@
     color: #958bda;
   }
   /* workbench.css */
-  :root .hp-latency th {
-    color: #8f9aad;
-    background: #13161e;
-  }
-  /* workbench.css */
-  :root .hp-latency .slow {
-    color: #fcbe69;
-    background: #34270f;
-  }
-  /* workbench.css */
   :root .record-head,
   :root .grid-head {
     color: #8f98ad;
@@ -1550,5 +1599,9 @@
   :root :is(.review-decision, .review-record) > details.source-details,
   :root .mb-workspace .card-meta button.review-origin {
     --accent: #7366ff;
+  }
+  /* sub-bots.css */
+  :root .sb-mark {
+    color: color-mix(in srgb, var(--mark-ink) 47%, #f3f4f7);
   }
 }

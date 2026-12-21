@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { gapThresholdMs, scheduleCollectorPoll } from "./collector-coverage.ts";
+import { pollOverdue, scheduleCollectorPoll } from "./collector-coverage.ts";
 import { HEAD_INTERVAL, HEAD_OBJECT, validSha, headChecks, headRepository, headTarget, headManifest, headScope, branchLabel } from "./github-head.ts";
 import { type Manifest, type PluginFetch, getPlugin, manifestHash, readSource, writeApproved, settleTrial } from "./plugins.ts";
 import { CADENCE, effectiveCollectorCadence } from "./settings.ts";
@@ -93,7 +93,7 @@ export async function pairs(tx:StoreTransaction, filter:{rules:string[]} | {sour
       AND (r.running_version IS NULL OR r.running_version=rv.version) AND (c.running_version IS NULL OR c.running_version=cv.version)
       AND (r.running_collector_version_id IS NULL OR r.running_collector_version_id=cv.id)
       AND NOT EXISTS(SELECT 1 FROM rule_versions v JOIN rules o ON o.id=v.rule_id AND o.current_version=v.version
-        WHERE v.organization_id=$1 AND v.project_id=$2 AND v.rule_id<>r.id AND v.definition->>'capabilityId'=cap.id::text
+        WHERE v.organization_id=$1 AND v.project_id=$2 AND v.rule_id<>r.id AND o.status<>'RETIRED' AND v.definition->>'capabilityId'=cap.id::text
         AND v.definition->'requestIds'=rv.definition->'requestIds')
     ` + (lock ? " FOR UPDATE OF r,c,rv,cv FOR SHARE OF cap,p" : ""),
     [tx.scope.organizationId,tx.scope.projectId,tx.scope.userId,byRule ? filter.rules : "sources" in filter ? filter.sources : filter.repo,HEAD_OBJECT,CADENCE])).rows;
@@ -122,8 +122,7 @@ function describe(p:Pair,repo:string) {
   const paused=!collecting && (p.ruleState==="PAUSED" || p.collectorState==="PAUSED");
   const nextAt=collecting ? p.nextAt : null;
   const resuming=active && p.resuming;
-  const overdue=collecting && !p.checking && (!nextAt || p.now.getTime()-nextAt.getTime()>60000 ||
-    (!resuming && p.checkedAt && p.now.getTime()-p.checkedAt.getTime()>gapThresholdMs(seconds)));
+  const overdue=collecting && pollOverdue(p.now,p.checking,nextAt,resuming,p.checkedAt,seconds);
   // A receipt can change during a review. Only a change to the actual plan invalidates consent.
   const revision=requestDigest([p.stamp,p.capabilityId,p.capabilityVersion,p.ruleReview,p.collectorReview,p.ruleState,p.collectorState,repo,seconds,ready]);
   return {repo,branch:p.manifest.provides.branch ?? null,revision,seconds,ready,collecting,active,paused,rule:p.ruleReview,collection:p.collectorReview,
@@ -151,6 +150,41 @@ export async function withSourceWatches<T extends {id:string;kind:string;status:
     const {pair,view}=matches[0]!;
     return {...plugin,watch:{...view,ruleId:pair.ruleId}};
   });
+}
+
+export async function retireGithubWatch(tx:StoreTransaction,p:Pair) {
+  // pairs() locked the exact owner-bound pair and verified its revision.
+  // A paused rule or a draft can still depend on an older collector version.
+  const {ruleId,collectorId}=p;
+  const project=[tx.scope.organizationId,tx.scope.projectId];
+  const shared=await tx.query(`SELECT 1 FROM rules other
+    JOIN rule_versions rv ON rv.organization_id=other.organization_id AND rv.project_id=other.project_id
+      AND rv.rule_id=other.id AND rv.version=other.current_version
+    JOIN collector_versions cv ON cv.organization_id=$1 AND cv.project_id=$2 AND cv.collector_id=$4
+      AND cv.id IN (other.running_collector_version_id,rv.reused_collector_version_id)
+    WHERE other.organization_id=$1 AND other.project_id=$2 AND other.id<>$3 AND other.status<>'RETIRED'
+    LIMIT 1`,[...project,ruleId,collectorId]);
+  check(!shared.rowCount,"其他监控还在使用这项检查，未删除。");
+  await tx.query(`UPDATE rules SET status='RETIRED',running_version=NULL,running_collector_version_id=NULL,
+    updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,[...project,ruleId]);
+  await tx.query(`UPDATE collectors SET status='RETIRED',running_version=NULL,updated_at=now()
+    WHERE organization_id=$1 AND project_id=$2 AND id=$3`,[...project,collectorId]);
+  await tx.query(`UPDATE jobs SET status='DONE',updated_at=now(),version=version+1
+    WHERE organization_id=$1 AND project_id=$2 AND aggregate_id=$3 AND aggregate_type='collector'
+      AND kind='collector.poll' AND status='QUEUED'`,[...project,collectorId]);
+  // Release only this owner's original demand. Keep its history out of any
+  // future request group for the same branch, even on a delayed trial retry.
+  await tx.query(`UPDATE monitor_requests req
+    SET status='CLOSED',group_key=NULL,version=version+1,updated_at=now()
+    WHERE req.organization_id=$1 AND req.project_id=$2 AND req.submitted_by=$3
+      AND req.id::text=ANY($4::text[]) AND req.scope=$5 AND req.object_type=$6 AND req.status='READY'
+      AND NOT EXISTS (
+        SELECT 1 FROM rules r JOIN rule_versions v ON v.rule_id=r.id AND v.version=r.current_version
+          AND v.organization_id=r.organization_id AND v.project_id=r.project_id
+        WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED'
+          AND v.definition->'requestIds' ? req.id::text)`,
+    [...project,tx.scope.userId,p.definition.requestIds,p.scope,HEAD_OBJECT]);
+  await endWatchGap(tx,collectorId,"removed");
 }
 
 export class Conflict extends Error {}

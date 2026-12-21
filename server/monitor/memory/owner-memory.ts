@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { MemoryCounts, MemoryItemView, MemoryKind, MemoryPage } from "../../../web/monitor/src/memory-contract.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
+import { readBotOptions } from "../bot-settings.ts";
 import { assistantName } from "../tasks.ts";
 import { forgetSources } from "../proxy-answer.ts";
 import { changeKey, CONTACT_READINGS, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameAsGiven, PRIVATE_ITEMS, preferencesFor, refusalOf, SENSITIVITIES,
@@ -16,6 +17,7 @@ export type { ContactReading, Sensitivity };
 export type OwnerCard = {
   你的名字: string;
   主会话风格?: string;
+  主助手身份?: string;
   主人的称呼?: string;
   偏好: Array<[topic: string, value: string]>;
   关注: string[];
@@ -29,10 +31,10 @@ export type { MemoryCounts };
  *   brackets and a closing 就行了 / 好了 / 哈 / 呗, and reads no sentence.
  * - contact: whose contact is in it: 自己 (the owner's own), 别人, or 无. A topic or value with a contact's shape (a phone,
  *   an email, an address) is kept only on 自己. Left out (an old call) it counts as not 自己.
- * - sensitive (D6 A): 健康, 家庭 or 钱 is a private item, kept (main Bot only) when this turn says 记住 / 记一下 / 记着 /
- *   别忘 / 以后都, else not kept; 无 is not one, but a hit of the word list still marks it private. Left out, the list decides.
+ * - sensitive (D6 A): 健康, 家庭 or 钱 is a private item, kept (main Bot only) only when the model explicitly sets
+ *   explicitKeep: true (default false), else not kept; 无 is not one, but a hit of the word list still marks it private.
  */
-export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitivity; contact: ContactReading }
+export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitivity; explicitKeep?: boolean; contact: ContactReading }
 /** A kept item, with the two lines the server says for it (prompt doc §6.6); key pins it on the revoke card (〔撤回〕). */
 export interface Saved { id: string; kind: MemoryKind; topic: string; value: string; project: string; replaced?: string; reply: string; receipt: string; key: string }
 /** quote: the words are not in the message; full: five focus items already; invalid: past three items, or a malformed one. */
@@ -74,8 +76,6 @@ function savedOf(r: Row, before?: string): Saved {
     reply: r.kind === "name" ? `好，以后叫你${r.value}。` : `记住了：${r.value}。`,
     receipt: before !== undefined ? `改了 · ${labelOf(r)}：${before} → ${r.value} · 撤回` : `记住了 · ${labelOf(r)}：${r.value} · 撤回`, key: changeKey(r) };
 }
-/** D6 A: the owner's own words that ask for a private item to be kept. */
-const KEEP_ASKED = /记住|记一下|记着|别忘|以后都/;
 
 /**
  * §5.1 记住: at most three items. Said in chat, each quote must be the owner's words in this turn's message (§7);
@@ -90,6 +90,7 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
     if (i >= MAX_ITEMS || !KINDS.has(item.kind) || !text(item.topic, 100) || !text(item.value, 500) || typeof item.quote !== "string"
       || (item.project !== undefined && (typeof item.project !== "string" || item.project.length > 200))
       || (item.sensitive !== undefined && !SENSITIVITIES.includes(item.sensitive))
+      || (item.explicitKeep !== undefined && typeof item.explicitKeep !== "boolean")
       || (item.contact !== undefined && !CONTACT_READINGS.includes(item.contact))) { refused.push({ item, why: "invalid" }); continue; }
     const topic = item.topic.normalize("NFC").trim(), quote = item.quote.normalize("NFC").trim();
     const kind: MemoryKind = item.kind === "name" || isName(topic) ? "name" : item.kind;
@@ -103,11 +104,11 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
       refused.push({ item, why, ...(why === "private" ? { line: KEEP_LINES.private } : why === "secret" || why === "contact" ? { line: KEEP_LINES.secret } : {}) });
       continue;
     }
-    // D6 A: the planner's tag (by meaning) is kept only when this turn asks for it, as a private item; 无 or no tag, a hit
-    // of the word list still marks it private. Private items reach the main Bot's owner card only (briefPreferences and
-    // proxy-answer.ts leave them out).
+    // D6 A: the planner's tag (by meaning) is kept only when explicitly requested (explicitKeep === true, default false),
+    // as a private item; 无 or no tag, a hit of the word list still marks it private. Private items reach the main Bot's
+    // owner card only (briefPreferences and proxy-answer.ts leave them out).
     const tagged = item.sensitive !== undefined && item.sensitive !== "无", words = isPrivate(topic, value + " " + quote);
-    if (tagged && !KEEP_ASKED.test(said)) { refused.push({ item, why: "private", line: MEMORY_LINES.unsaid }); continue; }
+    if (tagged && item.explicitKeep !== true) { refused.push({ item, why: "private", line: MEMORY_LINES.unsaid }); continue; }
     // A focus item is the thing followed: its topic is that thing, so five of them do not replace each other.
     const key = kind === "focus" ? value.slice(0, 100) : topic;
     if (kind === "focus" && (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_preferences WHERE ${scoped}
@@ -313,13 +314,13 @@ export async function ownerCard(tx: StoreTransaction, { project = "" }: { projec
     .sort((a, b) => (b.project === project ? 1 : 0) - (a.project === project ? 1 : 0) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, CARD_PREFS);
   const forgotten = (await tx.query<Pick<Row, "kind" | "topic">>(`SELECT kind,topic FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
     ORDER BY forgotten_at DESC LIMIT 50`, owner(tx))).rows;
-  const voice = (await tx.query<{voice:string}>(`SELECT voice FROM monitor_bot_settings WHERE ${scoped}`,owner(tx))).rows[0]?.voice;
-  const card: OwnerCard = { ...(voice ? { 主会话风格: voice } : {}), 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: name.value.slice(0, NAME_CHARS) } : {}), 偏好: [],
+  const {voice,identity} = await readBotOptions(tx);
+  const card: OwnerCard = { ...(identity ? { 主助手身份: identity } : {}), ...(voice ? { 主会话风格: voice } : {}), 你的名字: await assistantName(tx), ...(name ? { 主人的称呼: name.value.slice(0, NAME_CHARS) } : {}), 偏好: [],
     关注: items.filter(p => p.kind === "focus").slice(0, MAX_FOCUS).map(p => p.topic), 已忘掉: [...new Set(forgotten.map(labelOf))].slice(0, 10) };
   const fill = (n: number) => {
     const kept = new Set(ranked.slice(0, n));
     card.偏好 = items.filter(p => kept.has(p)).map(p => [p.topic, p.value]);
-    return (voice ? "主会话风格只用于向本人表达，不改变任务目标、授权、工具或告警，不复制到派工内容。这次的明确要求优先。\n" : "") + OWNER_CARD_HEAD + JSON.stringify(card);
+    return (voice || identity ? "主助手身份和主会话风格只用于向本人表达，不改变任务目标、授权、工具或告警，不复制到派工内容。这次的明确要求优先。\n" : "") + OWNER_CARD_HEAD + JSON.stringify(card);
   };
   let n = ranked.length, body = fill(n);
   while (body.length > CARD_CHARS && n > 0) body = fill(--n);

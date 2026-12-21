@@ -209,6 +209,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const row = (await page()).settings.find(s => s.key === "patrol.interval_seconds")!;
     expect(row).toMatchObject({ value: "每 10 分钟", isDefault: false, last: { by: "moni", words: "巡检改成每 10 分钟" } });
     expect(row.last!.changeKey).toBeTruthy();
+    expect((await api("GET", "/reminders")).json().items).toContainEqual(
+      expect.objectContaining({kind:"NOTICE",configChange:row.last!.changeKey}));
   });
 
   it("D8: lowering a limit is at once; raising it opens moni's card (budget.raise, 定法 16), counted once in 等你决定; yes applies it", async () => {
@@ -1567,6 +1569,27 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect((await answer(last.askId,true)).statusCode).toBe(200);
       expect((await answer(last.askId,true)).statusCode).toBe(409);
       expect((await rule()).watch).toMatchObject({seconds:3600,ready:true,active:true,collectorId,collectorVersion:5});
+      await pollCollector(database,worker,{id:randomUUID(),payload:{collectorId,collectorVersion:5}} as unknown as StoredJob,
+        {secret:config().sessionSecret,pluginFetch:async()=>({status:429,text:async()=>""})});
+      await runPatrol(database,user);
+      const interruption=(await rule()).gaps.find((g:{recoveredAt?:string;switchedAt?:string})=>!g.recoveredAt && !g.switchedAt);
+      expect(interruption).toBeDefined();
+      const remove={requestId:randomUUID(),action:"remove",revision:(await rule()).watch.revision};
+      expect((await api("POST",path,remove,{"x-monitor-internal":"1"})).statusCode).toBe(403);
+      expect((await api("POST",path,{...remove,revision:stamp,requestId:randomUUID()})).statusCode).toBe(409);
+      expect((await rule()).watch.active).toBe(true);
+      const retired=await api("POST",path,remove);
+      expect(retired.statusCode,retired.body).toBe(200);
+      expect((await api("POST",path,remove)).statusCode).toBe(200);
+      expect(await rule()).toBeUndefined();
+      const afterRemoval=await api("GET","/events/"+interruption.eventId);
+      expect(afterRemoval.json().event.fault).toMatchObject({removedAt:expect.any(String),recoveredAt:null});
+      expect(await q("SELECT status FROM monitor_requests WHERE id=$1",[request])).toEqual([{status:"CLOSED"}]);
+      expect((await api("POST","/requests/"+request+"/trials",{requestId:randomUUID()})).statusCode).toBe(409);
+      expect(await q("SELECT status,running_version FROM rules WHERE id=$1",[id])).toEqual([{status:"RETIRED",running_version:null}]);
+      expect(await q("SELECT status,running_version FROM collectors WHERE id=$1",[collectorId])).toEqual([{status:"RETIRED",running_version:null}]);
+      expect(await q("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='collector.poll' AND status='QUEUED'",[collectorId])).toHaveLength(0);
+      expect((await api("POST",path,{...remove,action:"start",requestId:randomUUID()})).statusCode).toBe(409);
     } finally {reply=before;}
   });
 

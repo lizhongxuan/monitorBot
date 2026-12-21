@@ -103,4 +103,21 @@ describe("neighbours", () => {
     const r = gateTally([]);
     expect([r.wrongDelivered.text, r.firstDraftRecurrence.text, r.wrongCaught.text]).toEqual(["证据不足", "证据不足", "证据不足"]);
   });
+  it("OPT-18: tallies proactive on-time, auto-advance, phase breakdowns, false positives/negatives, late reminders, and extra user ops", () => {
+    const r = gateTally([
+      g("p1", { phase: "judgment", due: true, unpromptedOnTime: true, conditionMet: true, autoAdvanced: true, extraUserOps: 0 }),
+      g("p2", { phase: "execution", due: true, unpromptedOnTime: false, lateReminder: true, falseNegative: true, delivered: "wrong", extraUserOps: 2 }),
+      g("p3", { phase: "follow_up", conditionMet: true, autoAdvanced: false, proactiveCancelled: true, falsePositive: true, delivered: null, inTime: null, extraUserOps: 1 }),
+    ]);
+    expect(r.unpromptedOnTimeRate.text).toBe("1/2（50%）");
+    expect(r.autoAdvanceRate.text).toBe("1/2（50%）");
+    expect(r.proactiveCancelled).toBe(1);
+    expect(r.falsePositives).toBe(1);
+    expect(r.falseNegatives).toBe(1);
+    expect(r.lateReminders).toBe(1);
+    expect(r.extraUserOps).toBe(3);
+    expect(r.byPhase.judgment?.correctDelivered.text).toBe("1/1（100%）");
+    expect(r.byPhase.execution?.wrongDelivered.text).toBe("1/1（100%）");
+    expect(r.byPhase.follow_up?.undelivered.text).toBe("1/1（100%）");
+  });
 });

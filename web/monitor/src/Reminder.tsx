@@ -1,6 +1,5 @@
 import { SourceDetails } from "./SourceDetails";
-import { Records } from "./Records";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MonitorApiError } from "./api";
 import { readDraft, saveDraft } from "./draft-storage";
 import { asInput, parseReminder, reminderTitle, type ReminderDraft } from "./chat-intent";
@@ -450,8 +449,13 @@ function ReviewStep({ item, next, reasonKey, pending, apply }: {
   </>;
 }
 
-export function ConnectionReviewPanel({ query, statusFilter, focus, scope, visible = true, refresh, target, openChat, openEvent, revision }: {
-  query:string; statusFilter:string; focus:string; revision?: number; scope: string; visible?: boolean; refresh: () => void; target?: ReviewTarget | undefined;
+export interface ConnectionRows {
+  ids:string[];
+  ready:boolean;
+  render:(page:Set<string>)=>ReactNode;
+}
+export function ConnectionReviewPanel({ query, statusFilter, children, focus, scope, visible = true, refresh, target, openChat, openEvent, revision }: {
+  children:(connections:ConnectionRows)=>ReactNode; query:string; statusFilter:string; focus:string; revision?: number; scope: string; visible?: boolean; refresh: () => void; target?: ReviewTarget | undefined;
   openChat?: (target: { kind: "rules"; id: string; version: number; name: string }) => void;
   openEvent?: (id: string) => void;
 }) {
@@ -468,11 +472,14 @@ export function ConnectionReviewPanel({ query, statusFilter, focus, scope, visib
     return matches && (!focus || [row.ruleId,row.collectorId].includes(focus)) &&
       [row.userId,row.text,row.ruleId,row.collectorId,status,reminderTitle(row)].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   });
-  if (!visible || (state.loaded && !state.list.length && !state.error)) return null;
+  if (!visible) return null;
   const open=item && (selectedId===item.ruleId || selectedId===item.collectorId);
-  return <section aria-label="连接监控审核" className="mb-review-panel">
+  return children({ids:rows.map(r=>"connection:"+r.ruleId),ready:state.loaded && !state.error,render:page=>{
+    const pageRows=rows.filter(r=>page.has("connection:"+r.ruleId));
+    if (state.loaded && !pageRows.length && !state.error) return null;
+    return <section aria-label="连接监控审核" className="mb-review-panel">
     {!state.loaded && !state.error && <p role="status">正在读取连接监控…</p>}
-    {!!rows.length && <Records items={rows} key={JSON.stringify([query,statusFilter,focus])}>{pageRows=><div className="monitor-grid">
+    {!!pageRows.length && <div className="monitor-grid">
       <div className="grid-head"><span>监控 / 范围</span><span>触发条件</span><span>采集方式</span><span>状态</span><span>操作</span></div>
       {pageRows.map(row=>{
         const active=open && item.ruleId===row.ruleId;
@@ -491,8 +498,8 @@ export function ConnectionReviewPanel({ query, statusFilter, focus, scope, visib
             review={openChat ? () => openChat({ kind: "rules", id: row.ruleId, version: row.ruleVersion, name: reminderTitle(row) }) : undefined} />}
         </div>;
       })}
-    </div>}</Records>}
-    {!rows.length && state.loaded && !state.error && <p>没有匹配的连接监控</p>}
-    {state.error && (!open || !rows.includes(item)) && <p role="alert">{state.error}</p>}
+    </div>}
+    {state.error && (!open || !pageRows.includes(item)) && <p role="alert">{state.error}</p>}
   </section>;
+  }});
 }

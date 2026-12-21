@@ -388,6 +388,9 @@ export const chatApi = {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
     ...(body.attachments ? { mode: "same-origin", redirect: "error" } : {}),
   }),
+  retryPlan: (id: string, turnId: string, version: number) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/retry-plan", {
+    method: "POST", body: JSON.stringify({turnId,version}),
+  }),
   respond: (id: string, body: ChatDecision) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/respond", {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
   }),

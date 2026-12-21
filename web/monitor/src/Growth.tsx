@@ -41,6 +41,7 @@ function notice(v: GrowthView) {
 export function Growth({ name }: { name: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<GrowthView>();
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
@@ -86,17 +87,23 @@ export function Growth({ name }: { name: string }) {
       setBusy(false);
     }
   }
-  if (!view && !error) return null;
-  const title = error || !view ? "评测暂不可用" : view.title;
+  const subscribed = !!view && view.status !== "paused" && view.status !== "unavailable";
+  const running = view?.status === "running";
+  const hasLatest = view?.current !== null && view?.current !== undefined;
+  if (!view || (!subscribed && !running && !hasLatest && !open)) return null;
+  const title = error ? "评测暂不可用" : view.title;
   const label =
-    error || !view ? title : view.status === "failed" ? "本次未完成" : view.status === "running" ? "评测中" : title;
+    error ? title : view.status === "failed" ? "本次未完成" : view.status === "running" ? "评测中" : title;
   return (
     <span className="growth">
       <button
         className="growth-open"
         aria-label={name + " 的成长，" + label}
         aria-haspopup="dialog"
-        onClick={() => dialog.current?.showModal()}
+        onClick={() => {
+          setOpen(true);
+          dialog.current?.showModal();
+        }}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 21v-6C12 8 16 4 22 4c0 7-4 10-10 10M12 17C6 17 2 14 2 8c6 0 10 3 10 9Z" />
@@ -107,6 +114,7 @@ export function Growth({ name }: { name: string }) {
         ref={dialog}
         aria-labelledby="growth-title"
         className="growth-sheet"
+        onClose={() => setOpen(false)}
         onClick={(event) => {
           if (event.target === dialog.current) dialog.current?.close();
         }}

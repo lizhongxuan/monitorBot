@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { lstat, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { StoreTransaction } from "./store/types.ts";
+import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { entry } from "./tools/registry.ts";
+import { revokeTaskKeys } from "./tools/gateway.ts";
+import { isBlockedByConstraint, listActiveConstraints, type OwnerConstraintView } from "./owner-constraints.ts";
 import { ensureSandbox } from "./sandbox.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
@@ -67,6 +69,7 @@ export interface AuthorizationTask {
   executor?: string | null;
 }
 export type GrantKind = "path" | "project" | "action";
+export type GrantMode = "once" | "continuous";
 export type GrantScope =
   | { path: string; access: PathAccess; branch?: string }
   | { project: string; branch?: string }
@@ -75,6 +78,9 @@ export type GrantScope =
 export interface LiveGrant {
   id: string; taskId: string; revision: number; executor: string | null;
   kind: GrantKind; scope: GrantScope; expiresAt: Date;
+  mode?: GrantMode; maxUses?: number | null; usedCount?: number;
+  cadenceSeconds?: number | null; accountRef?: string | null; resourceRef?: string | null;
+  purpose?: string | null; version?: number;
 }
 export interface AuthorizationContext {
   /** The fixed workspace root. Without it the task has no default folder. */
@@ -87,6 +93,8 @@ export interface AuthorizationContext {
    * grant only inside this profile.
    */
   sandbox?: string | null;
+  /** Active owner constraints (OPT-01) loaded for this member. */
+  activeConstraints?: readonly OwnerConstraintView[];
 }
 export interface Evaluation { decision: AuthorizationDecision; reason: string; grantIds: string[] }
 
@@ -187,8 +195,20 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
   const file = action.kind === "file.read" || action.kind === "file.write";
   if (!file && !scopedAction(action.kind)) return ask("不在可自动执行的操作类别内");
   const now = ctx.now ?? new Date();
+  const blockedConstraint = ctx.activeConstraints?.find(c => {
+    if (c.status !== "active" || c.kind !== "no_execute") return false;
+    if (c.expiresAt && new Date(c.expiresAt) <= now) return false;
+    if (c.scopeType === "global") return !c.scopeRef || c.scopeRef === action.tool;
+    if (c.scopeType === "task") return c.scopeRef === task.id;
+    if (c.scopeType === "project") return action.project !== undefined && (c.scopeRef === "" || c.scopeRef === action.project);
+    if (c.scopeType === "topic") return action.tool !== undefined && (c.scopeRef === action.tool || c.subject === action.tool);
+    return false;
+  });
+  if (blockedConstraint) return ask("主人已明确禁止此操作：" + blockedConstraint.subject);
   const live = ctx.grants.filter(g => g.taskId === task.id && g.revision === task.revision &&
     (g.executor ?? null) === (task.executor ?? null) && g.expiresAt > now &&
+    (g.mode !== "once" || (g.usedCount ?? 0) < 1) &&
+    (g.maxUses == null || (g.usedCount ?? 0) < g.maxUses) &&
     (g.scope.branch === undefined || g.scope.branch === action.branch));
   const used = new Set<string>();
   const paths = action.paths ?? [];
@@ -769,9 +789,18 @@ function grantTarget(scope: GrantScope, ttlMs: number): string {
   return what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + (hours ? `，${hours} 小时` : `，${Math.round(ttlMs / 60_000)} 分钟`);
 }
 
+export interface GrantBounds {
+  mode?: GrantMode;
+  maxUses?: number | null;
+  cadenceSeconds?: number | null;
+  accountRef?: string | null;
+  resourceRef?: string | null;
+  purpose?: string | null;
+}
+
 export interface ConfirmationRequest {
   target?: string;
-  grant?: { kind: GrantKind; scope: GrantScope; expiresInMs: number };
+  grant?: { kind: GrantKind; scope: GrantScope; expiresInMs: number } & GrantBounds;
 }
 
 // The 200-character audit preview is part of the existing request binding.
@@ -796,14 +825,34 @@ async function openRequest(tx: StoreTransaction, task: TaskBinding, action: stri
     expiresAt: row.expires_at.toISOString() };
 }
 
-type GrantInput = { taskId: string; kind: unknown; scope: unknown; expiresInMs?: number };
+type GrantInput = { taskId: string; kind: unknown; scope: unknown; expiresInMs?: number } & GrantBounds;
 async function prepareGrant(tx: StoreTransaction, input: GrantInput) {
   const scope = normalizeGrantScope(input.kind, input.scope);
   const kind = input.kind as GrantKind;
   const ttl = input.expiresInMs ?? GRANT_TTL_MS.default;
   if (!Number.isInteger(ttl) || ttl < GRANT_TTL_MS.min || ttl > GRANT_TTL_MS.max) reject(400, "有效期需在 1 分钟到 7 天之间。");
+  const mode: GrantMode = input.mode ?? "continuous";
+  if (mode !== "once" && mode !== "continuous") reject(400, "授权模式只能是 once 或 continuous。");
+  const maxUses = input.maxUses === undefined ? null : input.maxUses;
+  if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses <= 0)) reject(400, "最大使用次数必须是正整数。");
+  const cadenceSeconds = input.cadenceSeconds === undefined ? null : input.cadenceSeconds;
+  if (cadenceSeconds !== null && (!Number.isInteger(cadenceSeconds) || cadenceSeconds <= 0)) reject(400, "执行频率必须是正整数秒。");
+  const accountRef = input.accountRef === undefined ? null : input.accountRef;
+  if (accountRef !== null && (typeof accountRef !== "string" || accountRef.length > 200 || /[\0\r\n]/.test(accountRef))) reject(400, "账号标识无效。");
+  const resourceRef = input.resourceRef === undefined ? null : input.resourceRef;
+  if (resourceRef !== null && (typeof resourceRef !== "string" || resourceRef.length > 300 || /[\0\r\n]/.test(resourceRef))) reject(400, "资源标识无效。");
+  const purpose = input.purpose === undefined ? null : input.purpose;
+  if (purpose !== null && (typeof purpose !== "string" || purpose.length > 240 || /[\0\r\n]/.test(purpose))) reject(400, "授权用途无效。");
   const task = await lockTask(tx, input.taskId);
-  const request = { category: "expand_scope", target: grantTarget(scope, ttl).slice(0, 200), grant: { kind, scope, expiresInMs: ttl } };
+  const bounds: GrantBounds = {
+    ...(mode !== "continuous" ? { mode } : {}),
+    ...(maxUses !== null ? { maxUses } : {}),
+    ...(cadenceSeconds !== null ? { cadenceSeconds } : {}),
+    ...(accountRef !== null ? { accountRef } : {}),
+    ...(resourceRef !== null ? { resourceRef } : {}),
+    ...(purpose !== null ? { purpose } : {}),
+  };
+  const request = { category: "expand_scope", target: grantTarget(scope, ttl).slice(0, 200), grant: { kind, scope, expiresInMs: ttl, ...bounds } };
   return { task, request };
 }
 
@@ -910,13 +959,17 @@ export async function answerTaskConfirmation(tx: StoreTransaction, taskId: strin
   const allow = body.behavior === "allow";
   let grantId: string | undefined;
   if (allow && c.action === "scope.expand") {
-    const g = request.grant as { kind: GrantKind; scope: GrantScope; expiresInMs: number };
+    const g = request.grant as { kind: GrantKind; scope: GrantScope; expiresInMs: number } & GrantBounds;
     grantId = randomUUID();
     await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$5::jsonb
       WHERE ${scoped} AND id=$4`, [...owner(tx), id, JSON.stringify(body)]);
-    await tx.query(`INSERT INTO monitor_grants(organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,clock_timestamp()+make_interval(secs=>$11::double precision/1000))`,
-      [...owner(tx), grantId, taskId, task.revision, task.executor, g.kind, JSON.stringify(g.scope), id, g.expiresInMs]);
+    await tx.query(`INSERT INTO monitor_grants
+        (organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at,
+         mode,max_uses,cadence_seconds,account_ref,resource_ref,purpose)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,clock_timestamp()+make_interval(secs=>$11::double precision/1000),
+              $12,$13,$14,$15,$16,$17)`,
+      [...owner(tx), grantId, taskId, task.revision, task.executor, g.kind, JSON.stringify(g.scope), id, g.expiresInMs,
+        g.mode ?? "continuous", g.maxUses ?? null, g.cadenceSeconds ?? null, g.accountRef ?? null, g.resourceRef ?? null, g.purpose ?? null]);
   } else {
     // A later revision or reassignment can set decided_at to the time of revocation.
     // Keep the original decision time with this single-use approval.
@@ -935,11 +988,15 @@ export type GrantState = "active" | "revoked" | "expired" | "stale";
 export interface GrantView {
   id: string; taskId: string; revision: number; kind: GrantKind; scope: GrantScope; state: GrantState; reason?: string;
   sourceConfirmationId: string; createdAt: string; expiresAt: string; revokedAt: string | null;
+  mode: GrantMode; maxUses: number | null; usedCount: number; cadenceSeconds: number | null;
+  accountRef: string | null; resourceRef: string | null; purpose: string | null; version: number;
 }
 interface GrantRow {
   id: string; task_id: string; task_revision: number; executor: string | null; kind: GrantKind; scope: GrantScope;
   source_confirmation_id: string; created_at: Date; expires_at: Date; revoked_at: Date | null; revoke_reason: string | null;
   current_revision: number; current_executor: string | null; expired: boolean;
+  mode?: GrantMode; max_uses?: number | null; used_count?: number; cadence_seconds?: number | null;
+  account_ref?: string | null; resource_ref?: string | null; purpose?: string | null; version?: number;
 }
 const GRANT_SQL = `SELECT g.*,t.revision AS current_revision,monitor_task_executor(t.managed_bot_id,t.managed_version,t.bot_id) AS current_executor,
     g.expires_at<=clock_timestamp() AS expired
@@ -948,13 +1005,20 @@ const GRANT_SQL = `SELECT g.*,t.revision AS current_revision,monitor_task_execut
   WHERE g.organization_id=$1 AND g.project_id=$2 AND g.user_id=$3`;
 
 function grantView(r: GrantRow): GrantView {
+  const mode: GrantMode = r.mode ?? "continuous";
+  const usedCount = r.used_count ?? 0;
+  const maxUses = r.max_uses ?? null;
+  const exhausted = (mode === "once" && usedCount >= 1) || (maxUses !== null && usedCount >= maxUses);
   const [state, reason]: [GrantState, string?] = r.revoked_at ? ["revoked", r.revoke_reason ?? "已撤销"]
     : r.expired ? ["expired", "已过期"]
+    : exhausted ? ["expired", "授权次数已用完"]
     : r.task_revision !== r.current_revision ? ["stale", "任务需求已改为第 " + r.current_revision + " 版"]
     : r.executor !== r.current_executor ? ["stale", "任务已改派给其他执行者"] : ["active"];
   return { id: r.id, taskId: r.task_id, revision: r.task_revision, kind: r.kind, scope: r.scope, state, ...(reason ? { reason } : {}),
     sourceConfirmationId: r.source_confirmation_id, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(),
-    revokedAt: r.revoked_at?.toISOString() ?? null };
+    revokedAt: r.revoked_at?.toISOString() ?? null,
+    mode, maxUses, usedCount, cadenceSeconds: r.cadence_seconds ?? null,
+    accountRef: r.account_ref ?? null, resourceRef: r.resource_ref ?? null, purpose: r.purpose ?? null, version: r.version ?? 1 };
 }
 
 export async function listGrants(tx: StoreTransaction, taskId?: string): Promise<{ items: GrantView[] }> {
@@ -996,10 +1060,38 @@ export async function queryRefusal(tx: StoreTransaction, taskId: string, source:
   return (await queryAccess(tx, taskId, source)).refusal;
 }
 
+/**
+ * Atomically consume one use of a grant, enforcing mode ('once' allows at most 1 use)
+ * and max_uses bounds for continuous grants.
+ */
+export async function consumeGrantUse(tx: StoreTransaction, grantId: string): Promise<
+  { consumed: true; grantId: string; mode: GrantMode; usedCount: number; maxUses: number | null; version: number } | { consumed: false }
+> {
+  const updated = (await tx.query<{ id: string; task_id: string; mode: GrantMode; used_count: number; max_uses: number | null; version: number }>(
+    `UPDATE monitor_grants
+        SET used_count = used_count + 1, version = version + 1
+      WHERE ${scoped} AND id = $4
+        AND revoked_at IS NULL AND expires_at > clock_timestamp()
+        AND ((mode = 'once' AND used_count < 1) OR (mode = 'continuous' AND (max_uses IS NULL OR used_count < max_uses)))
+      RETURNING id, task_id, mode, used_count, max_uses, version`,
+    [...owner(tx), grantId],
+  )).rows[0];
+  if (!updated) return { consumed: false };
+  await appendAudit(tx, {
+    action: "grant.used",
+    objectType: "task",
+    objectId: updated.task_id,
+    outcome: "ALLOWED",
+    authorizationRef: updated.id,
+    details: { grantId: updated.id, mode: updated.mode, usedCount: updated.used_count, maxUses: updated.max_uses, version: updated.version },
+  });
+  return { consumed: true, grantId: updated.id, mode: updated.mode, usedCount: updated.used_count, maxUses: updated.max_uses, version: updated.version };
+}
+
 /** Revoke a grant (idempotent) and void the task's open confirmations with it. */
 export async function revokeGrant(tx: StoreTransaction, id: string, reason = "授权已撤销"): Promise<GrantView> {
   const text = reason.trim().slice(0, 200) || "授权已撤销";
-  const revoked = await tx.query<{ task_id: string }>(`UPDATE monitor_grants SET revoked_at=clock_timestamp(),revoke_reason=$5
+  const revoked = await tx.query<{ task_id: string }>(`UPDATE monitor_grants SET revoked_at=clock_timestamp(),revoke_reason=$5,version=version+1
     WHERE ${scoped} AND id=$4 AND revoked_at IS NULL RETURNING task_id`, [...owner(tx), id, text]);
   if (revoked.rows[0]) {
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason=$5
@@ -1010,6 +1102,61 @@ export async function revokeGrant(tx: StoreTransaction, id: string, reason = "�
   const row = (await tx.query<GrantRow>(GRANT_SQL + " AND g.id=$4", [...owner(tx), id])).rows[0];
   if (!row) reject(404, "授权不存在或不可见。");
   return grantView(row);
+}
+
+/**
+ * Atomically revoke a grant, bump its version, void open confirmations, revoke task keys via gateway.ts,
+ * and cancel any queued jobs for that task/grant so queued actions never launch after revocation.
+ */
+export async function revokeGrantAndCancelQueued(
+  tx: StoreTransaction,
+  scope: StoreScope,
+  grantId: string,
+  reason = "授权已撤销",
+): Promise<{ grant: GrantView; revokedKeys: number; cancelledJobs: number }> {
+  const keys = [scope.organizationId, scope.projectId, scope.userId] as const;
+  const text = reason.trim().slice(0, 200) || "授权已撤销";
+  const revoked = await tx.query<{ task_id: string; version: number }>(
+    `UPDATE monitor_grants SET revoked_at=clock_timestamp(), revoke_reason=$5, version=version+1
+      WHERE ${scoped} AND id=$4 AND revoked_at IS NULL
+      RETURNING task_id, version`,
+    [...keys, grantId, text],
+  );
+  const row = (await tx.query<GrantRow>(GRANT_SQL + " AND g.id=$4", [...keys, grantId])).rows[0];
+  if (!row) reject(404, "授权不存在或不可见。");
+  const taskId = row.task_id;
+
+  await tx.query(
+    `UPDATE monitor_confirmations SET state='REVOKED', decided_at=clock_timestamp(), void_reason=$5
+      WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,
+    [...keys, taskId, text],
+  );
+
+  const revokedKeys = await revokeTaskKeys(tx, taskId, "grant_revoked");
+
+  const cancelled = await tx.query(
+    `UPDATE jobs
+        SET status='FAILED', version=version+1, updated_at=now(),
+            last_error=jsonb_build_object('code', 'GRANT_REVOKED', 'reason', $5::text)
+      WHERE organization_id=$1 AND project_id=$2 AND status='QUEUED'
+        AND (aggregate_id=$4::uuid OR payload->>'taskId'=$4::text OR payload->>'grantId'=$6::text)
+        AND (payload->>'userId' IS NULL OR payload->>'userId'=$3)`,
+    [...keys, taskId, text, grantId],
+  );
+  const cancelledJobs = cancelled.rowCount ?? 0;
+
+  if (revoked.rows[0] || revokedKeys > 0 || cancelledJobs > 0) {
+    await appendAudit(tx, {
+      action: "grant.revoked",
+      objectType: "task",
+      objectId: taskId,
+      outcome: "SUCCEEDED",
+      authorizationRef: grantId,
+      details: { grantId, reason: text, version: row.version ?? 1, revokedKeys, cancelledJobs },
+    });
+  }
+
+  return { grant: grantView(row), revokedKeys, cancelledJobs };
 }
 
 /** Only an acknowledged, explicitly task-scoped choice can create this
@@ -1040,13 +1187,19 @@ export async function authorizationContext(tx: StoreTransaction, root: string | 
     FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), taskId])).rows[0];
   if (!task) return;
   const rows = await tx.query<GrantRow>(GRANT_SQL + ` AND g.task_id=$4 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+    AND (g.mode <> 'once' OR g.used_count < 1) AND (g.max_uses IS NULL OR g.used_count < g.max_uses)
     AND g.task_revision=t.revision AND g.executor IS NOT DISTINCT FROM monitor_task_executor(t.managed_bot_id,t.managed_version,t.bot_id)`, [...owner(tx), taskId]);
   const now = (await tx.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+  const activeConstraints = await listActiveConstraints(tx, tx.scope, { kind: "no_execute", now });
   return {
     task: { id: task.id, revision: task.revision, workspacePath: task.workspace_path, executor: task.executor },
     ctx: { root: root ?? null, now, sandbox: root ? taskSandbox(task.workspace_path ?? taskWorkspace(root, task.id)) : null,
+      activeConstraints,
       grants: rows.rows.map(r => ({ id: r.id, taskId: r.task_id, revision: r.task_revision,
-      executor: r.executor, kind: r.kind, scope: r.scope, expiresAt: r.expires_at })) },
+        executor: r.executor, kind: r.kind, scope: r.scope, expiresAt: r.expires_at,
+        mode: r.mode ?? "continuous", maxUses: r.max_uses ?? null, usedCount: r.used_count ?? 0,
+        cadenceSeconds: r.cadence_seconds ?? null, accountRef: r.account_ref ?? null,
+        resourceRef: r.resource_ref ?? null, purpose: r.purpose ?? null, version: r.version ?? 1 })) },
   };
 }
 
@@ -1063,6 +1216,13 @@ export async function authorizeCard(tx: StoreTransaction, root: string | null | 
   if (!loaded || loaded.task.revision !== key.revision) return ask("任务版本已变化");
   if (!card.canAllow || card.singleUse) return ask("需要单独确认");
   const action = permissionAction(card.tool, card.input);
+  const constraintBlock = await isBlockedByConstraint(tx, tx.scope, {
+    kind: "no_execute",
+    taskId: key.taskId,
+    ...(action.project !== undefined ? { project: action.project } : {}),
+    topic: card.tool,
+  });
+  if (constraintBlock.blocked) return ask("主人已明确禁止此操作：" + (constraintBlock.constraint?.subject ?? "执行已禁止"));
   const result = evaluate(action, loaded.task, loaded.ctx);
   if (grantedReadsOnly && (!result.grantIds.length || !taskRead(action))) return ask("本轮自动操作已达上限");
   if (result.decision === "auto")

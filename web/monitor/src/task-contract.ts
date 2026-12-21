@@ -237,8 +237,31 @@ export interface TaskWorkView {
 /** The newest item of a task, for its list row (the same source as GET /tasks/:id/work). */
 export interface WorkLatest { actor: string; title: string; line: string; at: string; status: WorkStatus }
 
+export function dailyScheduleText(m: Pick<TaskMonitorView, "dailyAt"|"dailyReminder"|"publicBrief">) {
+  const delivery=m.dailyReminder ? "在原对话提醒你" : m.publicBrief ? "查询公开资料，结果发回原对话" : "发送提交简报";
+  return "每天 "+m.dailyAt+"（北京时间）"+delivery;
+}
+
+/** Owner's recurring delivery, presented once in the monitor library. */
+export interface ScheduledMonitor {
+  id: string;
+  title: string;
+  at: string;
+  kind: "reminder" | "brief" | "digest";
+  paused: boolean;
+  version: string;
+  nextAt?: string;
+  lastRunAt?: string;
+  lastOk?: boolean;
+}
+export type ScheduleChange = {version: string} & (
+  {action: "time"; at: string} | {action: "pause" | "resume" | "cancel"}
+);
+
 export interface TaskMonitorView {
   dailyAt?: string;
+  publicBrief?: boolean;
+  dailyReminder?: boolean;
   everyMinutes: number;
   // True while the server keeps re-running the checks (passed and not paused).
   watching: boolean;

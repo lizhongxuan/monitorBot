@@ -288,21 +288,21 @@ function gapRows(rows: Array<{ gapStart: Date; gapEnd: Date; status: string; eve
   return rows.filter((row) => statuses.includes(row.status)).map((row) => ({ from: iso(row.gapStart)!, to: iso(row.gapEnd)!, events: row.events }));
 }
 
-// A switched-away branch is no longer checked. Close only its read gap,
+// Removing a watch or switching branches closes only the old read gap,
 // preserving the original evidence and explicitly leaving recovery unknown.
-export async function endWatchGap(tx:StoreTransaction,collectorId:string) {
+export async function endWatchGap(tx:StoreTransaction,collectorId:string,reason:"switched"|"removed"="switched") {
   const gaps=await tx.query<FaultRow>(`SELECT ${FAULT_COLUMNS} FROM monitor_patrol_faults
     WHERE organization_id=$1 AND project_id=$2 AND collector_id=$3 AND status='OPEN' AND kind='SILENT' FOR UPDATE`,
     [tx.scope.organizationId,tx.scope.projectId,collectorId]);
-  for (const gap of gaps.rows) await recoverFault(tx,gap,new Date(),true);
+  for (const gap of gaps.rows) await recoverFault(tx,gap,new Date(),reason);
 }
 
 /** Close a fault that the patrol no longer sees and report backfilled and still-missing spans. */
-export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: Date, switched=false): Promise<Record<string, unknown>> {
+export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: Date, ended?:"switched"|"removed"): Promise<Record<string, unknown>> {
   const scope = [tx.scope.organizationId, tx.scope.projectId];
   let recovery: Record<string, unknown>;
-  if (switched) {
-    recovery={switched:true,backfilled:[],missing:[{from:iso(fault.startedAt),to:iso(now),events:0}]};
+  if (ended) {
+    recovery={[ended]:true,backfilled:[],missing:[{from:iso(fault.startedAt),to:iso(now),events:0}]};
   } else if (fault.collectorId && fault.kind !== "FIELD_CHANGE") {
     const gaps = (await tx.query<{ gapStart: Date; gapEnd: Date; status: string; events: number }>(
       `SELECT gap_start AS "gapStart", gap_end AS "gapEnd", status, backfilled_events AS events FROM collector_coverage_gaps
@@ -340,7 +340,7 @@ export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: D
     summary: `已恢复：${String(fault.detail.collectorName ?? "")}`.slice(0, 300), outcome: "PASS", notificationKind: "RECOVERY",
     reason: lines.join("\n").slice(0, 700), evidenceAt: now.toISOString(),
   });
-  await appendAudit(tx, { action: switched ? "patrol.fault.targetChanged" : "patrol.fault.recovered", objectType: "patrol_fault", objectId: fault.id, outcome: "SUCCEEDED",
+  await appendAudit(tx, { action: ended==="removed" ? "patrol.fault.watchRemoved" : ended ? "patrol.fault.targetChanged" : "patrol.fault.recovered", objectType: "patrol_fault", objectId: fault.id, outcome: "SUCCEEDED",
     details: { kind: fault.kind, backfilled: (recovery.backfilled as unknown[]).length, missing: (recovery.missing as unknown[]).length } });
   return recovery;
 }

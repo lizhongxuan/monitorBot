@@ -2,9 +2,10 @@
 import { processTaskJob } from "../../server/monitor/task-runner.ts";
 import { TASK_JOB_KINDS } from "../../server/monitor/tasks.ts";
 import { claimJobs } from "../../server/monitor/store/repositories.ts";
-import { sessionTools } from "./chat-navigation.mjs";
+import { openBotSettings } from "./chat-navigation.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -150,8 +151,7 @@ try{
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   // The member talks to one main Bot (moni); there is no Bot picker or direct chat.
   assert.equal(await page.locator(".native-picker,.new-thread").count(),0);
-  await (await sessionTools(page)).getByRole("button",{name:"Bot 设置"}).click();
-  const settings=page.locator('.mb-dialog[data-view="Bot 设置"][open]');
+  const settings = await openBotSettings(page);
   await settings.locator(".bc-profile").click();
   const editor=page.getByRole("dialog", {name:"编辑主 Bot"});
   await editor.waitFor();
@@ -163,7 +163,110 @@ try{
   assert.doesNotMatch(await settings.innerText(),/新建助手|切换|绑定并使用/);
   await page.keyboard.press("Escape");
   await editor.waitFor({state:"hidden"});
-  await settings.getByLabel("关闭").click();
+  // One owner-only connector directory. Opening other tool groups never fetches app accounts.
+  let connectorReads=0;
+  const directory="**/api/monitor/bot-config/connectors";
+  await page.route(directory, route=>{
+    assert.equal(route.request().method(),"GET");
+    connectorReads++;
+    return route.fulfill({json:{apps:[
+      {slug:"notion",label:"Notion",status:"available",blurb:"查看页面和数据库"},
+      {slug:"linear",label:"Linear",status:"available",blurb:"跟进项目进度"},
+      ...Array.from({length:9},(_,i)=>({slug:"service-"+i,label:"示例应用"+i,status:"available",blurb:"查看示例内容"})),
+      {slug:"sentry",label:"Sentry",status:"connected",accountRef:"fixture-sentry",blurb:"查看错误和告警"},
+    ],configured:true,incomplete:false}});
+  });
+  const mine=page.locator(".mine-page");
+  assert.deepEqual(await mine.getByRole("tab").allTextContents(),["通用","Bot 设置","工具","定时任务","来源与通知"]);
+  assert.doesNotMatch(await mine.innerText(),/连接器|日常协助和监控核验/);
+  await mine.getByRole("tab",{name:"工具"}).click();
+  const apps=mine.getByRole("button",{name:/^连接器/});
+  const tools=mine.getByRole("button",{name:/^内置工具/});
+  const searchApps=mine.getByRole("searchbox",{name:"搜索连接器"});
+  assert.equal(await mine.locator(".tool-heading").count(),3);
+  assert.equal(await mine.locator(".tool-heading[aria-expanded]").count(),0);
+  await tools.click();
+  await mine.getByRole("searchbox",{name:"搜索工具"}).waitFor();
+  assert.equal(connectorReads,0);
+  assert.equal(await apps.count(),0);
+  await mine.getByRole("button",{name:"返回工具"}).click();
+  await apps.click();
+  await mine.getByText("Notion",{exact:true}).waitFor();
+  assert.equal(await tools.count(),0);
+  await page.setViewportSize({width:814,height:758});
+  assert.equal(await mine.locator(".tool-header input[aria-label=搜索连接器]").count(),1);
+  assert.doesNotMatch(await mine.innerText(),/断开后停止使用|显示更多/);
+  const next=mine.getByRole("button",{name:"下一页"});
+  const prev=mine.getByRole("button",{name:"上一页"});
+  await next.waitFor();
+  const shots=process.env.MONITOR_D810_SHOTS;
+  if(shots) {
+    mkdirSync(shots,{recursive:true});
+    await page.screenshot({path:shots+"/814-apps.png"});
+  }
+  const pagerVisible=()=>mine.locator(".mine-content").evaluate(el=>
+    el.querySelector(".records-foot").getBoundingClientRect().bottom<=el.getBoundingClientRect().bottom);
+  assert.ok(await pagerVisible());
+  await next.click();
+  await mine.getByText("示例应用5",{exact:true}).waitFor();
+  await mine.getByRole("button",{name:"安全凭证",exact:true}).click();
+  await mine.getByRole("button",{name:"‹ 连接器"}).click();
+  await mine.getByText("示例应用5",{exact:true}).waitFor();
+  await mine.getByRole("button",{name:"已连接 1"}).click();
+  await mine.getByText("Sentry",{exact:true}).waitFor();
+  assert.equal(await next.count(),0);
+  await mine.getByRole("button",{name:"可连接",exact:true}).click();
+  assert.ok(await prev.isDisabled());
+  await next.click();
+  await searchApps.fill("示例应用8");
+  await mine.getByText("示例应用8",{exact:true}).waitFor();
+  assert.equal(await next.count(),0);
+  await searchApps.press("Escape");
+  assert.ok(await prev.isDisabled());
+  await page.setViewportSize({width:600,height:730});
+  await page.waitForFunction(()=>document.querySelectorAll(".connector-row").length===4);
+  assert.ok(await pagerVisible());
+  await page.setViewportSize({width:320,height:680});
+  await page.emulateMedia({colorScheme:"dark",reducedMotion:"reduce"});
+  assert.ok(await mine.locator(".mine-content").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  if(shots)await page.screenshot({path:shots+"/320-apps.png"});
+  await page.setViewportSize({width:1280,height:760});
+  await page.emulateMedia({colorScheme:"light"});
+  const notion = mine.getByRole("button",{name:"查看 Notion",exact:true});
+  await notion.click();
+  const connectorDialog = mine.getByRole("dialog",{name:"Notion"});
+  await connectorDialog.getByRole("button",{name:/连接 Notion/}).waitFor();
+  assert.equal(connectorReads,1);
+  await page.keyboard.press("Escape");
+  await connectorDialog.waitFor({state:"hidden"});
+  assert.ok(await notion.evaluate(el=>el===document.activeElement));
+  await searchApps.fill("数据库");
+  assert.equal(await mine.getByText("Linear",{exact:true}).count(),0);
+  await searchApps.clear();
+  await mine.getByRole("button",{name:"已连接 1"}).click();
+  await searchApps.fill("Sentry");
+  await mine.getByText("Sentry",{exact:true}).waitFor();
+  await mine.getByRole("button",{name:"查看 Sentry"}).click();
+  const sentryDialog=mine.getByRole("dialog",{name:"Sentry"});
+  await sentryDialog.getByRole("button",{name:"断开连接"}).click();
+  await sentryDialog.getByRole("button",{name:"确认断开"}).waitFor();
+  await sentryDialog.getByRole("button",{name:"保留"}).click();
+  await sentryDialog.getByRole("button",{name:"断开连接"}).waitFor();
+  await sentryDialog.getByRole("button",{name:"关闭"}).click();
+  await mine.getByRole("button",{name:"安全凭证",exact:true}).click();
+  await mine.getByRole("button",{name:"‹ 连接器"}).click();
+  await mine.getByRole("tab",{name:"工具",selected:true}).waitFor();
+  await searchApps.waitFor();
+  assert.equal(await searchApps.inputValue(),"Sentry");
+  await mine.getByRole("button",{name:"已连接 1",pressed:true}).waitFor();
+  await mine.getByRole("button",{name:"返回工具"}).press("Space");
+  await apps.waitFor();
+  assert.equal(await mine.locator(".tool-heading").count(),3);
+  await page.goto(url+"/#settings/mine/apps");
+  await searchApps.waitFor();
+  await mine.getByRole("tab",{name:"工具",selected:true}).waitFor();
+  await page.unroute(directory);
+  await page.locator(".work-header nav").getByRole("button", { name:"Bot 对话" }).click();
   // A local model runtime can be added later. A clean PC can still use monitoring.
   await app.close();
   app=await createMonitorApp({config:loadConfig({NODE_ENV:"production",DATABASE_URL:databaseUrl}),database});

@@ -45,23 +45,24 @@ describe("PA-15 local reminder display rules", () => {
     expect(pinnedUpdates(messages, receipts, () => false).folded.size).toBe(0);
   });
 
-  it("never replays an acknowledged commit as pinned history, even before receipts load or beyond the list limit", () => {
+  it("preserves acknowledged history without replaying a separate delivery outside the loaded page", () => {
     const update = { repository:"demo/app", branch:"release", sha:"c".repeat(40) };
     const receipt = {...item("r", "SHOWN"), notificationId:"n", update};
     const pin = {id:"n", role:"NOTICE" as const, noticeKind:"ALERT" as const, content:"提交变化", createdAt:receipt.createdAt, update};
     const visit = new Set(["r"]);
     expect(reminderTimeline([pin], []).feed).toEqual([pin]); // no proof of display
     for (const state of ["SHOWN","READ"] as const) {
-      expect(reminderTimeline([{...pin,updateState:state}], []).feed).toEqual([]);
+      const stored = {...pin, updateState:state};
+      expect(reminderTimeline([stored], []).feed).toEqual([stored]);
       const seen = {...receipt, state};
-      expect(reminderTimeline([pin], [seen])).toMatchObject({ feed:[], shown:[], more:0 });
+      expect(reminderTimeline([pin], [seen])).toMatchObject({ feed:[pin], shown:[], more:0 });
       expect(reminderTimeline([], [seen]).shown).toEqual([]);
     }
     const arrived = {...pin,updateState:"SHOWN" as const};
     expect(reminderTimeline([arrived], [receipt], visit).feed).toEqual([arrived]);
     expect(reminderTimeline([], [receipt], visit).shown).toEqual([receipt]);
-    expect(reminderTimeline([arrived], [{...receipt, state:"READ"}], visit).feed).toEqual([]);
-    expect(reminderTimeline([{...pin,updateState:"READ"}], [receipt], visit).feed).toEqual([]);
+    expect(reminderTimeline([arrived], [{...receipt, state:"READ"}], visit).feed).toEqual([arrived]);
+    expect(reminderTimeline([{...pin,updateState:"READ"}], [receipt], visit).feed).toEqual([{...pin,updateState:"READ"}]);
     expect(reminderTimeline([], [receipt, ...Array.from({length:5}, (_,i)=>item(String(i),"GENERATED"))]).more).toBe(0);
   });
 
@@ -70,12 +71,45 @@ describe("PA-15 local reminder display rules", () => {
     const read = {...item("r","READ"), eventId:"event", notificationId:"n", update};
     const pin = {id:"n", role:"NOTICE" as const, noticeKind:"ALERT" as const, content:"提交变化", createdAt:read.createdAt};
     const next = {...read, id:"next", notificationId:"new", state:"GENERATED" as const};
-    expect(reminderTimeline([pin], [read,next])).toMatchObject({feed:[], shown:[next]});
+    expect(reminderTimeline([pin], [read,next])).toMatchObject({feed:[pin], shown:[next]});
     for (const special of [{...read,reviewRequired:true as const}, {...read,problem:true as const},
       {...read,state:"UNKNOWN" as const}, {...item("r","READ"),notificationId:"n"}])
       expect(reminderTimeline([pin], [special]).feed).toEqual([pin]);
     const recovery = {...pin,noticeKind:"RECOVERY" as const};
     expect(reminderTimeline([recovery],[read]).feed).toEqual([recovery]);
+  });
+
+  it("keeps a setting change at its original position after read, with or without the live poll", () => {
+    const reminder = {...item("setting", "SHOWN"), kind:"NOTICE" as const, title:"已改为每小时检查一次。"};
+    const saved = {id:reminder.id, role:"NOTICE" as const, createdAt:reminder.createdAt, content:reminder.title, reminder};
+    const after = {id:"later", role:"USER" as const, createdAt:"2026-12-15T08:01:00.000Z", content:"接着查"};
+    const before = {...after, id:"before", createdAt:"2026-12-15T07:59:00.000Z"};
+    for (const state of ["GENERATED", "SHOWN", "READ"] as const) {
+      const timeline = reminderTimeline([before, after], [{...reminder,state}]);
+      expect(timeline.feed.map(m => m.id)).toEqual(["before", "setting", "later"]);
+      expect(timeline.shown).toEqual([]);
+    }
+    expect(reminderTimeline([after],[{...reminder, state:"READ"}]).feed).toEqual([after]);
+    for (const live of [[], [reminder], [{...reminder, state:"READ" as const}]]) {
+      const timeline = reminderTimeline([saved, after], live);
+      expect(timeline.feed).toEqual([saved, after]);
+      expect(timeline.shown).toEqual([]);
+      expect(timeline.receipts.get(saved.id)).toEqual(live[0] ?? reminder);
+    }
+  });
+
+  it("attaches a direct setting change only to the exact reply with Undo", () => {
+    const configChange = "setting:change-a";
+    const notice = {...item("setting", "SHOWN"), kind:"NOTICE" as const, configChange};
+    const reply = {id:"response", role:"ASSISTANT" as const, createdAt:notice.createdAt, content:"已调整", configChange};
+    const saved = {id:notice.id, role:"NOTICE" as const, createdAt:notice.createdAt, content:notice.title, reminder:notice};
+    for (const [messages, poll] of [[[saved, reply], []], [[reply], [notice]], [[saved, reply], [notice]]] as const) {
+      const timeline = reminderTimeline(messages, poll);
+      expect(timeline.feed).toEqual([reply]);
+      expect(timeline.receipts.get(reply.id)).toEqual(notice);
+      expect(timeline.shown).toHaveLength(0);
+    }
+    expect(reminderTimeline([saved, {...reply, configChange:"setting:change-b"}], []).feed).toHaveLength(2);
   });
 
   it("attaches the delivery receipt to a persistent daily edition without a second bubble",()=>{

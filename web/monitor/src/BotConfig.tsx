@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Dialog } from "./Navigation";
+import { ToolRecords } from "./ToolDirectory";
+import { SettingDialog } from "./SettingDialog";
 import { MonitorApiError, request } from "./api";
 import type { BotConfig, BotEdit, BotOptions, SkillRow, UpkeepRun } from "./bot-config-contract";
 import "./bot-config.css";
+import "./bot-hub.css";
 
 const base = "/api/monitor/bot-config";
 const at = (iso: string) =>
@@ -22,7 +24,7 @@ type Edit =
   { action: "save"; patch: Patch; revision: number } | { action: "manual" } | { action: "undo"; runId: string };
 type Daily = { items: SkillRow[]; note?: string };
 
-function useConfigRead<T>(path: string, active: boolean, identity?: string) {
+function useConfigRead<T>(path: string, active: boolean) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
@@ -51,7 +53,7 @@ function useConfigRead<T>(path: string, active: boolean, identity?: string) {
       c.abort();
       document.removeEventListener("visibilitychange", sync);
     };
-  }, [active, path, tick, identity]);
+  }, [active, path, tick]);
   return {
     data,
     error,
@@ -78,7 +80,11 @@ const paths = {
   hourglass: "M5 3h14M5 21h14M7 3v3c0 3 3 4 5 6-2 2-5 3-5 6v3M17 3v3c0 3-3 4-5 6 2 2 5 3 5 6v3",
   smile: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.01M15 9h.01",
   bots: "M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3H9M8 12v3m8-3v3",
-  book: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15",
+  plug: "M9 2v5m6-5v5M4 7h16M6 7v4a6 6 0 0 0 12 0V7m-6 10v5",
+  calendar: "M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM7 3v4m10-4v4M3 10h18m-9 3v3l2 1",
+  lock: "M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM8 10V7a4 4 0 0 1 8 0v3m-4 5v2",
+  heart: "M12 21 3.5 12a5.6 5.6 0 0 1 8.5-7 5.6 5.6 0 0 1 8.5 7Z",
+  memory: "M7 3h10a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Zm2 0v18M13 8h3m-3 4h2",
   right: "m9 5 7 7-7 7",
 };
 const icon = (name: keyof typeof paths) => (
@@ -120,7 +126,7 @@ export function BotSetting({
   active: boolean;
   title: string;
   trigger: ReactNode;
-  children: ReactNode;
+  children: ReactNode | ((close: () => void) => ReactNode);
   feedback?: ReactNode;
   toggle?: ReactNode;
   profile?: boolean;
@@ -137,94 +143,178 @@ export function BotSetting({
         {trigger}
       </button>
       {toggle}
-      {open && active ? (
-        <Dialog title={title} busy={false} close={close} dismissOnBackdrop>
-          <header className="bc-dialog-head">
-            <h2>{title}</h2>
-            <button type="button" aria-label="关闭" onClick={close}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-            </button>
-          </header>
-          <div className="bc-dialog-body">
-            {children}
-            {feedback}
-          </div>
-        </Dialog>
-      ) : feedback}
+      {open && active ? (typeof children === "function" ? children(close) :
+        <SettingDialog title={title} close={close}>{children}{feedback}</SettingDialog>) : feedback}
     </div>
   );
 }
 
-export interface StyleDraft {
-  text: string;
-  original: string;
+export function BotAccess() {
+  const [open,setOpen]=useState(false);
+  const {data,error,refresh} = useConfigRead<{ask:boolean;browser:string;computer:string}>("/access",open);
+  return <details className="bh-identity" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>权限与确认</summary>
+    {error?<ReadError message={error} retry={refresh}/>:!data?<small role="status">正在核对权限…</small>:<>
+      <div>操作审批 · {data.ask?"按需确认":"未确认，请核对本机助手权限"}</div>
+      <div>浏览器 · {data.browser}</div>
+      <div>本机操作 · {data.computer}</div>
+      <small>扩权、发布或修改告警接收人仍需本人确认。</small>
+    </>}
+  </details>;
 }
 
-function SkillList({ active, botId }: { active: boolean; botId: string | undefined }) {
-  const daily = useConfigRead<Daily>("/daily", active, botId);
-  const checks = useConfigRead<SkillRow[]>("/skills", active);
+type DocumentKey = "identity" | "voice";
+export type StyleDraft = Partial<Record<DocumentKey, {value: string; original: string}>>;
+
+export function SkillList({term}: { term: string }) {
+  const daily = useConfigRead<Daily>("/daily", true);
+  const checks = useConfigRead<SkillRow[]>("/skills", true);
   const failed = daily.error && checks.error ? "技能" : daily.error ? "日常协助技能" : "监控核验技能";
-  const list = (rows: SkillRow[] | undefined) =>
-    rows?.length ? (
-      rows.map((item) => (
-        <div key={item.id} className="bc-skill">
-          <span className="bc-label">
-            <strong>
-              {item.name}
-              {item.version ? " · v" + item.version : ""}
-            </strong>
-            <small>
-              {item.origin} · {item.reason}
-            </small>
-            {item.description && <small>{item.description}</small>}
-          </span>
-        </div>
-      ))
-    ) : rows ? (
-      <small>暂无技能</small>
-    ) : null;
-  return (
-    <div className="bc-body">
-      {(daily.error || checks.error) && (
-        <ReadError message={`未能读取${failed}。${daily.error || checks.error}`} retry={() => {
-          if (daily.error) daily.refresh();
-          if (checks.error) checks.refresh();
-        }} />
-      )}
-      {!daily.error && <>
-        <strong>日常协助</strong>
-        {daily.data ? daily.data.note || list(daily.data.items) : <small role="status">正在读取…</small>}
-      </>}
-      {!checks.error && <>
-        <strong>监控核验</strong>
-        <p>技能说明不会授予工具权限。已有监控沿用原版本。</p>
-        {checks.data ? list(checks.data) : <small role="status">正在读取…</small>}
-      </>}
-    </div>
-  );
+  const [selected, select] = useState<{group:string; id:string}>();
+  const groups = [
+    { title:"日常协助", rows:daily.data?.items, note:daily.data?.note, error:daily.error },
+    { title:"监控核验", rows:checks.data, note:"", error:checks.error },
+  ];
+  const skill = groups.find(group=>group.title===selected?.group)?.rows?.find(row=>row.id===selected?.id);
+  const state = {ready:"可用", blocked:"不可用", unknown:"依赖待确认"};
+  const matches = (row: SkillRow) => [row.name,row.description,row.origin,row.reason,state[row.state],...row.requirements]
+    .join(" ").toLowerCase().includes(term);
+  const description = (row: SkillRow) => {
+    // Some installed skills expose only a YAML multiline marker as their description.
+    const text = row.description.trim();
+    return text === ">" || text === "|" ? "" : text;
+  };
+  const filtered = groups.map(group => ({
+    ...group, results: group.error || group.note ? [] : group.rows?.filter(matches),
+  }));
+  const items = filtered.flatMap(g=>g.results ?? []);
+  return <div className="bc-body bh skill-directory">
+    {(daily.error || checks.error) && <ReadError message={`未能读取${failed}。${daily.error || checks.error}`} retry={()=>{
+      if (daily.error) daily.refresh();
+      if (checks.error) checks.refresh();
+    }}/>}
+    <ToolRecords key={term} items={items}>{page=>filtered.map(({title,results,note,error})=>{
+      const visible = results?.filter(item=>page.includes(item));
+      if (error) return null;
+      if (!note && results && !visible?.length && (term || results.length)) return null;
+      const firstState = results?.[0]?.state;
+      const common = results && results.length > 1 && results.every(item=>item.state===firstState)
+        ? firstState : undefined;
+      return <section className="tool-section" key={title}>
+        <h3>{title}{common && <span className="tool-state" data-state={common}>{results?.length} 项 · {state[common]}</span>}</h3>
+        {note ? <p>{note}</p> : !visible ? <small role="status">正在读取…</small> : visible.length ?
+          <div className="mine-rows">{visible.map(item=>
+            <button key={item.id} type="button" className="tool-open" aria-haspopup="dialog"
+              aria-label={item.name+"，"+state[item.state]} onClick={()=>select({group:title,id:item.id})}>
+              <span className="tool-copy"><strong>{item.name}</strong>
+                {description(item) && <small>{description(item)}</small>}
+              </span>
+              {!common && <span className="tool-state" data-state={item.state}>{state[item.state]}</span>}
+              {icon("right")}
+            </button>)}</div> : <small>暂无插件</small>}
+      </section>;
+    })}</ToolRecords>
+    {term && !items.length && filtered.every(g=>g.results) && !(daily.error && checks.error)
+      && <p role="status">没有匹配的插件。</p>}
+    {skill && <SettingDialog title={skill.name} close={()=>select(undefined)}>
+      {description(skill) && <p className="tool-description">{description(skill)}</p>}
+      <dl className="tool-facts">
+        <dt>状态</dt><dd>{skill.reason}</dd>
+        <dt>来源</dt><dd>{skill.origin}</dd>
+        {skill.version != null && <><dt>版本</dt><dd>v{skill.version}</dd></>}
+        {!!skill.requirements.length && <><dt>所需工具</dt><dd>{skill.requirements.join("、")}</dd></>}
+      </dl>
+      <p className="mine-note">技能本身不会授予工具权限。{selected?.group==="监控核验" && "已有监控沿用原版本。"}</p>
+    </SettingDialog>}
+  </div>;
 }
 
 export function BotConfigPanel({
-  name, active, botId, styleDraft, children, subBots,
+  name, active, styleDraft, children, subBots, openSubBots, openMemory,
 }: {
-  botId: string | undefined;
   styleDraft: { current: StyleDraft | undefined };
   name: string;
   active: boolean;
-  children: ReactNode;
+  children: (personal: boolean) => ReactNode;
   subBots: ReactNode;
+  openSubBots: () => void;
+  openMemory: () => void;
 }) {
   const config = useConfigRead<BotConfig>("", active);
   const state = config.data;
   const o = state?.options;
   const [input, setInput] = useState(styleDraft.current);
-  const draft = input?.text;
-  const stale = !!input && !!o && o.voice !== input.original;
-  function setDraft(text?: string) {
-    const next = text === undefined ? undefined : { text, original: input?.original ?? o?.voice ?? "" };
+  function setDraft(key: DocumentKey, value?: string) {
+    const next = {...styleDraft.current};
+    if (value === undefined) delete next[key];
+    else next[key] = {value, original: next[key]?.original ?? o?.[key] ?? ""};
     styleDraft.current = next;
     setInput(next);
   }
+  const {busy,notice,save} = useBotChanges(config,setDraft);
+  function documentEditor(key: DocumentKey) {
+    if (!o) return null;
+    const identity = key === "identity";
+    const title = identity ? "身份" : "人设";
+    const field = identity ? "身份" : "风格";
+    const saved = o[key] ?? "";
+    const draft = input?.[key];
+    const text = draft?.value ?? saved;
+    const stale = !!draft && draft.original !== saved;
+    return <BotSetting active={active} title={title} feedback={notice(key)} trigger={<>
+      {label(identity ? "smile" : "heart", title, saved ? "已自定义 · 查看或修改" : identity ? "角色与职责" : "语气与回答方式")}
+      {icon("right")}
+    </>}>
+      <div className="bc-body">
+        <label>
+          {identity ? name + " 是谁" : "希望 " + name + " 怎样协助你"}
+          <textarea rows={6} maxLength={300} disabled={busy} value={text}
+            placeholder={identity ? "你是我的个人助理，负责跟进项目和整理日程。" : "先给结论，分清事实和推测。帮我做决定时，说明最重要的取舍。"}
+            onChange={e=>setDraft(key,e.target.value)}/>
+        </label>
+        <div className="bc-doc-meta"><small>{identity && "IDENTITY.md · "}下一轮主会话生效，不改变权限、审批或告警。</small>
+          <small>{text.length} / 300</small></div>
+        {stale && <div role="status">
+          {field}已在别处更改，你的输入仍保留。当前{field}为「{saved || "默认" + field}」。
+          <button className="text-link" onClick={()=>setDraft(key)}>使用当前{field}</button>
+        </div>}
+        <div className="bc-actions">
+          <button className="mb-primary" disabled={busy || text.trim() === saved}
+            onClick={()=>save(key,{[key]:text.trim()})}>{stale ? "用我的输入覆盖" : "保存" + field}</button>
+          {saved && !stale && <button className="text-link" disabled={busy} onClick={()=>save(key,{[key]:""})}>恢复默认</button>}
+        </div>
+      </div>
+    </BotSetting>;
+  }
+  return (
+    <div className="bot-config">
+      {children(!!state?.personal)}
+      {config.error ? (
+        <ReadError message={`未能读取 Bot 设置。${config.error}`} retry={config.refresh} />
+      ) : !o ? (
+        <p role="status" className="bc-loading">正在读取 Bot 设置…</p>
+      ) : (
+        <div className="bc-pair">
+          {documentEditor("identity")}
+          {documentEditor("voice")}
+          <button type="button" className="bc-row bc-memory" onClick={openMemory}>
+            {label("memory","记忆","称呼、偏好和关注的事")}{icon("right")}
+          </button>
+        </div>
+      )}
+      {group("能力",
+        <button type="button" className="bc-row" aria-haspopup="dialog" onClick={openSubBots}>
+          {label("bots", "子 Bot", "查看分工、改进档案和可调用的接口")}
+          {icon("right")}
+        </button>)}
+      {subBots}
+    </div>
+  );
+}
+
+function useBotChanges(config: ReturnType<typeof useConfigRead<BotConfig>>, clearDraft?: (key:DocumentKey) => void, refreshMemory?: () => void) {
+  const state = config.data;
+  const o = state?.options;
   const [saving, setSaving] = useState<Edit["action"]>();
   const busy = !!saving;
   const [feedback, setFeedback] = useState<{
@@ -251,7 +341,11 @@ export function BotConfigPanel({
         const before: Patch = {};
         if (p.voice !== undefined) {
           before.voice = o.voice;
-          setDraft(undefined);
+          clearDraft?.("voice");
+        }
+        if (p.identity !== undefined) {
+          before.identity = o.identity;
+          clearDraft?.("identity");
         }
         if (p.idleDays !== undefined) {
           before.idleDays = o.idleDays;
@@ -260,6 +354,7 @@ export function BotConfigPanel({
         if (p.frequency !== undefined) before.frequency = o.frequency;
         if (p.upkeep !== undefined) before.upkeep = o.upkeep;
         const note =
+          area === "identity" ? (c.identity ? "已保存身份，下一轮生效。" : "已恢复默认身份。") :
           area === "voice"
             ? c.voice
               ? "已保存风格，下一轮生效。"
@@ -279,6 +374,7 @@ export function BotConfigPanel({
             : {}),
         });
       } else {
+        refreshMemory?.();
         const run = edit.action === "undo" ? next.runs.find((r) => r.id === edit.runId) : next.runs[0];
         setFeedback({
           area,
@@ -316,56 +412,18 @@ export function BotConfigPanel({
         )}
       </div>
     ) : null;
-  return (
-    <div className="bot-config">
-      {children}
-      {config.error ? (
-        <ReadError message={`未能读取 Bot 设置。${config.error}`} retry={config.refresh} />
-      ) : !o ? (
-        <p role="status" className="bc-loading">正在读取 Bot 设置…</p>
-      ) : group(
-        "日常设置",
-        <>
-          <BotSetting active={active} title="协作风格" feedback={notice("voice")} trigger={<>
-            {label("smile", "协作风格", "语气、回答方式和做事习惯")}
-            {value(o.voice ? "自定义" : "默认风格")}
-          </>}>
-            <div className="bc-body">
-              <label>
-                希望 {name} 怎样协助你
-                <textarea
-                  maxLength={300}
-                  placeholder="像同事一样和我讨论，少用术语。把事实和推测分开说。"
-                  disabled={busy}
-                  value={draft ?? o.voice}
-                  onChange={(e) => setDraft(e.target.value)}
-                />
-              </label>
-              <small>从下一轮主会话生效。不会更改权限、审批或告警规则。</small>
-              {stale && (
-                <div role="status">
-                  风格已在别处更改，你的输入仍保留。当前风格为「{o.voice || "默认风格"}」。
-                  <button className="text-link" onClick={() => setDraft()}>
-                    使用当前风格
-                  </button>
-                </div>
-              )}
-              <div className="bc-actions">
-                <button
-                  className="mb-primary"
-                  disabled={busy || draft === undefined || draft.trim() === o.voice}
-                  onClick={() => save("voice", { voice: draft!.trim() })}
-                >
-                  {stale ? "用我的输入覆盖" : "保存风格"}
-                </button>
-                {o.voice && (
-                  <button className="text-link" disabled={busy} onClick={() => save("voice", { voice: "" })}>
-                    恢复默认
-                  </button>
-                )}
-              </div>
-            </div>
-          </BotSetting>
+  return {busy,saving,notice,save,last,change};
+}
+
+export function TaskPreference({area,active, refreshMemory}:{area:"idle"|"plan";active:boolean; refreshMemory?:()=>void}) {
+  const config = useConfigRead<BotConfig>("",active);
+  const o = config.data?.options;
+  const state = config.data;
+  const {busy,saving,notice,save,last,change} = useBotChanges(config,undefined,refreshMemory);
+  if (config.error) return <ReadError message={config.error} retry={config.refresh}/>;
+  if (!o) return <small role="status">正在读取…</small>;
+  return <div className="bot-config bc-option">
+    {area==="plan"?
           <BotSetting active={active} title="记忆维护" feedback={notice("plan")}
             trigger={<>
               {label(
@@ -433,7 +491,8 @@ export function BotConfigPanel({
               ))}
             </div>
           </BotSetting>
-          <BotSetting active={active} title="长期无活动" feedback={notice("idle")} trigger={<>
+          :
+          group("任务列表",<BotSetting active={active} title="长期无活动" feedback={notice("idle")} trigger={<>
             {label("hourglass", "长期无活动", "只在任务列表标记，不会暂停任务")}
             {value(o.idleDays ? o.idleDays + " 天" : "不标记")}
           </>}>
@@ -450,27 +509,6 @@ export function BotConfigPanel({
               <p>只在任务列表标记，不会暂停任务。</p>
             </div>
           </BotSetting>
-        </>,
-      )}
-      {(state || subBots) && group(
-        "能力",
-        <>
-          {state && (
-            <BotSetting active={active} title="技能" trigger={<>
-              {label("book", "技能", "日常协助和监控核验")}
-              {icon("right")}
-            </>}>
-              <SkillList active={active} botId={botId} />
-            </BotSetting>
-          )}
-          {subBots && <BotSetting active={active} title="子 Bot" trigger={<>
-            {label("bots", "子 Bot", "查看分工、会话和改进档案")}
-            {icon("right")}
-          </>}>
-            <div className="bc-body">{subBots}</div>
-          </BotSetting>}
-        </>,
-      )}
-    </div>
-  );
+    )}
+  </div>;
 }

@@ -1,3 +1,4 @@
+import { grantedApps, type AppGrant, type AppServer } from "./app-connections.ts";
 import { gatewayFailure } from "../../monitor/tools/connection.ts";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
@@ -8,7 +9,7 @@ export const MAIN_TOKEN_DAYS = 7;
 import { gatewayServer, instruction, native, shippedMainPrompt, type Binding, type Upstream } from "./native-bots.ts";
 import { appendAudit, storeScope } from "./shared.ts";
 
-interface ListedServer { name: string; enabled: boolean; bot?: string; url?: string; headerKeys?: string[] }
+
 
 /** Audit P1-7: after a check that found everything in place, sends skip the executor round trip for this long. */
 const CHECKED_MS = 5 * 60_000;
@@ -75,13 +76,16 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
     const { main: _main, ...rest } = profile;
     return rest;
   }
+  let apps: AppGrant[] = [];
   let gen = profile.main?.server === server ? profile.main.gen : undefined;
   try {
     const live = await db.transaction(scope, tx => liveToken(tx, { origin, botId: profile.id }));
     const recent = checked.get(key);
     const skip = live?.registered_at && recent && recent.engine === profile.instanceId && recent.token === live.id && recent.url === config.toolGateway.url && Date.now() - recent.at < CHECKED_MS;
+    // A cached gateway token is not a cached application grant. Recheck ownership and sign-in on each send.
+    const { servers } = await native<{ servers: AppServer[] }>(origin, "mcp/servers", undefined, "GET");
+    if (config.personal && actor.authMode === "local") apps = grantedApps(servers, profile.id);
     if (!skip) {
-      const { servers } = await native<{ servers: ListedServer[] }>(origin, "mcp/servers", undefined, "GET");
       const entry = servers.find(s => s.name === server);
       // Audit P1-3: the entry names the token it carries in a header key (headerKeys is all the executor shows), so an entry left
       // with an older token is caught here even when no call ever reaches the gateway with it.
@@ -118,8 +122,8 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
         outcome: "FAILED", details: { server, error: "注册失败" } });
     });
   }
-  if (profile.main?.server === server && profile.main.gen === gen) return profile;
-  const main = { server, ...(gen ? { gen } : {}) };
+  if (profile.main?.server === server && profile.main.gen === gen && JSON.stringify(profile.main.apps ?? []) === JSON.stringify(apps)) return profile;
+  const main = { server, ...(gen ? { gen } : {}), ...(apps.length ? { apps } : {}) };
   await mark(main);
   return { ...profile, main };
 }

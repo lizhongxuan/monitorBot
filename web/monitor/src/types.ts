@@ -23,7 +23,7 @@ export interface AuthOptions {
   identities: Array<{ id: string; displayName: string; roles: Role[] }>;
 }
 
-export type RequestStatus = "RECEIVED" | "TRIALING" | "GAPS" | "READY";
+export type RequestStatus = "RECEIVED" | "TRIALING" | "GAPS" | "READY" | "CLOSED";
 
 export interface RequestClarification {
   id: string;
@@ -160,7 +160,7 @@ export interface ConfigurationVersionDraft {
 
 export type ConfigurationKind = "rules" | "collectors";
 
-export type WatchAction = "confirmRule" | "start" | "pause" | "check" | "decline";
+export type WatchAction = "confirmRule" | "start" | "pause" | "check" | "decline" | "remove";
 export type WatchDecision = "PENDING" | "APPROVED" | "REJECTED";
 export interface GithubWatch {
   branch?: string|null;
@@ -247,7 +247,7 @@ export interface RulePreviewResult {
 
 export interface MonitorEvent {
   checkOnly?: boolean;
-  fault?: {switchedAt?:string;reason:string|null; trustedAt:string|null; failedAt:string|null; recoveredAt:string|null; missing:boolean|null};
+  fault?: {removedAt?:string;switchedAt?:string;reason:string|null; trustedAt:string|null; failedAt:string|null; recoveredAt:string|null; missing:boolean|null};
   repository?: string|null;
   ruleId?: string;
   github?: { repo:string; branch?:string; sha:string|null; previous:string|null; baseline:boolean };
@@ -328,7 +328,21 @@ export interface LatencyRow {
   occurToFindMs: number | null; findToNotifyMs: number | null; missing: string[];
 }
 
+export interface SourceCheck {
+  name: string;
+  collectorId: string | null;
+  state: "fresh" | "late" | "unknown" | "paused";
+  poll: boolean;
+  lastAt: string | null;
+  nextAt: string | null;
+  checking: boolean;
+  failed: boolean;
+  invalid: boolean;
+}
+
 export interface Health {
+  sourceChecks?: SourceCheck[];
+  observedAt?: string | null;
   reliability?: {
     gateway?: { failedAt: string; reason: string; recoveredAt: string | null };
     sends: { ref: string; channel: string; outcome: string; reason: string | null; attempts: number; createdAt: string; acceptedAt: string | null }[];

@@ -1,4 +1,4 @@
-import type { GithubWatch, WatchAction } from "./types";
+import type { GithubWatch, ReadGap, WatchAction } from "./types";
 
 export function cadence(seconds: number) {
   if (seconds % 3600 === 0) return `每 ${seconds / 3600} 小时`;
@@ -10,11 +10,20 @@ export const watchReceipt: Record<WatchAction, string> = {
   start: "已启用定时检查和应用内提醒。",
   pause: "监控已暂停。",
   decline: "已退回，未启用监控。",
+  remove: "已删除监控，历史记录已保留。",
   check: "已重新安排检查。",
 };
 
 // Agreement, a running schedule and an actual observation are three distinct facts.
-export function watchState(w: GithubWatch) {
+export function watchState(w: GithubWatch, gaps?: ReadGap[]) {
+  const state = collectionState(w);
+  const interrupted = w.active && !!gaps?.some(gap => !gap.switchedAt && !gap.recoveredAt);
+  if (!interrupted) return {...state, retry:!!w.failure};
+  return {title:"读取中断", tone:"error", retry:true, note: state.tone === "error" ? state.note
+    : "暂时无法确认是否有新提交，恢复读取后会继续检查。"};
+}
+
+function collectionState(w: GithubWatch) {
   if (w.rule === "REJECTED" || w.collection === "REJECTED") return {title:"已退回",tone:"quiet",note:"当前版本未启用。"};
   if (!w.collecting && w.paused) return {title: "已暂停", tone: "quiet", note: w.ready
     ? "暂停期间不检查。恢复后会沿用上次记录。" : "数据源不可用，请在设置中确认 GitHub 访问权限后再恢复。"};
@@ -26,7 +35,8 @@ export function watchState(w: GithubWatch) {
   }
   if (!w.active) return {title: "仅采集", tone: "waiting", note: "已启用定时读取，提醒尚未开启。"};
   if (w.failure) return {title: "采集失败", tone: "error",
-    note: w.checking ? "正在重试，暂时无法确认最新提交。" : "无法确认是否有新提交。请检查网络和仓库是否仍公开可读。"};
+    note: w.checking ? "正在重试，暂时无法确认最新提交。"
+      : w.nextAt ? "暂时无法确认是否有新提交，已安排自动重试。" : "暂时无法确认是否有新提交，还没有下一次检查安排。"};
   if (w.overdue) return {title: w.nextAt ? "检查延迟" : "检查中断", tone: "error",
     note: w.nextAt ? "未按计划完成检查，请在系统健康里核对后台服务。" : "没有找到下一次检查，请重新安排。"};
   if (w.resuming) return {title:"等待恢复检查",tone:"waiting",note:"已重新安排检查，上次成功记录来自暂停前。"};

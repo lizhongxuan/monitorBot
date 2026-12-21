@@ -25,6 +25,7 @@ import { briefPreferences } from "../memory/owner-memory.ts";
 import { askCardId, blockedRoute, reportRule, verifiedBlocker } from "../ledger/report.ts";
 import { NO_ANSWER, openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
+import { prepareResearch, settleResearch, unavailableEdition } from "../scheduled-research.ts";
 import { digestEnabled, prepareDigest, settleDigest } from "../github-digest.ts";
 import { TASK_WITHHELD, WATCH_ENDED, endWatchIfDue, taskFollow, sameGuard, watchReminder, type FollowBrief, type FollowBaseline } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
@@ -566,9 +567,9 @@ export async function armSweep(tx: StoreTransaction, delayMs = 60_000) {
 }
 
 /** Roll back: point new tasks at an earlier kept version. Running tasks are untouched. */
-export async function rollback(tx: StoreTransaction, botId: string, to: number) {
+export async function rollback(tx: StoreTransaction, botId: string, to: number, options?: { allowWidening?: boolean }) {
   // 飞轮 P0-06: the epoch counts up and every candidate made before expires (activation.ts).
-  await rollbackTo(tx, botId, to);
+  await rollbackTo(tx, botId, to, options);
 }
 
 // ----- main Bot planning -----
@@ -907,6 +908,8 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (!live(task)) return;
     // Liveliness v1 (review P0-2): past the time the owner wrote, the check stops before its commands run again.
     if (await endWatchIfDue(tx, p.taskId)) return;
+    const brief=task!.watch_state?.brief;
+    if (brief) return {task:task!,brief};
     const digest = task!.watch_state?.digest;
     if (digest) return {task:task!, digest, enabled:await digestEnabled(tx,digest)};
     const criteria = (await tx.query<CriteriaRow>(`SELECT checks,workspace_path,task_revision,frozen_inputs,check_files FROM monitor_task_acceptance_criteria
@@ -914,6 +917,21 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     return criteria && { task: task!, criteria };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
+  if (ctx.brief) {
+    const due=Date.parse(ctx.task.watch_state!.nextAt!);
+    const edition=due>Date.now() ? undefined : await prepareResearch(deps,user,p,ctx.brief,due).catch(()=>unavailableEdition);
+    return database.transaction(user,async tx=>{
+      const locked=await loadTask(tx,p.taskId,true);
+      const lease={jobId:job.id,leaseToken:job.lease_token!};
+      const state=locked?.watch_state;
+      if (!live(locked) || locked?.attempt!==p.attempt || !state?.brief || state.nextAt!==ctx.task.watch_state?.nextAt) {
+        if (!await completeJob(tx,{...lease,result:{stale:true}})) throw new Error("LEASE_LOST");
+        return;
+      }
+      const next=edition ? await settleResearch(tx,p.taskId,p.revision,locked.title,state,edition,Date.now()) : due;
+      if (!await rescheduleJob(tx,{...lease,delayMs:Math.max(1000,next-Date.now())})) throw new Error("LEASE_LOST");
+    });
+  }
   if (ctx.digest) {
     const due = Date.parse(ctx.task.watch_state!.nextAt!);
     const result = due>Date.now() ? undefined : !ctx.enabled ? {error:"数据源已停用。"} :

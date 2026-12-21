@@ -11,12 +11,15 @@ import { HealthPage, HealthBrief } from "./HealthPage";
 import { Audit, Desk, Finder, type Entry } from "./WorkViews";
 import { assistantApi } from "./assistant";
 import { useAssistantStatus } from "./assistant-status";
-import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
+import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, isHealth, type View, type Destination } from "./Navigation";
 import { SettingAskCards, useSettingAsks } from "./MySettings";
 import { mineHash } from "./my-settings-contract";
-import { OPEN_MAIN, OPEN_SESSION, OPEN_SESSIONS, taskHash, type FinderSessions } from "./sessions";
-import { ConnectionReviewPanel } from "./Reminder";
-import { ChatWorkspace, WATCH_STARTER } from "./ChatWorkspace";
+import { OPEN_MAIN, OPEN_SESSION, OPEN_SESSIONS, taskHash } from "./sessions";
+import { ConnectionReviewPanel, type ConnectionRows } from "./Reminder";
+import { ScheduledMonitorCard, matchesSchedule, changeRoutineMonitor, useRoutineMonitors, matchesRoutine, RoutineMonitorCard } from "./ScheduledMonitorCard";
+import { taskApi } from "./task-api";
+import type { ScheduledMonitor } from "./task-contract";
+import { ChatWorkspace, WATCH_STARTER, type WorkspaceFinder } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { MonitorApiError, monitorApi } from "./api";
 import { activityRows, describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
@@ -52,6 +55,7 @@ interface Snapshot {
   requests: Load<MonitorRequest[]>;
   capabilities: Load<Capability[]>;
   gaps: Load<Gap[]>;
+  schedules: Load<ScheduledMonitor[]>;
   rules: Load<ReviewedConfiguration[]>;
   collectors: Load<ReviewedConfiguration[]>;
   events: Load<MonitorEvent[]>;
@@ -80,6 +84,7 @@ const emptySnapshot = (): Snapshot => ({
   requests: { state: "loading" },
   capabilities: { state: "loading" },
   gaps: { state: "loading" },
+  schedules: { state: "loading" },
   rules: { state: "loading" },
   collectors: { state: "loading" },
   events: { state: "loading" },
@@ -399,14 +404,23 @@ export function App() {
   const [editor, setEditor] = useState<"capability" | "sample">();
   const [linkedChat,setLinkedChat]=useState<string|undefined>(chatLink);
   // Design (quickFind): sub-sessions and sub-Bots for ⌘K, published by the chat workspace (one source).
-  const [found,setFound]=useState<FinderSessions>({sessions:[],bots:[],tasks:[]});
+  const [found,setFound]=useState<WorkspaceFinder>({sessions:[],bots:[],tasks:[]});
   const [fileTarget,setFileTarget]=useState<{id:string;name:string}>();
   const [citation,setCitation]=useState<Pick<MonitorEvent,"id"|"title">>();
   const [prefill,setPrefill]=useState<string>();
   const [assistantName,setAssistantName]=useState(assistantApi.cached);
   const [overlay,setOverlay]=useState<"search"|"pair">();
   const [showFilters,setShowFilters]=useState(false);
+  const sheet = useRef<HTMLDivElement>(null);
+  const monitorSearchButton = useRef<HTMLButtonElement>(null);
+  function closeMonitorSearch() {
+    setShowFilters(false);
+    setReviewQuery("");
+    setStatusFilter("");
+    monitorSearchButton.current?.focus();
+  }
   const [reviewQuery,setReviewQuery]=useState("");
+  const [watchPageSize,setWatchPageSize]=useState(5);
   const [statusFilter,setStatusFilter]=useState("");
   const [focusConfig,setFocusConfig]=useState(monitorTarget);
   function clearMonitorFocus() {
@@ -497,7 +511,9 @@ export function App() {
       currentActor.current = session.value.actor;
       setData({ ...emptySnapshot(), session });
     }
-    const [requests, capabilities, gaps, rules, collectors, events, notifications, health, filtered] = await Promise.all([
+    const {actor}=session.value;
+    const canSeeSchedules=actor.authMode==="local" || actor.roles.some(role=>["admin","super_admin","operator","reviewer"].includes(role));
+    const [requests, capabilities, gaps, rules, collectors, events, notifications, health, filtered, schedules] = await Promise.all([
       capture(monitorApi.requests()),
       capture(monitorApi.capabilities()),
       capture(monitorApi.gaps()),
@@ -507,9 +523,10 @@ export function App() {
       capture(monitorApi.notifications()),
       capture(monitorApi.health()),
       Object.keys(capabilityFilters).length ? capture(monitorApi.capabilities(capabilityFilters)) : undefined,
+      canSeeSchedules && locationView()==="reviews" ? capture(taskApi.schedules()) : undefined,
     ]);
     if (current !== revision.current) return emptySnapshot();
-    if ([requests,capabilities,gaps,rules,collectors,events,notifications,health,filtered]
+    if ([requests,capabilities,gaps,rules,collectors,events,notifications,health,filtered,schedules]
         .some(row=>row?.state==="error" && row.status===401)) {
       clearSession();
       setData({...emptySnapshot(),session:{state:"error",status:401,error:"连接已过期，请刷新页面。"}});
@@ -521,6 +538,7 @@ export function App() {
       requests: items(requests),
       capabilities: items(capabilities),
       gaps: items(gaps),
+      schedules: schedules ? items(schedules) : canSeeSchedules ? {state:"loading"} : {state:"ready",value:[]},
       rules: items(rules),
       collectors: items(collectors),
       events: items(events),
@@ -602,6 +620,7 @@ export function App() {
   const [readChecks,setReadChecks]=useState<Map<string,number>>(()=>new Map());
   const seenEvents = useRef<Set<string> | undefined>(undefined);
   const actorScope = actor && draftKey(actor);
+  const routines=useRoutineMonitors(destination==="reviews" && actor?.authMode==="local" ? actorScope : undefined,generation);
   useEffect(() => {
     seenEvents.current = undefined;
     setIncoming(undefined);
@@ -624,6 +643,10 @@ export function App() {
     const controller = new AbortController();
     const options = {signal:controller.signal,timeoutMs:10000};
     const monitorPage = ["reviews","requests","gaps"].includes(destination);
+    // Keep the overview current, but leave an open record, retry confirmation or focused action in place.
+    let lastHealthRead = Date.now();
+    const canUpdateHealth = () => destination === "health" &&
+      !document.querySelector(".hp-page details[data-section][open], .hp-more[open], .hp-summary :focus");
     async function sync(){
       if (disposed || reading || document.hidden || mutation.current) return;
       reading = true;
@@ -633,20 +656,26 @@ export function App() {
         const current = await monitorApi.session(options);
         if (stale()) return;
         if (draftKey(current.actor)!==actorScope) { void refresh(); return; }
-        const [events,notifications,rules,collectors] = await Promise.all([
+        const [events,notifications,rules,collectors,schedules,health] = await Promise.all([
           capture(monitorApi.events(options)),
           destination==="notifications" || destination==="overview" ? capture(monitorApi.notifications(options)) : undefined,
           monitorPage ? capture(monitorApi.rules(options)) : undefined,
           monitorPage ? capture(monitorApi.collectors(options)) : undefined,
+          destination==="reviews" && canChat ? capture(taskApi.schedules(options)) : undefined,
+          canUpdateHealth() && Date.now() - lastHealthRead >= 30_000 ? capture(monitorApi.health(options)) : undefined,
         ]);
         if (stale()) return;
-        if ([events,notifications,rules,collectors].some(r=>r?.state==="error" && [401,403].includes(r.status ?? 0))) {
+        if ([events,notifications,rules,collectors,schedules,health].some(r=>r?.state==="error" && [401,403].includes(r.status ?? 0))) {
           void refresh();
           return;
         }
+        const updateHealth = health?.state === "ready" && canUpdateHealth();
+        if (updateHealth) lastHealthRead = Date.now();
         setData(old=>({...old,
+          ...(updateHealth ? {health} : {}),
           events: events.state==="ready" ? items(events) : old.events,
           notifications: notifications?.state==="ready" ? items(notifications) : old.notifications,
+          ...(schedules ? {schedules:items(schedules)} : {}),
           ...(rules && collectors ? {rules:items(rules),collectors:items(collectors)} : {}),
         }));
       } catch(e) {
@@ -721,6 +750,7 @@ export function App() {
     action: () => Promise<unknown>,
     success: string,
     afterRefresh?: (snapshot: Snapshot) => void,
+    onConflict?: (reason: string) => void,
   ): Promise<boolean> {
     if (mutation.current) return false;
     mutation.current = true;
@@ -745,8 +775,13 @@ export function App() {
       return true;
     } catch (error) {
       if (sessionKey.current !== scope) return false;
-      setNotice({ kind: "error", text: error instanceof MonitorApiError && error.status === 409
-        ? "内容已更新，请核对后再操作。" : "操作未确认，请先查看当前状态。", detail: errorText(error) });
+      if (error instanceof MonitorApiError && error.code === "WATCH_CHANGED") {
+        if (onConflict) onConflict(error.message);
+        else setNotice({kind:"error",text:error.message});
+      } else {
+        setNotice({ kind: "error", text: error instanceof MonitorApiError && error.status === 409
+          ? "内容已更新，请核对后再操作。" : "操作未确认，请先查看当前状态。", detail: errorText(error) });
+      }
       if (error instanceof MonitorApiError && [401, 403, 409].includes(error.status)) await refresh();
       return false;
     } finally {
@@ -850,6 +885,7 @@ export function App() {
   const eventList = data.events.state === "ready" ? data.events.value.map(event=>
     !event.viewed && readChecks.get(event.id)===event.version ? {...event,viewed:true} : event) : [];
   const noticeList = data.notifications.state === "ready" ? data.notifications.value : [];
+  const schedules = data.schedules.state==="ready" ? data.schedules.value : [];
   const allConfigurations = reviewItemsFromSnapshot(data);
   const canManagePairs = isAdmin && (actor.authMode==="fixture" || (data.session.state==="ready" && data.session.value.localSamples===true));
   const readOnlyPairs = canManagePairs ? [] : allConfigurations.filter(item => item.connectionManaged);
@@ -863,7 +899,7 @@ export function App() {
   const openGaps = gapList.filter(unresolved);
   const configured = new Set(allConfigurations.flatMap(item => reviewAssociation(item, []).requestIds));
   const watchByRequest = new Map(standalone.flatMap(item=>item.watch
-    ? reviewAssociation(item,[]).requestIds.map(id=>[id,{item, state:watchState(item.watch!)}] as const) : []));
+    ? reviewAssociation(item,[]).requestIds.map(id=>[id,{item, state:watchState(item.watch!,item.gaps)}] as const) : []));
   const pendingMonitors = requestList.filter(r => !configured.has(r.id) && ["GAPS","RECEIVED","TRIALING"].includes(r.status));
   const visiblePending = pendingMonitors.filter(r => !focusConfig && (!statusFilter || statusFilter === "未启用")
     && [r.title, r.id, r.scope, r.objectType].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase()));
@@ -926,12 +962,12 @@ export function App() {
             <div>{item.scope || "范围待明确"}{item.timeWindow?.from && item.timeWindow.to &&
               <small>{formatDate(item.timeWindow.from)} 至 {formatDate(item.timeWindow.to)}</small>}</div>
             {watch ? <span className="watch-state" data-state={watch.state.tone}>{watch.state.title}</span> :
-            <StatusPill status={item.trialStatus ?? item.status}>
-              {item.trialStatus==="FAILED" ? "试跑失败" : item.trialStatus && ["SUBMIT_UNKNOWN","WAITING_APPROVAL","DONE"].includes(item.trialStatus)
+            <StatusPill status={item.status==="CLOSED" ? item.status : item.trialStatus ?? item.status}>
+              {item.status==="CLOSED" ? "已关闭" : item.trialStatus==="FAILED" ? "试跑失败" : item.trialStatus && ["SUBMIT_UNKNOWN","WAITING_APPROVAL","DONE"].includes(item.trialStatus)
                 ? labelForStatus(item.trialStatus) : labelForStatus(item.status)}
             </StatusPill>}
             {watch ? <div className="row-actions"><button className="text-button" onClick={()=>focusReview(watch.item)}>查看监控</button></div> :
-              canOperate && (item.status !== "TRIALING" || item.trialStatus==="FAILED") && <div className="row-actions">
+              canOperate && item.status !== "CLOSED" && (item.status !== "TRIALING" || item.trialStatus==="FAILED") && <div className="row-actions">
               <button
                 className="button button-secondary"
                 disabled={!actor || busyId === item.id}
@@ -1029,45 +1065,24 @@ export function App() {
       && !(statusFilter==="待审核" && ["DRAFT","PENDING_REVIEW"].includes(status))
       && !(statusFilter==="待启用" && status==="APPROVED" && item.runningVersion!==item.currentVersion)
       && labelForStatus(item.status)!==statusFilter && labelForStatus(status)!==statusFilter)return false;
-    return [item.id,item.name,reviewObjectType(item),labelForStatus(status)].join(" ").toLowerCase().includes(reviewQuery.toLowerCase().trim());
+    return [item.id,item.name,reviewObjectType(item),configCondition(item),labelForStatus(status)].join(" ").toLowerCase().includes(reviewQuery.toLowerCase().trim());
   }
-  function renderReviewList() {
-    const configsFailed = data.rules.state === "error" || data.collectors.state === "error";
-    if (data.rules.state === "loading" || data.collectors.state === "loading") {
-      return <LoadState state="loading" onRetry={() => void refresh()} />;
-    }
-    if (configsFailed) {
-      return <LoadState state="error" error="暂时无法读取监控状态，请重试。" onRetry={() => void refresh()} />;
-    }
-    if (!reviewItems.length && !watches.length) {
-      if (data.requests.state !== "ready") return null;
-      if (focusConfig || reviewQuery.trim() || statusFilter || pendingMonitors.length) return visiblePending.length ? null : <p role="status">没有匹配的监控</p>;
-      return <EmptyState icon="reviews" title="还没有监控" detail={canChat ? "告诉助手要关注什么、何时提醒你。确认采集范围后才会开始检查。" : "监控开启后，可以查看检查结果。"}>{addWatch}</EmptyState>;
-    }
-    const visibleWatches = watches.filter(({id, watch:w}) => {
-      if (focusConfig && focusConfig !== id && focusConfig !== w.collectorId) return false;
-      const state = watchState(w);
-      const pending = w.rule === "PENDING" || w.collection === "PENDING";
-      const filters = [state.title, state.tone==="ok" ? "运行中" : !w.collecting ? "未启用" : "", pending ? "待审核" : (!w.active && !w.paused && w.rule==="APPROVED" && w.collection==="APPROVED" ? "待启用" : ""),
-        state.tone === "error" ? "采集异常" : ""];
-      return (!statusFilter || filters.includes(statusFilter)) &&
-        ["GitHub",w.repo,id,w.collectorId,branchName(w.branch),"最新提交变化",state.title].join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase());
-    });
-    const visibleItems = reviewItems.filter(matchesConfig);
+  function renderReviewList(visibleItems:ReviewItem[],visibleWatches:typeof watches) {
     const versionEditor = (item:ReviewItem) => <ConfigurationVersionEditor
       key={reviewItemKey(item)} kind={item.kind} item={item} canEdit={canOperate} busy={busyId === item.id}
       onSave={(draft: ConfigurationVersionDraft) => perform(item.id,
         () => monitorApi.createConfigurationVersion(item.kind, item, draft), "新版本已保存，等待独立审核")} />;
     return (
       <>
-        {visibleWatches.map(({id,watch,gaps,moreGaps}) => <GithubWatchCard key={id} watch={watch} history={{gaps,moreGaps}} disabled={busyId !== null || refreshing}
-          onSwitch={branch=>void perform(id,()=>monitorApi.switchBranch(id,watch.revision,branch),"已切换到 "+branchName(branch)+"，已安排首次检查。")}
-          onAction={action=>void perform(id,()=>monitorApi.watchAction(id,watch.revision,action),watchReceipt[action])}
+        {visibleWatches.map(({id,watch,gaps,moreGaps}) => <GithubWatchCard key={id} watch={watch} canManage={isAdmin} history={{gaps,moreGaps}} disabled={busyId !== null || refreshing}
+          onSwitch={(branch,report)=>perform(id,()=>monitorApi.switchBranch(id,watch.revision,branch),
+            "已切换到 "+branchName(branch)+"，已安排首次检查。",undefined,report)}
+          onAction={action=>void perform(id,()=>monitorApi.watchAction(id,watch.revision,action),watchReceipt[action],
+            ()=>{if(action==="remove" && (focusConfig===id || focusConfig===watch.collectorId)) clearMonitorFocus();})}
           versions={()=>standalone.filter(item=>item.id===id || item.id===watch.collectorId).map(item=><div key={item.id}>
             <strong>{item.kind==="rules" ? "提醒条件" : "采集方式"} · v{item.currentVersion} · {labelForStatus(reviewItemStatus(item))}</strong>
             {versionEditor(item)}
           </div>)} />)}
-        {!visiblePending.length && !visibleWatches.length && !visibleItems.length && <p>没有匹配的监控</p>}
         {visibleItems.length > 0 && <div className="review-grid">
         <div className="config-head" aria-hidden="true"><span>监控 / 范围</span><span>触发条件</span><span>采集方式</span><span>状态</span><span>操作</span></div>
         {visibleItems.map((item) => {
@@ -1412,7 +1427,7 @@ export function App() {
     history.replaceState(null, "", "#" + paths.reviews + "/" + r.id);
   }
   const configRows:Entry[]=allConfigurations.filter(r=>!grouped.has(r.id) || r.watch).map(r=>({
-    id:r.id,title:r.watch ? "GitHub · "+r.watch.repo+" "+branchName(r.watch.branch) : r.name,kind:r.watch?"监控":"审核",detail:r.watch ? watchState(r.watch).title : (r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
+    id:r.id,title:r.watch ? "GitHub · "+r.watch.repo+" "+branchName(r.watch.branch) : r.name,kind:r.watch?"监控":"审核",detail:r.watch ? watchState(r.watch,r.gaps).title : (r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
     target:()=>focusReview(r),
   }));
   const eventProblem=data.events.state!=="ready" && <LoadState state={data.events.state} onRetry={reload}/>;
@@ -1479,19 +1494,61 @@ export function App() {
           {renderCapabilityList(filteredCapabilities ?? data.capabilities)}
         </section>;
   } else if (view === "reviews") {
-    pageContent = (
-      <>
-        {(showFilters || focusConfig) && <div className="monitor-search">
-          <input type="search" autoFocus={showFilters} aria-label="搜索监控" placeholder="搜索名称、条件或编号" value={reviewQuery}
-            onChange={e=>{ setShowFilters(true);setReviewQuery(e.target.value);clearMonitorFocus(); }}/>
-          <select aria-label="监控状态" value={statusFilter} onChange={e=>{setShowFilters(true);setStatusFilter(e.target.value);clearMonitorFocus();}}>
-            {["","运行中","等待首次检查","采集异常","未启用","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部"}</option>)}
-          </select>
-          {focusConfig && <button className="text-button" onClick={clearMonitorFocus}>全部监控</button>}
-        </div>}
-        {data.requests.state==="error" && <LoadState state="error" error="监控需求暂时无法读取，部分待处理事项可能未显示。" onRetry={reload}/>}
-        {visiblePending.length>0 && <section className="panel">
-          {visiblePending.map(r=>{
+    const visibleWatches = watches.filter(({id, watch:w, gaps}) => {
+      if (focusConfig && focusConfig !== id && focusConfig !== w.collectorId) return false;
+      const state = watchState(w,gaps);
+      const filters = [state.title];
+      if (state.tone==="ok") filters.push("运行中");
+      if (state.tone==="error") filters.push("采集异常");
+      if (state.title==="首次检查中") filters.push("等待首次检查");
+      if (!w.collecting && !w.paused && state.title!=="已退回") filters.push("未启用");
+      if (state.title!=="已退回" && (w.rule==="PENDING" || w.collection==="PENDING")) filters.push("待审核");
+      if (!w.active && !w.paused && w.rule==="APPROVED" && w.collection==="APPROVED") filters.push("待启用");
+      return (!statusFilter || filters.includes(statusFilter)) &&
+        ["GitHub",w.repo,id,w.collectorId,branchName(w.branch),cadence(w.seconds),"最新提交变化","有新提交时在应用内提醒",...filters]
+          .join(" ").toLowerCase().includes(reviewQuery.trim().toLowerCase());
+    });
+    const visibleItems=reviewItems.filter(matchesConfig);
+    const visibleReadOnly=readOnlyPairs.filter(matchesConfig);
+    const nativeSchedules=routines.items.filter(r=>matchesRoutine(r,reviewQuery,statusFilter,focusConfig));
+    const daily=schedules.filter(s=>matchesSchedule(s,reviewQuery,statusFilter,focusConfig));
+    const configsFailed=data.rules.state==="error" || data.collectors.state==="error";
+    const ready=!routines.loading && !routines.failed && data.requests.state==="ready" && data.schedules.state==="ready" &&
+      data.rules.state==="ready" && data.collectors.state==="ready";
+
+    // Filter first and page the visible entities together. A paired collector
+    // and rule consume just one slot. Keep the complete data for associations.
+    function library(connections?:ConnectionRows) {
+      const ids=[
+        ...visiblePending.map(r=>"pending:"+r.id),
+        ...daily.map(s=>"daily:"+s.id),
+        ...nativeSchedules.map(r=>"routine:"+r.id),
+        ...visibleWatches.map(w=>"watch:"+w.id),
+        ...visibleItems.map(reviewItemKey),
+        ...visibleReadOnly.map(reviewItemKey),
+        ...(connections?.ids ?? []),
+      ];
+      if (!ids.length && ready && (!connections || connections.ready)) {
+        if (focusConfig || reviewQuery.trim() || statusFilter) return <p className="monitor-no-match" role="status">
+          {focusConfig ? "这项监控已结束或不可见" : "没有匹配的监控"}</p>;
+        return <EmptyState icon="reviews" title="还没有监控" detail={canChat ? "告诉助手要关注什么，或每天几点把结果发到对话。" : "监控开启后，可以查看检查结果。"}>{addWatch}</EmptyState>;
+      }
+      return <Records items={ids} key={JSON.stringify([actorScope,reviewQuery,statusFilter,focusConfig])}
+        size={watchPageSize} pageSizes={[2,5,10,20]} onSizeChange={setWatchPageSize}
+        showPage hideSingle={!!focusConfig || ids.length<2} onPageChange={()=>{
+          sheet.current?.scrollTo(0,0);
+          if (window.matchMedia("(max-width:760px)").matches) window.scrollTo(0,0);
+        }}>{rows=>{
+        const page=new Set(rows);
+        const pending=visiblePending.filter(r=>page.has("pending:"+r.id));
+        const readOnly=visibleReadOnly.filter(r=>page.has(reviewItemKey(r)));
+        const tasks=daily.filter(s=>page.has("daily:"+s.id));
+        const plans=nativeSchedules.filter(r=>page.has("routine:"+r.id));
+        const repos=visibleWatches.filter(w=>page.has("watch:"+w.id));
+        const configs=visibleItems.filter(item=>page.has(reviewItemKey(item)));
+        return <>
+        {pending.length>0 && <section className="panel">
+          {pending.map(r=>{
             const gap = openGaps.find(g=>g.requestIds.includes(r.id)) ?? gapList.find(g=>g.status==="REJECTED" && g.requestIds.includes(r.id));
             return <article className="event-row" key={r.id}>
               <div className="record-main"><h3>{r.title}</h3>
@@ -1503,23 +1560,53 @@ export function App() {
                 {gap?"查看缺口":"查看需求"}</button>
             </article>;
           })}
-          {sourceApprovals(openGaps.filter(g=>visiblePending.some(r=>g.requestIds.includes(r.id))))}
+          {sourceApprovals(openGaps.filter(g=>pending.some(r=>g.requestIds.includes(r.id))))}
         </section>}
-        {actor && canManagePairs && <ConnectionReviewPanel key={draftKey(actor)} scope={draftKey(actor)}
-          query={reviewQuery} statusFilter={statusFilter} focus={focusConfig} visible={!chatOpen} target={panelTarget} revision={generation} refresh={() => void refresh()}
-          openChat={target => { setReviewTarget(target); navigate("chat"); }}
-          openEvent={id => void openEventDetails(id)} />}
-        {readOnlyPairs.length>0 && <Panel title="连接监控">
-          {!readOnlyPairs.some(matchesConfig) && <p>没有匹配的连接监控</p>}
-          {readOnlyPairs.filter(matchesConfig).map(item=><article className="event-row" key={reviewItemKey(item)}>
+        {!!(tasks.length || plans.length || repos.length || configs.length) && <section className="panel">
+          {tasks.map(s=><ScheduledMonitorCard key={s.id+":"+s.version} schedule={s} disabled={busyId!==null || refreshing}
+            change={body=>perform(s.id,()=>taskApi.changeSchedule(s.id,body),
+              body.action==="time" ? "已改为每天 "+body.at+"（北京时间）"+(s.paused ? "，仍保持暂停" : "") :
+              body.action==="pause" ? "定时任务已暂停" : body.action==="resume" ? "定时任务已恢复" : "已删除定时任务，已送达的内容已保留。",
+              ()=>{if(body.action==="cancel" && focusConfig===s.id) clearMonitorFocus();})}/>)}
+          {plans.map(r=><RoutineMonitorCard key={r.id} routine={r} disabled={busyId!==null || refreshing}
+            change={action=>perform(r.id,()=>changeRoutineMonitor(r,action),
+              action==="remove"?"已删除定时任务。":action==="pause"?"定时任务已暂停":"定时任务已恢复")}/>)}
+          {renderReviewList(configs,repos)}
+        </section>}
+        {readOnly.length>0 && <Panel title="连接监控">
+          {readOnly.map(item=><article className="event-row" key={reviewItemKey(item)}>
             <div className="record-main"><h3>{item.name}</h3>
               <div className="meta-line">{item.kind==="rules"?"规则":"采集器"} · v{item.runningVersion ?? item.currentVersion}</div>
             </div><StatusPill status={item.status}/>
           </article>)}
         </Panel>}
-        {(watches.length > 0 || reviewItems.length > 0 || (allConfigurations.length === 0 && !visiblePending.length) ||
-          data.rules.state !== "ready" || data.collectors.state !== "ready") &&
-          <section className="panel">{renderReviewList()}</section>}
+        {connections?.render(page)}
+        </>;
+      }}</Records>;
+    }
+    pageContent = (
+      <>
+        {focusConfig ? <div className="monitor-search">
+          <button className="text-button" onClick={()=>{clearMonitorFocus();setShowFilters(false);}}>
+            <Glyph name="right"/>全部监控
+          </button>
+        </div> : showFilters && <div className="monitor-search" role="search" aria-label="筛选监控"
+          onKeyDown={e=>{if(e.key==="Escape" && !e.nativeEvent.isComposing){e.preventDefault();closeMonitorSearch();}}}>
+          <input type="search" autoFocus aria-label="搜索监控" placeholder="搜索名称、分支或条件" value={reviewQuery}
+            onChange={e=>setReviewQuery(e.target.value)}/>
+          <select aria-label="监控状态" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
+            {["","运行中","等待首次检查","采集异常","未启用","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部状态"}</option>)}
+          </select>
+        </div>}
+        {data.requests.state==="error" && <LoadState state="error" error="监控需求暂时无法读取，部分待处理事项可能未显示。" onRetry={reload}/>}
+        {configsFailed && <LoadState state="error" error="部分监控状态暂时无法读取。" onRetry={reload}/>}
+        {routines.failed && <LoadState state="error" error="暂时读不到在设置里创建的定时任务。" onRetry={reload}/>}
+        {data.schedules.state==="error" && <LoadState state="error" error="定时任务暂时无法读取。" onRetry={reload}/>}
+        {([data.schedules,data.rules,data.collectors].some(v=>v.state==="loading") || (routines.loading && !allConfigurations.length && !schedules.length)) && <LoadState state="loading" onRetry={reload}/>}
+        {actor && canManagePairs ? <ConnectionReviewPanel key={draftKey(actor)} scope={draftKey(actor)}
+          query={reviewQuery} statusFilter={statusFilter} focus={focusConfig} visible={!chatOpen} target={panelTarget} revision={generation} refresh={() => void refresh()}
+          openChat={target => { setReviewTarget(target); navigate("chat"); }}
+          openEvent={id => void openEventDetails(id)}>{library}</ConnectionReviewPanel> : library()}
       </>
     );
   } else if (view==="todo" || view==="events") {
@@ -1531,7 +1618,7 @@ export function App() {
   else if (view==="audit") pageContent=<Audit revision={generation}/>;
   else if (view === "notifications") pageContent = renderNotifications();
   else pageContent = data.health.state === "ready"
-    ? <HealthPage canChat={canChat} receipts={()=>{setFailedOnly(false);navigate("notifications");}} key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
+    ? <HealthPage canChat={canChat} receipts={()=>{setFailedOnly(true);navigate("notifications");}} key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
     : <LoadState state={data.health.state} error={data.health.state==="error"?data.health.error:undefined} onRetry={reload}/>;
 
   function openBotSettings() { location.hash = mineHash("bot"); }
@@ -1583,19 +1670,27 @@ export function App() {
           ...found.bots.map(b=>({id:"bot:"+b,title:b,kind:"Bot",detail:"子 Bot 信息",target:openBotSettings})),
           {id:"open:main",title:"主会话",kind:"会话",detail:assistantName,target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_MAIN));}},
           {id:"open:subs",title:"子会话",kind:"会话",detail:"查看全部子会话",target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_SESSIONS));}},
-          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"名称与模型、协作风格、记忆维护、长期无活动、技能与子 Bot",target:openBotSettings},
+          ...(chatOpen && found.actions ? found.actions : []),
+          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"名称与模型、身份 IDENTITY.md、人设、记忆和子 Bot",target:openBotSettings},
         ] : []),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「设置」.
         ...(canChat ? [
-          {id:"mine-settings",title:"设置 · 通用",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、系统通知、每日上限",target:()=>{location.hash=mineHash("settings");}},
+          {id:"mine-settings",title:"设置 · 通用",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、系统通知、每日上限、长期无活动",target:()=>{location.hash=mineHash("settings");}},
+          ...(actor.authMode==="local"?[
+            {id:"mine-apps",title:"工具 · 连接器",kind:"设置",detail:"应用、连接与授权",target:()=>{location.hash=mineHash("tools","apps");}},
+            {id:"mine-credentials",title:"连接器 · 安全凭证",kind:"设置",detail:"登录信息、密钥、密码",target:()=>{location.hash=mineHash("credentials");}},
+            {id:"mine-routines",title:"设置 · 定时任务",kind:"设置",detail:"每天、每周、运行记录",target:()=>{location.hash=mineHash("routines");}},
+          ]:[]),
           {id:"mine-sources",title:"设置 · 来源与通知",kind:"设置",detail:"数据来源、通知渠道、GitHub、插件、飞书、密钥",target:()=>{location.hash=mineHash("sources");}},
-          {id:"mine-tools",title:"设置 · 工具",kind:"设置",detail:"工具权限、子 Bot 可调的接口、登记接口",target:(query?:string)=>{location.hash=mineHash("tools",query && "子 Bot 可调的接口、登记接口".includes(query) ? "endpoints" : undefined);}},
-          {id:"mine-prefs",title:"设置 · 偏好",kind:"设置",detail:"记忆与偏好、称呼、关注、习惯决定、最近删除",target:(query?:string)=>{location.hash=mineHash("prefs",query && "习惯决定".includes(query) ? "habits" : undefined);}},
+          {id:"mine-skills",title:"工具 · 插件",kind:"设置",detail:"Skills、技能、日常协助、监控核验",target:()=>{location.hash=mineHash("tools","skills");}},
+          {id:"mine-tools",title:"设置 · 工具",kind:"设置",detail:"内置工具权限",target:()=>{location.hash=mineHash("tools","builtin");}},
+          {id:"mine-endpoints",title:"子 Bot 可调的接口",kind:"设置",detail:"Bot 设置、登记接口",target:()=>{location.hash=mineHash("bot","endpoints");}},
+          {id:"mine-prefs",title:"Bot 设置 · 记忆",kind:"设置",detail:"记忆与偏好、称呼、关注、习惯决定、记忆建议、记忆维护、最近删除",target:(query?:string)=>{location.hash=mineHash("prefs",query && "习惯决定".includes(query) ? "habits" : query && "最近删除".includes(query) ? "deleted" : query && "建议".includes(query) ? "suggestions" : undefined);}},
         ] : []),
         ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && id!=="todo" && (canChat || (id!=="chat" && id!=="tasks")) && (isAdmin||id!=="audit"))
           .map(id=>({id,title:id==="chat"?"Bot 对话":id==="tasks"?"任务":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
       ]}/>}
-      {!editor && !chatOpen && feedback}
+      {!editor && !chatOpen && destination!=="reviews" && feedback}
       {canChat && actor && <div hidden={!chatOpen && !tasksOpen && !settingsOpen}>
         <ChatWorkspace
           personal={actor.authMode==="local"}
@@ -1625,22 +1720,19 @@ export function App() {
       {!chatOpen && !tasksOpen && !settingsOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={isDesk(view)?"desk":view} aria-label={sections[view]}>
         <h1 className="sr-only">{sections[view]}</h1>
         {isDesk(view) ? pageContent : <div className="work-sheet">
-          <div className="tab-strip">
+          <div className={isHealth(view) && view !== "overview" ? "tab-strip health-strip" : "tab-strip"}>
             <SectionTabs view={view} navigate={navigate} canAudit={isAdmin} count={openGaps.length}/>
             <div className="page-actions">
-              {((view==="reviews" && !!(reviewItems.length || watches.length || pendingMonitors.length)) ||
+              {((view==="reviews" && !!(allConfigurations.length || pendingMonitors.length || schedules.length || routines.items.length)) ||
                 (view==="requests" && requestList.length>0)) && addWatch}
-              {view==="reviews" && <button className="refresh-button" aria-expanded={showFilters || !!focusConfig}
-                aria-label={showFilters || focusConfig ? "清除监控筛选" : "搜索与筛选监控"}
-                onClick={()=>{
-                  setShowFilters(!showFilters && !focusConfig);
-                  setStatusFilter(""); setReviewQuery("");
-                  if (focusConfig) clearMonitorFocus();
-                }}>{showFilters || focusConfig ? "×" : <Glyph name="search"/>}</button>}
+              {view==="reviews" && !focusConfig && <button className="refresh-button" ref={monitorSearchButton} aria-expanded={showFilters}
+                aria-label={showFilters ? "清除监控筛选" : "搜索与筛选监控"} title={showFilters ? "清除监控筛选" : "搜索与筛选监控"}
+                onClick={()=>showFilters ? closeMonitorSearch() : setShowFilters(true)}>{showFilters ? "×" : <Glyph name="search"/>}</button>}
               {refreshButton}
             </div>
           </div>
-          <div className="sheet-content">{pageContent}</div>
+          {!editor && destination==="reviews" && feedback}
+          <div ref={sheet} className={view==="reviews" ? "sheet-content monitor-library" : "sheet-content"}>{pageContent}</div>
         </div>}
       </main>}
       {editor && <Dialog title={title} busy={!!busyId} close={closeEditor}>
@@ -1849,8 +1941,8 @@ function EventDetailDrawer({inline=false, cite, eventId, onViewed, onClose, rela
     <header className="incident-header">
       {detail && <div className="desk-meta">
         {detail.event.checkOnly ? <StatusPill status="PASS">正常检查</StatusPill> :
-          detail.event.fault ? <StatusPill status={detail.event.fault.switchedAt ? "RESOLVED" : detail.event.fault.recoveredAt ? "PASS" : detail.event.status}>
-            {detail.event.fault.switchedAt ? "已切换分支" : detail.event.fault.recoveredAt ? "已恢复" : activeEvent(detail.event) ? "监控中断" : undefined}
+          detail.event.fault ? <StatusPill status={detail.event.fault.removedAt || detail.event.fault.switchedAt ? "RESOLVED" : detail.event.fault.recoveredAt ? "PASS" : detail.event.status}>
+            {detail.event.fault.removedAt ? "监控已删除" : detail.event.fault.switchedAt ? "已切换分支" : detail.event.fault.recoveredAt ? "已恢复" : activeEvent(detail.event) ? "监控中断" : undefined}
           </StatusPill> :
           detail.event.github && activeEvent(detail.event) && detail.event.verdict==="RISK" ?
           <span className="check-change">提交变化</span> :
@@ -1906,12 +1998,13 @@ function FaultEvidence({fault}:{fault:NonNullable<MonitorEvent["fault"]>}) {
   const time=(label:string,at:string|null)=><div><dt>{label}</dt>
     <dd>{at ? <time dateTime={at}>{formatDate(at,true)}</time> : "未知"}</dd></div>;
   return <section className="check-facts" aria-label="监控中断记录">
-    <p>{fault.reason}{" "}{fault.switchedAt ? "此后已切换分支，原分支在中断期间的变化无法确认。" : fault.recoveredAt
+    <p>{fault.reason}{" "}{fault.removedAt ? "此后已删除监控，中断期间的变化无法确认。" : fault.switchedAt ? "此后已切换分支，原分支在中断期间的变化无法确认。" : fault.recoveredAt
       ? fault.missing ? "监控已恢复，但中断期间的变化仍无法确认。" : "监控已恢复。"
       : "还没有确认恢复，可以查看监控的最新状态。"}</p>
     <dl>
       {time("上次读到",fault.trustedAt)}
       {fault.failedAt && time("读取失败",fault.failedAt)}
+      {fault.removedAt && time("删除监控",fault.removedAt)}
       {fault.switchedAt && time("切换分支",fault.switchedAt)}
       {fault.recoveredAt && time("确认恢复",fault.recoveredAt)}
     </dl>

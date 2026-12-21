@@ -1,3 +1,4 @@
+import { gapThresholdMs, pausedByRequestsSql, pollWindowStart } from "./poll-status.ts";
 import { randomUUID } from "node:crypto";
 
 import { storedSourceProfile } from "./source-profile.ts";
@@ -48,11 +49,7 @@ export async function scheduleCollectorPoll(tx: StoreTransaction, input: {
   return "queued";
 }
 
-/** A poll later than this is a gap: the source was not read in between. */
-export function gapThresholdMs(cadenceSeconds: number): number {
-  const cadence = Math.max(10, Math.min(86_400, cadenceSeconds || 60));
-  return Math.max(2 * cadence, cadence + 60) * 1_000;
-}
+export { gapThresholdMs, pollOverdue } from "./poll-status.ts";
 
 export interface CoverageGapRow {
   id: string;
@@ -68,16 +65,7 @@ export interface CoverageGapRow {
 const GAP_COLUMNS = `id, gap_start AS "gapStart", gap_end AS "gapEnd", cause, status, reason,
   backfilled_events AS "backfilledEvents", resolved_at AS "resolvedAt"`;
 
-// A cadence revision keeps its history. A change of GitHub target begins
-// a new observation window, even if the monitor later returns to that ref.
-export const currentPollWindow = `occurred_at >= COALESCE((
-  SELECT max(cv.created_at) FROM collector_versions cv JOIN collector_versions prev
-    ON prev.organization_id=cv.organization_id AND prev.project_id=cv.project_id
-      AND prev.collector_id=cv.collector_id AND prev.version=cv.version-1
-  WHERE cv.organization_id=$1 AND cv.project_id=$2 AND cv.collector_id=$3::text::uuid
-    AND cv.review_status='APPROVED' AND cv.definition->>'origin'='github-head'
-    AND cv.definition->>'capabilityId' IS DISTINCT FROM prev.definition->>'capabilityId'
-),'-infinity'::timestamptz)`;
+export const currentPollWindow = `occurred_at >= ${pollWindowStart("$3::text::uuid")}`;
 
 async function lastPoll(tx: StoreTransaction, collectorId: string, outcome: "SUCCEEDED" | null) {
   const result = await tx.query<{ at: Date; outcome: string; error: string | null }>(
@@ -90,26 +78,10 @@ async function lastPoll(tx: StoreTransaction, collectorId: string, outcome: "SUC
   return result.rows[0] ?? null;
 }
 
-/**
- * The user paused every request that uses this collector. Shared collectors keep
- * running while any request still wants them; a collector no strategy names is not affected.
- */
 export async function pollPausedByUser(tx: StoreTransaction, collectorId: string): Promise<boolean> {
-  // Retest G1 P1-12: a reused collector also feeds monitors no strategy names (made on the 监控 page). Pausing or
-  // cancelling the requests that reused it used to stop those too, silently; they keep it running.
-  const result = await tx.query<{ total: number; active: number; other: boolean }>(
-    `SELECT count(*)::integer AS total, count(*) FILTER (WHERE s.status = 'ACTIVE')::integer AS active,
-            EXISTS (SELECT 1 FROM rules r JOIN collector_versions cv ON cv.organization_id = r.organization_id
-                      AND cv.project_id = r.project_id AND cv.id = r.running_collector_version_id
-                     WHERE r.organization_id = $1 AND r.project_id = $2 AND cv.collector_id = $3 AND r.status = 'ACTIVE'
-                       AND NOT EXISTS (SELECT 1 FROM monitor_strategies x WHERE x.organization_id = $1 AND x.project_id = $2
-                                         AND x.collector_id = $3 AND x.rule_id = r.id)) AS other
-       FROM monitor_strategies s
-      WHERE s.organization_id = $1 AND s.project_id = $2 AND s.collector_id = $3`,
-    [tx.scope.organizationId, tx.scope.projectId, collectorId],
-  );
-  const row = result.rows[0];
-  return Boolean(row && row.total > 0 && row.active === 0 && !row.other);
+  const result = await tx.query<{ paused: boolean }>(`SELECT ${pausedByRequestsSql("$3")} AS paused`,
+    [tx.scope.organizationId, tx.scope.projectId, collectorId]);
+  return !!result.rows[0]?.paused;
 }
 
 /**

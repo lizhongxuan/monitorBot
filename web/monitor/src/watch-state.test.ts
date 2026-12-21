@@ -19,6 +19,13 @@ describe("public GitHub monitor",()=>{
     expect(startAction({...waiting,collection:"REJECTED"})).toBeUndefined();
     expect(startAction(live)).toBeUndefined();
   });
+  it("keeps unresolved read gaps visible until recovery, a branch switch or pause",()=>{
+    const gap = {eventId:"test",startedAt:live.checkedAt!,recoveredAt:null,missing:null};
+    expect(watchState(live,[gap])).toMatchObject({title:"读取中断",tone:"error"});
+    expect(watchState(live,[{...gap,recoveredAt:live.checkedAt}]).title).toBe("监控中");
+    expect(watchState(live,[{...gap,switchedAt:live.checkedAt!}]).title).toBe("监控中");
+    expect(watchState({...live,active:false,collecting:false,paused:true},[gap]).title).toBe("已暂停");
+  });
   it.each<[Partial<GithubWatch>,string]>([
     [{}, "监控中"],
     [{checkedAt:null,sha:null},"等待首次检查"],
@@ -35,6 +42,8 @@ describe("public GitHub monitor",()=>{
   });
   it("does not offer to schedule another retry while a poll is due or running",()=>{
     const failed = {...live,failure:"SOURCE_NOT_READY"};
+    expect(watchState(failed).note).toContain("已安排自动重试");
+    expect(watchState({...failed,nextAt:null}).note).not.toContain("已安排自动重试");
     expect(startAction(failed)).toBeUndefined();
     expect(startAction({...failed,nextAt:null,checking:true})).toBeUndefined();
     expect(startAction({...failed,nextAt:null})?.action).toBe("check");

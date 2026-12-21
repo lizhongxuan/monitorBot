@@ -1,3 +1,4 @@
+import { latestCollectorPollSql, sourceHealth } from "./source-health.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readGapSql } from "../incident.ts";
 import type {
@@ -1264,6 +1265,7 @@ export async function listRules(tx: StoreTransaction, input: number | ListRulesO
          ON version_row.organization_id = config.organization_id
         AND version_row.project_id = config.project_id AND version_row.rule_id = config.id
       WHERE config.organization_id = $1 AND config.project_id = $2
+        AND config.status <> 'RETIRED'
         AND ($3::uuid IS NULL OR config.id = $3::uuid)
         AND ($4::text IS NULL OR config.summary = $4)
         AND ($5::text IS NULL OR (
@@ -1322,7 +1324,7 @@ export async function createRuleVersion(
   if (input.content.version !== nextVersion) return null;
   const parent = await tx.query(
     `UPDATE rules SET current_version = $4, updated_at = now()
-      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND current_version = $5
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND current_version = $5 AND status <> 'RETIRED'
       RETURNING id`,
     [tx.scope.organizationId, tx.scope.projectId, input.ruleId, nextVersion, input.expectedCurrentVersion],
   );
@@ -1347,7 +1349,7 @@ export async function reviewRuleVersion(
 ): Promise<Record<string, unknown> | null> {
   const locked = await tx.query(
     `SELECT id FROM rules WHERE organization_id = $1 AND project_id = $2
-      AND id = $3 AND current_version = $4 FOR UPDATE`,
+      AND id = $3 AND current_version = $4 AND status <> 'RETIRED' FOR UPDATE`,
     [tx.scope.organizationId, tx.scope.projectId, input.ruleId, input.version],
   );
   if (!locked.rowCount) return null;
@@ -1384,7 +1386,7 @@ export async function setRuleAction(
       `UPDATE rules AS config SET status = 'ACTIVE', running_version = $4, running_collector_version_id = $6,
            updated_at = now()
         WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
-          AND config.current_version = $5
+          AND config.current_version = $5 AND config.status <> 'RETIRED'
           AND EXISTS (SELECT 1 FROM rule_versions version_row
             WHERE version_row.organization_id = config.organization_id
               AND version_row.project_id = config.project_id AND version_row.rule_id = config.id
@@ -1400,7 +1402,7 @@ export async function setRuleAction(
            running_version = CASE WHEN $4 = 'ACTIVE' THEN config.current_version ELSE config.running_version END,
            running_collector_version_id = CASE WHEN $4 = 'ACTIVE' THEN $6 ELSE config.running_collector_version_id END
       WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
-        AND config.current_version = $5
+        AND config.current_version = $5 AND config.status <> 'RETIRED'
         AND ($4 <> 'ACTIVE' OR (config.approved_version = config.current_version AND EXISTS (
           SELECT 1 FROM rule_versions version_row WHERE version_row.organization_id = config.organization_id
             AND version_row.project_id = config.project_id AND version_row.rule_id = config.id
@@ -1444,6 +1446,7 @@ export async function listCollectors(
          ON cap.organization_id = config.organization_id AND cap.project_id = config.project_id
         AND cap.id::text = version_row.definition->>'capabilityId'
       WHERE config.organization_id = $1 AND config.project_id = $2
+        AND config.status <> 'RETIRED'
         AND ($3::text IS NULL OR config.name = $3)
       GROUP BY config.id ORDER BY config.updated_at DESC, config.id LIMIT $4`,
     [tx.scope.organizationId, tx.scope.projectId, options.name ?? null, limit],
@@ -1484,7 +1487,7 @@ export async function createCollectorVersion(
   if (input.content.version !== nextVersion) return null;
   const parent = await tx.query(
       `UPDATE collectors SET current_version = $4, updated_at = now()
-      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND current_version = $5
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND current_version = $5 AND status <> 'RETIRED'
       RETURNING id`,
     [tx.scope.organizationId, tx.scope.projectId, input.collectorId, nextVersion, input.expectedCurrentVersion],
   );
@@ -1509,7 +1512,7 @@ export async function reviewCollectorVersion(
 ): Promise<Record<string, unknown> | null> {
   const locked = await tx.query(
     `SELECT id FROM collectors WHERE organization_id = $1 AND project_id = $2
-      AND id = $3 AND current_version = $4 FOR UPDATE`,
+      AND id = $3 AND current_version = $4 AND status <> 'RETIRED' FOR UPDATE`,
     [tx.scope.organizationId, tx.scope.projectId, input.collectorId, input.version],
   );
   if (!locked.rowCount) return null;
@@ -1551,7 +1554,7 @@ export async function setCollectorAction(
       `UPDATE collectors AS config SET status = 'ACTIVE', running_version = $4,
            updated_at = now()
         WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
-          AND config.current_version = $5
+          AND config.current_version = $5 AND config.status <> 'RETIRED'
           AND EXISTS (SELECT 1 FROM collector_versions version_row
             WHERE version_row.organization_id = config.organization_id
               AND version_row.project_id = config.project_id AND version_row.collector_id = config.id
@@ -1567,7 +1570,7 @@ export async function setCollectorAction(
     `UPDATE collectors AS config SET status = $4, updated_at = now(),
            running_version = CASE WHEN $4 = 'ACTIVE' THEN config.current_version ELSE config.running_version END
       WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
-        AND config.current_version = $5
+        AND config.current_version = $5 AND config.status <> 'RETIRED'
         AND ($4 <> 'ACTIVE' OR (config.approved_version = config.current_version AND EXISTS (
           SELECT 1 FROM collector_versions version_row WHERE version_row.organization_id = config.organization_id
             AND version_row.project_id = config.project_id AND version_row.collector_id = config.id
@@ -2087,34 +2090,9 @@ export async function listAudit(
 
 export async function getHealthSummary(tx: StoreTransaction): Promise<Record<string, unknown>> {
   const result = await tx.query(
-    `SELECT now() AS "observedAt",
+    `WITH latest_poll AS (${latestCollectorPollSql("$3")}) SELECT now() AS "observedAt",
        (SELECT count(*) FROM source_events WHERE organization_id = $1 AND project_id = $2)::integer AS "sourceEventCount",
        (SELECT max(received_at) FROM source_events WHERE organization_id = $1 AND project_id = $2) AS "latestSourceEventAt",
-       (SELECT count(*) FROM capabilities WHERE organization_id = $1 AND project_id = $2
-          AND source_type = 'DATA_SOURCE' AND status = 'ACTIVE')::integer AS "activeDataSources",
-       (SELECT count(*) FROM capabilities capability WHERE capability.organization_id = $1 AND capability.project_id = $2
-          AND capability.source_type = 'DATA_SOURCE' AND capability.status = 'ACTIVE'
-          AND capability.refresh_seconds IS NOT NULL
-          AND (SELECT max(source_event.received_at) FROM source_events source_event
-                WHERE source_event.organization_id = capability.organization_id
-                  AND source_event.project_id = capability.project_id
-                  AND source_event.source_id = capability.id::text)
-              >= now() - capability.refresh_seconds * interval '1 second')::integer AS "freshDataSources",
-       (SELECT count(*) FROM capabilities capability WHERE capability.organization_id = $1 AND capability.project_id = $2
-          AND capability.source_type = 'DATA_SOURCE' AND capability.status = 'ACTIVE'
-          AND capability.refresh_seconds IS NOT NULL
-          AND (SELECT max(source_event.received_at) FROM source_events source_event
-                WHERE source_event.organization_id = capability.organization_id
-                  AND source_event.project_id = capability.project_id
-                  AND source_event.source_id = capability.id::text)
-              < now() - capability.refresh_seconds * interval '1 second')::integer AS "staleDataSources",
-       (SELECT count(*) FROM capabilities capability WHERE capability.organization_id = $1 AND capability.project_id = $2
-          AND capability.source_type = 'DATA_SOURCE' AND capability.status = 'ACTIVE'
-          AND (capability.refresh_seconds IS NULL
-            OR NOT EXISTS (SELECT 1 FROM source_events source_event
-                WHERE source_event.organization_id = capability.organization_id
-                  AND source_event.project_id = capability.project_id
-                  AND source_event.source_id = capability.id::text)))::integer AS "unknownFreshnessDataSources",
        (SELECT count(*)::integer FROM audit_log
           WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
             AND outcome IN ('SUCCEEDED', 'FAILED') AND occurred_at >= now() - interval '24 hours') AS "collectorPollJobs24h",
@@ -2129,22 +2107,8 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
           END
           FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
             AND outcome IN ('SUCCEEDED', 'FAILED') AND occurred_at >= now() - interval '24 hours') AS "collectorSuccessRate24h",
-       (SELECT count(*)::integer FROM (
-          SELECT DISTINCT ON (object_id) object_id, outcome
-            FROM audit_log
-           WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
-             AND outcome IN ('SUCCEEDED', 'FAILED')
-           ORDER BY object_id, occurred_at DESC, id DESC
-        ) AS latest_collector_poll
-        WHERE outcome = 'FAILED') AS "currentCollectorPollFailures",
-       (SELECT count(*)::integer FROM (
-          SELECT DISTINCT ON (object_id) object_id, outcome, details->>'errorCode' AS error_code
-            FROM audit_log
-           WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
-             AND outcome IN ('SUCCEEDED', 'FAILED')
-           ORDER BY object_id, occurred_at DESC, id DESC
-        ) AS latest_credential_poll
-        WHERE outcome = 'FAILED' AND error_code = 'SOURCE_CREDENTIAL_INVALID') AS "currentInvalidSourceCredentials",
+       (SELECT count(*)::int FROM latest_poll WHERE outcome='FAILED') AS "currentCollectorPollFailures",
+       (SELECT count(*)::int FROM latest_poll WHERE outcome='FAILED' AND reason='SOURCE_CREDENTIAL_INVALID') AS "currentInvalidSourceCredentials",
        (SELECT count(*)::integer FROM (
           SELECT DISTINCT ON (result->>'botId') result->>'botId' AS bot_id, status, error->>'code' AS error_code
             FROM operations
@@ -2190,7 +2154,7 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
             AND version.project_id = event_row.project_id AND version.id = event_row.rule_version_id
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2
             AND event_row.status IN ('OPEN', 'ACKNOWLEDGED')) AS "affectedRules"`,
-    [tx.scope.organizationId, tx.scope.projectId],
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId],
   );
-  return result.rows[0] ?? {};
+  return { ...result.rows[0], ...await sourceHealth(tx) };
 }

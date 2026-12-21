@@ -208,7 +208,11 @@ export async function withStack(out, work, options = {}) {
     const ombPort = await freePort(), ombHook = await freePort();
     const model = options.model ?? process.env.FLYA_MODEL ?? "deepseek-chat";
     procs.omb = daemon("openmausbot", process.execPath, ["--experimental-strip-types", join(omb, "server/index.ts")], { cwd: ombHome, logs,
-      env: { ...base, HOME: ombHome, TMPDIR: ombHome, OMB_DATA_DIR: join(tmp, "omb-data"), OMB_PORT: String(ombPort), OMB_WEBHOOK_PORT: String(ombHook),
+      env: { ...base, ...(options.ombResources ? {
+          // Use the installed bundle's own headless shell in the disposable HOME.
+          OMB_RESOURCES_PATH: options.ombResources, OMB_BROWSER_LEGACY_SHELL: "1",
+        } : {}),
+        HOME: ombHome, TMPDIR: ombHome, OMB_DATA_DIR: join(tmp, "omb-data"), OMB_PORT: String(ombPort), OMB_WEBHOOK_PORT: String(ombHook),
         OMB_OFF_THE_GRID: "1", OMB_TELEMETRY: "0", OMB_DAILY_CHECKIN: "0",
         OPENAI_COMPAT_URL: `http://127.0.0.1:${relayPort}/v1`, OPENAI_COMPAT_MODEL: model, OPENAI_COMPAT_API_KEY: proxyToken } });
     await appendFile(pidFile, `omb ${procs.omb.pid} ${ombHome}\n`);

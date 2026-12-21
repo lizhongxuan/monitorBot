@@ -350,9 +350,9 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
   </section>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, settings, records, locked, stopGoal, waiting = 0, onNew, creating = false }: {
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, locked, stopGoal, waiting = 0, onNew, creating = false }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
-  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; settings: () => void; records: ReactNode; locked: boolean;
+  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; locked: boolean;
   /** 2026-12-17: the 「+」 that opens a new session with the main Bot (only in the 子会话 list). */
   onNew?: () => void; creating?: boolean;
   stopGoal?: (goalId: string) => Promise<string>;
@@ -410,10 +410,6 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
           : !shown.length ? <div className="sub-empty"><p>{NO_SESSIONS}</p><small>{onNew && `点上面的 + 可以和 ${mainName} 另开一个会话。`}</small></div>
           : <div className="sub-rows" aria-label="子会话">{shown.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} mainName={mainName} />)}</div>}
       </div>
-    </div>
-    <div className="mb-session-tools">
-      <details className="session-records"><summary>会话记录</summary>{records}</details>
-      <button onClick={settings}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></svg>Bot 设置</button>
     </div>
   </div>;
 }

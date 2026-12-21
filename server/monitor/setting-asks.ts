@@ -125,6 +125,18 @@ function view(r: AskRow): SettingAskView {
     manifest: p.manifest ?? null, gapId: r.gap_id, taskId: r.task_id, createdAt: r.created_at.toISOString(), resolvedAt: r.resolved_at?.toISOString() ?? null };
 }
 
+// Resolved inline requests outlive the recent review list. Select only the
+// visible replies and expose no execution payload or live decision handles.
+export async function pastDecisions(tx: StoreTransaction, turns: string[]) {
+  if (!turns.length) return new Map<string, ReturnType<typeof view>>();
+  const rows = (await tx.query<AskRow>(`SELECT DISTINCT ON (payload->>'turnId')
+      id, kind, object_key, categories, title, payload, source_words, stage, reason, status, gap_id, task_id, created_at, resolved_at
+    FROM monitor_setting_asks WHERE ${scoped} AND status IN ('APPROVED','DECLINED')
+      AND kind IN ('cadence.change','tool.blocked') AND payload->>'turnId'=ANY($4::text[])
+    ORDER BY payload->>'turnId', resolved_at DESC, id DESC`, [...owner(tx), turns])).rows;
+  return new Map(rows.map(row => [String(row.payload.turnId), view(row)]));
+}
+
 export async function listAsks(tx: StoreTransaction, opts: { open?: boolean; history?: boolean } = {}): Promise<SettingAskView[]> {
   const filter = opts.open ? "status='OPEN'" : opts.history ? "status IN ('OPEN','APPROVED','DECLINED')"
     : "(status='OPEN' OR resolved_at > clock_timestamp() - interval '2 days')";

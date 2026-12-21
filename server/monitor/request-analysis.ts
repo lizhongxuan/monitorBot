@@ -104,6 +104,7 @@ export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], r
 export async function prepareRequest(tx:StoreTransaction, requestId:string, botDraftEnabled=false) {
     const request = await getMonitorRequest(tx, requestId);
     if (!request) return { status: "FAILED" as const, reason: "需求记录不存在。" };
+    if (request.status==="CLOSED") return {status:"FAILED" as const, reason:"这项监控已删除。"};
     const repository = headTarget(request.objectType, record(request.scope));
     const branch = repository ? record(request.scope).branch as string|undefined : undefined;
     const groupKey = requestGroupKey(request);

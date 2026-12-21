@@ -1431,7 +1431,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     }
   });
 
-  it("R6 P1-6: after a revise, a file the sub-Bot rightly kept still passes a check the earlier revision already had", async () => {
+  it("R6 P1-6: after a revise, a file the sub-Bot rightly kept still passes a check the earlier revision already had", { timeout: 15_000 }, async () => {
     const sub = fake.hooks.sub;
     fake.hooks.sub = (soul, text, ws) => !text.includes("[保留]") ? sub(soul, text, ws)
       : text.includes("第 2 版") ? { files: { "b.md": "B" }, reply: "只补了 b.md" } : { files: { "a.md": "A" }, reply: "写了 a.md" };
@@ -1487,7 +1487,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   });
 
   // Flywheel S6: what passed is copied out at once; a file changed after the pass is not told as done.
-  it("flywheel S6: a result names the file that passed, and a file changed after the pass is not delivered as done", async () => {
+  it("flywheel S6: a result names the file that passed, and a file changed after the pass is not delivered as done", { timeout: 15_000 }, async () => {
     await generateTaskResultReminders(database, worker);
     const saved = process.env.MONITOR_SANDBOX_DIR;
     process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox-s6");

@@ -5,14 +5,25 @@
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { redactSecrets } from "./shared.ts";
 
-export const INVALID_PLAN_NOTICE="模型返回的操作格式有误，未创建任务，也未更改设置。原消息已保留。";
+export const INVALID_PLAN_NOTICE="这次没能处理，尚未执行任何操作。原消息已保留。";
 export const invalidPlanSql=`(routing->>'action'='unavailable' AND (
-          routing->>'invalidPlan'='true' OR (
+          routing->>'invalidPlan'='true' OR routing->>'rejectedPlan'='true' OR (
             -- Older turns have no durable failure type. Only use the final
             -- rejection after two recorded attempts, never the model text.
             routing->>'rechecked'='true' AND split_part(routing->'planner'->1->>'verdict',':',1)
-              IN ('bad_field','extra_field','unknown_action','several_actions','not_json')
+              IN ('bad_field','extra_field','unknown_action','several_actions','not_json','review_rejected')
           )))`;
+// Only today's latest standalone, pre-execution failure can be retried on
+// the original turn. The daily model budget is charged by turn creation date.
+// Never infer eligibility from text, legacy verdicts or transport errors.
+export const retryablePlanSql=`ct.routing->>'state'='done' AND ct.routing->>'action'='unavailable'
+  AND (ct.routing->>'invalidPlan'='true' OR ct.routing->>'rejectedPlan'='true')
+  AND ct.created_at>=date_trunc('day',now()) AND ct.status='READY' AND ct.answer IS NOT NULL
+  AND ct.superseded_by IS NULL AND ct.native_run IS NULL AND ct.reply_to IS NULL
+  AND ct.attached_file_id IS NULL AND ct.quoted_event_id IS NULL AND ct.refs='[]'::jsonb
+  AND NOT (ct.routing ?| ARRAY['inputIds','taskId','lookupAck','configChange','filePreview','usedTurns'])
+  AND NOT EXISTS (SELECT FROM monitor_local_cases lc WHERE lc.id=ct.id)
+  AND NOT EXISTS (SELECT FROM monitor_chat_turns newer WHERE newer.chat_id=ct.chat_id AND newer.seq>ct.seq)`;
 export interface PlannerOutput { raw: string; verdict: string }
 const KEPT = 2, RAW = 4000;
 

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile, symlink, unlink, rename, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, symlink, unlink, rename, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Pool } from "pg";
+import Papa from "papaparse";
 import { beforeAll, afterAll, afterEach, describe, it, expect } from "vitest";
 import { MonitorDatabase } from "./store/database.ts";
 import type { StoreTransaction } from "./store/types.ts";
@@ -12,12 +13,14 @@ import { isDisposableTestDatabaseUrl } from "./test-database.ts";
 import { listFiles, findFiles } from "./conversation-files.ts";
 import { ensureMainSession } from "./tasks.ts";
 import { readChoice } from "../routes/monitor/turn-decision.ts";
+import { mergeLocalTables } from "./local-tables.ts";
 import {
   acceptLocalInputs,
   handleLocalChoice,
   controlLocalCase,
   localCards,
   sweepLocalCases,
+  retryPendingDisplay,
 } from "./local-deliveries.ts";
 
 const options = { people: 20, budget: 5000, date: "2026-12-11", preferFreeCancellation: true };
@@ -51,6 +54,31 @@ it("模型只可提议本机处理，不可选择读取路径、越权或放大�
     { end: "24:00" },
   ])
     expect(read({ ...schedule, ...extra })).toBeUndefined();
+
+  const collectProposal = {
+    action: "local_files",
+    target: 1,
+    method: "collect_merge",
+    options: { groupBy: "客户编号", latestBy: "更新时间", sourceFirst: true },
+    track: { minutes: 10, deadline: "15:00", end: "17:00", update: true },
+    roster: {
+      complete: true,
+      members: [
+        { id: "east", name: "东店" },
+        { id: "west", name: "西店" },
+      ],
+    },
+    ack: "已申请授权，将按名册跟进收表并自动合并。",
+  };
+  expect(readChoice(JSON.stringify(collectProposal))).toEqual(collectProposal);
+  expect(readChoice(JSON.stringify({ ...collectProposal, noRemind: true }))).toEqual({
+    ...collectProposal,
+    noRemind: true,
+  });
+  expect(readChoice(JSON.stringify({ ...collectProposal, folder: "/tmp" }))).toBeUndefined();
+  expect(
+    readChoice(JSON.stringify({ ...collectProposal, roster: { complete: true, members: [{ id: "only", name: "单店" }] } })),
+  ).toBeUndefined();
 });
 const url = process.env.MONITOR_TEST_DATABASE_URL;
 describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机交付事务", () => {
@@ -321,5 +349,268 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
     );
     expect(count.rowCount).toBe(2);
     expect(await readdir(c.dir)).toEqual(before);
+  });
+
+  describe("10-store collect_merge lifecycle (OPT-06, OPT-07)", () => {
+    const tenRoster = {
+      complete: true,
+      members: [
+        { id: "east", name: "东店" },
+        { id: "west", name: "西店" },
+        { id: "south", name: "南店" },
+        { id: "north", name: "北店" },
+        { id: "center", name: "中店" },
+        { id: "hitech", name: "高新店" },
+        { id: "coastal", name: "滨海店" },
+        { id: "chengdong", name: "城东店" },
+        { id: "chengxi", name: "城西店" },
+        { id: "chengnan", name: "城南店" },
+      ],
+    };
+    const collectRule = { groupBy: "客户编号", latestBy: "更新时间", sourceFirst: true };
+    const collectTrack = { minutes: 10, deadline: "15:00", end: "17:00", update: true };
+    const clock = (h: number, m: number) => new Date(2026, 11, 9, h, m, 0, 0);
+
+    async function setupTenStoreFixture(opts?: { noRemind?: boolean }) {
+      const dir = await mkdtemp(join(base, "ten-stores-"));
+      await mkdir(join(dir, "formal"));
+      await mkdir(join(dir, "draft"));
+
+      // East store: 2 formal versions with explicit replaces chain.
+      await writeFile(
+        join(dir, "formal", "东店_v1.csv"),
+        "客户编号,更新时间,金额\nOLD-999,14:00,100\n007,14:00,100\n",
+      );
+      await writeFile(
+        join(dir, "formal", "东店_v2.csv"),
+        "客户编号,更新时间,金额\n007,14:30,200\n",
+      );
+      // 8 other stores: 1 formal file each.
+      for (const [i, m] of tenRoster.members.slice(2).entries()) {
+        await writeFile(
+          join(dir, "formal", `${m.name}.csv`),
+          `客户编号,更新时间,金额\n7,09:0${i},${300 + i}\nC${i + 1},10:00,${400 + i}\n`,
+        );
+      }
+      // West store: draft only initially!
+      await writeFile(
+        join(dir, "draft", "西店_草稿.csv"),
+        "客户编号,更新时间,金额\nDRAFT-888,14:20,999\n",
+      );
+      // Manifest declares East replaces chain.
+      await writeFile(
+        join(dir, "manifest.json"),
+        JSON.stringify({
+          files: [
+            { path: "formal/东店_v1.csv", memberId: "east", version: "1", zone: "formal" },
+            { path: "formal/东店_v2.csv", memberId: "east", version: "2", replaces: "1", zone: "formal" },
+            { path: "draft/西店_草稿.csv", memberId: "west", zone: "draft" },
+          ],
+        }),
+      );
+
+      const id = await run(async (tx) => {
+        const turnId = await turn(tx);
+        await acceptLocalInputs(tx, chat, turnId, [], { directoryBacked: true });
+        expect(
+          await handleLocalChoice(
+            tx,
+            { id: turnId, generation: 0 },
+            chat,
+            turnId,
+            {
+              action: "local_files",
+              target: 1,
+              method: "collect_merge",
+              options: collectRule,
+              track: collectTrack,
+              roster: tenRoster,
+              ...(opts?.noRemind ? { noRemind: true } : {}),
+              ack: "已登记 10 店收表合表，请先授权读取目录。",
+            },
+            clock(14, 30),
+            clock(14, 30),
+          ),
+        ).toEqual({});
+        return turnId;
+      });
+
+      const getState = () =>
+        run(
+          async (tx) =>
+            (
+              await tx.query<{
+                state: string;
+                revision: number;
+                generation: number;
+                next_at: Date | null;
+                reminded_at: Date | null;
+                read_retry_count: number;
+                rework_retry_count: number;
+                collection_state: Record<string, unknown> | null;
+              }>("SELECT * FROM monitor_local_cases WHERE id=$1", [id])
+            ).rows[0]!,
+        );
+
+      const getEvents = () =>
+        run(
+          async (tx) =>
+            (
+              await tx.query<{
+                id: string;
+                kind: string;
+                notice: string | null;
+                file_id: string | null;
+                decision_key: string | null;
+                superseded_at: Date | null;
+                superseded_by: string | null;
+                display_state: string;
+              }>("SELECT * FROM monitor_local_events WHERE case_id=$1 ORDER BY at, id", [id])
+            ).rows,
+        );
+
+      const st = await getState();
+      await run((tx) => controlLocalCase(tx, id, st.revision, st.generation, "allow", dir, clock(14, 30)));
+      return { id, dir, getState, getEvents };
+    }
+
+    it("handles 15:00 incomplete coverage vs complete coverage, 15:20 West formal arrival -> auto-merge with 007/7 preserved and prior missing notice superseded", async () => {
+      const c = await setupTenStoreFixture();
+
+      // 14:40 before due_at: checked quietly, no missing notice.
+      await run((tx) => sweepLocalCases(tx, clock(14, 40)));
+      expect((await c.getEvents()).filter((e) => e.notice)).toHaveLength(0);
+
+      // 15:00 incomplete coverage (symlink inside formal/): must emit 未查全, NOT blame 西店!
+      const badLink = join(c.dir, "formal", "bad_link.csv");
+      await symlink(join(c.dir, "formal", "东店_v2.csv"), badLink);
+      await run((tx) => sweepLocalCases(tx, clock(15, 0)));
+      const afterIncomplete = await c.getState();
+      expect(afterIncomplete.reminded_at).toBeNull();
+      expect(afterIncomplete.read_retry_count).toBeGreaterThanOrEqual(1);
+      const incompleteNotices = (await c.getEvents()).filter((e) => e.notice);
+      expect(incompleteNotices).toHaveLength(1);
+      expect(incompleteNotices[0]!.kind).toBe("incomplete");
+      expect(incompleteNotices[0]!.notice).toContain("未查全");
+      expect(incompleteNotices[0]!.notice).not.toContain("西店");
+
+      // Fix symlink -> 15:10 complete coverage past due_at: emits missing notice ONCE for 西店.
+      await unlink(badLink);
+      await run((tx) => sweepLocalCases(tx, clock(15, 10)));
+      await run((tx) => sweepLocalCases(tx, clock(15, 15)));
+      const missingEvents = (await c.getEvents()).filter((e) => e.kind === "missing");
+      expect(missingEvents).toHaveLength(1);
+      expect(missingEvents[0]!.decision_key).toBe("missing:" + c.id);
+      expect(missingEvents[0]!.notice).toContain("9/10");
+      expect(missingEvents[0]!.notice).toContain("西店");
+
+      // 15:20 West store submits formal file -> auto-merge, supersede missing notice, stop polling!
+      await writeFile(
+        join(c.dir, "formal", "西店.csv"),
+        "客户编号,更新时间,金额\n007,15:20,555\n7,09:30,666\n",
+      );
+      await run((tx) => sweepLocalCases(tx, clock(15, 20)));
+      const doneState = await c.getState();
+      expect(doneState).toMatchObject({ state: "done", revision: 1, next_at: null });
+
+      const events = await c.getEvents();
+      const delivery = events.find((e) => e.kind === "delivery")!;
+      expect(delivery).toBeTruthy();
+      expect(delivery.display_state).toBe("displayed");
+      const supersededMissing = events.find((e) => e.kind === "missing")!;
+      expect(supersededMissing.superseded_at).not.toBeNull();
+      expect(supersededMissing.superseded_by).toBe(delivery.id);
+
+      // Verify merged CSV contents: 007 and 7 both preserved, East v1 (OLD-999) and West draft (DRAFT-888) excluded!
+      const mergedBytes = await run(async (tx) => {
+        const res = await tx.query<{ content: Buffer }>("SELECT content FROM monitor_chat_files WHERE id=$1", [
+          delivery.file_id,
+        ]);
+        return res.rows[0]!.content;
+      });
+      const parsed = Papa.parse<string[]>(mergedBytes.toString("utf-8"), { skipEmptyLines: true }).data;
+      expect(parsed[0]![0]).toBe("来源");
+      const ids = parsed.slice(1).map((r) => r[1]);
+      expect(ids).toContain("007");
+      expect(ids).toContain("7");
+      expect(ids).not.toContain("OLD-999");
+      expect(ids).not.toContain("DRAFT-888");
+      const row007 = parsed.find((r) => r[1] === "007")!;
+      const row7 = parsed.find((r) => r[1] === "7")!;
+      expect(row007[3]).toBe("555");
+      expect(row7[3]).toBe("666");
+    });
+
+    it("intercepts bad merge draft via verifyLocalTables rework loop and supports X2 retryPendingDisplay without re-merging", async () => {
+      const c = await setupTenStoreFixture();
+      await writeFile(join(c.dir, "formal", "西店.csv"), "客户编号,更新时间,金额\n007,15:20,555\n");
+
+      let calls = 0;
+      await run((tx) =>
+        sweepLocalCases(tx, clock(14, 40), {
+          displayState: "pending",
+          draftProducer: async (files, rule, attempt) => {
+            calls++;
+            if (attempt === 1) {
+              // Bad draft: corrupted CSV that will fail verifyLocalTables!
+              return { name: "合并表.csv", bytes: Buffer.from("来源,客户编号,更新时间,金额\n坏草稿,007,15:20,999999\n") };
+            }
+            return mergeLocalTables(files, rule);
+          },
+        }),
+      );
+
+      expect(calls).toBe(2);
+      const st = await c.getState();
+      expect(st.state).toBe("done");
+      expect(st.rework_retry_count).toBe(1);
+
+      const delivery = (await c.getEvents()).find((e) => e.kind === "delivery")!;
+      expect(delivery.display_state).toBe("pending");
+
+      // X2 display-only recovery: transitions pending -> displayed without creating duplicate files.
+      const r1 = await run((tx) => retryPendingDisplay(tx, owner, delivery.id));
+      expect(r1).toEqual({ updated: true, eventId: delivery.id, displayState: "displayed" });
+      const r2 = await run((tx) => retryPendingDisplay(tx, owner, delivery.id));
+      expect(r2).toEqual({ updated: false, eventId: delivery.id, displayState: "displayed" });
+
+      const deliveryCount = await run((tx) =>
+        tx.query("SELECT id FROM monitor_chat_files WHERE request_id LIKE $1", ["local-result:" + c.id + ":%"]),
+      );
+      expect(deliveryCount.rowCount).toBe(1);
+    });
+
+    it("expires at 17:00 with a single unfulfilled summary and stays stopped after restart", async () => {
+      const c = await setupTenStoreFixture();
+      await run((tx) => sweepLocalCases(tx, clock(17, 0)));
+      expect(await c.getState()).toMatchObject({ state: "expired", next_at: null });
+
+      // Simulate restart + late arrival at 17:05 -> must NEVER reopen or emit second expiry notice.
+      await writeFile(join(c.dir, "formal", "西店.csv"), "客户编号,更新时间,金额\n007,17:05,555\n");
+      await run((tx) => sweepLocalCases(tx, clock(17, 10)));
+      await run((tx) => sweepLocalCases(tx, clock(17, 20)));
+
+      expect(await c.getState()).toMatchObject({ state: "expired", next_at: null, revision: 0 });
+      const events = await c.getEvents();
+      expect(events.filter((e) => e.kind === "expired")).toHaveLength(1);
+      expect(events.filter((e) => e.kind === "delivery")).toHaveLength(0);
+    });
+
+    it("respects monitor_owner_constraints no_remind while continuing to auto-merge on arrival", async () => {
+      const c = await setupTenStoreFixture();
+      await run((tx) =>
+        tx.query(
+          `INSERT INTO monitor_owner_constraints(organization_id,project_id,user_id,kind,scope_type,scope_ref,subject,quote)
+           VALUES($1,$2,$3,'no_remind','local_case',$4,'10店收表','别提醒我缺哪个店')`,
+          [owner.organizationId, owner.projectId, owner.userId, c.id],
+        ),
+      );
+      await run((tx) => sweepLocalCases(tx, clock(15, 10)));
+      expect((await c.getEvents()).filter((e) => e.kind === "missing")).toHaveLength(0);
+
+      await writeFile(join(c.dir, "formal", "西店.csv"), "客户编号,更新时间,金额\n007,15:20,555\n");
+      await run((tx) => sweepLocalCases(tx, clock(15, 20)));
+      expect(await c.getState()).toMatchObject({ state: "done", revision: 1 });
+    });
   });
 });

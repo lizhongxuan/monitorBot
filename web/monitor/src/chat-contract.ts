@@ -12,6 +12,7 @@ export type ChatReference = {
   declined?: boolean;
   limited?: { first:"snapshot"; sha:string; checkedAt:string } | { first:"scheduled" };
   taskId?:string;
+  ended?:boolean;
   expired?:boolean;
 } | {
   kind:"branch";
@@ -35,11 +36,19 @@ export type ChatReference = {
 export interface MessageQuote { author: string; text: string; file?: { deliveryId: string; index: number } }
 export interface AttachmentReference { id:string; name:string; missing:boolean }
 export interface ChatMessage {
+  /** Inert receipt data, never model input. */
+  reminder?: import("./reminder-contract").ReminderView;
+  /** Turn that this separate, permanent introduction belongs to. */
+  lookupFor?: string;
+  decision?: Pick<import("./my-settings-contract").SettingAskView,
+    "title" | "status" | "reason" | "yes" | "no" | "said" | "lines" | "resolvedAt">;
   localDelivery?: import("./local-delivery-contract").LocalDeliveryView;
   configChange?: string;
   /** Names in delivery order. The message id and index address the server-verified file. */
   files?: string[];
   digestTask?: string;
+  digestEnded?: boolean;
+  publicBrief?: boolean;
   digestSources?: string[];
   fileRevision?: number;
   attachment?: AttachmentReference;
@@ -56,6 +65,7 @@ export interface ChatMessage {
   noticeKind?: "RECOVERY" | "ALERT";
   responseFailure?: string[];
   invalidPlan?: boolean;
+  retryVersion?: number;
   content: string;
   createdAt: string;
   receipts?: string[];
@@ -102,7 +112,7 @@ export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }
   | { behavior: "answer"; message: string }
 );
-export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;research?:boolean;uncertain?:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
+export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;research?:boolean;announced?:boolean;uncertain?:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
 export interface ChatAttachment { name:string; mime:string; data:string; savedId?:string; versionId?:string }

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { BotConfig, BotEdit, BotOptions, UpkeepRun } from "../../web/monitor/src/bot-config-contract.ts";
+import { botDocuments } from "../../web/monitor/src/bot-identity.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
 const scope = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -7,19 +8,19 @@ const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.proje
 const conflict = (message: string): never => {
   throw Object.assign(new Error(message), { statusCode: 409 });
 };
-const defaults: BotOptions = { revision: 0, upkeep: true, frequency: "night", idleDays: 5, voice: "" };
-const columns = 'revision,upkeep,frequency,idle_days AS "idleDays",voice';
+const defaults: BotOptions = { revision: 0, upkeep: true, frequency: "night", idleDays: 5, voice: "", identity: "" };
+const columns = 'revision,upkeep,frequency,idle_days AS "idleDays",voice,identity_doc AS identity';
+type StoredOptions = Omit<BotOptions, "identity"> & {identity: string | null};
 const receipt = `request_id AS id,finished_at AS at,action='manual' AS manual,checked,missing,
   jsonb_array_length(changes)::int AS changed,failed,reverted,skipped`;
 
 export async function readBotOptions(tx: StoreTransaction) {
-  return (
-    (await tx.query<BotOptions>(`SELECT ${columns} FROM monitor_bot_settings WHERE ${scope}`, owner(tx))).rows[0] ??
-    defaults
-  );
+  const row = (await tx.query<StoredOptions>(`SELECT ${columns} FROM monitor_bot_settings WHERE ${scope}`, owner(tx))).rows[0];
+  return row ? botDocuments(row) : defaults;
 }
 
-export type BotPatch = Partial<Omit<BotOptions, "revision">>;
+// Identity can only be changed in the owner's dedicated editor.
+export type BotPatch = Partial<Omit<BotOptions, "revision" | "identity">>;
 export function validBotPatch(value: unknown): value is BotPatch {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const entries = Object.entries(value);
@@ -114,9 +115,9 @@ export async function lockBotOptions(tx: StoreTransaction) {
     ON CONFLICT DO NOTHING`,
     owner(tx),
   );
-  return (
-    await tx.query<Locked>(`SELECT ${columns},since_at FROM monitor_bot_settings WHERE ${scope} FOR UPDATE`, owner(tx))
-  ).rows[0]!;
+  return botDocuments((
+    await tx.query<StoredOptions & {since_at: Date | null}>(`SELECT ${columns},since_at FROM monitor_bot_settings WHERE ${scope} FOR UPDATE`, owner(tx))
+  ).rows[0]!);
 }
 
 async function maintain(tx: StoreTransaction, now: Date, id: string, digest: string, config: Locked, manual: boolean) {
@@ -200,9 +201,9 @@ export async function editBotConfig(tx: StoreTransaction, edit: BotEdit, now = n
     if (current.revision !== edit.revision) conflict("配置已在别处更新，已保留你的输入。请核对最新设置后再保存。");
     const next = { ...current, ...edit.patch };
     await tx.query(
-      `UPDATE monitor_bot_settings SET revision=revision+1,upkeep=$4,frequency=$5,idle_days=$6,voice=$7,
+      `UPDATE monitor_bot_settings SET revision=revision+1,upkeep=$4,frequency=$5,idle_days=$6,voice=$7,identity_doc=$9,
       since_at=CASE WHEN upkeep<>$4 OR frequency<>$5 THEN $8 ELSE since_at END WHERE ${scope}`,
-      [...keys, next.upkeep, next.frequency, next.idleDays, next.voice.trim(), now],
+      [...keys, next.upkeep, next.frequency, next.idleDays, next.voice.trim(), now, next.identity.trim()],
     );
   } else {
     const undo = await tx.query(

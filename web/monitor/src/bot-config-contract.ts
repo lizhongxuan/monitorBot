@@ -4,6 +4,7 @@ export interface BotOptions {
   frequency: "night" | "week";
   idleDays: 0 | 3 | 5 | 7 | 14;
   voice: string;
+  identity: string;
 }
 export interface UpkeepRun {
   id: string;

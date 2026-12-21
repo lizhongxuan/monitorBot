@@ -220,10 +220,21 @@ export function reportFrom(stdout: string): Record<string, unknown> | undefined 
  * # fail 0", never a JSON report, so every test_report check on such a project failed and the main Bot reworked a
  * finished task twice. The last summary in the output counts; both counts must be present.
  */
-export function nodeTestSummary(stdout: string): { passed: number; failed: number } | undefined {
+export function nodeTestSummary(stdout: string): { passed: number; failed: number; skipped?: number } | undefined {
   const last = (key: string) => [...stdout.matchAll(new RegExp(`^(?:ℹ|#) ${key} (\\d+)\\s*$`, "gm"))].at(-1)?.[1];
   const passed = last("pass"), failed = last("fail");
-  return passed !== undefined && failed !== undefined ? { passed: Number(passed), failed: Number(failed) } : undefined;
+  if (passed === undefined || failed === undefined) return undefined;
+  const skippedRaw = last("skipped"), todoRaw = last("todo"), pendingRaw = last("pending");
+  let skipped = (skippedRaw !== undefined ? Number(skippedRaw) : 0)
+    + (todoRaw !== undefined ? Number(todoRaw) : 0)
+    + (pendingRaw !== undefined ? Number(pendingRaw) : 0);
+  if (skippedRaw === undefined && todoRaw === undefined && pendingRaw === undefined) {
+    // Fallback for TAP streams emitting "# SKIP" / "# TODO" on test lines without a summary count line.
+    skipped = [...stdout.matchAll(/^(?:not )?ok\s+\d+\b.*#\s*(?:SKIP|TODO)\b/gim)].length;
+  }
+  return skipped > 0
+    ? { passed: Number(passed), failed: Number(failed), skipped }
+    : { passed: Number(passed), failed: Number(failed) };
 }
 
 // ----- R6 P0-2: frozen verification inputs -----
@@ -431,7 +442,16 @@ export function errorLine(stderr: string): string {
 
 export const UNISOLATED = "未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）";
 
-export function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, run: SandboxRun): CheckResult {
+export type TestReportCheckInput = Extract<Check, { kind: "test_report" }> & {
+  maxSkipped?: number;
+  expectedCodeRevision?: string;
+};
+
+export function judge(
+  c: TestReportCheckInput | Extract<Check, { kind: "exit_code" }>,
+  name: string,
+  run: SandboxRun,
+): CheckResult {
   const fail = (detail: string) => ({ name, ok: false, detail });
   if (run.timedOut) return fail("命令超时，已终止");
   if (c.kind === "exit_code") {
@@ -456,12 +476,32 @@ export function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, 
   if (fromFile) { try { r = JSON.parse(text) as Record<string, unknown>; } catch { r = undefined; } }
   else r = reportFrom(text);
   const node = r ? undefined : nodeTestSummary(text);
-  if (node) r = { numPassedTests: node.passed, numFailedTests: node.failed };
+  if (node) r = { numPassedTests: node.passed, numFailedTests: node.failed, numPendingTests: node.skipped ?? 0 };
   const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
   if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告或 node --test 汇总（退出码 ${run.exitCode}）`);
+  const pendingCount = Number.isFinite(Number(r.numPendingTests)) ? Number(r.numPendingTests) : 0;
+  const todoCount = Number.isFinite(Number(r.numTodoTests)) ? Number(r.numTodoTests) : 0;
+  const skipped = pendingCount + todoCount;
+  if (c.expectedCodeRevision !== undefined) {
+    const revFromJson = typeof r.codeRevision === "string"
+      ? r.codeRevision
+      : typeof r.revision === "string"
+        ? r.revision
+        : typeof r.commit === "string"
+          ? r.commit
+          : undefined;
+    const revFromText = text.match(/^(?:ℹ|#) codeRevision (\S+)\s*$/m)?.[1];
+    const actualRevision = revFromJson ?? revFromText;
+    if (!actualRevision || actualRevision !== c.expectedCodeRevision) {
+      return fail(`测试报告版本不匹配：期望 ${c.expectedCodeRevision}，实际 ${actualRevision ?? "缺失"}（通过 ${passed} 项，跳过 ${skipped} 项）`);
+    }
+  }
   const min = Math.max(1, c.minPassed ?? 1);
-  if (run.exitCode !== 0 || failed > 0 || r.success === false) return fail(`失败 ${failed} 项，退出码 ${run.exitCode}`);
-  return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);
+  const maxSkipped = Math.max(0, c.maxSkipped ?? 0);
+  if (run.exitCode !== 0 || failed > 0 || r.success === false) return fail(`失败 ${failed} 项${skipped > 0 ? `，跳过 ${skipped} 项` : ""}，退出码 ${run.exitCode}`);
+  if (skipped > maxSkipped) return fail(`跳过 ${skipped} 项，超过允许上限 ${maxSkipped}（通过 ${passed} 项）`);
+  return passed >= min ? { name, ok: true, detail: skipped > 0 ? `通过 ${passed} 项，跳过 ${skipped} 项` : `通过 ${passed} 项` }
+    : fail(skipped > 0 ? `只通过 ${passed} 项，少于 ${min}（跳过 ${skipped} 项）` : `只通过 ${passed} 项，少于 ${min}`);
 }
 
 // Parse data only. No browser, script execution, external resources or DTDs.

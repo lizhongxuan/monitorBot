@@ -4,7 +4,7 @@ import { scheduleCollectorPoll } from "../../monitor/collector-coverage.ts";
 import type { DigestDecision } from "../../../web/monitor/src/chat-contract.ts";
 import { confirmDigest, prepareDigest, RestrictedRead, type DigestResult } from "../../monitor/github-digest.ts";
 import { HEAD_INTERVAL, validBranch } from "../../monitor/github-head.ts";
-import { branchProbeTarget, pairs, check, Conflict, probeBranch, switchGithubBranch } from "../../monitor/github-watch.ts";
+import { branchProbeTarget, pairs, retireGithubWatch, check, Conflict, probeBranch, switchGithubBranch } from "../../monitor/github-watch.ts";
 export { withWatches, withSourceWatches } from "../../monitor/github-watch.ts";
 import { trialFetch } from "../../monitor/my-settings.ts";
 import { settleDraftAsks } from "../../monitor/setting-asks.ts";
@@ -12,7 +12,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { reviewCollectorVersion, reviewRuleVersion, setCollectorAction, setRuleAction } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
-type Action = "confirmRule" | "start" | "pause" | "check" | "decline" | "switchBranch";
+type Action = "confirmRule" | "start" | "pause" | "check" | "decline" | "remove" | "switchBranch";
 interface Command { requestId:string; revision:string; action:Action; branch?:string|null }
 
 export function registerWatchActions(app:FastifyInstance, database:MonitorDatabase, origin?:string) {
@@ -64,7 +64,7 @@ export function registerWatchActions(app:FastifyInstance, database:MonitorDataba
       params:{type:"object",required:["id"],properties:{id:{type:"string",format:"uuid"}}},
       body:{type:"object",additionalProperties:false,required:["requestId","revision","action"],properties:{
         requestId:{type:"string",minLength:8,maxLength:200},revision:{type:"string",pattern:"^[a-f0-9]{64}$"},
-        action:{type:"string",enum:["confirmRule","start","pause","check","decline","switchBranch"]},
+        action:{type:"string",enum:["confirmRule","start","pause","check","decline","remove","switchBranch"]},
         branch:{type:["string","null"],maxLength:200},
       }},
     },
@@ -103,8 +103,8 @@ export function registerWatchActions(app:FastifyInstance, database:MonitorDataba
           action:kind+"."+op,objectType:kind,objectId:kind==="rule"?ruleId:collectorId,outcome:"SUCCEEDED",
           details:{version:kind==="rule"?ruleVersion:collectorVersion,decision,requestId},
         });
-        if (action==="decline") {
-          check(!view.collecting && p.ruleState!=="ACTIVE" && (p.ruleReview==="PENDING" || p.collectorReview==="PENDING"));
+        if (action==="remove" || action==="decline") {
+          if (action==="decline") check(!view.collecting && p.ruleState!=="ACTIVE" && (p.ruleReview==="PENDING" || p.collectorReview==="PENDING"));
           if (p.ruleReview==="PENDING") {
             check(await reviewRuleVersion(tx,{ruleId,version:ruleVersion,decision:"reject",comment:"不启用监控"}));
             await audit("rule","review","reject");
@@ -112,6 +112,11 @@ export function registerWatchActions(app:FastifyInstance, database:MonitorDataba
           if (p.collectorReview==="PENDING") {
             check(await reviewCollectorVersion(tx,{collectorId,version:collectorVersion,decision:"reject",comment:"不启用监控"}));
             await audit("collector","review","reject");
+          }
+          if (action==="remove") {
+            await retireGithubWatch(tx,p);
+            await audit("rule","retire");
+            await audit("collector","retire");
           }
           await settleDraftAsks(tx);
         } else if (action==="pause") {

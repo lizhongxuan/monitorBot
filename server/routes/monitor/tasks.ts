@@ -5,10 +5,10 @@ import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import type { AcceptTaskBody, AssistantProfile, TaskCommandBody } from "../../../web/monitor/src/task-contract.ts";
+import type { AcceptTaskBody, AssistantProfile, TaskCommandBody, ScheduleChange } from "../../../web/monitor/src/task-contract.ts";
 import {
   acceptTask, assistantName, commandTask, createMainBotSession, ensureMainSession, getSession, getTask, listCommands, listSessions, mainBotId,
-  renameAssistant, taskChanges, taskWork,
+  renameAssistant, taskChanges, taskWork, scheduledMonitors, changeScheduledMonitor,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
 import { settleToolApproval } from "../../monitor/tools/gateway.ts";
@@ -118,7 +118,20 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     fileRoutes(routes,database,config);
     routes.get<{ Querystring: { since?: string } }>("/api/monitor/tasks", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { since: { type: "string", pattern: "^[0-9]{1,20}$" } } } },
-    }, async request => tx(request, t => taskChanges(t, request.query.since, { ledger: !!config.ledger })));
+    }, async request => tx(request, t => taskChanges(t, request.query.since, { ledger: !!config.ledger, workOnly:true })));
+    routes.get("/api/monitor/scheduled-monitors", async request =>
+      tx(request, async t => ({items:await scheduledMonitors(t)})));
+    routes.post<{Params:{id:string}; Body:ScheduleChange}>("/api/monitor/scheduled-monitors/:id", {
+      preValidation:strictKeys(["action","version","at"]),
+      schema:{params,body:{type:"object",required:["version","action"],properties:{
+        version:{type:"string",pattern:"^[0-9]{1,18}$"},
+        action:{enum:["time","pause","resume","cancel"]},
+        at:{type:"string",pattern:"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"},
+      },if:{properties:{action:{const:"time"}}},then:{required:["at"]},else:{not:{required:["at"]}}}},
+    }, async request => tx(request,async t=>{
+      await person(t);
+      return changeScheduledMonitor(t,request.params.id,request.body,config.localTaskOrigin,!!config.learning);
+    }));
     routes.get<{ Params: { id: string; index: string } }>("/api/monitor/deliveries/:id/files/:index", {
       schema: { params: { type: "object", required: ["id", "index"], properties: { id: uuid, index: { type: "string", pattern: "^[0-9]{1,4}$" } } } },
     }, async (request, reply) => {

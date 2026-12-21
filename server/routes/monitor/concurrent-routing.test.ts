@@ -3,7 +3,7 @@
 // real model gave it; tests/monitor/flywheel-routing/route-probe.mts asks real DeepSeek for it instead.
 // Use the raw protocol for the review boundary, and explicit model verdicts for the task transactions.
 import { answerCases } from "./review-cases.ts";
-import { finishRouting as submit, planningMessage, readPending } from "./concurrent-messages.ts";
+import { finishRouting as submit, retryFailedPlan, planningMessage, readPending } from "./concurrent-messages.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -13,13 +13,35 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { acceptTask, commandTask, ensureMainSession, getTask, taskWork } from "../../monitor/tasks.ts";
+import { settleResearch } from "../../monitor/scheduled-research.ts";
+import { changeScheduledMonitor, scheduledMonitors, taskChanges, cancelTask, mainBotId, acceptTask, commandTask, ensureMainSession, getTask, taskWork } from "../../monitor/tasks.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { issueTaskKey } from "../../monitor/tools/gateway.ts";
 import { activeTargets, beginRouting, finishRouting, rejectProposal } from "./review-fixture.ts";
-import { readChoice, type Choice } from "./turn-decision.ts";
+import { localGuide, localReview } from "./local-intent.ts";
+import { botEditGuide } from "./conversation-settings.ts";
+import { followGuide } from "../../monitor/follow-links.ts";
+import { reviewFailure, reviewPrompt, reviewVerdict } from "./proposal-review.ts";
+import { clockField, correctionFor, dailyExample, readChoice, type Choice } from "./turn-decision.ts";
 import { writeBack } from "../../monitor/task-runner.ts";
 import { UNREAD_FILE } from "./native-run.ts";
+
+// Read only instructions generated in tests, never production messages.
+// Exercise the literal examples (including nested objects) with the real decoder.
+function examples(instructions:string, field:"action"|"valid") {
+  const raw:string[]=[];
+  for (const part of instructions.split('{"'+field+'":').slice(1)) {
+    const start='{"'+field+'":'+part;
+    let end=start.indexOf("}");
+    while(end>=0) {
+      const example=start.slice(0,end+1);
+      try { JSON.parse(example); raw.push(example); break; }
+      catch { end=start.indexOf("}",end+1); }
+    }
+    if(end<0) throw new Error("Invalid protocol example: "+start.slice(0,130));
+  }
+  return raw;
+}
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -64,7 +86,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
   const decide = (id: string, choice: Choice | undefined) => tx(t => finishRouting(t, actor, origin, id, choice, true));
   const rejected=(id:string,choice:Choice)=>tx(t=>rejectProposal(t,actor,origin,id,choice,true));
   const turn = (id: string) => tx(async t => (await t.query<{ answer: string | null; routing: { state: string; action?: string; rechecked?: boolean;
-    taskId?: string; candidates?: { id: string }[] } }>("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
+    taskId?: string; lookupAck?: {id: string; text: string; at:string}; candidates?: { id: string }[] } }>("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
   // The target number the planner saw for this task (the turn's saved candidates).
   const number = async (turnId: string, taskId: string) => (await turn(turnId)).routing.candidates!.findIndex(c => c.id === taskId) + 1;
   const row = (id: string) => tx(async t => (await t.query<{ status: string; revision: number; cancel_reason: string | null }>(
@@ -84,7 +106,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await decide(id,choice);
     const {routing,answer}=await turn(id);
     expect(answer).toBe(choice.ack);
-    expect(routing).toMatchObject({state:"done",action:"lookup",research:{id:bot}});
+    expect(routing).toMatchObject({state:"done",action:"lookup",research:{id:bot},
+      lookupAck:{id:expect.any(String),text:choice.ack,at:expect.any(String)}});
+    expect(routing.lookupAck!.id).not.toBe(id);
     const taskId=routing.taskId!;
     await tx(async t=>{
       const tasks=await t.query("SELECT bot_id,chat_id,parent_chat_id,holder_seq FROM monitor_tasks WHERE request_id=$1",["follow:"+id]);
@@ -107,7 +131,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
       expect(work?.groups[1]?.actor).toEqual({kind:"sub",name:"资料助手",botId:null});
       expect(work?.groups[0]?.items.find(i=>i.kind==="result")?.detail?.text).toBe(result);
     });
-    expect((await turn(id)).answer).toBe(result);
+    expect(await turn(id)).toMatchObject({answer:result,routing:{lookupAck:routing.lookupAck}});
   });
 
   it("times the current phase, not previous planning and queue time", async () => {
@@ -166,8 +190,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
       });
     }
     const failed=await turn(id);
-    expect(failed.routing).toMatchObject({action:"unavailable",state:"done",invalidPlan:true,rechecked:true});
-    expect(failed.answer).toContain("未创建任务，也未更改设置");
+    expect(failed.routing).toMatchObject({action:"unavailable",state:"done",invalidPlan:true});
+    expect(failed.answer).toContain("尚未执行任何操作");
     expect(await count()).toBe(before);
     const next=await say("为什么失败了");
     const {previousMessages}=await import("./assistant-actions.ts");
@@ -283,8 +307,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await rejected(lie, claim);
     const told = await turn(lie);
     expect(told.routing.state).toBe("done");
-    expect(told.answer).toContain("没有执行");
-    expect(told.answer).toContain("复核未通过");
+    expect(told.routing).toMatchObject({action:"unavailable",rejectedPlan:true});
+    expect(told.answer).toContain("尚未执行任何操作");
     expect(told.answer).toContain("原消息已保留");
     expect(told.answer).not.toContain("先暂停");
     expect((await row(a)).status).toBe("RUNNING");
@@ -659,4 +683,273 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await decide(id,{action:"ask",text:"请确认分组列。"});
     expect((await turn(id)).routing.taskId).toBeUndefined();
   });
+
+  async function bindMain() {
+    return tx(async t=>{
+      const id=randomUUID();
+      await t.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
+        VALUES ($1,$2,$3,$4,$5,$6)`,[ORG,PROJECT,user.userId,origin,id,{id,name:"moni",instanceId:"codex",model:"test",intensity:null}]);
+      return (await mainBotId(t,origin))!;
+    });
+  }
+
+  it("requires independent review, then delivers one daily public query on the Beijing clock",async()=>{
+    const local:Actor={...actor,authMode:"local"};
+    const quote="每天早上9点都给我看下最近personal agent相关的新闻";
+    const choice={action:"daily_lookup" as const,at:"09:00",title:"每日资讯",query:"查最近的 personal agent 新闻并附来源",quote,ack:"每天早上 9 点把最新资讯发回这里。"};
+    const bot=await bindMain();
+    const input=()=>tx(async t=>(await beginRouting(t,local,{chat,bot,message:quote,requestId:randomUUID(),digest:"a".repeat(64),
+      semantic:true,primary:true,dailyLookup:true,targets:await activeTargets(t,chat,true)})).routingId);
+    const count=()=>tx(async t=>(await t.query("SELECT id FROM monitor_tasks WHERE watch_state ? 'brief'")).rows.length);
+    const veto=await input();
+    await tx(t=>rejectProposal(t,local,origin,veto,choice,true));
+    await tx(t=>rejectProposal(t,local,origin,veto,choice,true));
+    expect((await turn(veto)).routing.action).toBe("unavailable");
+    expect(await count()).toBe(0);
+    // A manual retry consumes one version of the original request. Racing
+    // clicks and old callbacks may neither reset its budget nor create a task.
+    const snapshot=()=>tx(async t=>(await t.query("SELECT id,seq,version,message,request_id,created_at FROM monitor_chat_turns WHERE id=$1",[veto])).rows[0]!);
+    const prior=await snapshot();
+    const retry=()=>tx(t=>retryFailedPlan(t,local,chat,bot,veto,prior.version));
+    const results=await Promise.allSettled([retry(),retry()]);
+    expect(results.map(r=>r.status).sort()).toEqual(["fulfilled","rejected"]);
+    await expect(retry()).rejects.toMatchObject({statusCode:409});
+    expect(await snapshot()).toEqual({...prior,version:prior.version+1});
+    const id=veto;
+    const thread=await stage(id,{action:"work",items:[{kind:"watch",quote,minutes:1440,until:null}]});
+    await tx(t=>submit(t,local,origin,id,undefined,true,undefined,JSON.stringify({valid:false,covered:[1],service:"daily_lookup"}),thread));
+    expect((await turn(id)).routing).toMatchObject({state:"start",rechecked:true,service:"daily_lookup"});
+    expect(await count()).toBe(0);
+    const malformed=JSON.stringify({...choice,at:"北京时间 09:00"});
+    await tx(async t=>{
+      const prompt=await planningMessage(t,(await readPending(t,id))!);
+      const instructions=prompt!.split("\n").slice(0,-1).join("\n");
+      const proposals=examples(instructions,"action");
+      expect(proposals).toContain(JSON.stringify(dailyExample));
+      for(const example of proposals) expect(readChoice(example),example).toBeDefined();
+      const tr=randomUUID();
+      await t.query(`UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1`,[id,{state:"watch",thread:tr}]);
+      await submit(t,local,origin,id,readChoice(malformed),true,undefined,malformed,tr);
+    });
+    expect((await turn(id)).routing).toMatchObject({state:"start",rechecked:true,formatRetry:expect.stringContaining(clockField)});
+    expect(await count()).toBe(0);
+    const review=await stage(id,choice);
+    await tx(t=>submit(t,local,origin,id,undefined,true,undefined,"{",review));
+    expect((await turn(id)).routing).toMatchObject({state:"start",reviewRetry:true,proposal:choice});
+    const ok=JSON.stringify({valid:true,covered:[1]});
+    await tx(t=>submit(t,local,origin,id,undefined,true,undefined,ok,review));
+    expect(await count()).toBe(0);
+    await tx(async t=>{
+      const fresh=randomUUID();
+      await planningMessage(t,(await readPending(t,id))!);
+      await t.query(`UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1`,[id,{state:"watch",thread:fresh}]);
+      await submit(t,local,origin,id,undefined,true,undefined,ok,fresh);
+    });
+    await expect(retry()).rejects.toMatchObject({statusCode:409});
+    const created=await turn(id);
+    expect(created.answer).toBe(choice.ack);
+    const taskId=created.routing.taskId!;
+    expect(taskId).toBeTruthy();
+    const work=await tx(t=>taskChanges(t,undefined,{workOnly:true}));
+    expect(work.items.some(r=>r.id===taskId)).toBe(false);
+    const [record]=await tx(scheduledMonitors);
+    expect(record).toMatchObject({id:taskId,at:"09:00",kind:"brief",paused:false});
+    expect(record).not.toHaveProperty("query");
+    const other={...user,userId:"fixture-reviewer"};
+    expect(await database.transaction(other,scheduledMonitors)).toEqual([]);
+    await expect(database.transaction(other,t=>changeScheduledMonitor(t,taskId,
+      {action:"pause",version:record!.version},origin,false))).rejects.toMatchObject({statusCode:409});
+    const twice=await input();
+    await tx(t=>finishRouting(t,local,origin,twice,{...choice,query:"另一种说法"},true));
+    expect((await turn(twice)).routing.taskId).toBe(taskId);
+    expect(await count()).toBe(1);
+    await tx(async t=>{
+      const task=await getTask(t,taskId);
+      expect(task?.monitor).toMatchObject({dailyAt:"09:00",publicBrief:true,watching:true});
+      expect((await t.query("SELECT refs FROM monitor_chat_turns WHERE id=ANY($1::uuid[])",[[id,twice]])).rows)
+        .toEqual([{refs:[]},{refs:[]}]);
+      const state=(await t.query("SELECT watch_state FROM monitor_tasks WHERE id=$1",[taskId])).rows[0]!.watch_state;
+      expect(state.nextAt).toMatch(/T01:00:00.000Z$/);
+      const due=Date.parse(state.nextAt);
+      const edition={body:"已核对的内容和来源"};
+      for (let i=0;i<2;i++)
+        expect(await settleResearch(t,taskId,1,choice.title,state,edition,due+110000)).toBe(due+86400000);
+      expect((await t.query("SELECT body FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'digest:brief:%'",[taskId])).rows).toEqual([edition]);
+      await commandTask(t,taskId,{kind:"pause",requestId:randomUUID(),expectedRevision:1});
+      expect((await getTask(t,taskId))?.monitor?.watching).toBe(false);
+      const [paused]=await scheduledMonitors(t);
+      expect(paused?.paused).toBe(true);
+      expect(paused).not.toHaveProperty("nextAt");
+      await expect(changeScheduledMonitor(t,taskId,{version:record!.version,action:"cancel"},origin,false))
+        .rejects.toMatchObject({statusCode:409});
+      await t.query(`UPDATE monitor_tasks SET watch_state=watch_state||'{"nextAt":"2001-01-01T01:00:00.000Z"}' WHERE id=$1`,[taskId]);
+      await commandTask(t,taskId,{kind:"resume",requestId:randomUUID(),expectedRevision:1});
+      const next=(await t.query("SELECT watch_state->>'nextAt' AS at FROM monitor_tasks WHERE id=$1",[taskId])).rows[0]!.at;
+      expect(next).toMatch(/T01:00:00.000Z$/);
+      expect(Date.parse(next)).toBeGreaterThan(Date.now());
+      await cancelTask(t,taskId,{requestId:randomUUID(),reason:"停止",learning:false});
+      expect((await getTask(t,taskId))?.monitor?.watching).toBe(false);
+      expect(await scheduledMonitors(t)).toEqual([]);
+      const delta=await taskChanges(t,work.cursor,{workOnly:true});
+      expect(delta.counts).toEqual(work.counts);
+      expect(delta.items.some(r=>r.id===taskId)).toBe(false);
+    });
+  });
+  it("binds the same answer to different pending questions without merging schedules",async()=>{
+    const local:Actor={...actor,authMode:"local"};
+    const bot=await bindMain();
+    const send=(message:string)=>tx(async t=>(await beginRouting(t,local,{chat,bot,message,requestId:randomUUID(),
+      digest:"a".repeat(64),semantic:true,primary:true,dailyLookup:true,targets:await activeTargets(t,chat,true)})).routingId);
+    const saved=new Set<string>();
+    for (const topic of ["航天","数据库"]) {
+      const request="每天给我一份"+topic+"新闻";
+      const question=await send(request);
+      await tx(t=>finishRouting(t,local,origin,question,{action:"ask",text:"每天几点？"},true));
+      const quote="早上九点";
+      const answer=await send(quote);
+      await tx(async t=>{
+        const prompt=await planningMessage(t,(await readPending(t,answer))!);
+        const history=JSON.parse(prompt!.split("\n").at(-1)!).近期对话;
+        const q=history.at(-1);
+        expect(q).toMatchObject({said:request,pendingQuestion:true});
+        await finishRouting(t,local,origin,answer,{...dailyExample,at:"09:00",title:"新闻简报",quote,
+          questionTurn:q.轮次,query:topic+"新闻和来源",ack:"每天九点发来"+topic+"新闻。"},true);
+      });
+      const taskId=(await turn(answer)).routing.taskId!;
+      expect((await turn(answer)).routing).toMatchObject({usedTurns:[question]});
+      const spec=await tx(async t=>(await t.query("SELECT spec FROM monitor_task_revisions WHERE task_id=$1",[taskId])).rows[0]!.spec);
+      expect(spec).toEqual(request+"\n"+quote);
+      saved.add(taskId);
+    }
+    expect(saved.size).toBe(2);
+    for (const id of saved) await tx(t=>cancelTask(t,id,{requestId:randomUUID(),reason:"取消",learning:false}));
+  });
+
+  it("keeps a single reviewed clock and original query across corrections, stale reviews, pause, resume and cancellation",async()=>{
+    const local:Actor={...actor,authMode:"local"};
+    const bot=await bindMain();
+    const send=(message:string)=>tx(async t=>(await beginRouting(t,local,{chat,bot,message,requestId:randomUUID(),
+      digest:"a".repeat(64),semantic:true,primary:true,dailyLookup:true,targets:await activeTargets(t,chat,true)})).routingId);
+    const decideLocal=(id:string,choice:Choice)=>tx(t=>finishRouting(t,local,origin,id,choice,true));
+    const first=await send(dailyExample.quote);
+    const correction="还是九点半吧";
+    const second=await send(correction);
+    await tx(async t=>{
+      const prompt=await planningMessage(t,(await readPending(t,first))!);
+      expect(JSON.parse(prompt!.split("\n").at(-1)!).新消息).toEqual([dailyExample.quote,correction]);
+    });
+    const plan={...dailyExample,quote:dailyExample.quote+"\n"+correction,at:"09:30",ack:"每天九点半把北京天气和来源发回这里。"};
+    await decideLocal(first,plan);
+    expect((await turn(first)).routing.action).toBe("joined");
+    const id=(await turn(second)).routing.taskId!;
+    expect(id).toBeTruthy();
+    const inspect=()=>tx(async t=>{
+      const {watch_state:state,revision,status,holder_seq:version}=(await t.query("SELECT watch_state,revision,status,holder_seq FROM monitor_tasks WHERE id=$1",[id])).rows[0]!;
+      const jobs=(await t.query("SELECT payload FROM jobs WHERE kind='task.watch' AND aggregate_id=$1 AND status='QUEUED'",[id])).rows;
+      expect(revision).toBe(1);
+      expect(state.brief.query).toBe(dailyExample.query);
+      if (status==="DONE") {
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0]!.payload.holderSeq).toBe(Number(version));
+        expect(Date.parse(state.nextAt)).toBeGreaterThan(Date.now());
+        expect(new Date(Date.parse(state.nextAt)+8*3600000).toISOString().slice(11,16)).toBe(state.brief.at);
+      } else {
+        expect(jobs).toHaveLength(0);
+        expect(state.nextAt).toBeUndefined();
+      }
+      return {status,at:state.brief.at,version};
+    });
+    const created=await inspect();
+    expect(created.at).toBe("09:30");
+    const quote="再往后半小时";
+    const move=await send(quote);
+    const proposal={action:"reschedule" as const,target:await number(move,id),at:"10:00",quote};
+    const tr=await stage(move,proposal);
+    expect(await inspect()).toEqual(created);
+    // A simultaneous change in another window invalidates the reviewed schedule, even at the same task revision.
+    await tx(t=>commandTask(t,id,{kind:"pause",requestId:randomUUID(),expectedRevision:1}));
+    await tx(t=>submit(t,local,origin,move,undefined,true,undefined,JSON.stringify({valid:true,covered:[1]}),tr));
+    expect(await inspect()).toMatchObject({status:"PAUSED",at:"09:30"});
+    const change=async (text:string,at:string,state?:"pause"|"resume")=>{
+      const input=await send(text);
+      const action={action:"reschedule" as const,target:await number(input,id),at,quote:text,...(state && {state})};
+      await decideLocal(input,action);
+      expect((await turn(input)).routing).toMatchObject({action:"reschedule",taskId:id});
+      const result=await inspect();
+      await decideLocal(input,action);
+      expect(await inspect()).toEqual(result);
+      return result;
+    };
+    expect(await change("暂停期间先改到晚上八点","20:00")).toMatchObject({status:"PAUSED",at:"20:00"});
+    expect(await change("恢复，同时改到零点一刻","00:15","resume")).toMatchObject({status:"DONE",at:"00:15"});
+    const input=await send("彻底取消");
+    await decideLocal(input,{action:"cancel",target:await number(input,id),evidence:"彻底取消"});
+    expect(await inspect()).toMatchObject({status:"CANCELLED"});
+  });
+
+});
+
+it("accepts only the daily public lookup protocol, with no model-supplied channel, tool or authority",()=>{
+  const proposal={action:"daily_lookup",at:"09:00",title:"简报",query:"检索公开新闻",quote:"每天九点看新闻",ack:"已安排。"};
+  expect(readChoice(JSON.stringify(proposal))).toEqual(proposal);
+  expect(readChoice(JSON.stringify(proposal)+" 另有安排")).toBeUndefined();
+  for (const extra of [{at:"24:00"},{at:"09:60"},{at:"9:00"},{target:"elsewhere"},{tool:"shell"},{query:" "},{quote:""},{ack:null}])
+    expect(readChoice(JSON.stringify({...proposal,...extra}))).toBeUndefined();
+});
+
+it("keeps reminder text distinct from a query or an instruction to run a tool",()=>{
+  const reminder={action:"daily_reminder" as const,title:"每日提醒",at:"08:30",text:"记得喝水。",quote:"每天早上八点半提醒我喝水",ack:"每天早上八点半提醒你。"};
+  expect(readChoice(JSON.stringify(reminder))).toEqual(reminder);
+  for (const edit of [{questionTurn:0},{questionTurn:"1"},{at:"8:30"},{query:"查新闻"},{text:""},{tool:"api_call"},{recipient:"other"},{state:"resume"}])
+    expect(readChoice(JSON.stringify({...reminder,...edit}))).toBeUndefined();
+  for (const proposal of [reminder,{action:"reschedule",target:1,at:"12:30",quote:"改到中午十二点半"}] as const) {
+    const guide=reviewPrompt(proposal,["第一条","随后更正"],{});
+    const [accept]=examples(guide,"valid");
+    expect(reviewVerdict(accept!,2)).toBeDefined();
+    expect(reviewVerdict(accept!,1)).toBeUndefined();
+  }
+});
+
+it("allows only a clock, an existing target and optional explicit pause or resume",()=>{
+  const change={action:"reschedule",target:2,at:"00:05",quote:"改到凌晨零点五分"};
+  for (const edit of [{},{state:"pause"},{state:"resume"}])
+    expect(readChoice(JSON.stringify({...change,...edit}))).toEqual({...change,...edit});
+  for (const edit of [{target:0},{target:"1"},{state:"cancel"},{state:null},{query:"替换"},{at:"0:05"},{quote:""},{bot:"other"}])
+    expect(readChoice(JSON.stringify({...change,...edit}))).toBeUndefined();
+});
+
+it("gives safe protocol feedback without replaying model-supplied values or keys",()=>{
+  for(const v of ["北京时间 09:00","9:00","12:60","24:00",900,null]) {
+    const raw=JSON.stringify({...dailyExample,at:v});
+    expect(readChoice(raw)).toBeUndefined();
+    expect(correctionFor(raw)).toContain(clockField);
+    expect(correctionFor(JSON.stringify({action:"reschedule",at:v}))).toContain(clockField);
+    expect(correctionFor(JSON.stringify({action:"work",items:[{kind:"monitor",githubDailyAt:v ?? false}]}))).toContain(clockField);
+  }
+  const guide=correctionFor(JSON.stringify({action:"clarify",target:1,text:"private value","private key":42}));
+  expect(guide).toContain("clarify");
+  expect(guide).not.toContain("private");
+  expect(reviewFailure('{"valid":false,"covered":[1]}',1)).toBe("review_rejected");
+  expect(reviewFailure('{"valid":true,"covered":[]}',1)).toBe("review_invalid_coverage");
+  expect(reviewFailure('{"valid":',1)).toBe("review_malformed");
+});
+
+it("round-trips the actual operation and review examples without giving the reviewer authority",()=>{
+  for (const guide of [botEditGuide,localGuide,followGuide]) {
+    const proposals=examples(guide,"action");
+    expect(proposals.length).toBeGreaterThan(1);
+    for (const raw of proposals) expect(readChoice(raw),raw).toBeDefined();
+  }
+  for(const inputs of [["消息"],["一","二","三"]]) {
+    const answer={action:"answer" as const,text:"答复"};
+    for(const prompt of [reviewPrompt(answer,inputs,{}),reviewPrompt(dailyExample,inputs,{}),
+        reviewPrompt({action:"github_cadence",target:1,seconds:600,quote:"原话"},inputs,{}),
+        localReview(answer,inputs,{})]) {
+      const forms=examples(prompt.split("\n").slice(0,-1).join("\n"),"valid");
+      expect(forms.length).toBeGreaterThanOrEqual(2);
+      expect(reviewVerdict(forms[0]!,inputs.length,true)).toEqual({independent:false});
+      expect(reviewVerdict(forms[0]!,inputs.length+1,true)).toBeUndefined();
+      expect(reviewVerdict(forms[1]!,inputs.length,true)).toBeUndefined();
+    }
+  }
 });

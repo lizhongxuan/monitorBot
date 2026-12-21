@@ -131,14 +131,23 @@ const task = (status: TaskStatus, extra: Partial<TaskView> = {}): TaskView => ({
   dependsOn: [], summary: "", request: "", createdAt: "2026-12-15T00:00:00Z", updatedAt: "2026-12-15T00:00:00Z", ...extra });
 
 describe("UI P2-7 状态一致", () => {
-  it("已暂停不算进行中；监控中归进行中", () => {
+  it("常驻监控保留在会话分组，子 Bot 只统计实际执行的任务", () => {
     const rows = buildSubRows({ tasks: [task("PAUSED"), task("DONE", { monitor: { everyMinutes: 10, watching: true, runs: 1, lastOk: true } })],
       sessions: [], legacy: [], mainId: null, mainName: "moni" });
-    expect(subBots(rows)).toEqual([{ name: "消息筛选", live: 1, paused: 1, total: 2 }]);
-    expect(botLoad({ live: 0, paused: 1 })).toBe("1 个已暂停");
+    expect(subBots(rows)).toEqual([{ name: "消息筛选", live: 0, paused: 1, total: 2 }]);
+    expect(botLoad({ live: 0, paused: 1 })).toBe("1 项任务已暂停");
     // Roles review P1-7: a paused task has its own 已暂停 group (design TASK_GROUPS), so 进行中 lists only what runs.
     expect(groupRows(rows, "", "all").run.map(r => rowMeta(r).label)).toEqual(["监控中"]);
     expect(groupRows(rows, "", "all").pause.map(r => rowMeta(r).label)).toEqual(["已暂停"]);
+  });
+  it("待确认、排队、待核对、暂停中和验收中均不显示正在执行", () => {
+    const rows = buildSubRows({ tasks: [task("NEEDS_CONFIRM"), task("QUEUED"), task("UNKNOWN"), task("CHECKING"), task("PAUSING")],
+      sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(botLoad(subBots(rows)[0]!)).toBe("");
+    const running = {...rows[0]!, status:"RUNNING" as const};
+    expect(botLoad(subBots([running])[0]!)).toBe("1 项任务运行中");
+    expect(botLoad(subBots([{...running, asks:true}])[0]!)).toBe("");
+    expect(botLoad(subBots([{...running, triage:true, taskId:null}])[0]!)).toBe("");
   });
   it("R3 N3: a watching check whose last run failed is labelled 异常, like its reminder", () => {
     const rows = buildSubRows({ tasks: [task("DONE", { monitor: { everyMinutes: 5, watching: true, runs: 2, lastOk: false } })],

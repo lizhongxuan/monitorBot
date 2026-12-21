@@ -70,9 +70,6 @@
 .sub-empty p { color: var(--text); font-weight: 600; }
 .sub-loading { display: block; padding: 8px 6px; }
 .mb-workspace .text-link, .mb-dialog .text-link { color: var(--accent); padding: 0 4px; min-height: 0; }
-.mb-session-tools { display: grid; border-top: 1px solid var(--edge); padding: 10px 0 2px; margin-top: 10px; }
-.mb-workspace .mb-session-tools button { justify-content: flex-start; color: var(--muted); padding-inline: 7px; font-size: 13px; }
-.mb-workspace .mb-session-tools svg { width: 16px; height: 16px; }
 
 /* Header */
 .mb-chat > header.mb-chat-head { justify-content: space-between; gap: 4px; }
@@ -178,8 +175,6 @@
 .bot-settings label { display: grid; gap: 6px; font-weight: 550; }
 .bot-settings form > button { justify-self: start; }
 .bot-saved { color: #08775b; font-size: 13px; }
-.bot-subs { display: grid; gap: 6px; }
-.bot-subs span { display: grid; }
 .mb-rail-dialog { padding-top: 14px; }
 
 @media (min-width: 761px) and (max-width: 1159px) {

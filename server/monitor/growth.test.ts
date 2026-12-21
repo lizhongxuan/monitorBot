@@ -48,6 +48,41 @@ describe("与上次成功的同题评测相比", () => {
     expect(compare({ delivered: 23 }).rows).toHaveLength(3);
     expect(JSON.stringify(compare({}))).not.toContain(initial.digest);
   });
+
+  it("OPT-18: 支持在既有 24+12 指标外上报 5 大场景指标并校验边界", () => {
+    const prev: GrowthSample = {
+      ...initial,
+      scenarios: {
+        personal_memory: { passed: 4, total: 5 },
+        message_triage: { passed: 5, total: 6 },
+        expert_judgment: { passed: 3, total: 4, undecided: 1 },
+        execution_acceptance: { passed: 6, total: 6 },
+        proactive_coordination: { passed: 2, total: 4 },
+      },
+    };
+    const next: GrowthSample = {
+      ...initial,
+      at: time + WEEK,
+      digest: "2".repeat(64),
+      scenarios: {
+        personal_memory: { passed: 5, total: 5 },
+        message_triage: { passed: 6, total: 6 },
+        expert_judgment: { passed: 4, total: 4 },
+        execution_acceptance: { passed: 6, total: 6 },
+        proactive_coordination: { passed: 3, total: 4 },
+      },
+    };
+    expect(validSample(prev)).toBe(true);
+    expect(validSample(next)).toBe(true);
+    expect(validSample({ ...initial, scenarios: { personal_memory: { passed: 6, total: 5 } } })).toBe(false);
+    expect(validSample({ ...initial, scenarios: { personal_memory: { passed: 4, total: 5, undecided: 2 } } })).toBe(false);
+
+    const view = growthView("ready", null, next, prev);
+    expect(view.rows).toHaveLength(2);
+    expect(view.scenarios?.personal_memory).toMatchObject({ label: "个人记忆", before: "4/5", after: "5/5" });
+    expect(view.scenarios?.expert_judgment).toMatchObject({ label: "专业判断", before: "3/4（1 次未定）", after: "4/4" });
+    expect(view.scenarios?.proactive_coordination).toMatchObject({ label: "主动推进", before: "2/4", after: "3/4" });
+  });
 });
 const dirs: string[] = [];
 afterEach(() => {

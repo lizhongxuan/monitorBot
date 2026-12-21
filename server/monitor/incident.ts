@@ -109,6 +109,7 @@ const eventFactsSql = `
     event_row.last_seen_at AS "observedAt", COALESCE(verdict.outcome,'UNKNOWN') AS verdict,
     verdict.reason, verdict.evidence_ids AS "evidenceIds", rule_version.version AS "ruleVersion",
     rule_version.rule_id AS "ruleId", NOT ${incidentSql("event_row","verdict")} AS "checkOnly",
+    CASE WHEN fault.recovery->>'removed'='true' THEN fault.recovered_at END AS "removedAt",
     ${switchedAtSql("rule_version","fault")} AS "switchedAt", fault.kind AS "faultKind", fault.last_trusted_at AS "trustedAt", fault.recovered_at AS "recoveredAt",
     fault.occurrences AS "faultCount", fault.detail->>'lastAttemptAt' AS "attemptAt",
     fault.detail->>'lastAttemptOutcome' AS "attemptOutcome", left(fault.detail->>'reason',300) AS "faultReason",
@@ -151,7 +152,7 @@ interface FactRow {
   id:string; viewed:boolean; title:string; objectType:string; objectRef:string|null; status:string; version:number;
   severity:string; observedAt:Date; verdict:string; reason:string|null; evidenceIds:string[]|null;
   ruleVersion:number; ruleId:string; checkOnly:boolean; silencedUntil:Date|null;
-  switchedAt:Date|null; faultKind:string|null; trustedAt:Date|null; recoveredAt:Date|null; faultCount:number|null;
+  removedAt:Date|null; switchedAt:Date|null; faultKind:string|null; trustedAt:Date|null; recoveredAt:Date|null; faultCount:number|null;
   attemptAt:string|null; attemptOutcome:string|null; faultReason:string|null; missing:boolean|null; collectorId:string|null;
   branch:string|null; sha:string|null; previous:string|null; initial:boolean|null;
 }
@@ -159,7 +160,7 @@ interface FactRow {
 export async function eventFacts(tx:StoreTransaction, id:string) {
   const row=(await tx.query<FactRow>(eventFactsSql,[tx.scope.organizationId,tx.scope.projectId,id,tx.scope.userId])).rows[0];
   if (!row) return;
-  const {objectRef,branch,sha,previous,initial,reason,evidenceIds,switchedAt,faultKind,trustedAt,recoveredAt,faultCount,
+  const {objectRef,branch,sha,previous,initial,reason,evidenceIds,removedAt,switchedAt,faultKind,trustedAt,recoveredAt,faultCount,
     attemptAt,attemptOutcome,faultReason,missing,collectorId,...event}=row;
   const failedAt=attemptOutcome==="FAILED" && attemptAt && Number.isFinite(Date.parse(attemptAt)) ? new Date(attemptAt) : null;
   let explanation=faultReason;
@@ -176,7 +177,7 @@ export async function eventFacts(tx:StoreTransaction, id:string) {
       if (restricted.rowCount) explanation="GitHub 限制了这次公开读取，没能取得最新提交。";
     }
   }
-  const fault=faultKind ? {reason:explanation,trustedAt,failedAt,recoveredAt:switchedAt ? null : recoveredAt,missing,...(switchedAt ? {switchedAt} : {})} : undefined;
+  const fault=faultKind ? {reason:explanation,trustedAt,failedAt,recoveredAt:removedAt || switchedAt ? null : recoveredAt,missing,...(removedAt ? {removedAt} : {}),...(switchedAt && !removedAt ? {switchedAt} : {})} : undefined;
   const github=event.objectType===HEAD_OBJECT && validRepository(objectRef) ? {
     repo:objectRef, ...(validBranch(branch) ? {branch} : {}), sha:validSha(sha), previous:validSha(previous), baseline:event.checkOnly && initial===true,
   } : undefined;
@@ -212,8 +213,8 @@ export async function quotedCheck(tx:StoreTransaction,id:string) {
   const record={
     标题:event.title, 检查时间:event.observedAt, 正常检查:event.checkOnly, 状态:event.checkOnly ? "正常" : event.status,
     监控中断:fault && {原因:fault.reason,上次成功读取:fault.trustedAt,读取失败:fault.failedAt,
-      切换监控分支:fault.switchedAt,确认恢复:fault.recoveredAt,仍有未补齐的时段:fault.missing},
-    结论:fault?.switchedAt ? "已切换分支，原分支没有确认恢复" : fault ? (fault.recoveredAt ? "监控已恢复" : "监控尚未确认恢复") : event.github && event.verdict==="RISK" ? "提交变化提醒" :
+      删除监控:fault.removedAt,切换监控分支:fault.switchedAt,确认恢复:fault.recoveredAt,仍有未补齐的时段:fault.missing},
+    结论:fault?.removedAt ? "监控已删除，中断期间的变化无法确认" : fault?.switchedAt ? "已切换分支，原分支没有确认恢复" : fault ? (fault.recoveredAt ? "监控已恢复" : "监控尚未确认恢复") : event.github && event.verdict==="RISK" ? "提交变化提醒" :
       event.verdict==="PASS" ? "检查通过" : event.verdict==="UNKNOWN" ? "尚不能判断" : "发现异常",
     原因:reason?.slice(0,500), 静默至:event.silencedUntil,
     提交:event.github && {仓库:event.github.repo,分支:event.github.branch ?? "默认分支",首次检查:event.github.baseline,

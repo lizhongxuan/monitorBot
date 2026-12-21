@@ -336,7 +336,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check:
     expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "别的" as "钱" }])).refused.map(r => r.why)).toEqual(["invalid"]);
     for (const [n, ask] of ["记住", "记一下", "记着", "别忘了", "以后都"].entries()) {
       const words = `${ask}：我周末要陪家人`;
-      const kept = await keep(words, [{ kind: "preference", topic: "周末" + n, value: "周末要陪家人", quote: "我周末要陪家人", sensitive: "家庭" }]);
+      const kept = await keep(words, [{ kind: "preference", topic: "周末" + n, value: "周末要陪家人", quote: "我周末要陪家人", sensitive: "家庭", explicitKeep: true }]);
       expect(kept.saved, ask).toHaveLength(1);
       expect((await pool.query("SELECT sensitive FROM monitor_preferences WHERE id=$1", [kept.saved[0]!.id])).rows[0], ask).toEqual({ sensitive: true });
     }

@@ -1,13 +1,17 @@
 import { request } from "./api";
 import type {
   AcceptTaskBody, AcceptTaskResult, SessionList, SessionView, TaskChanges, TaskCommandBody, TaskCommandResult, TaskCommandView,
-  ReviewContent, TaskConfirmationBody, TaskView, TaskWorkView, WorkIoView,
+  ReviewContent, ScheduledMonitor, ScheduleChange, TaskConfirmationBody, TaskView, TaskWorkView, WorkIoView,
 } from "./task-contract";
 import type { GoalStopBody, GoalStopView } from "./ledger-contract";
 
 const base = "/api/monitor";
 const id = (value: string) => encodeURIComponent(value);
 export const taskApi = {
+  schedules: (options: {signal?:AbortSignal;timeoutMs?:number} = {}) =>
+    request<{items:ScheduledMonitor[]}>(base+"/scheduled-monitors", options),
+  changeSchedule: (taskId:string, body:ScheduleChange) =>
+    request<{id:string}>(base+"/scheduled-monitors/"+id(taskId), {method:"POST",body:JSON.stringify(body)}),
   // One aggregated read for counts and rows; the workbench never polls each task.
   changes: (since?: string, signal?: AbortSignal) =>
     request<TaskChanges>(base + "/tasks" + (since ? "?since=" + encodeURIComponent(since) : ""), signal ? { signal } : {}),

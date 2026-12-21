@@ -102,8 +102,9 @@ await withStack(out,async ctx=>{
   assert.match(await page.locator(".github-edition").innerText(),/aaaaaaaaaa/);
   assert.equal((await tasks()).length,1);
   assert.equal((await sql("SELECT id FROM jobs WHERE aggregate_id=$1 AND kind='task.watch' AND status='QUEUED'",[all[0].id])).length,1);
-  await page.getByRole("link",{name:"查看简报任务",exact:true}).click();
-  await page.waitForURL("**/#tasks/t/"+all[0].id);
+  await page.locator(".github-edition").getByRole("link",{name:"查看监控",exact:true}).click();
+  await page.waitForURL("**/#monitors/rules/"+all[0].id);
+  await page.locator(".daily-watch").getByText("每天 09:00（北京时间）").waitFor();
   // Advance only the disposable database's due times, then run the actual worker.
   await sql(`UPDATE monitor_tasks SET watch_state=jsonb_set(watch_state,'{nextAt}',to_jsonb(now()-interval '1 minute')) WHERE id=$1`,[all[0].id]);
   await sql("UPDATE jobs SET available_at=now() WHERE aggregate_id=$1 AND kind='task.watch' AND status='QUEUED'",[all[0].id]);

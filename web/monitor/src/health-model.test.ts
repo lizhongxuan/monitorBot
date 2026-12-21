@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { buildHealthResponse } from "../../../server/routes/monitor/health.ts";
 import type { Health } from "./types";
 import { HealthBrief, HealthPage } from "./HealthPage";
-import { groups, healthSummary, localTime, metric } from "./health-model";
+import { failedTotal, groups, healthNotices, healthSummary, serviceOverview, localTime, metric } from "./health-model";
 
 const sample = (overrides: Record<string, unknown> = {}) => buildHealthResponse({
   activeDataSources: 2, freshDataSources: 1, unknownFreshnessDataSources: 1,
@@ -56,4 +56,78 @@ it("空采集窗口、0% 和无效成功率不能混淆", () => {
   expect(rate(0)).toBe("0%");
   expect(rate(99.4)).toBe("99.4%");
   for (const invalid of [-1,101,NaN," "]) expect(rate(invalid)).toBe("待核对");
+});
+
+it("超时、采集不全和凭证失效共用一个来源入口，重叠的计数不相加", () => {
+  const health = sample({ staleDataSources: 2, currentCollectorPollFailures: 1, currentInvalidSourceCredentials: 1 });
+  const notices = healthNotices(health, healthSummary(health).actions);
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toMatchObject({
+    title: "2 个来源没有按时更新", detail: expect.stringContaining("1 个来源的授权已失效"),
+    destination: "sources", record: "credential",
+  });
+});
+
+it("通知投递与操作提交分别核对，已知失败优先，不重复显示相同回执入口", () => {
+  const health = sample({ failedNotifications: 1, unknownNotifications: 2, unknownSubmissions: 1 });
+  const notices = healthNotices(health, healthSummary(health).actions);
+  expect(notices).toMatchObject([{ destination: "receipts", error: true }, { destination: "jobs", record: "unknown" }]);
+});
+
+it("没有失败记录和没有统计结果是两种状态", () => {
+  expect(failedTotal({ failedTasks24h: 0, failedOperations24h: { value: 0 } })).toBe("0");
+  expect(failedTotal({ failedTasks24h: 0 })).toBe("待核对");
+  expect(failedTotal({ failedTasks24h: null, failedOperations24h: 1 })).toBe("待核对");
+});
+
+it("服务状态默认只展开结论，任务入口跟随权限，通知回执仅在需要核对时提示", () => {
+  const health = buildHealthResponse({ scheduledJobs: 2 }, [], { failedTasks24h: 1 }) as Health;
+  const render = (canChat: boolean) => renderToStaticMarkup(createElement(HealthPage, {
+    health, onOpen: () => {}, revision: 1, canChat, receipts: () => {},
+  }));
+  const view = render(true);
+  expect(view).toContain('href="#tasks/failed"');
+  expect(render(false)).not.toContain("#tasks/failed");
+  expect(view).not.toMatch(/查看回执|查看通知回执|<details[^>]* open/);
+  expect(view.match(/data-section=/g)).toHaveLength(3);
+  expect(view).toContain("暂无采集");
+  expect(view).toContain("没有需要发送的通知");
+});
+
+const branch = {
+  name: "项目发布记录", collectorId: "test-collector", poll: true,
+  checking: false, failed: false, invalid: false, lastAt: "2026-12-14T09:00:00.000Z", nextAt: null,
+};
+
+it("标题说明哪个监控漏检，告诉用户影响、上次成功时间和直达入口", () => {
+  const health = sample({ staleDataSources: 1 });
+  health.sourceChecks = [{ ...branch, state: "late" }];
+  const { lead, rest } = serviceOverview(health);
+  expect(rest).toHaveLength(0);
+  expect(lead.title).toBe("「项目发布记录」没有按时检查");
+  expect(lead.detail).toContain("上次检查成功");
+  expect(lead.detail).toContain("新变化可能没有及时提醒");
+  const view = renderToStaticMarkup(createElement(HealthPage, { health, revision: 1, onOpen() {} }));
+  expect(view.split("</header>")[0]).toContain('href="#monitors/rules/test-collector"');
+  expect(view.match(/#monitors\/rules\/test-collector/g)).toHaveLength(1);
+  expect(view).not.toContain("项需要关注");
+});
+
+it("主动暂停和等待首次检查均不作为故障，不承诺尚未确认的结果", () => {
+  const health = sample({ unknownFreshnessDataSources: 0 });
+  health.sourceChecks = [{ ...branch, state: "paused" }];
+  expect(serviceOverview(health)).toMatchObject({ tone: "info", lead: { title: "「项目发布记录」已暂停", monitor: branch.collectorId } });
+  health.sourceChecks = [{ ...branch, state: "unknown", lastAt: null, nextAt: new Date(Date.now()+60000).toISOString() }];
+  const { lead } = serviceOverview(health);
+  expect(lead.title).toContain("还不确定");
+  expect(lead.detail).toContain("计划在");
+});
+
+it("已有自动重试时间时不让用户重复提交，优先展示需要用户处理的问题", () => {
+  const health = sample({ queuedJobs: 1, currentCollectorPollFailures: 1, botRateLimitedJobs: 1 });
+  health.sourceChecks = [{ ...branch, state:"fresh", failed:true, nextAt:new Date(Date.now()+60000).toISOString() }];
+  const { lead, rest } = serviceOverview(health);
+  expect(lead.title).toBe("「项目发布记录」上次检查没成功");
+  expect(lead.detail).toContain("自动重试");
+  expect(rest).toMatchObject([{ automatic:true, detail:expect.stringContaining("不用重新提交") }]);
 });

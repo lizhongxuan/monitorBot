@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, ARRANGING, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, matchRow, mergeTasks, NOT_ARRANGED, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, ARRANGING, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, failedTaskIds, failedTasksAt, failedTasksHash, fromLegacy, goalBatches, groupRows, hashTask, hashWork, matchRow, mergeTasks, NOT_ARRANGED, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -415,4 +415,14 @@ describe("design round 11: the task list, the left list and the task page addres
     // The failed-plan row's line is plain words, never "主 Bot 6 次…".
     expect(rowLine(row("a", { status: "FAILED", work: { total: 1, latest: { actor: "moni", title: "没做成，告诉你了", line: "6 次都没排出能执行的安排，这件事还没开始做。", status: "failed", at: at(9) } } }))).not.toMatch(leak);
   });
+});
+
+
+it("从服务状态只打开该次检查前 24 小时失败的任务", () => {
+  const snapshot = failedTasksAt(failedTasksHash(at(0)))!;
+  expect(snapshot).toBe(Date.parse(at(0)));
+  expect(failedTasksAt("#tasks/failed/invalid")).toBeNull();
+  const rows = [task("FAILED", {updatedAt:at(-1440)}), task("FAILED", {updatedAt:at(-1441)}),
+    task("DONE", {updatedAt:at(-5)}), task("FAILED", {updatedAt:at(1)}), task("FAILED", {updatedAt:at(0)})];
+  expect([...failedTaskIds(rows, snapshot)]).toEqual([rows[0]!.id, rows[4]!.id]);
 });

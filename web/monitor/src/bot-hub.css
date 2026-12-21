@@ -1,0 +1,481 @@
+.bc-pair {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+.bc-pair {
+  margin-top: 24px;
+  align-items: start;
+}
+.bot-config .bc-pair .bc-row {
+  --tint: #9264f6;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--ink);
+  padding: 18px 20px;
+  min-height: 104px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--tint) 18%, var(--panel));
+  background:
+    radial-gradient(ellipse 75% 160% at 88% 140%, color-mix(in srgb, var(--tint) 30%, transparent), transparent),
+    color-mix(in srgb, var(--tint) 7%, var(--panel));
+}
+.bot-config .bc-pair .bc-entry:first-child .bc-row { --tint: #14a681; }
+.bc-doc-meta { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; }
+.bc-doc-meta small:last-child { white-space: nowrap; }
+.bot-config .bc-pair .bc-memory {
+  --tint: #219ed3;
+}
+.bc-pair .bc-entry + .bc-entry::before { display:none; }
+.bc-pair .bc-row::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: 0 0 0 45%;
+  opacity: 0.4;
+  background: repeating-radial-gradient(
+    ellipse 125px 74px at 106% 139%,
+    transparent 0 6px,
+    color-mix(in srgb, var(--tint) 36%, transparent) 7px,
+    transparent 8px
+  );
+  mask-image: linear-gradient(135deg, transparent 25%, black);
+}
+.bot-config .bc-pair .bc-row:hover {
+  border-color: var(--tint);
+}
+.bc-pair .bc-row > svg:first-child {
+  color: color-mix(in srgb, var(--tint) 82%, var(--ink));
+  width: 24px;
+  height: 24px;
+}
+.bc-pair .bc-label {
+  gap: 5px;
+}
+.bc-pair .bc-label strong {
+  font-size: 17px;
+}
+.bc-pair .bc-response {
+  padding: 8px 2px 0;
+}
+.bh-identity,
+.bh-run,
+.bh-inset {
+  padding: 12px 14px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.bh-identity summary,
+.bh-run summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+.bh p.bh-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  margin: 8px 0;
+}
+.bh,
+.bh-form,
+.bh-inset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.bh input,
+.bh-identity input {
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 8px 11px;
+  color: var(--ink);
+  font: inherit;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.bh-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+.bh-bar button {
+  flex: none;
+}
+.bh .text-link {
+  color: var(--accent);
+  font-size: 14px;
+}
+.bh a.text-link {
+  text-decoration: none;
+}
+.bh a.text-link:hover {
+  text-decoration: underline;
+}
+.bh .bh-danger {
+  color: var(--red);
+}
+.bh-note {
+  color: var(--green);
+}
+.bh-item + .bh-item {
+  border-top: 1px solid var(--edge);
+  margin-top: -12px;
+}
+.bot-config .bh-line {
+  display: flex;
+  text-align: left;
+  width: 100%;
+  align-items: center;
+  padding: 12px 4px;
+  gap: 12px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  white-space: normal;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 400;
+}
+.bot-config a.bh-line { text-decoration: none; }
+.bot-config :is(button,a).bh-line:hover {
+  background: var(--soft);
+}
+.bh-line strong {
+  font-size: 15px;
+  font-weight: 550;
+}
+.bh-action {
+  color: var(--accent);
+  font-size: 13px;
+  flex: none;
+}
+.bh-initial {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 10%, var(--panel));
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 650;
+}
+.bh-initial svg {
+  width: 21px;
+  height: 21px;
+}
+.bh-identity[open] summary {
+  margin-bottom: 12px;
+}
+.bh-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+.bot-config .bh-days button {
+  justify-self: stretch;
+  min-width: 0;
+  padding: 0;
+}
+@container bot-config (max-width:690px) {
+  .bc-pair {
+    gap: 10px;
+    margin-top: 18px;
+  }
+  .bot-config .bc-pair .bc-row {
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
+    align-items: flex-start;
+    justify-content: flex-start;
+    height: 100%;
+  }
+  .bc-pair .bc-row > svg:first-child {
+    display: block;
+    width: 20px;
+    height: 20px;
+  }
+  .bc-pair .bc-row > svg:last-child {
+    position: absolute;
+    right: 10px;
+    top: 16px;
+  }
+  .bc-pair .bc-label {
+    gap: 3px;
+    flex: none;
+  }
+  .bc-pair .bc-label strong {
+    font-size: 15px;
+  }
+  .bc-pair .bc-row::before {
+    inset: 0 0 0 30%;
+  }
+  .bc-pair .bc-entry {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .bot-config .bc-pair .bc-entry .bc-row {
+    flex: 1 0 auto;
+    height: auto;
+  }
+}
+@media (max-width: 540px) {
+  .bh input,
+  .bh textarea {
+    font-size: 16px;
+  }
+  .bh .bc-choices:not(.bh-days) button {
+    flex: 1;
+  }
+  .bh .bc-actions {
+    gap: 8px;
+  }
+  .bh-bar {
+    gap: 8px;
+  }
+}
+.mine-prefs .bh-search {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.bc-option .bc-section {
+  margin-top: 0;
+}
+.bc-option {
+  margin-bottom: 16px;
+}
+.bh-page {
+  font-size: 14px;
+}
+.bh-page h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+.bh-page header {
+  margin-bottom: 22px;
+}
+.bh-page .bh-vault {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  min-height: 40px;
+}
+.bh-page .bh-line {
+  min-height: 76px;
+  padding: 14px 8px;
+}
+.bh-filters .bh-vault { margin-left: auto; }
+#mine-panel-tools .bh-filters { gap: 8px 14px; }
+#mine-panel-tools .connector-row .bc-label > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bh-filters .bc-choices {
+  flex: none;
+}
+.bh-page .bh-line .bh-action {
+  min-width: 60px;
+  text-align: right;
+}
+.bh-page .bh-form {
+  max-width: 580px;
+}
+.bh-page .bh-empty {
+  border-radius: 16px;
+  text-align: center;
+  padding: 48px 18px;
+  background: var(--soft);
+}
+.bh-empty strong {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 16px;
+}
+.bh-empty p {
+  color: var(--muted);
+  line-height: 1.7;
+}
+.bh-page .bh .bc-actions {
+  flex-wrap: wrap;
+}
+@container bot-config (max-width:490px) {
+  .bh-filters { flex-wrap: wrap; }
+  .bh-filters .bc-choices button {
+    flex: 1;
+  }
+  .bh-page .bh-line {
+    padding-inline: 0;
+    gap: 8px;
+  }
+}
+/* A page has no surrounding dialog to supply the action and choice styles. */
+.bh-page button:not(.text-link, .bh-line, .tool-open, .bc-dialog-head button) {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 0 15px;
+  min-height: 40px;
+  margin: 0;
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+.bh-page button:enabled:not(.bh-line, .text-link, .tool-open, .bc-dialog-head button):hover {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+.bh-page button.mb-primary:not(.text-link),
+.bh-page button.mb-primary:enabled:not(.text-link):hover {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+.bh-page button.mb-primary:enabled:hover {
+  filter: brightness(1.06);
+}
+.bh-page button.bh-danger:not(.text-link),
+.bh-page button.bh-danger:enabled:hover {
+  background: var(--red);
+  color: white;
+  border-color: transparent;
+}
+.bh-page button.text-link {
+  min-height: 38px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.bh-page button.text-link.bh-danger {
+  color: var(--red);
+}
+.bh-page button:disabled {
+  cursor: default;
+}
+.bh-page .bc-choices:not(.bh-days) {
+  width: fit-content;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.bh-page .bc-choices:not(.bh-days) button:not(.text-link) {
+  background: transparent;
+  border-color: transparent;
+  min-height: 34px;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 0 13px;
+  border-radius: 9px;
+}
+.bh-page .bc-choices:not(.bh-days) button[aria-pressed="true"]:not(.text-link) {
+  background: var(--panel);
+  color: var(--accent);
+  box-shadow: 0 1px 4px #10182c1a;
+}
+.bh-page .bh-days button:not(.text-link) {
+  padding: 0;
+  justify-self: stretch;
+}
+.bh-page .bh-days button[aria-pressed="true"]:not(.text-link) {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--edge));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.bh-page .bh-form {
+  gap: 18px;
+}
+.bh-page .bh-form textarea {
+  min-height: 108px;
+}
+.bh-page .bh-form .bc-actions {
+  padding-top: 4px;
+}
+.bh-page label {
+  font-size: 14px;
+}
+.bh-page .bh-run {
+  padding: 16px 18px;
+}
+.bh-page .bh-run .bh-text {
+  font-size: 15px;
+  line-height: 1.7;
+}
+.bh-task h2 {
+  margin-bottom: 5px;
+}
+.bh-task + .bh-text {
+  color: var(--muted);
+}
+.bh-page .bh-run summary {
+  font-size: 14px;
+}
+.bh-page .bh-bar strong {
+  font-size: 15px;
+}
+.bh-task ~ .bh-bar {
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--edge);
+}
+@container bot-config (max-width:490px) {
+  .bh-page .bc-choices:not(.bh-days) {
+    width: 100%;
+  }
+  .bh-page .bh-filters .bc-choices { width: auto; flex: none; white-space: nowrap; }
+  #mine-panel-tools .bh-filters .bc-choices button { flex: none; font-size: 12px; padding-inline: 7px; }
+  #mine-panel-tools .bh-filters { gap: 6px; }
+  #mine-panel-tools .bh-filters .text-link { font-size: 12px; padding-inline: 2px; }
+  #mine-panel-tools .bh-vault svg { display: none; }
+  .bh-page .bc-choices:not(.bh-days) button:not(.text-link) {
+    flex: 1;
+    padding: 0 6px;
+  }
+  .bh-page .bh-form {
+    gap: 14px;
+  }
+  .bh-page h2 {
+    font-size: 18px;
+  }
+  .bh-page header {
+    margin-bottom: 14px;
+  }
+}
+
+@container bot-config (max-width: 840px) {
+  .bc-pair { gap: 12px; }
+  .bot-config .bc-pair .bc-row { padding: 14px; gap: 10px; }
+  .bc-pair .bc-row > svg:first-child { width: 21px; height: 21px; }
+}
+@container bot-config (max-width: 520px) {
+  .bc-pair { grid-template-columns: 1fr; gap: 10px; }
+  .bot-config .bc-pair .bc-row { flex-direction: row; min-height: 70px; align-items: center; gap: 14px; }
+  .bc-pair .bc-row > svg:last-child { position: static; display: block; }
+  .bc-pair .bc-label { flex: 1; }
+}

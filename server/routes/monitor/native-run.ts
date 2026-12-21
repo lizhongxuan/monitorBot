@@ -1,4 +1,5 @@
 import { policyInstruction, policyVersion, type PolicyRole } from "../../monitor/assistant-policy.ts";
+import { appRead } from "./app-connections.ts";
 import { isAbsolute } from "node:path";
 import {stopRequest} from "./stop-request.ts";
 import { reviewAnswer, reviewDelivery, reviewSnapshot } from "../../monitor/review-history.ts";
@@ -162,6 +163,22 @@ export function upToOpenCard<T extends {kind?:string;role?:string;requestMessage
   return all.slice(at+1).every(l=>l.role==="bot" && l.kind==="activity" && (l.requestMessageId===all[at]!.requestMessageId || notice(l))) ? all.slice(0,at+1) : all;
 }
 
+// OpenMausBot's paged history clips long *outputs*. For a clipped public navigation
+// require the complete URL to also match its own approved card in this request.
+// The output preview itself is never evidence of permission.
+function approvedNavigation(lines:Entry[], opened:Entry) {
+  if (!opened.parentId || !opened.requestMessageId || !opened.tool?.ok || !opened.tool.output) return false;
+  const grant=lines.find(l=>l.id===opened.parentId);
+  const card=grant?.card;
+  if (grant?.role!=="bot" || grant.kind!=="options" || grant.requestMessageId!==opened.requestMessageId ||
+      !card?.requestId || card.requestType!=="permission" || card.tool!=="mcp__browser__agent_browser_open" ||
+      cardState(card)!=="allow") return false;
+  const target=JSON.parse(opened.tool.input ?? "");
+  const approved=JSON.parse(card.subtitle ?? "");
+  return Object.keys(approved).length===1 && Object.keys(target).length===1 && typeof target.url==="string" &&
+    target.url===approved.url && publicPage(target.url);
+}
+
 export function currentAction(all:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
   const lines=upToOpenCard(all);
   const last=lines.at(-1), card=last?.card;
@@ -197,12 +214,13 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
     let canAllow=false;
     try {
       const input=card.subtitle==="This tool has no arguments." ? {} : JSON.parse(card.subtitle ?? "");
-      if (permitted(card) && last.requestMessageId && !activity?.clipped &&
+      if (permitted(card) && last.requestMessageId &&
           lines.filter(l=>l.card?.requestType==="permission" && cardState(l.card)==="open").length===1) {
         if (card.tool==="mcp__browser__agent_browser_open") canAllow=true;
         else if (input && !Array.isArray(input) && typeof input==="object" && !Object.keys(input).length) {
           const opened=lines.findLast(l=>l.role==="bot" && l.kind==="activity" && l.tool?.name==="browser_agent_browser_open");
-          if (opened?.requestMessageId===last.requestMessageId && opened.tool?.ok && !opened.tool.clipped) {
+          if (opened?.requestMessageId===last.requestMessageId && opened.tool?.ok &&
+              (!opened.tool.clipped || approvedNavigation(lines,opened))) {
             const url=JSON.parse(opened.tool.input ?? "").url;
             canAllow=typeof url==="string" && publicPage(url);
           }
@@ -219,6 +237,10 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   // to ~80 characters, so it never matched the card and every shell card asked. The activity's step says it is a
   // command and its input holds the full command; the card must show exactly that command to be answerable.
   const {tool,input,shell}=permissionContent(card,activity);
+  // A preceding read activity cannot authorize a different permission card.
+  if (appRead(tool,(profile as Binding).main?.apps) &&
+      (generic ? !activity || card.subtitle!==tool : card.tool!==tool))
+    return {kind:"permission",id,turnId,tool,input,canAllow:false};
   // ACP's activity may contain only the launch directory. The descriptor
   // is the engine's exact command and effective directory, not a grant.
   // Never reconstruct an executable command from the display subtitle.

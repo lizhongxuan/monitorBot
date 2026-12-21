@@ -151,7 +151,9 @@ try {
   await page.locator("#chat-feed [data-stopped]").waitFor();
   assert.deepEqual(await page.locator("#chat-feed [data-reminder], #chat-feed [data-stopped]").evaluateAll(rows =>
     rows.map(row => row.dataset.reminder ?? row.dataset.stopped)), [reminder.id, changes[0].id, uid(7)]);
-  assert.equal(await update.getByRole("img", { name:"GitHub 更新" }).count(), 1);
+  assert.equal(await update.getAttribute("aria-label"), "GitHub 更新");
+  assert.equal(await update.evaluate(e => e.matches("article.mb-reply")), true);
+  assert.equal(await page.locator("#chat-feed .activity-log").count(), 0);
   assert.match(await update.innerText(), /demo\/app · team\/release 分支有新提交\s*aaaaaaa/);
   assert.equal(await update.getByRole("link").getAttribute("href"), "#desk/events/" + uid(962));
   assert.equal(await update.locator(":scope > time, .message-tools time").count(), 1, "one timestamp, including message tools");
@@ -172,7 +174,7 @@ try {
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
 
   // History may arrive without its original delivery in the latest reminders.
-  // A read commit must not be resurrected as a pinned message above the composer.
+  // A read commit stays in place without a separate delivery above the composer.
   const past = change(948,"d");
   await page.route(/\/api\/monitor\/chats\/[0-9a-f-]{36}(\?.*)?$/, async route => {
     const response = await route.fetch();
@@ -183,11 +185,12 @@ try {
       content:"订单同步失败"});
     return route.fulfill({response,json:chat});
   });
-  // Returning clears displayed branch updates, without reading them or hiding the hand-over.
+  // Returning keeps the history without reading new alerts or hiding the hand-over.
   await page.reload();
   await notice.waitFor();
   await page.locator('#chat-feed .activity-line[data-kind=alert]').getByText("订单同步失败").first().waitFor();
-  assert.equal(await page.locator("#chat-feed .activity-line[data-kind=update]").count(), 0);
+  assert.equal(await page.locator("#chat-feed .activity-line[data-kind=update]").count(), 1);
+  assert.match(await update.innerText(), /ddddddd/);
   assert.deepEqual(reads, []);
   // The notice opens its hand-over in the left list and marks itself read.
   assert.deepEqual(await notice.getByRole("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))), ["复制消息", "引用消息"]);

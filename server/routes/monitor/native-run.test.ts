@@ -11,6 +11,18 @@ const permission={tool:"tool",requestType:"permission",requestId:"r",subtitle:"@
 const open={...parent,tool:{name:permission.subtitle,input:'{"url":"https://example.org/"}'}};
 const card={...ask,card:permission};
 
+describe("dedicated app read cards",()=>{
+  const name="mb_linear_0123456789abcdef";
+  const main={...profile,main:{server:"moni12345678",apps:[{slug:"linear",name}]}};
+  const tool="mcp__"+name+"__list_issues";
+  const activity={...parent,tool:{name:tool,input:"{}"}};
+  const read=(request:string)=>currentAction([activity,{...ask,card:{...permission,tool:request,subtitle:"{}"}}] as never,"t","th",main);
+  it("does not borrow a permitted app read from the parent activity",()=>{
+    expect(read(tool)).toMatchObject({kind:"permission",canAllow:true,tool});
+    expect(read("mcp__"+name+"__delete_issue")).toMatchObject({kind:"permission",canAllow:false});
+    expect(read("shell")).toMatchObject({kind:"permission",canAllow:false});
+  });
+});
 describe("Kiro ACP integration",()=>{
   afterEach(()=>vi.restoreAllMocks());
   it("checks each guest read against a successful navigation in the same request, never its predecessor's permission",()=>{
@@ -25,6 +37,21 @@ describe("Kiro ACP integration",()=>{
     expect(check({...go,requestMessageId:"other"})).toMatchObject({canAllow:false});
     expect(check(go,{...read,card:{...read.card,subtitle:'{"url":"https://example.org/"}'}})).toMatchObject({canAllow:false});
     expect(check(go,{...read,card:{...read.card,answered:"deny"}})).toBeUndefined();
+  });
+  it("only accepts a clipped guest navigation with a matching complete grant in the current request",()=>{
+    const guest={...profile,instanceId:"openaiCompat",managed:{guestRead:true}};
+    const input='{"url":"https://example.org/"}';
+    const grant={...ask,id:"prior",card:{...permission,requestId:"prior-open",tool:"mcp__browser__agent_browser_open",subtitle:input,answered:"allow"}};
+    const go={...parent,parentId:grant.id,tool:{name:"browser_agent_browser_open",input,ok:true,output:"preview",clipped:true}};
+    const read={...ask,card:{...permission,tool:"mcp__browser__agent_browser_read",subtitle:"This tool has no arguments."}};
+    const check=(before:unknown,open:unknown=go)=>currentAction([before,open,read] as never,"t","th",guest as never);
+    expect(check(grant)).toMatchObject({canAllow:true});
+    for (const change of [{answered:"deny"},{undone:true},{tool:"other"},{subtitle:'{"url":"https://different.org/"}'},
+      {subtitle:'{"url":"https://example.org/","extra":true}'}])
+      expect(check({...grant,card:{...grant.card,...change}})).toMatchObject({canAllow:false});
+    expect(check({...grant,requestMessageId:"elsewhere"})).toMatchObject({canAllow:false});
+    expect(check(grant,{...go,tool:{...go.tool,input:"{"}})).toMatchObject({canAllow:false});
+    expect(check(grant,{...go,tool:{...go.tool,ok:false}})).toMatchObject({canAllow:false});
   });
   it("never reopens a settled options message even when the request id and choices remain",()=>{
     for(const flags of [{answered:"allow"},{answered:"deny"},{answered:"unavailable"},{dismissed:true},

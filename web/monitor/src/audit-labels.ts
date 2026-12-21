@@ -1,6 +1,7 @@
 // UI P2-4: every audit action reads in Chinese. Known actions have their own
 // words; any other code is named by its area and last verb, never shown raw.
 export const AUDIT_ACTIONS: Record<string, string> = {
+  "rule.retire": "删除监控", "collector.retire": "停止对应检查", "patrol.fault.watchRemoved": "监控已删除，结束中断记录",
   "growth.model.request": "自动成长评测",
   "collector.poll": "定时采集", "request.create": "登记需求", "request.trial": "试跑需求", "gap.recheck": "复检缺口",
   "rule.review": "审核规则", "collector.review": "审核采集方式", "capability.create": "登记能力", "chat.access": "访问对话",
@@ -38,7 +39,7 @@ const AREA: Record<string, string> = {
   bot_api: "助手调用", worker: "后台服务", session: "会话", goal: "目标", capability: "能力", health: "系统健康",
 };
 const VERB: Record<string, string> = {
-  create: "新建", created: "新建", update: "修改", updated: "修改", delete: "删除", deleted: "删除", failed: "失败",
+  create: "新建", created: "新建", update: "修改", updated: "修改", retire: "删除", delete: "删除", deleted: "删除", failed: "失败",
   complete: "完成", review: "审核", action: "操作", access: "访问", save: "保存", propose: "提议", activate: "启用",
   rollback: "回退", receive: "接收", duplicate: "重复", rejected: "被拒", fulfilled: "已满足", expired: "已过期",
   started: "开始", delivered: "已送达", unknown: "结果未知", silenced: "已静默", requested: "请求", revoked: "收回",

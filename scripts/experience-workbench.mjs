@@ -48,9 +48,9 @@ try {
     overview: ".hp-brief",
     "settings/mine/settings": "#mine-panel-settings .mine-row",
     "settings/mine/sources": "#mine-panel-sources h2",
-    "settings/mine/tools": "#mine-panel-tools .mine-tool",
+    "settings/mine/tools": "#mine-panel-tools .tool-heading",
     "settings/mine/prefs": "#mine-panel-prefs h2",
-    "settings/mine/bot": "#mine-panel-bot input",
+    "settings/mine/bot": "#mine-panel-bot .bc-profile",
   };
   await page.goto(url);
   await page.locator("select").first().selectOption("fixture-super-admin");
@@ -121,11 +121,12 @@ try {
   await click("添加监控");
   await expectDraft("帮我关注");
   await page.goto(url+"/#settings/mine/tools");
-  const lookup=page.getByLabel("搜索可开关的工具");
+  await page.getByRole("button", { name:/^内置工具/ }).click();
+  const lookup=page.getByRole("searchbox", { name:"搜索工具" });
   await lookup.fill("api_call");
   await page.locator("#mine-row-api_call").waitFor();
   await lookup.fill("没有这样的工具");
-  await page.getByText("没有匹配的可开关工具。").waitFor();
+  await page.getByText("没有匹配的工具。").waitFor();
   await click("清除筛选");
   assert.equal(await lookup.inputValue(),"");
   await page.goto(url+"/#tasks/t/00000000-0000-4000-8000-000000000999");

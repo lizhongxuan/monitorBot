@@ -25,6 +25,8 @@ export interface ReminderView {
   update?: CommitUpdate;
   patrol?: true;
   deliveryId?: string;
+  /** Matches the exact change on an existing reply. Never grants permission. */
+  configChange?: string;
   id: string;
   kind: ReminderKind;
   state: ReminderState;

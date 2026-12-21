@@ -109,9 +109,8 @@
 .bc-error button { flex: none; min-height: 32px; }
 .bc-body .bc-error { margin: 0; }
 .bc-loading { color: var(--muted); }
-.bc-skill, .bc-receipt { display: flex; flex-wrap: wrap; gap: 4px 16px; border-top: 1px solid var(--edge); padding-top: 10px; }
+.bc-receipt { display: flex; flex-wrap: wrap; gap: 4px 16px; border-top: 1px solid var(--edge); padding-top: 10px; }
 .bc-receipt { margin-top: 4px; }
-.bc-skill .bc-label { gap: 0; }
 
 @media (max-width: 540px) {
   .bc-dialog-head { padding: 9px 12px 9px 16px; }

@@ -1,7 +1,7 @@
 // Pure logic for the workbench task controls (PA-03b): which of pause,
 // resume may be pressed, single-flight commands with a persisted
 // requestId, confirmation cards and the acceptance line.
-import { CRITICAL } from "./task-contract";
+import { CRITICAL, dailyScheduleText } from "./task-contract";
 import { isChoiceCard, plainFallback } from "./ledger-contract";
 import { MonitorApiError } from "./api";
 import { readDraft, saveDraft } from "./draft-storage";
@@ -27,11 +27,11 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
   const s = task.status;
   const idle = !inFlight;
   // R5 line U: a monitor that keeps watching pauses and resumes its checks only.
-  if (task.monitor?.watching) return { primary: { kind: "pause", enabled: idle, label: inFlight === "pause" ? "正在暂停…" : "暂停监控" },
-    note: task.monitor.dailyAt ? "每天 "+task.monitor.dailyAt+"（北京时间）发送提交简报。" : `监控中，每 ${task.monitor.everyMinutes} 分钟检查一次，不调用模型。` };
+  if (task.monitor?.watching) return { primary: { kind: "pause", enabled: idle, label: inFlight === "pause" ? "正在暂停…" : task.monitor.dailyAt ? "暂停" : "暂停监控" },
+    note: task.monitor.dailyAt ? dailyScheduleText(task.monitor)+"。" : `监控中，每 ${task.monitor.everyMinutes} 分钟检查一次，不调用模型。` };
   // R6 P2-10: only a monitor whose checks were already running resumes as "继续监控"; one paused before its first pass is re-done.
-  if (task.monitor?.paused && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" },
-    note: task.monitor.dailyAt ? "简报已暂停。继续后按原时间发送。" : "监控已暂停。继续后马上检查一次。" };
+  if (task.monitor?.paused && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : task.monitor.dailyAt ? "恢复" : "继续监控" },
+    note: task.monitor.dailyAt ? "已暂停。恢复后每天 "+task.monitor.dailyAt+"（北京时间）发送。" : "监控已暂停。继续后马上检查一次。" };
   // Tool final audit P1-7: a cancelled task is final; nothing resumes or revises it.
   if (s === "CANCELLED") return { primary: { kind: "resume", enabled: false, label: "已取消" },
     note: "已取消，不能继续或修改；已有产物保留。要做就回主会话新交代一件事。" };

@@ -126,6 +126,8 @@ export async function taskBudgetLeft(tx: StoreTransaction, given?: number): Prom
          AND created_at >= date_trunc('day', clock_timestamp()))::int
     + (SELECT coalesce(sum(COALESCE((routing->>'inspections')::int,CASE WHEN routing->>'rechecked'='true' THEN 2 ELSE 1 END)),0) FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
          AND routing IS NOT NULL AND created_at >= date_trunc('day', clock_timestamp()))::int
+    + (SELECT count(*) FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+         AND action='brief.model' AND occurred_at >= date_trunc('day', clock_timestamp()))::int
     + (SELECT count(*) FROM monitor_managed_bot_runs WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
          AND started_at >= date_trunc('day', clock_timestamp()))::int AS n`, keys)).rows[0]?.n ?? 0);
   return { used, limit, left: Math.max(0, limit - used) };

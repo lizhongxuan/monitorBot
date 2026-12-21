@@ -104,6 +104,39 @@ await withStack(out, async ctx => {
     WHERE kind='collector.poll' AND status='QUEUED' AND aggregate_id=$1 AND payload->>'collectorVersion'='2'`, [watch.collectorId]);
   assert.equal(jobs.length, 1);
   assert.ok(jobs[0].delay > 3570 && jobs[0].delay <= 3600);
+  const receipt = page.locator("#chat-feed .mb-reply.mb-reminder.is-notice").filter({ hasText: "已改为每 1 小时检查一次" });
+  await receipt.waitFor();
+  const receiptId = await receipt.getAttribute("data-reminder");
+  assert.ok(receiptId);
+  await receipt.locator("summary").click();
+  await receipt.getByText("之前每 5 分钟检查一次。").waitFor();
+  await receipt.getByRole("button", { name: "在设置里看" }).waitFor();
+  await until("receipt read", async () =>
+    (await sql("SELECT read_at FROM monitor_reminders WHERE id=$1", [receiptId]))[0]?.read_at);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.reload();
+  await receipt.waitFor();
+  assert.equal(await receipt.getAttribute("data-reminder"), receiptId);
+  assert.equal(await receipt.locator("time").count(), 1);
+  assert.equal(await page.locator("#chat-feed .activity-log").count(), 0);
+  assert.ok(await receipt.evaluate(e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth));
+  await page.screenshot({ path: out + "/history.png" });
+  await page.locator("#chat-feed summary").filter({ hasText: "已同意" }).click();
+  await page.locator("#chat-feed .source-body").getByText("同意改成每 1 小时", {exact:false}).first().waitFor();
+  // An immediate change should keep its receipt with Undo, without an
+  // additional notification for the same setting or a repeat decision.
+  const direct = await say(ctx, "把 demo/clock 的 release 分支提交监控改回每 5 分钟检查一次。");
+  assert.equal((await routed(ctx, direct)).action, "github_cadence");
+  assert.equal((await rule()).watch.seconds, 300);
+  await page.reload();
+  const reply = page.locator(`#chat-feed .mb-reply[data-message-id="${direct.id}-reply"][data-reminder]`);
+  await reply.waitFor();
+  await reply.getByRole("button", { name:"撤回", exact:true }).waitFor();
+  assert.equal(await page.locator("#chat-feed article").filter({hasText:"已改为每 5 分钟检查一次"}).count(), 1);
+  await reply.locator("summary").click();
+  await reply.getByText("之前每 1 小时检查一次。").waitFor();
+  assert.equal(await receipt.count(), 1);
   assert.deepEqual(ctx.pageErrors, []);
   console.log("PASS", { model: ctx.omb.model, visibleMs, ...result, nextPollSeconds: jobs[0].delay });
 }, { routingOnly: true, model: "deepseek-flash" });

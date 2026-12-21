@@ -29,14 +29,11 @@ export const REMINDER_STATE_LABEL: Record<ReminderState, string> = {
 };
 export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "告警", RECOVERY: "恢复", RESULT: "结果", STALE: "可能卡住", NOTICE: "通知" };
 
-// A verified branch update stays clickable throughout its first visit. Opening it
-// dismisses it immediately. A later visit must not replay a previous display.
-// No receipt is changed here, and unknown delivery or a real issue stays visible.
-function pastUpdate(item: ReminderView | undefined, sent: ReadonlySet<string>, message?: ChatMessage) {
-  if (!(item?.update || message?.update) || item?.problem || item?.reviewRequired ||
-      (item && (item.kind !== "ALERT" || item.state === "UNKNOWN"))) return false;
-  if (message?.updateState === "READ" || item?.state === "READ") return true;
-  return (message?.updateState === "SHOWN" || item?.state === "SHOWN") && !(item && sent.has(item.id));
+// Acknowledged changes still belong in chat history. Do not replay a second
+// standalone reminder while the message is outside the loaded history page.
+function pastUpdate(item: ReminderView, sent: ReadonlySet<string>) {
+  return item.update && !item.problem && !item.reviewRequired && item.kind === "ALERT" &&
+    (item.state === "READ" || (item.state === "SHOWN" && !sent.has(item.id)));
 }
 
 // A main-chat NOTICE uses notifications.id, not the id of its delivery receipt.
@@ -47,7 +44,32 @@ export function reminderTimeline(messages: readonly ChatMessage[], items: readon
   const notices = new Set(messages.filter(m => m.role === "NOTICE" && m.noticeKind).map(m => m.id));
   const digests = new Set(messages.filter(m => m.digestTask).map(m => m.id));
   const receipts = new Map<string, ReminderView>();
-  const separate = items.filter(item => {
+  const arriving: ChatMessage[] = [];
+  // A direct setting edit already has a reply with Undo. Keep its original
+  // receipt under that reply, never match by wording, clock or setting name.
+  const edits = new Map(messages.flatMap(m => m.role === "ASSISTANT" && m.configChange ? [[m.configChange, m.id] as const] : []));
+  const live = new Map(items.map(item => [item.id, item]));
+  const history = messages.filter(m => {
+    if (!m.reminder) return true;
+    const item = live.get(m.id) ?? m.reminder;
+    live.delete(m.id);
+    const reply = item.configChange && edits.get(item.configChange);
+    receipts.set(reply || m.id, item);
+    return !reply;
+  });
+  const separate = [...live.values()].filter(item => {
+    const reply = item.configChange && edits.get(item.configChange);
+    if (reply) {
+      receipts.set(reply, item);
+      return false;
+    }
+    // A push can beat the chat poll. Give it the final message key now so
+    // opening its details or marking it read cannot unmount the disclosure.
+    if (item.kind === "NOTICE" && (!messages.length || Date.parse(item.createdAt) >= Date.parse(messages[0]!.createdAt))) {
+      receipts.set(item.id, item);
+      arriving.push({ id:item.id, role:"NOTICE", createdAt:item.createdAt, content:item.title, reminder:item });
+      return false;
+    }
     if (item.deliveryId) return false;
     if (item.kind === "RESULT" && digests.has(item.id)) {
       receipts.set(item.id,item);
@@ -59,10 +81,7 @@ export function reminderTimeline(messages: readonly ChatMessage[], items: readon
     }
     return !pastUpdate(item, sent);
   });
-  // Match receipts before hiding history, or a hidden pin can reappear in the
-  // independent stack. Keep the original history for pagination and deduplication.
-  const feed = messages.filter(m => m.role !== "NOTICE" || m.noticeKind !== "ALERT" ||
-    !pastUpdate(receipts.get(m.id), sent, m));
+  const feed = arriving.length ? [...history, ...arriving.reverse()].sort((a,b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : history;
   return { feed, receipts, ...visibleReminders(separate) };
 }
 

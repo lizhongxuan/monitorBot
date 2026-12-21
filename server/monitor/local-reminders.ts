@@ -1,4 +1,5 @@
 import { githubUpdates } from "./github-update.ts";
+import { noticeDedupeKey } from "./notice-tier.ts";
 import { patrolTitleSql, readGapSql, reminderInChatSql } from "./incident.ts";
 import { verifiedFiles } from "./verified-files-sql.ts";
 // PA-15 (line B2): local reminders for alerts, recovery notices and task results.
@@ -285,7 +286,15 @@ type Row = {
   dedupeKey?: string | null; patrolTitle?: string|null; reviewRequired?: boolean;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
+function settingReceipt(row: Row) {
+  if (row.kind !== "NOTICE" || row.targetType !== "setting" || !row.targetId ||
+      !row.dedupeKey || (row.mergedCount ?? 1) > 1) return;
+  const prefix = noticeDedupeKey({ event: "SETTING_CHANGED", target: {type:"setting",id:row.targetId}, version:"" });
+  if (row.dedupeKey.startsWith(prefix)) return "setting:" + row.dedupeKey.slice(prefix.length);
+}
+
 function view(row: Row): ReminderView {
+  const configChange = settingReceipt(row);
   // 2026-12-17: a task's result names the task by its current title (moni may have named it since,「可以」→ its summary).
   if (row.patrolTitle) row = {...row,title:row.patrolTitle};
   const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成|验收后被改过)$/.exec(row.title) : null;
@@ -293,6 +302,7 @@ function view(row: Row): ReminderView {
   return {
     // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".
     id: row.id, kind: row.kind, state: row.state,
+    ...(configChange && {configChange}),
     ...(row.patrolTitle ? {patrol:true as const} : {}),
     ...(row.reviewRequired ? { reviewRequired: true as const } : {}),
     title: row.kind === "RESULT" && row.taskRevision && row.currentRevision && row.currentRevision > row.taskRevision
@@ -360,6 +370,27 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
           AND r.user_id=$3 AND r.notification_id=n.id)
       ORDER BY n.created_at DESC, n.id DESC LIMIT $4`, [...owner, limit],
   )).rows;
+  const items = await reminderViews(tx,rows,unknown,limit);
+  const unread = Number((await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3
+      AND r.state<>'READ' AND ${reminderInChatSql}`, owner,
+  )).rows[0]!.n) + unknown.length;
+  return { items, unread };
+}
+
+// Fetch only the selected history page. Reading a receipt does not erase it,
+// and opening an older page must not generate new notices or ring the bell.
+export async function historyReminders(tx: StoreTransaction, ids: string[]) {
+  if (!ids.length) return new Map<string,ReminderView>();
+  const {organizationId,projectId,userId} = tx.scope;
+  const rows = (await tx.query<Row>(`SELECT ${COLUMNS} FROM ${FROM}
+    WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.id=ANY($4::uuid[])
+      AND r.kind IN ('NOTICE','RESULT','STALE')`,[organizationId,projectId,userId,ids])).rows;
+  const items = await reminderViews(tx,rows,[],ids.length);
+  return new Map(items.map(item => [item.id,item]));
+}
+
+async function reminderViews(tx: StoreTransaction, rows: Row[], unknown: Row[], limit: number) {
   // 定法 18 (roles review P1-8): a result, a recovery or a stale note told in the member's quiet hours is quiet like a
   // one-line notice (shown, never rung); an alert never is. A NOTICE keeps the mark it was written with.
   const { inQuietHours, settingValue } = await import("./settings.ts");
@@ -383,11 +414,7 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
   const byId = new Map(rows.map(r => [r.id, r]));
   // Liveliness v1: the owner's impact line on a check's newest failure, after the flywheel's file links (both kept).
   const items = await withImpact(tx, [...unknown, ...rows].map(r => byId.has(r.id) ? withFiles(view(r), r) : view(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit));
-  const unread = Number((await tx.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3
-      AND r.state<>'READ' AND ${reminderInChatSql}`, owner,
-  )).rows[0]!.n) + unknown.length;
-  return { items: await attachUpdates(tx, items), unread };
+  return attachUpdates(tx, items);
 }
 
 async function one(tx: StoreTransaction, id: string): Promise<ReminderView | undefined> {

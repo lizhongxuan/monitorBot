@@ -6,7 +6,7 @@ import { seedLocalFixture } from "../../monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
-import { appendAudit, insertSourceEvent } from "../../monitor/store/repositories.ts";
+import { appendAudit, getHealthSummary, insertSourceEvent } from "../../monitor/store/repositories.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("health recovery drilldown", () => {
@@ -45,6 +45,75 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("health recovery dril
     if (app) await app.close();
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); }
     finally { await database.close(); }
+  });
+
+  it("checks the live branch on its own schedule, keeps push freshness and excludes paused or private monitors", async () => {
+    await database.transaction(scope, async tx => {
+      await tx.query("SAVEPOINT checks");
+      const old = randomUUID(), live = randomUUID(), push = randomUUID(), collector = randomUUID();
+      await tx.query(`INSERT INTO capabilities(organization_id,project_id,id,name,source_type,source_ref,refresh_seconds,created_by,owner_user_id)
+        VALUES ($1,$2,$3,'旧分支','DATA_SOURCE','fixture://old',300,$6,NULL),
+               ($1,$2,$4,'当前分支','DATA_SOURCE','fixture://live',300,$6,NULL),
+               ($1,$2,$5,'直接推送','DATA_SOURCE','fixture://push',300,$6,NULL),
+               ($1,$2,gen_random_uuid(),'其他成员','DATA_SOURCE','fixture://private',300,'another','another')`,
+        [...tenant, old, live, push, scope.userId]);
+      for (const sourceId of [old, live, push]) {
+        await insertSourceEvent(tx, { sourceId, sourceEventId: randomUUID(), eventKey: randomUUID(), objectRef: "example", payload: {} });
+      }
+      await tx.query("UPDATE source_events SET received_at=now()-interval '2 days' WHERE source_id IN ($1,$2,$3)", [old, live, push]);
+      await tx.query(`INSERT INTO collectors(organization_id,project_id,id,name,source_type,created_by)
+        VALUES ($1,$2,$3,'分支监控','API',$4)`, [...tenant, collector, scope.userId]);
+      for (const [index, capabilityId] of [old, live].entries()) {
+        await tx.query(`INSERT INTO collector_versions(organization_id,project_id,id,collector_id,version,definition,cadence_seconds,review_status,created_by)
+          VALUES ($1,$2,gen_random_uuid(),$3,$4,$5,3600,'APPROVED',$6)`,
+          [...tenant, collector, index+1, JSON.stringify({ capabilityId }), scope.userId]);
+      }
+      await tx.query(`UPDATE collectors SET current_version=2,approved_version=2,running_version=2,status='ACTIVE',
+        updated_at=now()-interval '3 hours' WHERE id=$1`, [collector]);
+      await tx.query(`INSERT INTO collector_poll_cursors(organization_id,project_id,collector_id,collector_version,capability_id,source_fingerprint,last_success_at)
+        VALUES ($1,$2,$3,2,$4,repeat('a',64),now()-interval '25 minutes')`, [...tenant, collector, live]);
+      await tx.query(`INSERT INTO jobs(organization_id,project_id,id,kind,aggregate_type,aggregate_id,payload,available_at)
+        VALUES ($1,$2,gen_random_uuid(),'collector.poll','collector',$3,'{"collectorVersion":2}',now()+interval '35 minutes')`,
+        [...tenant, collector]);
+      const current = await getHealthSummary(tx);
+      expect(current.sourceChecks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "当前分支", state: "fresh", poll: true, collectorId: collector }),
+        expect.objectContaining({ name: "直接推送", state: "late", poll: false }),
+      ]));
+      expect(current.sourceChecks).not.toContainEqual(expect.objectContaining({ name: "旧分支" }));
+      expect(current.sourceChecks).not.toContainEqual(expect.objectContaining({ name: "其他成员" }));
+      await tx.query("UPDATE jobs SET available_at=now()-interval '5 minutes' WHERE aggregate_id=$1", [collector]);
+      await appendAudit(tx, { action:"collector.poll", objectType:"collector", objectId:collector, outcome:"FAILED",
+        details:{errorCode:"SOURCE_CREDENTIAL_INVALID"} });
+      const late = await getHealthSummary(tx);
+      expect(late.sourceChecks).toContainEqual(expect.objectContaining({name:"当前分支", state:"late"}));
+      expect(late.staleDataSources).toBe(Number(current.staleDataSources) + 1);
+      expect(late.currentInvalidSourceCredentials).toBe(Number(current.currentInvalidSourceCredentials) + 1);
+      await tx.query("UPDATE collectors SET status='PAUSED' WHERE id=$1", [collector]);
+      const paused = await getHealthSummary(tx);
+      expect(paused.sourceChecks).toContainEqual(expect.objectContaining({name:"当前分支", state:"paused", nextAt:null}));
+      expect(paused.activeDataSources).toBe(Number(current.activeDataSources) - 1);
+      expect(paused.staleDataSources).toBe(current.staleDataSources);
+      expect(paused.currentInvalidSourceCredentials).toBe(current.currentInvalidSourceCredentials);
+      // One collector can be shared by two independent requests.
+      await tx.query("UPDATE collectors SET status='ACTIVE' WHERE id=$1", [collector]);
+      for (const status of ["PAUSED", "ACTIVE"]) {
+        const request = randomUUID();
+        await tx.query(`INSERT INTO monitor_requests(organization_id,project_id,id,submitted_by,title,description)
+          VALUES ($1,$2,$3,$4,'共享检查','读取项目动态')`, [...tenant, request, scope.userId]);
+        await tx.query(`INSERT INTO monitor_strategies(organization_id,project_id,id,request_id,capability_id,collector_id,
+          mode,chosen_by,expected_latency_seconds,polls_per_day,model_calls_per_day,reason,status,created_by,updated_by)
+          VALUES ($1,$2,gen_random_uuid(),$3,$4,$5,'POLL','USER',3600,24,0,'共享检查',$6,$7,$7)`,
+          [...tenant, request, live, collector, status, scope.userId]);
+        const shared = await getHealthSummary(tx);
+        expect(shared.sourceChecks).toContainEqual(expect.objectContaining({
+          name:"当前分支", state:status === "ACTIVE" ? "late" : "paused",
+        }));
+        expect(shared.currentInvalidSourceCredentials).toBe(
+          status === "ACTIVE" ? late.currentInvalidSourceCredentials : paused.currentInvalidSourceCredentials);
+      }
+      await tx.query("ROLLBACK TO checks");
+    });
   });
 
   it("keeps due, future and future rate-limited jobs disjoint, paginates and tracks original IDs as timers expire", async () => {

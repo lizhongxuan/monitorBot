@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import Papa from "papaparse";
 import { describe, expect, it } from "vitest";
 import { utils, write } from "xlsx";
-import { localTableHeaders, mergeLocalTables, verifyLocalTables, type LocalTableFile } from "./local-tables.ts";
+import {
+  MAX_FILES,
+  localTableHeaders,
+  mergeLocalTables,
+  verifyLocalTables,
+  type LocalTableFile,
+} from "./local-tables.ts";
 
 const file = (name: string, data: string): LocalTableFile => ({ name, bytes: Buffer.from(data) });
 const header = ["客户编号", "下单时间", "更新时间"];
@@ -182,6 +188,61 @@ describe("local table merge and acceptance", () => {
       await expect(mergeLocalTables([bad, files[1]!], rule)).rejects.toThrow(/^(?!.*秘密).+/);
     await expect(mergeLocalTables(files, { ...rule, latestBy: rule.groupBy })).rejects.toThrow();
     await expect(mergeLocalTables(files, { ...rule, latestBy: "" })).rejects.toThrow();
-    await expect(mergeLocalTables(Array(9).fill(files[0]), rule)).rejects.toThrow();
+    await expect(mergeLocalTables(Array(MAX_FILES + 1).fill(files[0]), rule)).rejects.toThrow();
+  });
+
+  it("merges 10 and 32 tables while preserving string IDs, sourceFirst, whole-group review, and catching bad drafts", async () => {
+    expect(MAX_FILES).toBe(32);
+    const tenFiles: LocalTableFile[] = Array.from({ length: 10 }, (_, i) =>
+      file(
+        `门店${i + 1}.csv`,
+        [
+          "客户编号,更新时间,金额",
+          `007,10:${String(i).padStart(2, "0")},${100 + i}`,
+          `7,09:${String(i).padStart(2, "0")},${200 + i}`,
+          ...(i === 0 ? ["008,,300"] : i === 1 ? ["008,11:00,310"] : []),
+          ...(i === 2 ? ["009,12:00,400"] : i === 3 ? ["009,12:00,401"] : []),
+        ].join("\n"),
+      ),
+    );
+    expect(await localTableHeaders(tenFiles)).toHaveLength(10);
+    const merged10 = await mergeLocalTables(tenFiles, { ...rule, sourceFirst: true });
+    const rows10 = unpack(merged10.bytes);
+    expect(rows10[0]![0]).toBe("来源");
+    const kept10 = rows10.slice(1).filter((r) => r[5] === "合并结果");
+    expect(kept10.map((r) => [r[1], r[0], r[3]])).toEqual([
+      ["007", "门店10.csv", "109"],
+      ["7", "门店10.csv", "209"],
+    ]);
+    const review10 = rows10.slice(1).filter((r) => r[5] === "需要核对");
+    expect(review10.map((r) => r[1])).toEqual(["008", "008", "009", "009"]);
+    expect((await verifyLocalTables(tenFiles, { ...rule, sourceFirst: true }, merged10.bytes)).counts).toEqual({
+      inputRows: 24,
+      keptRows: 2,
+      reviewRows: 4,
+      reviewGroups: 2,
+      droppedRows: 18,
+    });
+    // Corrupt one cell in the draft and verify independent cell-by-cell verifier catches it.
+    const badDraft = structuredClone(rows10);
+    badDraft[1]![3] = "999";
+    await expect(
+      verifyLocalTables(tenFiles, { ...rule, sourceFirst: true }, Buffer.from(Papa.unparse(badDraft))),
+    ).rejects.toThrow();
+
+    // Verify 32 tables (exact MAX_FILES cap) succeed and verify cleanly.
+    const thirtyTwoFiles: LocalTableFile[] = Array.from({ length: 32 }, (_, i) =>
+      file(`店${String(i + 1).padStart(2, "0")}.csv`, `客户编号,更新时间\n007,10:${String(i).padStart(2, "0")}\n7,09:00`),
+    );
+    expect(await localTableHeaders(thirtyTwoFiles)).toHaveLength(32);
+    const merged32 = await mergeLocalTables(thirtyTwoFiles, rule);
+    const verified32 = await verifyLocalTables(thirtyTwoFiles, rule, merged32.bytes);
+    expect(verified32.counts).toEqual({
+      inputRows: 64,
+      keptRows: 2,
+      reviewRows: 0,
+      reviewGroups: 0,
+      droppedRows: 62,
+    });
   });
 });

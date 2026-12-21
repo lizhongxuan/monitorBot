@@ -72,8 +72,6 @@
   .mb-chat .mb-chat-head > .grow { gap: 5px; }
   .mb-workspace .mb-transcript { padding-inline: 14px; }
 }
-.mb-session-tools .session-records summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 8px 7px; }
-.mb-session-tools .session-records[open] { display: grid; gap: 2px; }
 .mb-chat-head .rail-toggle[data-unread] { position: relative; }
 .mb-chat-head .rail-toggle[data-unread]::after {
   content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px;
@@ -189,31 +187,28 @@
 .review-record .source-body { display: grid; gap: 6px; }
 .review-record .review-answer { color: var(--ink); }
 @media (min-width: 720px) { .mb-stream > .review-record { margin-left: 36px; } }
-.activity-log{margin:4px 0 12px;min-width:0}
-.activity-log h4{display:flex;align-items:center;gap:12px;margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
-.activity-log h4:after{content:"";height:1px;background:var(--edge);flex:1}
-.mb-chat .activity-log .activity-line{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr) auto;column-gap:9px;align-items:start;padding:9px 0;color:var(--muted);font-size:13px;line-height:1.65;white-space:normal;overflow-wrap:anywhere}
-.activity-line>svg{width:16px;height:16px;margin-top:3px;color:var(--muted)}
-.activity-line[data-kind=alert]>svg{color:var(--t-red)}
-.activity-line[data-kind=restored]>svg{color:var(--t-green)}
-/* Liveliness v1: a local check's failure is called 异常; this member's own line under it reads as plain text. */
-.activity-line .mb-problem{display:inline-block;margin-right:6px;padding:0 6px;border:1px solid var(--t-red);border-radius:6px;color:var(--t-red);font-size:11.5px;font-weight:600;line-height:1.5}
-.activity-line .mb-impact{margin:2px 0 0;color:var(--text)}
+/* Conversation receipts use the same alignment, type and toolbar as replies. */
+.mb-stream .activity-line { overflow-wrap: anywhere; }
+.mb-stream .activity-line strong { font-weight: inherit; color: inherit; }
+.mb-stream .activity-line strong a { color: inherit; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px; }
+.mb-stream .activity-line strong a:is(:hover,:focus-visible) { color: var(--accent); text-decoration-color: currentColor; }
+.mb-stream .activity-line[data-kind=alert] .mb-bot { color: var(--t-red); background: color-mix(in srgb,var(--t-red) 10%,transparent); }
+.mb-stream .activity-line[data-kind=alert] strong { font-weight: 600; }
+.activity-line .mb-problem { display: inline; color: var(--t-red); margin-right: .5em; }
+.activity-line .mb-impact { color: var(--text); }
+.activity-line p { white-space: pre-wrap; margin: 3px 0 0; }
+.activity-line small { display:block; color:var(--muted); }
+.activity-line a.mb-result-file { display: inline-block; margin: 4px 12px 0 0; color: var(--accent); font-weight: 500; }
+.activity-line[data-kind=update] code { margin-inline-start: .6em; color: var(--muted); font-size: 13px; }
+/* Count the indicator in the reply's intrinsic width so it never displaces the last words. */
+.mb-stream .mb-reply > div:has(> .lookup-running) { display: flex; align-items: flex-start; gap: 10px; }
+.mb-stream .lookup-running + .mb-markdown { min-width: 0; }
+.mb-stream .lookup-running { order: 1; flex: none; margin-top: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+@media (prefers-reduced-motion:no-preference) {
+  .lookup-running { animation: lookup-pulse 1.4s ease-in-out infinite alternate; }
+  @keyframes lookup-pulse { to { opacity: .35; } }
+}
 .task-follow{margin:2px 0 0;color:var(--muted);font-size:13px;line-height:1.6}
-.activity-line>time{font-size:12px;font-variant-numeric:tabular-nums;line-height:22px;color:var(--muted)}
-.activity-line .message-tools{position:absolute;top:6px;bottom:auto;left:auto;right:0;background:var(--sheet);border-radius:6px}
-.activity-line:is(:hover,:focus-within)>time{visibility:hidden}
-@media(hover:none),(max-width:540px){.activity-line .message-tools{grid-column:2/-1;position:static;justify-self:start}.activity-line:is(:hover,:focus-within)>time{visibility:visible}}
-@media(max-width:540px) and (hover:hover){.activity-line .message-tools{margin-bottom:-20px;z-index:1}.activity-line:is(:hover,:focus-within) .message-tools{margin-bottom:0}}
-
-.mb-stream .activity-log + .activity-log { margin-top: -30px; }
-.mb-stream .activity-log + .activity-log:has(h4) { margin-top: 0; }
-.mb-chat .activity-log .activity-line { border: 0; box-shadow: none; border-radius: 0; background: none; margin: 0; }
-.activity-line > div { min-width: 0; }
-.mb-chat .mb-chat-notice strong { display: block; font-size: 14px; font-weight: 500; }
-.mb-chat .mb-chat-notice .source-body p { margin: 0; }
-.mb-chat .mb-chat-notice strong a { color: inherit; text-decoration: none; }
-.mb-chat .mb-chat-notice strong a:is(:hover,:focus-visible) { color: var(--accent); text-decoration: underline; }
 .chat-feedback { width: min(100%,730px); margin: 0 auto; font-size: 14px; overflow-wrap: anywhere; }
 .chat-feedback:empty { display: none; }
 .chat-feedback > * { margin-top: 12px; }
@@ -225,22 +220,11 @@
 .chat-feedback .text-link { display: inline-flex; align-items: center; min-height: 32px; padding-inline: 6px; color: var(--accent); }
 .mb-mine details.mb-receipt { font-size: 12px; color: var(--muted); white-space: normal; }
 .mb-mine details.mb-receipt summary { width: fit-content; min-height: 24px; cursor: pointer; line-height: 24px; }
-.activity-line > div > a, .activity-line strong { color: var(--ink); font-weight: 550; text-decoration: none; }
-.activity-line a:hover, .activity-line a:focus-visible { color: var(--accent); text-decoration: underline; }
-.activity-line p { white-space: pre-wrap; margin: 3px 0 0; }
-.activity-line > div > a.mb-result-file { display: inline-block; margin: 4px 12px 0 0; color: var(--accent); font-weight: 500; }
-.activity-line small { display: block; }
-.mb-chat .activity-line[data-kind=update] > div > strong { display: inline; font-weight: 500; }
-.activity-line[data-kind=update] > div > code { margin-inline-start: .65em; color: var(--muted); font-size: 12px; }
 .mb-chat .activity-line .commit-history .source-body { padding: 2px 10px; max-width: 240px; }
 .commit-history .source-body > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; }
 .commit-history .source-body a { padding-block: 7px; }
 .activity-line details summary { cursor: pointer; font-size: 12px; }
 .mb-reminder-failed, .mb-reminder-more { color: var(--muted); font-size: 13px; }
-.mb-chat .activity-line:hover .message-tools, .mb-chat .activity-line:focus-within .message-tools { opacity: 1; pointer-events: auto; }
-@media (hover:hover) {
-  .mb-chat .activity-line:not(:hover):not(:focus-within) .message-tools { opacity: 0; pointer-events: none; }
-}
 
 /* Same disclosure for original wording, tool data and failure details on every page. */
 details.source-details { min-width: 0; white-space: normal; }

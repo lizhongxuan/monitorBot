@@ -14,8 +14,9 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
 import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, briefView, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
+import { batchLabel, briefView, failedTaskIds, failedTasksAt, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
+import { dailyScheduleText } from "./task-contract";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
 import { AcceptanceBlock, ReviewRecord, TokensBlock } from "./TaskControls";
 import { SubBotRecord } from "./SubBotRecord";
@@ -255,8 +256,11 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
 function moreFacts(task: TaskView, row: SubRow): [string, ReactNode][] {
   const m = task.monitor;
   return [
-    ...(m ? [["监控", m.dailyAt ? "每天 "+m.dailyAt+"（北京时间）发送提交简报" : `每 ${m.everyMinutes} 分钟检查一次`], ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "没过"}` : "还没检查"],
-      ...(m.nextAt ? [["下次检查", clock(m.nextAt)]] : [])] as [string, string][] : []),
+    ...(m ? [[m.dailyAt ? "定时任务" : "监控", m.dailyAt ? dailyScheduleText(m) : `每 ${m.everyMinutes} 分钟检查一次`],
+      [m.dailyAt ? "上次执行" : "最近检查", m.dailyAt
+        ? (m.lastRunAt ? clock(m.lastRunAt)+" · "+(m.lastOk ? "已送达" : "未成功") : "还没执行")
+        : (m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "没过"}` : "还没检查")],
+      ...(m.nextAt ? [[m.dailyAt ? "下次执行" : "下次检查", clock(m.nextAt)]] : [])] as [string, string][] : []),
     ...(row.receipt ? [["编号", <code key="receipt">{row.receipt}</code>]] as [string, ReactNode][] : []),
     ...(row.folder ? [["文件夹", <code key="f">{row.folder}</code>]] as [string, ReactNode][] : []),
     ...(task.revision > 1 ? [["需求版本", `第 ${task.revision} 版`]] as [string, string][] : []),
@@ -277,7 +281,8 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
   controls: (task: TaskView) => { button: ReactNode; feedback: ReactNode };
 }) {
   const [q, setQ] = useState("");
-  const [stage, setStage] = useState("");
+  const [failureWindow, setFailureWindow] = useState(() => failedTasksAt(location.hash));
+  const [stage, setStage] = useState(failureWindow == null ? "" : "failed");
   const [recordOf, setRecordOf] = useState<{ id: string; name: string; duty: string }>();
   const [picked, setPicked] = useState<string | undefined>(() => hashTask(location.hash));
   const [workId, setWorkId] = useState<string | undefined>(() => hashWork(location.hash));
@@ -294,7 +299,10 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
       if (!location.hash.startsWith("#tasks")) return;
       setPicked(t);
       setWorkId(hashWork(location.hash));
-      if (t) { setStage(""); setQ(""); }
+      const at = failedTasksAt(location.hash);
+      setFailureWindow(at);
+      if (at != null) { setStage("failed"); setQ(""); }
+      else if (t || location.hash === "#tasks") { setStage(""); setQ(""); }
       const g = hashGroup(location.hash);
       if (g) {
         requestAnimationFrame(() => list.current?.querySelector(`[data-group="${g}"]`)?.scrollIntoView({ block: "start" }));
@@ -305,10 +313,16 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
     return () => window.removeEventListener("hashchange", read);
   }, [data.loaded]);
   const rows = taskRows(data.taskEntries, pending?.items);
-  const entries = rows.filter(r => (!stage || rowMeta(r).group === stage) && matchRow(r, q));
+  const failures = stage === "failed" && failureWindow != null ? failedTaskIds(data.tasks, failureWindow) : null;
+  const entries = rows.filter(r => (failures ? failures.has(r.taskId!) : !stage || rowMeta(r).group === stage) && matchRow(r, q));
+  const onlyFailure = failures && entries.length === 1 && !q ? entries[0]?.taskId : null;
+  useEffect(() => {
+    if (data.loaded && onlyFailure && failedTasksAt(location.hash) != null) setPicked(onlyFailure);
+  }, [data.loaded, onlyFailure]);
   const filtering = !!(stage || q.trim());
   function filterBy(text:string, group:string) {
     setStage(group);
+    if (group !== "failed") setFailureWindow(null);
     setQ(text);
     setPicked(undefined);
     setWorkId(undefined);
@@ -318,6 +332,21 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
   // A deep link must never fall through to a different task while it loads.
   const row = picked ? rows.find(r => r.taskId === picked) : phone ? undefined : entries[0];
   const task = row?.taskId ? data.tasks.find(t => t.id === row.taskId) : undefined;
+  // Old bookmarks and reminder links used the task route for daily monitors.
+  // Resolve only a missing, explicitly linked id. Never select another row.
+  const legacyId=picked && !row && data.loaded && !data.warning && hashTask(location.hash)===picked ? picked : undefined;
+  const [checked,setChecked]=useState<string>();
+  useEffect(()=>{
+    if (!legacyId) {setChecked(undefined);return;}
+    const controller=new AbortController();
+    const {signal}=controller;
+    void taskApi.schedules({signal}).then(({items})=>{
+      if (!signal.aborted && hashTask(location.hash)===legacyId && items.some(s=>s.id===legacyId)) {
+        location.replace("#monitors/rules/"+legacyId);
+      } else if (!signal.aborted) setChecked(legacyId);
+    }).catch(()=>{if (!signal.aborted) setChecked(legacyId);});
+    return ()=>controller.abort();
+  },[legacyId]);
   // Keep the task being read stable when another task moves to the top on a poll.
   useEffect(() => {
     if (!picked && row?.taskId && data.loaded && !filtering) setPicked(row.taskId);
@@ -402,6 +431,7 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
         <select className="task-stage" aria-label="筛选任务阶段" value={stage} onChange={e=>filterBy(q,e.target.value)}>
           <option value="">全部阶段</option><option value="ask">待回复</option><option value="run">进行中</option>
           <option value="pause">暂停或中断</option><option value="done">已结束</option>
+          {failureWindow != null && <option value="failed">近 24 小时失败</option>}
         </select>
       </>} />
       {data.warning && <p className="ux-warning" role="alert">任务列表可能不完整。<button className="text-link" onClick={data.reload}>重新读取</button></p>}
@@ -438,7 +468,8 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
           </>}
         </div>
         {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={() => { setRecordOf(undefined); showSession(); }} />}
-      </> : missing ? <div className="ux-start" role="status"><h2>列表中找不到这件任务</h2>
+      </> : legacyId && checked!==legacyId ? <p className="task-empty" role="status">正在读取…</p>
+        : missing ? <div className="ux-start" role="status"><h2>列表中找不到这件任务</h2>
         <p>任务可能已移出当前列表，或链接已失效。</p>
         <button className="text-link" onClick={back}>返回任务列表</button></div>
         : <p className="task-empty" role="status">{!data.loaded ? "正在读取任务…" : data.warning ? "任务暂时无法更新" : entries.length ? "选一个任务看详情" : "调整左侧筛选条件后可查看详情"}</p>}

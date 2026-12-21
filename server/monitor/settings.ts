@@ -7,6 +7,7 @@
 // limit opens moni's own card (budget.raise, 定法 16), and a check cadence past what the source keeps fresh opens an
 // alert.criteria.change card (D4). Every change is a row in monitor_setting_changes, which 「我的设置」 shows and the
 // D5 revoke card lists (定法 15: only an object's last change).
+import { CADENCE, CADENCE_MIN, CADENCE_MAX, effectiveCollectorCadence } from "./poll-status.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
@@ -58,8 +59,7 @@ export const SETTINGS: Readonly<Record<SettingKey, SettingDef>> = Object.freeze(
     fallback: env => int(env, "MONITOR_TRIAGE_PER_RULE_DAY", 5, 0, 20), show: v => `${v} 次`, zero: "细查 0 次：规则判不了的都会直接转给你看" },
 });
 export const SETTING_KEYS = Object.keys(SETTINGS) as SettingKey[];
-export const CADENCE = "monitor.cadence_seconds:";
-export const CADENCE_MIN = 10, CADENCE_MAX = 86_400;
+export { CADENCE, CADENCE_MIN, CADENCE_MAX, effectiveCollectorCadence } from "./poll-status.ts";
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -193,11 +193,6 @@ export async function collectorCadence(tx: StoreTransaction, collectorId: string
   return effectiveCollectorCadence(versionCadence, r?.value);
 }
 
-export function effectiveCollectorCadence(versionCadence: number, override: unknown): number {
-  const n = Number(override);
-  return Number.isSafeInteger(n) && n >= CADENCE_MIN && n <= CADENCE_MAX ? n : Math.max(CADENCE_MIN, Math.min(CADENCE_MAX, versionCadence || 60));
-}
-
 // ----- the change itself -----
 
 export interface ChangeRecord { objectType: "setting" | "plugin" | "tool"; objectKey: string; what: string; before: unknown; after: unknown;
@@ -225,7 +220,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 
 /** Write the value (keeps the one before it), record the change and tell it in one line. */
 async function apply(tx: StoreTransaction, key: string, name: string, show: (v: SettingValue) => string, before: SettingValue, after: SettingValue,
-  by: ChangedBy, said: string | null): Promise<ChangeOutcome & { kind: "applied" }> {
+  by: ChangedBy, said: string | null, receipt?: { title: string; detail: string }): Promise<ChangeOutcome & { kind: "applied" }> {
   const prior = await row(tx, key);
   await tx.query(`INSERT INTO monitor_settings (organization_id,project_id,user_id,key,value,previous_value,changed_by,source_words)
       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8)
@@ -236,9 +231,9 @@ async function apply(tx: StoreTransaction, key: string, name: string, show: (v: 
   const changeId = await recordChange(tx, { objectType: "setting", objectKey: key, what, before, after, by, words: said });
   await appendAudit(tx, { action: "setting.changed", objectType: "setting", objectId: key, outcome: "SUCCEEDED", details: { before, after, by, changeId } });
   const { tellNotice } = await import("./notice-reminders.ts");
-  await tellNotice(tx, { event: "SETTING_CHANGED", target: { type: "setting", id: key, name: `${name}改成${show(after)}` }, version: changeId,
-    detail: by === "agreed" ? "你同意的。" : said ? `按你的原话「${said}」改的。` : "" });
-  return { kind: "applied", what, changeId, notice: `已改：${what}。` };
+  await tellNotice(tx, { event: "SETTING_CHANGED", target: { type: "setting", id: key, name: receipt?.title ?? `${name}改成${show(after)}` }, version: changeId,
+    detail: receipt?.detail ?? (by === "agreed" ? "你同意的。" : said ? `按你的原话「${said}」改的。` : "") });
+  return { kind: "applied", what, changeId, notice: receipt?.title ?? `已改：${what}。` };
 }
 
 /**
@@ -323,7 +318,8 @@ async function changeCadence(tx: StoreTransaction, input: { value: unknown; by: 
   }
   // D8: the change is a new collector version (written first: a refusal there leaves the setting untouched).
   await cadenceVersion(tx, m.id, v);
-  const out = await apply(tx, key, name, x => minutes(Number(x)), m.cadence, v, input.by, input.words ?? null);
+  const out = await apply(tx, key, name, x => minutes(Number(x)), m.cadence, v, input.by, input.words ?? null,
+    { title: `「${m.name}」已改为${minutes(v)}检查一次。`, detail: `之前${minutes(m.cadence)}检查一次。` });
   return pick.said ? { ...out, notice: `把「${m.name}」改成${minutes(v)}查一次。` } : out;
 }
 

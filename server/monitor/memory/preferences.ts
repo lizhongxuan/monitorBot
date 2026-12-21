@@ -162,31 +162,20 @@ function pageStranger(raw: string): boolean {
 /** How the planner reads a contact in an item (fifth round): only 自己 lets one be kept. */
 export const CONTACT_READINGS = ["自己", "别人", "无"] as const;
 export type ContactReading = typeof CONTACT_READINGS[number];
-// Not a standing wish (the owner's words only): a guess, a question, this one time.
-const GUESS = /假如|假设|如果我是|要是我是|假装|比如说?我是|万一我是/;
-const QUESTION_END = /[?？]\s*$|[吗呢][。!！~\s]*$/;
-const POLITE_END = /(?:好吗|行吗|可以吗|好不好|行不行|可不可以|成吗)[?？。!！~\s]*$/;
-const STANDING = /记住|记得|记下|记着|叫我|称呼我|喊我|称我|以后|今后|往后|从今|开始|每次|一直|一律|总是|永远|别再|不要再|不再|都|我不吃|我叫(?!什么)|我姓|我在?关注/;
-const ASKS = /什么|谁|哪|几[个次条]|多少/;
-const ONCE = /这次|这一次|本次|这回|这一回|今天|今晚|明天|刚才|这份/;
-const LASTING = /以后|今后|往后|每次|一直|一律|从今|开始|总是|永远|都/;
 
 /**
- * The do-not-remember list over one item; the owner's words (quote) also decide a guess, a question and a one-off.
+ * Structural safety, secret, contact and privacy guards over one item.
+ * Dialog intent (whether a turn is a hypothetical, question, or one-off ask) belongs to the model, not regex rules.
  * Contacts: said in chat (a quote), an item whose topic or value has a contact's shape is kept only when the planner read
  * it as the owner's own (contact 自己); on the settings page (no quote) by pageStranger. tag: the planner's private reading
  * (D6); under B one of the three kinds is refused and, untagged, the backstop's words; under A nothing is refused for
- * being private here (remember() decides what is kept, marked private).
+ * being private here (remember() decides via explicitKeep).
  */
 export function refusalOf(topic: string, value: string, quote = "", _onPage = false, tag?: Sensitivity, contact?: ContactReading): Refusal | undefined {
   const all = [topic, value, quote].join("\n");
   if (SECRET.test(all) || secretNumber(all)) return "secret";
   if (quote ? contactShapes(`${topic} ${value}`).length > 0 && contact !== "自己" : pageStranger(`${topic}：${value}`)) return "contact";
   if (PRIVATE_ITEMS === "refuse" && (tag ? tag !== "无" : privateWords(topic, value + " " + quote))) return "private";
-  if (!quote) return undefined;
-  if (GUESS.test(quote)) return "guess";
-  if (QUESTION_END.test(quote) && !POLITE_END.test(quote) && (!STANDING.test(quote) || ASKS.test(quote))) return "question";
-  if (ONCE.test(quote) && !LASTING.test(quote)) return "once";
   return undefined;
 }
 
@@ -305,12 +294,12 @@ export async function updatePreference(tx: StoreTransaction, id: string, patch: 
   if (kind === "name" && current.kind !== "name" && (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active'
       AND kind='name'`, owner(tx))).rowCount) fail(409, "已经有称呼了，改称呼那一行就行。");
   // D5: keep the value before this change so "不对" can put it back. The page's edit is not the owner's said words.
-  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,use=$8,kind=$9,updated_at=clock_timestamp(),
+  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,use=$8,kind=$9,sensitive=sensitive OR $10,updated_at=clock_timestamp(),
       previous_value=CASE WHEN value IS DISTINCT FROM $6 THEN value ELSE previous_value END,
       previous_quote=CASE WHEN value IS DISTINCT FROM $6 THEN quote ELSE previous_quote END,
       quote=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE quote END, chat_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE chat_id END,
       turn_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE turn_id END, source=CASE WHEN value IS DISTINCT FROM $6 THEN 'settings' ELSE source END
-    WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), id, topic, kind === "name" ? nameOf(value) : value, project, use, kind])).rows[0]!;
+    WHERE ${scoped} AND id=$4 RETURNING *`, [...owner(tx), id, topic, kind === "name" ? nameOf(value) : value, project, use, kind, isPrivate(topic,value)])).rows[0]!;
   await appendAudit(tx, { action: "memory.preference.updated", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { kind: row.kind, project } });
   return view(row);
 }

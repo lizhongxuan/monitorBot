@@ -17,10 +17,6 @@ import type { Check, CheckFile, SubBotSpec } from "./spec.ts";
 // driven, and is switched in only inside one short transaction that checks it was made against the version and epoch
 // still in service. Every change of the active version counts the epoch up (migration 087 trigger), rollbacks included,
 // so a late sibling or a candidate from before a rollback can never come back into service.
-//
-// Not wired yet (round 2, see reports/flywheel-v4/B-handover.md): runner.driveVersion freezes with freezeSuite, runs
-// only runnable cases, records refused ones with recordCaseNotRun, and switches with activate; runner.rollback calls
-// rollbackTo; runner.assign snapshots with snapshotInputsChecked.
 
 /** Bump when the selection below changes: a list frozen under another policy is never mixed with this one. */
 // 2 (B2): historical cases are required only when replacing a version in service; a made-up equivalent covers its real sample.
@@ -485,11 +481,22 @@ export async function activate(tx: StoreTransaction, botId: string, v: number, o
  * Roll back (design 7.5 step 6): point new tasks at an earlier kept version. The epoch counts up like any switch, so
  * a candidate made before (even one based on the version rolled back to) can never come in later; all of them expire.
  */
-export async function rollbackTo(tx: StoreTransaction, botId: string, to: number): Promise<{ from: number | null; to: number; epoch: number; expired: number[] }> {
+export async function rollbackTo(
+  tx: StoreTransaction,
+  botId: string,
+  to: number,
+  opts: { allowWidening?: boolean } = {},
+): Promise<{ from: number | null; to: number; epoch: number; expired: number[] }> {
   const bot = (await tx.query<BotLock>(`SELECT status,active_version,activation_epoch FROM monitor_managed_bots WHERE id=$1 FOR UPDATE`, [botId])).rows[0];
-  const target = (await tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2 FOR UPDATE`, [botId, to])).rows[0];
+  const target = (await tx.query<{ status: string; spec: SubBotSpec }>(`SELECT status,spec FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2 FOR UPDATE`, [botId, to])).rows[0];
   if (!bot || !target || !["RETIRED", "ACTIVE"].includes(target.status)) throw Object.assign(new Error("只能回退到仍保留的已验证版本。"), { statusCode: 409 });
   if (bot.active_version === to) return { from: to, to, epoch: Number(bot.activation_epoch), expired: [] };
+  if (bot.active_version && !opts.allowWidening) {
+    const current = (await tx.query<{ spec: SubBotSpec }>(`SELECT spec FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, bot.active_version])).rows[0];
+    // Never silently restore wider tools or folder permissions when rolling back.
+    if (current?.spec && target.spec && widens(current.spec, target.spec))
+      throw Object.assign(new Error("目标版本比当前版本权限更宽（工具或目录），不能直接回退，需主人确认。"), { statusCode: 409 });
+  }
   await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`,
     [botId, bot.active_version]);
   await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp(),retired_at=NULL WHERE managed_bot_id=$1 AND version=$2`, [botId, to]);

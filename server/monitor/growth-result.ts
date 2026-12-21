@@ -1,4 +1,35 @@
 // Only this projection crosses into the workbench. No task text, paths, identifiers or model replies.
+export type GrowthScenarioKey =
+  | "personal_memory"
+  | "message_triage"
+  | "expert_judgment"
+  | "execution_acceptance"
+  | "proactive_coordination";
+
+export type ScenarioMetrics = {
+  passed: number;
+  total: number;
+  undecided?: number;
+};
+
+export type ScenarioView = {
+  label: string;
+  before: string | null;
+  after: string;
+  current: ScenarioMetrics;
+  previous: ScenarioMetrics | null;
+};
+
+const SCENARIO_LABELS: Record<GrowthScenarioKey, string> = {
+  personal_memory: "个人记忆",
+  message_triage: "消息分流",
+  expert_judgment: "专业判断",
+  execution_acceptance: "执行验收",
+  proactive_coordination: "主动推进",
+};
+
+const SCENARIO_KEYS = Object.keys(SCENARIO_LABELS) as GrowthScenarioKey[];
+
 export type GrowthSample = {
   at: number;
   protocol: string;
@@ -7,6 +38,7 @@ export type GrowthSample = {
   undecided: number;
   first: number;
   delivered: number;
+  scenarios?: Partial<Record<GrowthScenarioKey, ScenarioMetrics>>;
 };
 export type GrowthStatus = "waiting" | "running" | "ready" | "failed" | "unavailable" | "budget" | "paused";
 export type GrowthView = {
@@ -16,10 +48,24 @@ export type GrowthView = {
   current: number | null;
   next: number | null;
   rows: { label: string; before: string | null; after: string }[];
+  scenarios?: Partial<Record<GrowthScenarioKey, ScenarioView>>;
 };
 
 export const WEEK = 7 * 24 * 3600_000;
 const integer = (n: unknown, max: number) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= max;
+function validScenarios(scenarios: GrowthSample["scenarios"]): boolean {
+  if (scenarios === undefined) return true;
+  if (!scenarios || typeof scenarios !== "object" || Array.isArray(scenarios)) return false;
+  for (const [key, m] of Object.entries(scenarios)) {
+    if (!(key in SCENARIO_LABELS)) return false;
+    if (m === undefined) continue;
+    if (!m || typeof m !== "object") return false;
+    if (!integer(m.total, 10_000) || !integer(m.passed, m.total)) return false;
+    if (m.undecided !== undefined && !integer(m.undecided, m.total - m.passed)) return false;
+  }
+  return true;
+}
+
 export function validSample(s: GrowthSample): boolean {
   return (
     !!s &&
@@ -30,7 +76,8 @@ export function validSample(s: GrowthSample): boolean {
     integer(s.undecided, 12 - s.writing) &&
     integer(s.first, 24) &&
     integer(s.delivered, 24) &&
-    s.delivered >= s.first
+    s.delivered >= s.first &&
+    validScenarios(s.scenarios)
   );
 }
 
@@ -90,5 +137,32 @@ export function growthView(
               ? "比上次有进步"
               : "和上次持平";
   }
-  return { status, next, title, previous: prev?.at ?? null, current: current.at, rows };
+  const formatScenario = (m: ScenarioMetrics) =>
+    m.passed + "/" + m.total + (m.undecided ? "（" + m.undecided + " 次未定）" : "");
+  let scenarios: GrowthView["scenarios"];
+  if (current.scenarios) {
+    const built: Partial<Record<GrowthScenarioKey, ScenarioView>> = {};
+    for (const key of SCENARIO_KEYS) {
+      const cur = current.scenarios[key];
+      if (!cur) continue;
+      const before = prev?.scenarios?.[key] ?? null;
+      built[key] = {
+        label: SCENARIO_LABELS[key],
+        before: before ? formatScenario(before) : null,
+        after: formatScenario(cur),
+        current: cur,
+        previous: before,
+      };
+    }
+    if (Object.keys(built).length > 0) scenarios = built;
+  }
+  return {
+    status,
+    next,
+    title,
+    previous: prev?.at ?? null,
+    current: current.at,
+    rows,
+    ...(scenarios ? { scenarios } : {}),
+  };
 }

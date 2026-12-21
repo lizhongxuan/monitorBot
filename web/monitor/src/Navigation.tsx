@@ -25,6 +25,7 @@ export function locationView(): Destination {
 export const isDesk = (view: Destination) => view==="todo" || view==="events";
 export const isHealth = (view: Destination) => ["health","notifications","audit","overview"].includes(view);
 const lines = {
+  watchBranch:"M6 9v6M8.5 17c5-1 9.5-2 9.5-8M8.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M8.5 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M20.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
   risk:"M10 4a2.3 2.3 0 0 1 4 0l8 14a2 2 0 0 1-2 3H4a2 2 0 0 1-2-3zM12 9v4m0 3v.2",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
   tasks:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",

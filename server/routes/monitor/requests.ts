@@ -240,6 +240,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     }, async () => {
       const current = await getMonitorRequest(tx, request.params.id);
       if (!current) return { status: 404, body: errorBody("NOT_FOUND", "需求不存在或不可见") };
+      if (current.status === "CLOSED") return { status:409, body:errorBody("REQUEST_CLOSED","这项监控已删除。") };
       if (current.status === "TRIAGED" && current.trialStatus && current.trialStatus !== "FAILED") {
         return { status: 409, body: errorBody("TRIAL_EXISTS", "已有试跑记录，请刷新查看进度。") };
       }

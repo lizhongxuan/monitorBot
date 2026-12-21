@@ -5,6 +5,15 @@ const isTable = (file: {name:string}) => /\.(csv|tsv|xlsx|json)$/i.test(file.nam
 export const canAddTable = (current: ChatAttachment[]) => current.length < 8 &&
   current.every(file => !file.savedId && !file.versionId && isTable(file));
 
+export function safeBase64ByteLength(data: string): number {
+  if (!data) return 0;
+  try {
+    return atob(data).length;
+  } catch {
+    return Math.ceil((data.length * 3) / 4);
+  }
+}
+
 export async function prepareAttachments(files: File[], current: ChatAttachment[], main: boolean) {
   const count = current.length + files.length;
   if (!files.length) throw new Error("请选择要附加的文件。");
@@ -13,7 +22,7 @@ export async function prepareAttachments(files: File[], current: ChatAttachment[
     if (count > 8) throw new Error("一条消息最多附加 8 个文件。原草稿已保留。");
     if (!canAddTable(current) || !files.every(isTable))
       throw new Error("多选只支持 CSV、TSV、XLSX 和 JSON。其他格式请一次附加一个。");
-    const existing = current.reduce((sum,file) => sum + atob(file.data).length, 0);
+    const existing = current.reduce((sum,file) => sum + safeBase64ByteLength(file.data), 0);
     if (files.some(file => !file.size) || files.reduce((sum,file) => sum + file.size, existing) > maxBytes)
       throw new Error("请选择非空文件，合计不超过 8 MB。原草稿已保留。");
   }

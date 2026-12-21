@@ -2,9 +2,23 @@ import { observeMerge } from "./merge-demo.ts";
 import { createHash } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { storeAttachment } from "./conversation-files.ts";
-import { localTableHeaders, mergeLocalTables, verifyLocalTables, type LocalTableFile } from "./local-tables.ts";
+import {
+  MAX_FILES,
+  localTableHeaders,
+  mergeLocalTables,
+  verifyLocalTables,
+  type LocalTableFile,
+  type LocalTableRule,
+} from "./local-tables.ts";
 import { compareLocalQuotes, verifyLocalComparison, type ComparisonSnapshot } from "./local-comparison.ts";
-import { identifyDirectory, readApprovedDirectory, type ApprovedDirectory } from "./local-directory.ts";
+import {
+  identifyDirectory,
+  readApprovedDirectory,
+  readApprovedCollectionDirectory,
+  type ApprovedDirectory,
+  type ApprovedCollectionSnapshot,
+} from "./local-directory.ts";
+import { reconcileCollection, type CollectionRoster } from "./local-collection.ts";
 import type { LocalChoice, LocalOperation } from "../routes/monitor/local-intent.ts";
 import type {
   LocalDeliveryView,
@@ -21,6 +35,7 @@ const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode });
 }
+const MAX_REWORK_RETRIES = 3;
 type Plan = Exclude<LocalOperation, { method: "stop" }>;
 type Case = {
   id: string;
@@ -41,6 +56,12 @@ type Case = {
   checked_at: Date | null;
   reminded_at: Date | null;
   problem: string | null;
+  roster: CollectionRoster | null;
+  collection_state: Record<string, unknown> | null;
+  deadline_plan: Record<string, unknown> | null;
+  read_retry_count: number;
+  rework_retry_count: number;
+  last_failure_digest: string | null;
 };
 export type LocalRef = { id: string; generation: number; quotedVersion?: number };
 export async function localQuote(
@@ -64,13 +85,15 @@ export async function acceptLocalInputs(
   chat: string,
   turn: string,
   files: NonNullable<SendChatBody["attachments"]>,
+  opts?: { directoryBacked?: boolean },
 ) {
+  const minFiles = opts?.directoryBacked ? 0 : 2;
   if (
-    files.length < 2 ||
-    files.length > 8 ||
+    files.length < minFiles ||
+    files.length > MAX_FILES ||
     files.reduce((n, f) => n + Buffer.byteLength(f.data, "base64"), 0) > 8 * 1024 * 1024
   )
-    fail(400, "请选择 2 到 8 份文件，合计不超过 8 MB。");
+    fail(400, `请选择 ${minFiles} 到 ${MAX_FILES} 份文件，合计不超过 8 MB。`);
   const ids: string[] = [];
   for (const file of files) {
     if (
@@ -156,11 +179,20 @@ async function log(
   tx: StoreTransaction,
   c: Case,
   kind: string,
-  fields: { at: Date; slot?: Date; file?: string; turn?: string; notice?: string; evidence?: unknown },
-) {
-  await tx.query(
-    `INSERT INTO monitor_local_events(organization_id,project_id,user_id,case_id,revision,kind,at,slot_at,file_id,turn_id,notice,evidence)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+  fields: {
+    at: Date;
+    slot?: Date;
+    file?: string;
+    turn?: string;
+    notice?: string;
+    evidence?: unknown;
+    decisionKey?: string;
+    displayState?: "pending" | "displayed" | "failed";
+  },
+): Promise<string> {
+  const res = await tx.query<{ id: string }>(
+    `INSERT INTO monitor_local_events(organization_id,project_id,user_id,case_id,revision,kind,at,slot_at,file_id,turn_id,notice,evidence,decision_key,display_state)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
     [
       ...owner(tx),
       c.id,
@@ -172,8 +204,11 @@ async function log(
       fields.turn ?? null,
       fields.notice ?? null,
       fields.evidence ?? {},
+      fields.decisionKey ?? null,
+      fields.displayState ?? "displayed",
     ],
   );
+  return res.rows[0]!.id;
 }
 type Verified = {
   name: string;
@@ -245,7 +280,15 @@ async function produce(files: LocalTableFile[], plan: Plan, now: Date, c: Case):
     receipt: { type: "merge", ...checked.counts, latestBy: plan.options.latestBy },
   };
 }
-async function publish(tx: StoreTransaction, c: Case, v: Verified, files: LocalTableFile[], at: Date, turn?: string) {
+async function publish(
+  tx: StoreTransaction,
+  c: Case,
+  v: Verified,
+  files: LocalTableFile[],
+  at: Date,
+  turn?: string,
+  opts?: { displayState?: "pending" | "displayed" | "failed" },
+): Promise<string> {
   c.revision++;
   const key = "local-result:" + c.id + ":" + c.revision;
   const file = await storeAttachment(tx, c.chat_id, key, {
@@ -257,10 +300,11 @@ async function publish(tx: StoreTransaction, c: Case, v: Verified, files: LocalT
   if (!persisted[0]?.bytes.equals(v.bytes)) fail(409, "交付文件与验收结果不一致，未发布。");
   c.signature = v.signature;
   c.snapshot = v.snapshot ?? null;
-  await log(tx, c, "delivery", {
+  const eventId = await log(tx, c, "delivery", {
     at,
     file,
     ...(turn ? { turn } : {}),
+    displayState: opts?.displayState ?? "displayed",
     evidence: {
       receipt: v.receipt,
       proof: v.proof,
@@ -270,6 +314,7 @@ async function publish(tx: StoreTransaction, c: Case, v: Verified, files: LocalT
     },
   });
   if (turn && c.plan?.method === "merge" && c.revision === 1) await observeMerge(tx, c.chat_id, c.id, c.plan.options);
+  return eventId;
 }
 function schedule(at: Date, track: LocalSchedule) {
   const wall = (s: string) => {
@@ -282,7 +327,8 @@ function schedule(at: Date, track: LocalSchedule) {
 async function save(tx: StoreTransaction, c: Case, changed = true) {
   await tx.query(
     `UPDATE monitor_local_cases SET revision=$5,plan=$6,state=$7,signature=$8,snapshot=$9,directory=$10,
- next_at=$11,until_at=$12,due_at=$13,checked_at=$14,reminded_at=$15,problem=$16,basis=$17,generation=generation+$18,received_signature=$19 WHERE ${scope} AND id=$4`,
+ next_at=$11,until_at=$12,due_at=$13,checked_at=$14,reminded_at=$15,problem=$16,basis=$17,generation=generation+$18,received_signature=$19,
+ roster=$20,collection_state=$21,deadline_plan=$22,read_retry_count=$23,rework_retry_count=$24,last_failure_digest=$25 WHERE ${scope} AND id=$4`,
     [
       ...owner(tx),
       c.id,
@@ -301,6 +347,12 @@ async function save(tx: StoreTransaction, c: Case, changed = true) {
       c.basis,
       changed ? 1 : 0,
       c.received_signature,
+      c.roster ?? null,
+      c.collection_state ?? null,
+      c.deadline_plan ?? null,
+      c.read_retry_count ?? 0,
+      c.rework_retry_count ?? 0,
+      c.last_failure_digest ?? null,
     ],
   );
 }
@@ -340,6 +392,32 @@ export async function handleLocalChoice(
   if (await isOff(tx, "code_write")) return { error: "写文件工具已关闭，原件保留，未生成新文件。" };
   if (c.plan && choice.method !== c.plan.method)
     return { error: "处理方式与原任务不一致，已保留原件和已有成果。请另附要处理的材料。" };
+  if (choice.method === "collect_merge") {
+    if (c.state === "declined" || c.state === "stopped" || c.state === "expired")
+      return { error: "这次跟进已拒绝、停止或到期。请重新发起新的收表跟进。" };
+    const { due, until } = schedule(requested, choice.track);
+    c.plan = {
+      method: "collect_merge",
+      options: choice.options,
+      track: choice.track,
+      roster: choice.roster,
+      ...(choice.noRemind !== undefined ? { noRemind: choice.noRemind } : {}),
+    };
+    c.roster = choice.roster;
+    c.deadline_plan = { ...choice.track, noRemind: Boolean(choice.noRemind) };
+    c.due_at = due;
+    c.until_at = until;
+    c.next_at = null;
+    c.directory = null;
+    c.reminded_at = null;
+    c.received_signature = null;
+    c.checked_at = null;
+    c.state = until <= now ? "expired" : "pending";
+    c.problem = until <= now ? "约定的截止时间已过，未开始检查。" : null;
+    await log(tx, c, "requested", { at: now, turn });
+    await save(tx, c);
+    return {};
+  }
   const plan: Plan =
     choice.method === "merge"
       ? { method: "merge", options: choice.options }
@@ -401,11 +479,18 @@ export async function handleLocalChoice(
 
 function nextAfter(c: Case, at: Date, from: Date) {
   const plan = c.plan;
-  if (plan?.method !== "compare" || !plan.track || !c.due_at || !c.until_at) fail(409, "检查约定不完整。");
-  const step = plan.track.minutes * 60000;
+  const track = plan?.method === "compare" || plan?.method === "collect_merge" ? plan.track : undefined;
+  if (!track || !c.due_at || !c.until_at) fail(409, "检查约定不完整。");
+  const step = track.minutes * 60000;
   const next = from.getTime() + (1 + Math.floor((at.getTime() - from.getTime()) / step)) * step;
   return new Date(Math.min(next, c.due_at > at ? c.due_at.getTime() : Infinity, c.until_at.getTime()));
 }
+
+export interface SweepCollectionOptions {
+  draftProducer?: (files: readonly LocalTableFile[], rule: LocalTableRule, attempt: number) => Promise<{ name: string; bytes: Buffer }>;
+  displayState?: "pending" | "displayed" | "failed";
+}
+
 export async function controlLocalCase(
   tx: StoreTransaction,
   id: string,
@@ -420,7 +505,7 @@ export async function controlLocalCase(
     !c ||
     revision !== c.revision ||
     generation !== c.generation ||
-    c.plan?.method !== "compare" ||
+    (c.plan?.method !== "compare" && c.plan?.method !== "collect_merge") ||
     !c.until_at ||
     !c.due_at
   )
@@ -428,6 +513,22 @@ export async function controlLocalCase(
   if (action === "stop" ? c.state !== "active" : c.state !== "pending") fail(409, "当前安排已经变化，请查看最新状态。");
   if (action === "stop" || action === "decline") {
     stop(c, action === "stop" ? "stopped" : "declined");
+  } else if (c.plan.method === "collect_merge") {
+    if (c.until_at <= now) fail(409, "检查时间已过，没有读取文件夹。");
+    if (!folder || (await isOff(tx, "code_write"))) fail(409, "请检查文件夹和写入工具权限。");
+    let grant: ApprovedDirectory, snapshot: ApprovedCollectionSnapshot;
+    try {
+      grant = await identifyDirectory(folder);
+      snapshot = await readApprovedCollectionDirectory(grant, { now });
+    } catch {
+      return fail(400, "未能识别或读取这个文件夹。请确认它不含链接且有读取权限。");
+    }
+    c.directory = grant;
+    c.state = "active";
+    c.next_at = now;
+    c.problem = null;
+    await log(tx, c, c.state, { at: now, evidence: { revision, scope: grant.identity, plan: c.plan } });
+    return inspectCollection(tx, c, now, snapshot);
   } else {
     if (c.until_at <= now) fail(409, "检查时间已过，没有读取文件夹。");
     if (!folder || (await isOff(tx, "code_write"))) fail(409, "请检查文件夹和写入工具权限。");
@@ -465,13 +566,269 @@ export async function controlLocalCase(
   await log(tx, c, c.state, { at: now, evidence: { revision, scope: c.directory?.identity, plan: c.plan } });
   await save(tx, c);
 }
+async function hasDecisionKey(tx: StoreTransaction, caseId: string, decisionKey: string, includeSuperseded = false) {
+  const sql = includeSuperseded
+    ? `SELECT 1 FROM monitor_local_events WHERE ${scope} AND case_id=$4 AND decision_key=$5 LIMIT 1`
+    : `SELECT 1 FROM monitor_local_events WHERE ${scope} AND case_id=$4 AND decision_key=$5 AND superseded_at IS NULL LIMIT 1`;
+  return !!(await tx.query(sql, [...owner(tx), caseId, decisionKey])).rowCount;
+}
+
+async function isRemindSuppressed(tx: StoreTransaction, c: Case, now: Date): Promise<boolean> {
+  if (c.plan?.method === "collect_merge" && c.plan.noRemind) return true;
+  if ((c.deadline_plan as { noRemind?: boolean } | null)?.noRemind) return true;
+  const res = await tx.query(
+    `SELECT 1 FROM monitor_owner_constraints
+     WHERE ${scope}
+       AND status = 'active'
+       AND kind IN ('no_remind', 'stop_check', 'stop_follow')
+       AND (expires_at IS NULL OR expires_at > $4)
+       AND (scope_type = 'global' OR (scope_type = 'local_case' AND scope_ref = $5))
+     LIMIT 1`,
+    [...owner(tx), now, c.id],
+  );
+  return !!res.rowCount;
+}
+
+async function inspectCollection(
+  tx: StoreTransaction,
+  c: Case,
+  now: Date,
+  baseline?: ApprovedCollectionSnapshot,
+  opts?: SweepCollectionOptions,
+) {
+  if (!c.until_at || !c.due_at || c.plan?.method !== "collect_merge") return;
+  const plan = c.plan;
+  if (now >= c.until_at) {
+    stop(c, "expired");
+    const expiredKey = "expired:" + c.id;
+    const already = await hasDecisionKey(tx, c.id, expiredKey, true);
+    if (!already) {
+      const state = c.collection_state as { formalCount?: number; expectedCount?: number | null; missingMembers?: string[] } | null;
+      const missing = state?.missingMembers?.length ? `，仍缺：${state.missingMembers.join("、")}` : "";
+      const summary = `已到截止时间，收表跟进自动停止${missing}。`;
+      c.problem = summary;
+      await log(tx, c, "expired", { at: now, notice: summary, decisionKey: expiredKey });
+    }
+    return save(tx, c);
+  }
+  const slot = c.next_at;
+  if (c.state !== "active" || !slot || slot > now || !c.directory) return;
+  c.next_at = nextAfter(c, now, slot);
+  const blocked = await isOff(tx, "code_write");
+  if (blocked) {
+    const issue = "写文件工具已关闭，收表合表已停止，已有文件仍可打开。";
+    await log(tx, c, "incomplete", { at: now, slot, ...(c.problem !== issue ? { notice: issue } : {}) });
+    c.problem = issue;
+    stop(c, "stopped");
+    return save(tx, c, true);
+  }
+
+  // Re-verify directory identity & generation BEFORE reading.
+  const verifyDirAndGen = async () => {
+    if (!c.directory) return false;
+    try {
+      const current = await identifyDirectory(c.directory.root);
+      if (current.root !== c.directory.root || current.identity !== c.directory.identity) return false;
+    } catch {
+      return false;
+    }
+    const fresh = (
+      await tx.query<{ state: string; generation: number; directory: ApprovedDirectory | null }>(
+        `SELECT state, generation, directory FROM monitor_local_cases WHERE ${scope} AND id=$4`,
+        [...owner(tx), c.id],
+      )
+    ).rows[0];
+    if (!fresh || fresh.generation !== c.generation) return false;
+    return baseline ? fresh.state === "pending" : fresh.state === "active" && !!fresh.directory;
+  };
+
+  let snapshot: ApprovedCollectionSnapshot | undefined;
+  let readErr: string | undefined;
+  if (!(await verifyDirAndGen())) {
+    readErr = "目录授权已变化或被替换，未查全，已停止本次发布。";
+  } else {
+    try {
+      snapshot = baseline ?? (await readApprovedCollectionDirectory(c.directory, { now }));
+    } catch {
+      readErr = "未能识别或读取授权目录，未查全。";
+    }
+  }
+
+  // Re-verify directory identity & generation AFTER reading so concurrent revocation/stop blocks publishing.
+  if (!readErr && !(await verifyDirAndGen())) {
+    readErr = "读取期间目录或授权状态发生变化，未查全，未发布。";
+    snapshot = undefined;
+  }
+
+  if (readErr || !snapshot || !snapshot.coverageComplete) {
+    const reason = readErr ?? snapshot?.incompleteReason ?? "本轮目录未查全，暂不判定缺失。";
+    c.read_retry_count = (c.read_retry_count ?? 0) + 1;
+    c.last_failure_digest = sha(Buffer.from(reason)).slice(0, 32);
+    const notice = `本轮目录未查全，暂不判定任何对象缺失（${reason}），将继续按计划检查。`;
+    await log(tx, c, "incomplete", { at: now, slot, ...(c.problem !== notice ? { notice } : {}) });
+    c.problem = notice;
+    return save(tx, c, false);
+  }
+
+  const roster = c.roster ?? plan.roster;
+  const rec = reconcileCollection({
+    roster,
+    files: snapshot.files,
+    coverageComplete: snapshot.coverageComplete,
+    deadlineAt: c.due_at,
+    now,
+  });
+  c.checked_at = now;
+  c.problem = null;
+  c.collection_state = {
+    rosterIncomplete: rec.rosterIncomplete,
+    coverageStatus: rec.coverageStatus,
+    formalCount: rec.formalCount,
+    expectedCount: rec.expectedCount,
+    missingMembers: rec.missingMembers,
+    draftOnlyMembers: rec.draftOnlyMembers,
+    conflictMembers: rec.conflictMembers.map((m) => m.name),
+    allFormalReady: rec.allFormalReady,
+  };
+
+  if (rec.conflictMembers.length > 0) {
+    const conflictKey = "conflict:" + c.id;
+    const names = rec.conflictMembers.map((m) => m.name).join("、");
+    const notice = `${names} 存在多份内容不同且无明确替代关系的正式文件，系统不会按修改时间猜测版本，请确认应采用的版本。`;
+    const already = await hasDecisionKey(tx, c.id, conflictKey);
+    await log(tx, c, already ? "checked" : "conflict", {
+      at: now,
+      slot,
+      ...(!already ? { notice, decisionKey: conflictKey } : {}),
+      evidence: { collectionState: c.collection_state },
+    });
+    return save(tx, c, !!baseline);
+  }
+
+  if (rec.allFormalReady) {
+    const byPath = new Map(snapshot.files.map((f) => [f.path, f]));
+    const activeTableFiles: LocalTableFile[] = rec.activeFormalFiles.map((f) => ({
+      name: f.name,
+      bytes: byPath.get(f.path)!.bytes,
+    }));
+
+    // Merge + independent verification with persistent rework_retry_count cap. NEVER publish an unverified draft!
+    let verified: Verified | undefined;
+    let lastError: string | undefined;
+    while ((c.rework_retry_count ?? 0) < MAX_REWORK_RETRIES) {
+      const attempt = (c.rework_retry_count ?? 0) + 1;
+      try {
+        const draft = opts?.draftProducer
+          ? await opts.draftProducer(activeTableFiles, plan.options, attempt)
+          : await mergeLocalTables(activeTableFiles, plan.options);
+        const checked = await verifyLocalTables(activeTableFiles, plan.options, draft.bytes);
+        verified = {
+          name: draft.name,
+          bytes: draft.bytes,
+          signature: checked.sha256,
+          proof: checked.evidence,
+          receipt: { type: "merge", ...checked.counts, latestBy: plan.options.latestBy },
+        };
+        break;
+      } catch (e) {
+        c.rework_retry_count = attempt;
+        lastError = e instanceof Error ? e.message : "合表验收未通过";
+        c.last_failure_digest = sha(Buffer.from(lastError)).slice(0, 32);
+      }
+    }
+
+    if (!verified) {
+      const notice = `已收齐全部 ${rec.formalCount} 份正式文件，但合表验收未通过（已重试 ${c.rework_retry_count} 次），未发布未核验草稿。`;
+      c.problem = notice;
+      await log(tx, c, "incomplete", { at: now, slot, notice, evidence: { lastError } });
+      return save(tx, c, false);
+    }
+
+    // Final re-verification of directory identity & generation right before atomic publish.
+    if (!(await verifyDirAndGen())) {
+      const notice = "发布前目录授权已撤销或变化，已取消发布。";
+      c.problem = notice;
+      await log(tx, c, "incomplete", { at: now, slot, notice });
+      return save(tx, c, false);
+    }
+
+    c.state = "done";
+    c.next_at = null;
+    c.directory = null;
+    c.problem = null;
+    c.basis = [];
+    for (const f of activeTableFiles) {
+      c.basis.push(
+        await storeAttachment(tx, c.chat_id, "local-basis:" + c.id + ":" + c.revision + ":" + c.basis.length, {
+          name: f.name,
+          mime: /\.json$/i.test(f.name) ? "application/json" : "text/csv",
+          data: f.bytes.toString("base64"),
+        }),
+      );
+    }
+    const deliveryEventId = await publish(tx, c, verified, activeTableFiles, now, undefined, {
+      displayState: opts?.displayState ?? "displayed",
+    });
+    // Supersede any prior missing/conflict notice now that all formal files arrived and merged.
+    await tx.query(
+      `UPDATE monitor_local_events
+       SET superseded_at = $5, superseded_by = $6, correction_reason = $7
+       WHERE ${scope} AND case_id = $4 AND decision_key IN ($8, $9) AND superseded_at IS NULL`,
+      [
+        ...owner(tx),
+        c.id,
+        now,
+        deliveryEventId,
+        "全部正式文件已到齐并完成合表交付",
+        "missing:" + c.id,
+        "conflict:" + c.id,
+      ],
+    );
+    return save(tx, c, true);
+  }
+
+  // Coverage complete, not yet all ready.
+  const missingKey = "missing:" + c.id;
+  const shouldRemind =
+    now >= c.due_at &&
+    rec.canDeclareMissing &&
+    rec.missingMembers.length > 0 &&
+    !c.reminded_at &&
+    !(await hasDecisionKey(tx, c.id, missingKey)) &&
+    !(await isRemindSuppressed(tx, c, now));
+
+  if (shouldRemind) {
+    const names = rec.missingMembers.join("、");
+    const notice = `截至本次查全（${now.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}），已收到 ${rec.formalCount}/${rec.expectedCount} 份正式文件，仍缺：${names}。将继续跟进至 ${c.until_at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}。`;
+    c.reminded_at = now;
+    await log(tx, c, "missing", {
+      at: now,
+      slot,
+      notice,
+      decisionKey: missingKey,
+      evidence: { collectionState: c.collection_state },
+    });
+  } else {
+    await log(tx, c, "checked", {
+      at: now,
+      slot,
+      evidence: { collectionState: c.collection_state },
+    });
+  }
+  await save(tx, c, !!baseline);
+}
+
 // Serialize the bounded read with owner stop/revoke. Never run two slots to infer a missed historical result.
 async function inspect(
   tx: StoreTransaction,
   c: Case,
   now: Date,
   baseline?: { files: LocalTableFile[]; output: Verified },
+  opts?: SweepCollectionOptions,
 ) {
+  if (c.plan?.method === "collect_merge") {
+    return inspectCollection(tx, c, now, undefined, opts);
+  }
   if (!c.until_at || !c.due_at || c.plan?.method !== "compare" || !c.plan.track) return;
   if (now >= c.until_at) {
     if (c.state === "active" && c.next_at && c.next_at < c.until_at && !c.problem)
@@ -558,7 +915,7 @@ async function inspect(
   });
   await save(tx, c, update || !!baseline);
 }
-export async function sweepLocalCases(tx: StoreTransaction, now = new Date()) {
+export async function sweepLocalCases(tx: StoreTransaction, now = new Date(), opts?: SweepCollectionOptions) {
   const rows = (
     await tx.query<Case>(
       `SELECT * FROM monitor_local_cases WHERE ${scope} AND state IN ('active','pending')
@@ -566,7 +923,51 @@ export async function sweepLocalCases(tx: StoreTransaction, now = new Date()) {
       [...owner(tx), now],
     )
   ).rows;
-  for (const c of rows) await inspect(tx, c, now);
+  for (const c of rows) await inspect(tx, c, now, undefined, opts);
+}
+
+/**
+ * X2 display-only recovery: transitions a persisted delivery/notice event from
+ * 'pending' or 'failed' to 'displayed' without re-running mergeLocalTables or creating duplicate files.
+ */
+export async function retryPendingDisplay(
+  tx: StoreTransaction,
+  scopeOrEventId: string | { organizationId: string; projectId: string; userId: string },
+  maybeEventId?: string,
+): Promise<{ updated: boolean; eventId: string; displayState: "pending" | "displayed" | "failed" | null }> {
+  let eventId: string;
+  if (typeof scopeOrEventId === "string") {
+    eventId = scopeOrEventId;
+  } else {
+    if (
+      scopeOrEventId.organizationId !== tx.scope.organizationId ||
+      scopeOrEventId.projectId !== tx.scope.projectId ||
+      scopeOrEventId.userId !== tx.scope.userId
+    ) {
+      fail(403, "无权操作其他成员的展示状态。");
+    }
+    eventId = maybeEventId!;
+  }
+  const row = (
+    await tx.query<{ id: string; file_id: string | null; display_state: "pending" | "displayed" | "failed" }>(
+      `SELECT id, file_id, display_state FROM monitor_local_events WHERE ${scope} AND id=$4 FOR UPDATE`,
+      [...owner(tx), eventId],
+    )
+  ).rows[0];
+  if (!row) return { updated: false, eventId, displayState: null };
+  if (row.display_state === "displayed") return { updated: false, eventId, displayState: "displayed" };
+  if (row.file_id) {
+    const exists = await tx.query(
+      `SELECT 1 FROM monitor_chat_files WHERE ${scope} AND id=$4 LIMIT 1`,
+      [...owner(tx), row.file_id],
+    );
+    if (!exists.rowCount) return { updated: false, eventId, displayState: row.display_state };
+  }
+  await tx.query(
+    `UPDATE monitor_local_events SET display_state='displayed' WHERE ${scope} AND id=$4`,
+    [...owner(tx), eventId],
+  );
+  return { updated: true, eventId, displayState: "displayed" };
 }
 
 export async function localCards(tx: StoreTransaction, chat: string, ids: string[]) {
@@ -609,7 +1010,7 @@ export async function localCards(tx: StoreTransaction, chat: string, ids: string
     [...owner(tx), chat, ids],
   );
   for (const row of events.rows) {
-    const track = row.plan?.method === "compare" ? row.plan.track : undefined;
+    const track = row.plan?.method === "compare" || row.plan?.method === "collect_merge" ? row.plan.track : undefined;
     const watch =
       track && row.version === row.revision && row.due_at && row.until_at
         ? {

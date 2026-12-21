@@ -45,7 +45,6 @@
 .bot-model select { font-size: 14px; padding: 7px 9px; border: 1px solid var(--edge); border-radius: 8px; background: #fff; color: inherit; }
 .bot-model .mb-line { gap: 8px; flex-wrap: wrap; }
 .bot-model .text-link { font-size: 13px; }
-.bot-sub-model { color: var(--subtle); font-size: 12px; }
 @media (max-width: 520px) { .up-facts .task-state { margin-left: 0; } }
 /* Tool final audit boundary 4: api_call endpoints the owner registers (ToolEndpoints.tsx). Colours come from the
    theme variables, so dark mode needs nothing of its own. */

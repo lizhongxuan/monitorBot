@@ -123,7 +123,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     const handed = await turn(lie);
     expect(handed.routing).toMatchObject({ state: "done", action: "unavailable" });
     expect(handed.status).toBe("READY");
-    expect(handed.answer).toContain("没有执行");
+    expect(handed.routing).toMatchObject({rejectedPlan:true});
+    expect(handed.answer).toContain("尚未执行任何操作");
     await settle(lie);
     // Neighbour (L2: the old preference action is read once more for a remember first): said twice, the main Bot.
     const asked = await say("以后结果都给我 CSV");
@@ -255,10 +256,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
   });
 
 
-  it("7.6: the planning message says a reminder at set times is watch or a task, not a preference", async () => {
+  it("7.6: the planning message keeps fixed times separate from intervals and preferences", async () => {
     const id = await say("以后每天 9 点提醒我开会");
     const sent = await tx(async t => routing.planningMessage(t, (await routing.readPending(t, id, true))!));
-    expect(sent).toContain("按时间重复的事（每天 9 点提醒我开会）仍用 watch 或任务，不是 remember。");
+    expect(sent).toContain("固定时刻执行不能转成间隔分钟数，不能用 remember。");
     await close(id);
   });
 

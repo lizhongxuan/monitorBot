@@ -5,6 +5,7 @@ import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit } from "../store/repositories.ts";
 import { consumeActionConfirmation, requestActionConfirmation, queryAccess } from "../authorization.ts";
+import { isBlockedByConstraint } from "../owner-constraints.ts";
 import { ensureMainSession } from "../tasks.ts";
 import type { Actor, Role } from "../domain.ts";
 import { entry, listed, readBatch, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
@@ -308,6 +309,8 @@ export async function authorizedTaskRead(tx: StoreTransaction, key: {
   if (!token || token.role !== "sub" || token.server !== key.server || !token.tools?.includes(name) || await isOff(tx, name)) return false;
   const task = await taskOfKey(tx, token, args.task_key);
   if (typeof task === "string" || task.id !== key.taskId || task.revision !== key.revision || task.attempt !== key.attempt) return false;
+  const blocked = await isBlockedByConstraint(tx, tx.scope, { kind: "no_execute", taskId: task.id, topic: name });
+  if (blocked.blocked) return false;
   const grant = name === "data_query" ? await queryAccess(tx, task.id, args.source) : undefined;
   if (grant && !grant.grantId) return false;
   await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: task.id, outcome: "ALLOWED",
@@ -493,6 +496,17 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     }
     delete clean.task_key;
     a = clean;
+    if (!BUDGET_EXEMPT.has(def.name)) {
+      const blocked = await isBlockedByConstraint(tx, scope, {
+        kind: "no_execute",
+        ...(task ? { taskId: task.id } : {}),
+        ...(typeof clean.project === "string" ? { project: clean.project } : {}),
+        topic: def.name,
+      });
+      if (blocked.blocked) {
+        return { done: await deny("OWNER_CONSTRAINT_BLOCKED", `主人已明确禁止此操作（${blocked.constraint?.subject ?? def.name}），没有执行。`) };
+      }
+    }
     // 定法 22: a sub-Bot cannot be given a tool the owner turned off.
     if (def.name === "bot_create" || def.name === "bot_configure") {
       const asked = def.name === "bot_create" ? (isObj(clean.spec) ? clean.spec.moniTools : undefined) : clean.moniTools;
@@ -731,9 +745,11 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
       FROM monitor_tool_tokens WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
         AND role='main' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) FOR SHARE`,
       [...owner(tx), call.token_id])).rows[0];
-    const permitted = row && def.roles.includes(row.role) && (!row.tools || row.tools.includes(def.name)) && !await isOff(tx, def.name);
+    const constraintBlock = await isBlockedByConstraint(tx, scope, { kind: "no_execute", taskId, topic: def.name });
+    const permitted = row && def.roles.includes(row.role) && (!row.tools || row.tools.includes(def.name)) && !await isOff(tx, def.name) && !constraintBlock.blocked;
     if (!permitted || !await consumeActionConfirmation(tx, { taskId, action: def.confirm.action, target })) {
-      await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='APPROVAL_CHANGED',finished_at=clock_timestamp() WHERE id=$1`, [call.id]);
+      await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code=$2,finished_at=clock_timestamp() WHERE id=$1`,
+        [call.id, constraintBlock.blocked ? "OWNER_CONSTRAINT_BLOCKED" : "APPROVAL_CHANGED"]);
       await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='approval_changed'
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND state='APPROVED'`, [...owner(tx), confirmationId]);
       await end("FAILED", "权限或操作内容已变化，没有执行。请核对最新范围后重新发起。");

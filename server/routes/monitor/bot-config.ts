@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
+import { registerBotHub } from "./bot-hub.ts";
 import { mainBotId } from "../../monitor/tasks.ts";
 import { editBotConfig, readBotConfig } from "../../monitor/bot-settings.ts";
 import { offTools, switchable, residentNames, toolLabel } from "../../monitor/tool-prefs.ts";
@@ -22,6 +23,7 @@ const patchSchema = {
     frequency: { type: "string", enum: ["night", "week"] },
     idleDays: { type: "integer", enum: [0, 3, 5, 7, 14] },
     voice: { type: "string", maxLength: 300, pattern: "^[^\\u0000]*$" },
+    identity: { type: "string", maxLength: 300, pattern: "^[^\\u0000]*$" },
   },
 };
 
@@ -57,6 +59,7 @@ async function skillState(tx: StoreTransaction) {
 
 // Registered inside the owner-only my-settings plugin, including its internal-caller veto.
 export function registerBotConfig(routes: FastifyInstance, config: AppConfig, db: MonitorDatabase) {
+  registerBotHub(routes,config,db);
   const base = "/api/monitor/bot-config";
   const personal = (request: Parameters<typeof requestActor>[0]) =>
     !!config.personal && requestActor(request).authMode === "local";
@@ -90,6 +93,8 @@ export function registerBotConfig(routes: FastifyInstance, config: AppConfig, db
               )))
         )
           return reply.code(400).send(errorBody("INVALID_REQUEST", "请核对配置项。"));
+        if (b.action === "save" && b.patch.identity && SECRET.test(b.patch.identity))
+          return reply.code(400).send(errorBody("INVALID_REQUEST", "请先移除身份里的密码、密钥或令牌。"));
         if (b.action === "save" && b.patch.voice && SECRET.test(b.patch.voice))
           return reply.code(400).send(errorBody("INVALID_REQUEST", "请先移除风格里的密码、密钥或令牌。"));
       },

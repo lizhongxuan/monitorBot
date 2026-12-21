@@ -410,17 +410,16 @@ export function subBots(rows: SubRow[]) {
     if (r.ownerKind !== "sub") continue;
     const b = bots.get(r.exec) ?? { name: r.exec, live: 0, paused: 0, total: 0 };
     b.total++;
-    // UI P2-7: a paused task is not "进行中".
+    // The conversation groups also include pending confirmations, standing logs and scheduled monitors.
     if (r.status === "PAUSED") b.paused++;
-    else if (rowMeta(r).group !== "done") b.live++;
+    else if (rowMeta(r).running && !r.triage && r.taskId) b.live++;
     bots.set(r.exec, b);
   }
   return [...bots.values()].sort((a, b) => b.live - a.live || a.name.localeCompare(b.name, "zh-CN"));
 }
 
-/** "2 个进行中" / "1 个已暂停" / "空闲" for one sub-Bot. */
 export const botLoad = (b: { live: number; paused?: number }) =>
-  b.live ? b.live + " 个进行中" : b.paused ? b.paused + " 个已暂停" : "空闲";
+  b.live ? b.live + " 项任务运行中" : b.paused ? b.paused + " 项任务已暂停" : "";
 
 /** Design (subGroups): the left column is every sub-session, newest first, in one list. */
 export const recentRows = <T extends { id: string; updatedAt: string }>(rows: readonly T[]) => [...rows].sort((a, b) =>
@@ -448,6 +447,23 @@ export function taskStepText(row: Pick<SubRow, "status" | "summary" | "steps">):
 // 2026-12-17: #tasks/t/<task id>/w/<work item id> opens that work item's own detail layer.
 export const taskHash = (taskId?: string, workId?: string) =>
   "#tasks" + (taskId ? "/t/" + taskId + (workId ? "/w/" + encodeURIComponent(workId) : "") : "");
+// Keep the health snapshot's window. Session activity can be newer than the task.
+export const failedTasksHash = (observedAt: string | null) =>
+  "#tasks/failed" + (observedAt ? "/" + Date.parse(observedAt) : "");
+
+export function failedTasksAt(hash: string) {
+  if (hash === "#tasks/failed") return Date.now();
+  const match = /^#tasks\/failed\/(\d{1,15})$/.exec(hash);
+  return match ? Number(match[1]) : null;
+}
+
+export function failedTaskIds(tasks: TaskView[], at: number) {
+  return new Set(tasks.filter(t => {
+    const updated = Date.parse(t.updatedAt);
+    return t.status === "FAILED" && updated >= at - 86_400_000 && updated <= at;
+  }).map(t => t.id));
+}
+
 const TASK_HASH = /^#tasks\/t\/([0-9a-f-]{36})(?:\/w\/([^/]{1,240}))?$/i;
 export function hashTask(hash: string): string | undefined {
   return TASK_HASH.exec(hash)?.[1]?.toLowerCase();

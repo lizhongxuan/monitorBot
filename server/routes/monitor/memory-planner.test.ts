@@ -50,9 +50,9 @@ describe("L2 new planner actions (no database)", () => {
   it("L1a recheck §1-§3: the planning prompt says when an item is a name and when it is private", async () => {
     const { ROUTE_REMEMBER } = await import("./review-fixture.ts");
     // Conductor 2026-12-19 (L1a third recheck): required, four values; 无 says it is not private.
-    expect(ROUTE_REMEMBER).toContain('"sensitive":"健康"或"家庭"或"钱"或"无"');
+    expect(ROUTE_REMEMBER).toContain("sensitive 选健康、家庭、钱或无");
     expect(ROUTE_REMEMBER).toContain("房贷计算器的结果保留两位小数");
-    expect(ROUTE_REMEMBER).toContain('"contact":"自己"或"别人"或"无"');
+    expect(ROUTE_REMEMBER).toContain("contact 选自己、别人或无");
     expect(ROUTE_REMEMBER).toContain("以后叫我王总，别叫我老王了");
     // D6 A: whether a private item is kept is the server's; the planner never refuses it itself.
     expect(ROUTE_REMEMBER).toContain("存不存由服务端定");
@@ -223,7 +223,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     expect((await memory()).map(m => m.topic)).toEqual(["饮食"]);
     // D6 A: explicit consent saves this for the main Bot only.
     const cancer = await say("记住我爸得了癌症，在做化疗");
-    await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康" }] });
+    await decide(cancer, { action: "remember", items: [{ kind: "preference", topic: "家人健康", value: "父亲得了癌症，在做化疗", quote: "我爸得了癌症，在做化疗", sensitive: "健康", explicitKeep: true }] });
     expect((await turn(cancer)).answer).toMatch(/^记住了 · /);
     expect(await memory()).toEqual([expect.objectContaining({ topic: "饮食", sensitive: false }),
       expect.objectContaining({ topic: "家人健康", sensitive: true })]);
@@ -354,7 +354,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     // A simple greeting takes the dedicated casual reply path and has no structured planner output.
     const id = await say("聊聊今天有什么安排");
     await decide(id, undefined, "好的，李老板");
-    expect((await turn(id)).routing).toMatchObject({ state: "start", rechecked: true, planner: [{ raw: "好的，李老板", verdict: "not_json" }] });
+    expect((await turn(id)).routing).toMatchObject({ state: "start", formatRetry:expect.stringContaining("JSON"), planner: [{ raw: "好的，李老板", verdict: "not_json" }] });
     await decide(id, { action: "answer", text: "你好，有什么要我做的？" }, '{"action":"answer","text":"你好，有什么要我做的？"}');
     expect((await turn(id)).routing).toMatchObject({ state: "done", action: "answer",
       planner: [{ verdict: "not_json" }, { raw: '{"action":"answer","text":"你好，有什么要我做的？"}', verdict: "ok" }] });

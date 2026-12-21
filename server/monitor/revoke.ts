@@ -411,7 +411,7 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     change.after = { ...change.after, pausedGrants: paused.map((g) => g.id) };
   } else if (change.type === "bot") {
     // D5 (roles review P1-2): a sub-Bot version taken back: new tasks get its parent version again (running ones keep theirs).
-    await rollbackBot(tx, change.objectId, Number(change.after.version));
+    await rollbackBot(tx, change.objectId, Number(change.after.version), { allowWidening: Boolean(confirm) });
   }
   const id = randomUUID();
   await tx.query(
@@ -563,7 +563,7 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
       after: type === "setting" ? after.value : after, by: "owner", words: null,
       categories: restoreClass === "result_preserving" ? [] : [restoreClass] });
   } else if (row.object_type === "bot") {
-    await rollbackBot(tx, row.object_id, Number(b.version));
+    await rollbackBot(tx, row.object_id, Number(b.version), { allowWidening: Boolean(confirm) });
   } else {
     const back = await activateCombination(tx, row.object_id, { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
     if (back.kind !== "activated") fail(409, `没能恢复：${back.kind === "conflict" ? back.message : "复查没通过"}`);

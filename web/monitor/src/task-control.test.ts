@@ -34,6 +34,16 @@ describe("按钮状态机", () => {
       expect(c).not.toHaveProperty("revise");
     }
   });
+  it("定时提醒只显示当前安排，暂停时保留已改的时间",()=>{
+    const monitor={dailyAt:"20:15",dailyReminder:true,watching:true,everyMinutes:1440,runs:0};
+    const running=taskControls({status:"DONE",monitor},null);
+    expect(running.primary).toMatchObject({kind:"pause",label:"暂停",enabled:true});
+    expect(running.note).toBe("每天 20:15（北京时间）在原对话提醒你。");
+    const paused=taskControls({status:"PAUSED",monitor:{...monitor,watching:false,paused:true}},null);
+    expect(paused.primary).toMatchObject({kind:"resume",label:"恢复",enabled:true});
+    expect(paused.note).toContain("20:15");
+    expect(taskControls({status:"CANCELLED",monitor:{...monitor,watching:false,paused:true}},null).primary.enabled).toBe(false);
+  });
   it("命令进行中时全部按钮禁用，暂停显示正在暂停", () => {
     const c = taskControls({ status: "RUNNING" }, "pause");
     expect(c.primary).toMatchObject({ enabled: false, label: "暂停中…" });

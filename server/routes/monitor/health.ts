@@ -1,3 +1,4 @@
+import { latestCollectorPollSql } from "../../monitor/store/source-health.ts";
 import type { FastifyInstance } from "fastify";
 
 import { readGapSql } from "../../monitor/incident.ts";
@@ -121,7 +122,7 @@ export function buildHealthResponse(
     affectedRules: count(summary, "affectedRules"),
     // Only a persisted explicit service failure proves unavailability; no observation remains UNKNOWN.
     botConnectivity,
-    // Connectivity and credentials need explicit probes; freshness uses each active source's configured refresh period.
+    // Polls use their actual schedule. Push sources use the last receipt and their refresh period.
     sourceConnectivity: "UNKNOWN" as const,
     credentialValidity: currentInvalidSourceCredentials > 0 ? "INVALID" as const : "UNKNOWN" as const,
     sourceFreshness,
@@ -168,8 +169,8 @@ export function buildHealthResponse(
     severity: "warning", status: "INVALID",
   });
   if (staleDataSources > 0) issues.push({
-    id: "stale-data-sources", title: "来源数据已过刷新周期",
-    message: `${staleDataSources} 个已启用来源超过登记的刷新周期；检查采集器、来源连接和最近成功时间。`,
+    id: "stale-data-sources", title: "来源没有按时更新",
+    message: `${staleDataSources} 个来源没有按时完成检查或收到新数据。请核对最近一次成功检查和后续安排。`,
     severity: "warning", status: "STALE",
   });
   if (activeDataSources > 0 && unknownFreshnessDataSources > 0) issues.push({
@@ -212,8 +213,8 @@ export function buildHealthResponse(
   issues.push({
     id: "source-readiness", title: "数据源、凭证和新鲜度",
     message: currentInvalidSourceCredentials > 0
-      ? `当前未执行完整的数据源连接探测；已发现 ${currentInvalidSourceCredentials} 个来源凭证无效，其他凭证状态仍未知，新鲜度按登记的刷新周期单独计算。`
-      : "当前未执行数据源连接和凭证有效性探测；连接与凭证状态保持未知，新鲜度按登记的刷新周期单独计算。",
+      ? `${currentInvalidSourceCredentials} 个来源的授权已失效，其他来源的授权尚未确认。`
+      : "尚未单独检查，连接与凭证状态保持未知。定时检查按实际安排判断，外部推送按上次收到数据的时间判断。",
     severity: "unknown", status: "UNKNOWN",
   });
 
@@ -246,12 +247,7 @@ interface RecoveryRow {
 // not still awaiting a future time. Existing health counters keep their original definitions.
 async function recoverySnapshot(tx: StoreTransaction, admin: boolean, category?: RecoveryCategory, offset = 0) {
   const result = await tx.query<RecoveryRow>(`
-    WITH latest AS (
-      SELECT DISTINCT ON (object_id) object_id,outcome,occurred_at,details->>'errorCode' AS reason
-        FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND action='collector.poll'
-          AND outcome IN ('SUCCEEDED','FAILED')
-        ORDER BY object_id,occurred_at DESC,id DESC
-    ), issues AS (
+    WITH latest AS (${latestCollectorPollSql("$6")}), issues AS (
       SELECT CASE WHEN j.available_at<=now() THEN 'due'
                   WHEN j.last_error->>'code'='BOT_API_RATE_LIMITED' THEN 'limited' ELSE 'future' END AS category,
              j.id::text AS id,j.operation_id,j.kind,coalesce(req.title,col.name,src.object_ref) AS subject,
@@ -268,7 +264,8 @@ async function recoverySnapshot(tx: StoreTransaction, admin: boolean, category?:
       SELECT CASE WHEN l.reason='SOURCE_CREDENTIAL_INVALID' THEN 'credential' ELSE 'source' END,
              l.object_id,NULL,'collector.poll',col.name,l.occurred_at,
              (SELECT min(available_at) FROM jobs j WHERE j.organization_id=$1 AND j.project_id=$2
-               AND j.aggregate_type='collector' AND j.aggregate_id=col.id AND j.kind='collector.poll' AND j.status='QUEUED'),
+               AND j.aggregate_type='collector' AND j.aggregate_id=col.id AND j.kind='collector.poll' AND j.status='QUEUED'
+               AND j.payload->>'collectorVersion'=col.running_version::text),
              NULL,NULL
         FROM latest l LEFT JOIN collectors col ON col.organization_id=$1 AND col.project_id=$2 AND col.id::text=l.object_id
        WHERE l.outcome='FAILED'
@@ -304,7 +301,7 @@ async function recoverySnapshot(tx: StoreTransaction, admin: boolean, category?:
       FROM ranked
      WHERE rn=1 OR rn BETWEEN (CASE WHEN category=$4 THEN $5::integer ELSE 0 END)+1
                        AND (CASE WHEN category=$4 THEN $5::integer ELSE 0 END)+10
-     ORDER BY category,rn`, [tx.scope.organizationId, tx.scope.projectId, admin, category, offset]);
+     ORDER BY category,rn`, [tx.scope.organizationId, tx.scope.projectId, admin, category, offset, tx.scope.userId]);
   const groups = recoveryCategories.map(key => {
     const rows = result.rows.filter(row => row.category === key);
     const skip = key === category ? offset : 0;
@@ -387,8 +384,8 @@ async function reliability(tx: StoreTransaction, origin?: string) {
   const sources = (await tx.query(`SELECT c.name,p.last_success_at AS "completeAt",p.last_source_observed_at AS "observedAt",
       p.last_error_code AS error FROM collector_poll_cursors p JOIN collectors c ON c.organization_id=p.organization_id
         AND c.project_id=p.project_id AND p.collector_id=c.id AND p.collector_version=c.running_version
-    WHERE p.organization_id=$1 AND p.project_id=$2 AND c.status='ACTIVE'
-    ORDER BY (p.last_error_code IS NOT NULL) DESC,p.updated_at DESC LIMIT 20`, owner.slice(0, 2))).rows;
+    WHERE p.organization_id=$1 AND p.project_id=$2 AND c.status='ACTIVE' AND (c.owner_user_id IS NULL OR c.owner_user_id=$3)
+    ORDER BY (p.last_error_code IS NOT NULL) DESC,p.updated_at DESC LIMIT 20`, owner)).rows;
   return { gateway, sends, actions, sources };
 }
 
@@ -448,6 +445,6 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
       return { summary, recentAudit, reliability: await reliability(tx, deps.config?.localTaskOrigin), failedTasks24h: failed.rows[0]?.n ?? 0, latency: await latencyRows(tx) };
     }), deps.config ? executorStatus(deps.config) : Promise.resolve(undefined)]);
     return { ...buildHealthResponse(data.summary, data.recentAudit, { failedTasks24h: data.failedTasks24h, ...(assistant ? { assistant } : {}) }),
-      reliability: data.reliability, latency: data.latency };
+      sourceChecks: data.summary.sourceChecks, reliability: data.reliability, latency: data.latency };
   });
 }

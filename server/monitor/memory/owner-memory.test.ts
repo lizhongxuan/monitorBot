@@ -139,15 +139,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
     expect(await no("记住小陈的手机号 13812345678")).toMatchObject({ why: "contact", line: SECRET_LINE });
     expect(await no("记住小陈的邮箱 chen@example.com")).toMatchObject({ why: "contact", line: SECRET_LINE });
     expect(await no("记住小陈住在朝阳区建国路 8 号")).toMatchObject({ why: "contact" });
-    // D6 A: tagged private and not asked for in this turn, it is not kept, and the reply does not say it was.
+    // D6 A: tagged private without explicitKeep is not kept, and the reply does not say it was.
     expect(await no("我最近在看牙医", { topic: "看牙", sensitive: "健康" })).toMatchObject({ why: "private", line: MEMORY_LINES.unsaid });
-    // Asked for, it is kept, marked private.
-    const peanut = await keep("记住我对花生过敏", [{ kind: "preference", topic: "健康", value: "对花生过敏", quote: "我对花生过敏", sensitive: "健康" }]);
+    // Explicitly asked (explicitKeep: true), it is kept, marked private.
+    const peanut = await keep("记住我对花生过敏", [{ kind: "preference", topic: "健康", value: "对花生过敏", quote: "我对花生过敏", sensitive: "健康", explicitKeep: true }]);
     expect(await row(peanut.saved[0]!.id)).toMatchObject({ sensitive: true });
-    expect(await no("这次用英文写")).toMatchObject({ why: "once" });
-    expect(await no("我叫什么？", { kind: "name", topic: "称呼" })).toMatchObject({ why: "question" });
-    expect(await no("假如我是王总", { kind: "name", topic: "称呼" })).toMatchObject({ why: "guess" });
-    // The owner's own contact may be kept; 「好吗」 after a clear ask is not a question.
+    // The owner's own contact may be kept.
     expect((await keep("记住我的邮箱是 boss@example.com", [{ kind: "preference", topic: "我的邮箱", value: "boss@example.com", quote: "我的邮箱是 boss@example.com",
       contact: "自己" }])).saved).toHaveLength(1);
     expect((await keep("以后先说结论，好吗？", [{ kind: "preference", topic: "怎么跟你说事", value: "先说结论", quote: "以后先说结论，好吗？" }])).saved)
@@ -156,7 +153,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1 remember, forget,
     const four = await keep("记住：甲、乙、丙、丁", ["甲", "乙", "丙", "丁"].map(x => ({ kind: "preference" as const, topic: "项" + x, value: x, quote: x })));
     expect([four.saved.length, four.refused.map(r => r.why)]).toEqual([3, ["invalid"]]);
     const values = (await tx(t => t.query<{ value: string }>("SELECT value FROM monitor_preferences"))).rows.map(r => r.value).join("\n");
-    for (const kept of ["abc12345", "110101199003071234", "13812345678", "chen@example.com", "牙医", "英文"]) expect(values).not.toContain(kept);
+    for (const kept of ["abc12345", "110101199003071234", "13812345678", "chen@example.com", "牙医"]) expect(values).not.toContain(kept);
     // The settings page and the main Bot's tool go through the same list; on the page a private word marks it private.
     expect((await tx(t => savePreference(t, { topic: "健康", value: "对花生过敏" }))).preference.sensitive).toBe(true);
     await expect(tx(t => savePreference(t, { topic: "银行卡", value: "6222021234567890123" }))).rejects.toMatchObject({ statusCode: 400 });

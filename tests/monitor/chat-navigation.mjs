@@ -18,17 +18,26 @@ export async function leaveReview(page) {
   await page.locator("#chat-feed").waitFor();
 }
 
-export async function sessionTools(page, records = false) {
+export async function openSessions(page) {
   const wide = page.viewportSize()?.width >= 1160;
   const toggle = page.locator(wide ? ".mb-chat-head .side-toggle[aria-expanded]" : '.mb-chat-head .side-toggle[aria-label="查看会话"]');
   await toggle.waitFor();
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  const tools = page.locator(".mb-session-tools:visible");
-  await tools.waitFor();
-  if (records && !await tools.locator(".session-records[open]").count()) {
-    await tools.getByText("会话记录", { exact: true }).click();
-  }
-  return tools;
+  await page.locator(".mb-session-nav:visible").waitFor();
+}
+
+export async function openBotSettings(page) {
+  await page.locator(".work-header").getByRole("button", { name:"设置", exact:true }).click();
+  await page.getByRole("tab", { name:"Bot 设置", exact:true }).click();
+  const panel = page.locator("#mine-panel-bot");
+  await panel.waitFor();
+  return panel;
+}
+
+export async function findAction(page, name) {
+  await page.locator(".work-header").getByRole("button", { name:"搜索", exact:true }).click();
+  await page.getByLabel("搜索工作台").fill(name);
+  await page.locator(".finder-results").getByText(name, { exact:true }).click();
 }
 
 export async function reviewDetails(page, row, label = "查看详情") {

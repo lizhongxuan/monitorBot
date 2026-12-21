@@ -184,14 +184,6 @@
 .audit-list {--columns:2fr 1fr 1fr 1.3fr;margin-top:14px;}
 /* Design (notifications): 异常 · 通知 · 通道 · 时间 · 状态 · 操作. */
 .record-table.receipts-table {--columns:2fr 1fr 1fr 1fr 1fr 80px;}
-/* Design (health 发现与送达时延). */
-.hp-latency table {width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;}
-.hp-latency th {text-align:left;color:#657289;font-weight:600;background:#f8f9fc;padding:10px 12px;}
-.hp-latency td {padding:12px;border-top:1px solid var(--edge);vertical-align:top;}
-.hp-latency th:last-child,.hp-latency td:last-child {text-align:right;}
-.hp-latency td small {display:block;color:var(--subtle);margin-top:3px;}
-.hp-latency .table-wrap {overflow-x:auto;}
-.hp-latency .slow {display:inline-block;color:#975903;background:#fff5e2;border-radius:999px;padding:1px 9px;font-weight:600;}
 .record-head,.record-table .record-entry {display:grid;grid-template-columns:var(--columns);gap:12px;align-items:center;}
 .record-head,.grid-head {margin:0 -22px;padding:13px 22px;color:#636e87;font-size:13px;font-weight:600;background:#f7f9fc;}
 .record-head>:last-child {text-align:right;}
@@ -219,16 +211,6 @@
 .desk-meta {display:flex;align-items:center;gap:12px;font-size:13px;color:var(--subtle);}
 .desk-summary .record-entry {display:flex;flex-direction:column;align-items:start;}
 .desk-summary .records-foot {display:none;}
-.hp-page .hp-box {border:0;border-top:1px solid var(--edge);border-radius:0;padding:18px 0 4px;box-shadow:none;}
-.hp-page {padding:6px;}
-.hp-page h3 {margin:0;font-size:16px;}
-.hp-page .mb-line {margin-bottom:15px;flex-wrap:wrap;}
-.health-overview small,.health-metrics {color:var(--subtle);font-size:12.5px;}
-.health-metrics {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid var(--edge);border-radius:11px;padding:18px 0;row-gap:14px;}
-.health-metrics>div {padding:0 16px;line-height:1.55;}
-.health-metrics>div+div {border-left:1px solid var(--edge);}
-.health-metrics strong {display:block;color:var(--ink);font-size:clamp(17px,1.55vw,24px);margin:4px 0;line-height:1.4;}
-.hp-summary .hp-state {font-size:14px;}
 .mb-task-head h2 {margin-right:auto;}
 .mb-task-head button {padding:5px;}
 .mb-task-rail {padding:17px 14px 0;}
@@ -254,8 +236,6 @@
  :root {--frame-pad:16px;}
  .desk-split {grid-template-columns:284px minmax(0,1fr);}
  .desk-tabs {padding:0 8px;}
- .health-metrics {grid-template-columns:repeat(3,minmax(0,1fr));}
- .health-metrics>div:nth-child(4) {border:0;}
  .work-header nav {gap:13px;}
 }
 @media(max-width:760px){
@@ -288,11 +268,6 @@
  .capability-filters {grid-template-columns:repeat(2,minmax(0,1fr));}
  .sheet-content .table-wrap {margin:0;}
  .sheet-content .table-wrap td {padding:4px 0;}
- .health-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
- .health-metrics>div {padding:0 10px;}
- .health-metrics>div:nth-child(odd) {border:0;}
- .health-metrics>div:nth-child(4) {border-left:1px solid var(--edge);}
- .hp-page {padding:0;}
 }
 @media(max-width:365px){.work-user{gap:3px;}}
 
@@ -303,10 +278,6 @@
 .mb-task-rows button[data-task] {border-radius:0;border-bottom-color:#edf0f5;padding:12px 8px}
 .mb-task-rows button[data-task]:hover {border-radius:8px;background:#f6f7fc}
 .mb-task-head button {display:grid;place-items:center}
-.hp-page .hp-box.hp-summary {padding:0 0 14px;border-top:0;border-bottom:1px solid var(--edge)}
-.hp-page .hp-summary .mb-line {margin-bottom:4px}
-.hp-page .hp-summary .hp-state {font-size:18px}
-.hp-summary p {margin:4px 0;color:var(--subtle)}
 .desk-item span {min-width:0;overflow-wrap:anywhere}
 @media(max-width:760px) {
  .picked .desk-reader .incident {padding-top:8px}
