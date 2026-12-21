@@ -8,12 +8,38 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { createMainBotSession, ensureMainSession, renameAssistant } from "../../monitor/tasks.ts";
+import { acceptTask, createMainBotSession, ensureMainSession, renameAssistant } from "../../monitor/tasks.ts";
 import { savePreference } from "../../monitor/memory/preferences.ts";
 import { remember } from "../../monitor/memory/owner-memory.ts";
 import * as routing from "./review-fixture.ts";
-import { readChoice, verdictOf, type Choice } from "./turn-decision.ts";
+import { finishRouting as receive, lightRouting } from "./concurrent-messages.ts";
+import { bindWork, readChoice, verdictOf, type Choice } from "./turn-decision.ts";
 describe("L2 new planner actions (no database)", () => {
+  it("decodes an older in-flight greeting as a text-only answer",()=>{
+    const response={action:"social",text:"晚上好！"};
+    expect(readChoice(JSON.stringify(response))).toEqual({action:"answer",text:response.text});
+    for (const extra of [{text:" "},{text:12},{items:[]},{target:1},{follow:{target:1}},{ack:null},{tool:"read"}])
+      expect(readChoice(JSON.stringify({...response,...extra}))).toBeUndefined();
+    expect(readChoice(JSON.stringify(response)+" extra")).toBeUndefined();
+    expect(readChoice(JSON.stringify(response)+'{"action":"chat"}')).toBeUndefined();
+  });
+
+  it("uses the advertised automatic level only for eligible phases and pins it across restart",()=>{
+    const route={state:"start" as const,bot:"dev",candidates:[],semantic:true,primary:true,shortAnswer:true};
+    const monitor:Choice={action:"work",items:[{kind:"monitor",object:"源",quote:"检查源"}]};
+    expect(lightRouting(route,"",true)).toBe(true);
+    expect(lightRouting(route,"effort:xhigh",true)).toBe(false);
+    expect(lightRouting(route,"",false)).toBe(false);
+    expect(lightRouting({...route,inspections:2,proposal:monitor},"",true)).toBe(true);
+    expect(lightRouting({...route,inspections:2,proposal:monitor},"effort:high",true)).toBe(false);
+    expect(lightRouting({...route,proposal:monitor,rechecked:true},"",true)).toBe(false);
+    expect(lightRouting({...route,proposal:{action:"pause",target:1,evidence:"暂停"}},"",true)).toBe(false);
+    const run={since:1,steps:[]};
+    expect(lightRouting({...route,run},"",true)).toBe(false);
+    expect(lightRouting({...route,run:{...run,lightPlanner:true}},"",false)).toBe(true);
+    expect(lightRouting({...route,run,lightReview:true,proposal:{action:"answer",text:"答复"}},"",false)).toBe(true);
+  });
+
   it("remember, forget and recall are read; extra or malformed fields are not", () => {
     expect(readChoice('{"action":"remember","items":[{"kind":"name","topic":"称呼","value":"李老板","quote":"你叫我李老板"}]}'))
       .toEqual({ action: "remember", items: [{ kind: "name", topic: "称呼", value: "李老板", quote: "你叫我李老板" }] });
@@ -152,6 +178,143 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
       expect((await turn(id)).routing).toMatchObject({state:"done",action:"unavailable"});
     }
     expect(await memory()).toEqual([]);
+  });
+
+  // Receive the exact upstream receipt without the fixture's automatic approval.
+  const watch=async (id:string)=>{
+    const thread=randomUUID();
+    await tx(t=>t.query(`UPDATE monitor_chat_turns SET routing=routing||$2::jsonb
+      WHERE id=$1 AND routing->>'state'='sending'`,[id,{thread,state:"watch"}]));
+    return (raw:string,source:string=thread)=>tx(t=>receive(t,actor,origin,id,readChoice(raw),true,undefined,raw,source));
+  };
+  it("accepts native search text and never interprets page content as a second operation",async()=>{
+    const before=await tasks();
+    for(const [choice,expected] of [
+      [{action:"answer",text:"见[来源](https://example.org/news)"},"answer"],
+      [{action:"lookup",ack:"再查一次"},"unavailable"],
+      [{action:"work",items:[{kind:"task",quote:"查询公开资料"}]},"unavailable"],
+      [{action:"new"},"unavailable"]
+    ] as const) {
+      const id=await say("查询公开资料",await session()),thread=randomUUID();
+      const prompt=await plan(id);
+      expect(prompt).not.toContain("逐组规则表");
+      const raw=JSON.stringify(choice);
+      await tx(async t=>{
+        await t.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",
+          [id,{state:"watch",thread,direct:true,run:{nativeWeb:true}}]);
+        await receive(t,actor,origin,id,readChoice(raw),true,undefined,raw,thread,undefined,"search-1");
+      });
+      expect((await turn(id)).routing).toMatchObject({state:"done",action:expected});
+      if (choice.action==="answer") expect(await turn(id)).toMatchObject({answer:choice.text,routing:{webReceipt:"search-1",inspections:1}});
+    }
+    expect(await tasks()).toBe(before);
+  });
+
+  it("loads detailed instructions on demand, without using the correction or veto retry",async()=>{
+    const id=await say("请帮我写成文件",await session());
+    expect(await plan(id)).toContain('{"action":"new"}');
+    await tx(t=>t.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{direct:true}]));
+    await (await watch(id))('{"action":"new"}');
+    expect((await turn(id)).routing).toMatchObject({state:"start",inspections:2});
+    expect((await turn(id)).routing.rechecked).toBeUndefined();
+    expect(await plan(id)).toContain("逐组规则表");
+    await close(id);
+  });
+
+  it("publishes the model's own direct text once, after the matching receipt, with no work or memory",async()=>{
+    const at=await session(),id=await say("嗨",at);
+    const prompt=await plan(id);
+    expect(prompt).not.toContain('"action":"social"');
+    const finish=await watch(id);
+    const raw=JSON.stringify({action:"answer",text:"下午好呀。"});
+    await finish(raw,"wrong-thread");
+    expect((await turn(id)).answer).toBeNull();
+    await finish(raw);
+    await finish(raw);
+    expect(await turn(id)).toMatchObject({answer:"下午好呀。",routing:{action:"answer",state:"done",inspections:1}});
+    expect(await tasks()).toBe(0);
+    expect(await memory()).toEqual([]);
+  });
+
+  it.each([
+    ["巡检间隔是什么意思？","answer","指相邻两次检查的时间间隔。","answer"],
+    ["你好，17 加 8 等于多少？","answer","等于 25。","answer"],
+    ["帮我每天提醒喝水。","ask","每天几点提醒你？","clarifying"],
+  ])("publishes one model reply for %s",async(message,action,text,outcome)=>{
+    const at=await session(),id=await say(message,at);
+    const prompt=await plan(id);
+    expect(prompt).toContain('"action":"'+action+'"');
+    await (await watch(id))(JSON.stringify({action,text}));
+    expect(await turn(id)).toMatchObject({answer:text,routing:{action:outcome,state:"done",inspections:1}});
+    expect(await tasks()).toBe(0);
+  });
+
+  it("reviews replies bound to evidence or a follow-up decision",async()=>{
+    for(const raw of ['{"action":"answer","text":"还不能确认。","unverifiedFile":true}',
+        '{"action":"choose","target":1,"quote":"第二项","text":"第二项。"}']){
+      const id=await say("第二项",await session());
+      await plan(id);
+      await (await watch(id))(raw);
+      expect(await turn(id)).toMatchObject({answer:null,routing:{state:"start",proposal:readChoice(raw)}});
+      await close(id);
+    }
+  });
+
+  it("binds the ordinary monitor example in the live prompt to its exact request",async()=>{
+    const id=await say("看看仓库的新提交",await session());
+    const prompt=await plan(id);
+    const sample=prompt!.split("\n").find(line=>line.startsWith('{"action":"work"') && line.includes("git.example.org"));
+    const planChoice=readChoice(sample!);
+    expect(planChoice).toMatchObject({action:"work",items:[{kind:"monitor",object:"https://git.example.org/team/project",
+      reply:{label:expect.any(String),blocked:expect.any(String),draft:expect.any(String)}}]});
+    expect(planChoice?.action==="work" && bindWork(planChoice.items,"每天汇总 https://git.example.org/team/project 的新提交")).toBe(true);
+    await close(id);
+  });
+
+  it("reads the inventory before asking for one review of a specific source",async()=>{
+    const quote="停用示例来源",id=await say(quote,await session());
+    const raw=JSON.stringify({action:"source_off",source:"sample",quote});
+    await plan(id);
+    await (await watch(id))(raw);
+    const pending=await turn(id);
+    expect(pending).toMatchObject({answer:null,routing:{readSettings:true,state:"start",inspections:2}});
+    expect(pending.routing).not.toHaveProperty("proposal");
+    await plan(id);
+    await (await watch(id))(raw);
+    expect(await turn(id)).toMatchObject({answer:null,routing:{state:"start",proposal:readChoice(raw),inspections:3}});
+    await plan(id);
+    await (await watch(id))('{"valid":false,"covered":[1]}');
+    expect(await turn(id)).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+    await close(id);
+  });
+
+  it("discards an in-flight direct reply on new input and requires review of the whole group",async()=>{
+    const at=await session(),first=await say("嗨",at);
+    await plan(first);
+    const finish=await watch(first);
+    const second=await say("顺便帮我看一下进度",at);
+    const raw=JSON.stringify({action:"answer",text:"早！"});
+    await finish(raw);
+    expect(await turn(first)).toMatchObject({answer:null,routing:{state:"start"}});
+    const next=await plan(first);
+    expect(next).toContain('"新消息":["嗨","顺便帮我看一下进度"]');
+    await (await watch(first))(raw);
+    expect(await turn(first)).toMatchObject({answer:null,routing:{state:"start",proposal:{action:"answer"}}});
+    expect((await turn(second)).answer).toBeNull();
+    await close(first);
+    await close(second);
+  });
+
+  it("cannot replace a vetoed proposal with an unreviewed direct reply",async()=>{
+    const id=await say("只讨论方案，暂时不用执行",await session());
+    await plan(id);
+    await (await watch(id))('{"action":"work","items":[{"kind":"task","quote":"只讨论方案，暂时不用执行"}]}');
+    await plan(id);
+    await (await watch(id))('{"valid":false,"covered":[]}');
+    await plan(id);
+    await (await watch(id))('{"action":"answer","text":"已执行。"}');
+    expect(await turn(id)).toMatchObject({answer:null,routing:{rechecked:true,state:"start",proposal:{action:"answer"}}});
+    await close(id);
   });
 
   it("retains each repeated input, answers once, and never consumes another session",async()=>{
@@ -418,5 +581,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L2 on the routing pa
     expect(rest.some((h:{said:string})=>h.said.includes("KITE_81"))).toBe(false);
     expect(rest.some((h:{said:string})=>h.said.includes("RIVER_54"))).toBe(true);
     await close(next);
+  });
+
+  it("checks task progress under lock, even if it only contains text",async()=>{
+    const at=await session();
+    const task=await tx(async t=>(await acceptTask(t,{requestId:randomUUID(),sessionId:at,message:"检查示例数据"},null)).task.id);
+    const report='{"action":"progress","target":1,"text":"正在排队。"}';
+    const id=await say("现在到哪一步了？",at);
+    await plan(id);
+    await (await watch(id))(report);
+    expect(await turn(id)).toMatchObject({answer:"正在排队。",routing:{state:"done",action:"progress",taskId:task,inspections:1}});
+    const stale=await say("现在呢？",at);
+    await plan(stale);
+    await tx(t=>t.query("UPDATE monitor_tasks SET status='NEEDS_CONFIRM' WHERE id=$1",[task]));
+    await (await watch(stale))(report);
+    expect(await turn(stale)).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+    await close(stale);
+    const pending=await say("还在排队吗？",at);
+    await plan(pending);
+    await (await watch(pending))(report);
+    expect(await turn(pending)).toMatchObject({answer:null,routing:{state:"start",proposal:readChoice(report)}});
+    await plan(pending);
+    await tx(t=>t.query("UPDATE monitor_tasks SET status='RUNNING' WHERE id=$1",[task]));
+    await (await watch(pending))('{"valid":true,"covered":[1]}');
+    expect(await turn(pending)).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+    await close(pending);
   });
 });

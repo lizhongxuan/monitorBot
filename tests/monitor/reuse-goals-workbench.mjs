@@ -427,14 +427,14 @@ try {
   assert((await side.locator(".mb-sub-row").count()) >= 20);
   assert.match(await side.locator(".mb-sub-row").first().innerText(),/我要监控每次发版/);
   await side.locator(".mb-sub-row").filter({hasText:"我要监控每次发版"}).first().click();
-  await page.locator(".mb-reply").getByText(/已记录到「监控缺口」/).waitFor();
+  await page.locator(".mb-reply").getByText(/监控尚未启用/).waitFor();
   assert.equal(await page.getByLabel("给 moni 发消息").count(),0);
   await page.locator(".sub-readonly").getByText(/只读/).waitFor();
   assert.equal(new URL(page.url()).hash,"#chat/"+legacy.id);
-  await click("查看监控缺口");
-  await page.locator(".gap-row").getByText("缺少 用户故事 数据能力").waitFor();
+  await click("查看监控详情");
+  await page.locator(".request-row .request-condition").getByText(/关联用户故事和完成状态/).waitFor();
   await click("Bot 对话");
-  await page.locator(".mb-reply").getByText(/已记录到「监控缺口」/).waitFor();
+  await page.locator(".mb-reply").getByText(/监控尚未启用/).waitFor();
   await page.locator(".sub-readonly").getByRole("button",{name:"在主会话里说"}).click();
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
@@ -446,7 +446,7 @@ try {
   }
   // An old #chat/<id> link still opens that conversation, read-only.
   await page.goto(url+"/#chat/"+legacy.id);
-  await page.locator(".mb-reply").getByText(/已记录到「监控缺口」/).waitFor();
+  await page.locator(".mb-reply").getByText(/监控尚未启用/).waitFor();
   await page.locator(".sub-readonly").waitFor();
   await page.goto(url+"/#chat/"+chatId);
   await page.getByLabel("给 moni 发消息").waitFor();

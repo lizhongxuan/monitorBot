@@ -1,3 +1,5 @@
+import { canRetryBudget, recordBudgetFailure } from "../task-commitments.ts";
+import { recordWatchCommitment, retireWatchCommitment } from "../task-commitments.ts";
 import { REQUEST_START, samplePrefix, scopedBrief, taskInstruction } from "../task-handoff.ts";
 import { interruptedPlan } from "../plan-outcome.ts";
 import { randomUUID } from "node:crypto";
@@ -594,6 +596,12 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
   if(!thread || profile.id===plannerOf(main).id || profile.id===routerOf(main).id || profile.id===main.id)return;
   try {
     const bot=await verifyUpstream(origin,profile,thread,"check");
+    if(profile.managed?.shared) {
+      const task=bot.tasks.find(t=>t.threadId===thread);
+      if(bot.mainThreadId && bot.mainThreadId!==thread && task && !task.busy)
+        await native(origin,"bots/"+profile.id+"/tasks/"+thread,{},"DELETE");
+      return;
+    }
     if(bot.tasks.some(t=>t.busy || (t.threadId!==thread && t.threadId!==bot.mainThreadId)))return;
     await native(origin,"bots/"+profile.id,{},"DELETE");
   } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
@@ -930,6 +938,7 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       }
       const next=edition ? await settleResearch(tx,p.taskId,p.revision,locked.title,state,edition,Date.now(),job.id) : due;
       if (!await rescheduleJob(tx,{...lease,delayMs:Math.max(1000,next-Date.now())})) throw new Error("LEASE_LOST");
+      await recordWatchCommitment(tx,user,p.taskId,p.revision,job.id);
     });
   }
   if (ctx.digest) {
@@ -948,6 +957,7 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       }
       const next = result ? await settleDigest(tx,p.taskId,p.revision,state,result,Date.now(),job.id) : due;
       if (!await rescheduleJob(tx,{...lease,delayMs:Math.max(1000,next-Date.now())})) throw new Error("LEASE_LOST");
+      await recordWatchCommitment(tx,user,p.taskId,p.revision,job.id);
     });
   }
   const every = ctx.task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
@@ -980,6 +990,8 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       ...(nextAt ? {nextAt} : {}) };
     await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
+    if (nextAt) await recordWatchCommitment(tx,user,p.taskId,p.revision,job.id);
+    else await retireWatchCommitment(tx,user,p.taskId,"done");
     // The same queue row is rescheduled. Preserve each check, even when no alert is needed.
     const changed=prev?.lastOk!==ok;
     await appendAudit(tx, { action: changed ? "task.watch.changed" : "task.watch.checked",
@@ -1479,7 +1491,9 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   if (access) lessons.manifest.accessVersion = access;
   // Memory line L3 (design §4): the owner's delivery preferences for this task's business project, picked by the server
   // as for the plan; no name, focus, life habit or private item (D6).
-  const standing = await briefPreferences(tx, subjectProjectOf(await taskSources(tx, taskId, revision)));
+  const references:{id:string;updatedAt:string}[]=[];
+  const standing = await briefPreferences(tx, subjectProjectOf(await taskSources(tx, taskId, revision)),references);
+  if (references.length) lessons.manifest.preferences=references;
   const follow = await taskFollow(tx,taskId);
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
@@ -1719,13 +1733,20 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // Give the main Bot a chance to fix a blocked attempt. Repeating the same failed artifact
     // needs an owner's decision, even if the automatic retry budget has room left.
     const blocked = deps.ledger ? await blockedRoute(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, failed) : undefined;
-    const allowed = criteria.rework_budget + criteria.rework_granted;
+    const budget = { taskId:p.taskId, kind:"rework" as const, approvedLimit:criteria.rework_budget,
+      // Only identical independent evidence proves an unchanged failure. A
+      // missing file or a new version trial still needs its own verdict.
+      hasNewEvidence: !blocked?.unchanged,
+      failureDigest:requestDigest({checks:failed, revision:p.revision}) };
+    const remaining = await canRetryBudget(tx,tx.scope,budget);
+    const allowed = remaining.allowed ? criteria.rework_budget + criteria.rework_granted : rework;
     if (blocked && (rework >= allowed || blocked.unchanged)) {
       await appendAudit(tx, { action: "task.blocked.routed", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
         details: { revision: p.revision, attempt: task.attempt, unchanged: blocked.unchanged } });
       return askOwner(tx, deps.root, task, where, key, rework, why, blocked.why);
     }
     if (rework < allowed) {
+      await recordBudgetFailure(tx,tx.scope,budget);
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='QUEUED',acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$7
         WHERE ${where} RETURNING holder_seq`, [...key, `验收未通过（${why}），正在安排返工`]);
       if (moved.rows[0]) await enqueueManaged(tx, TASK_IMPROVE, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),

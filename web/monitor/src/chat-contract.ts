@@ -32,6 +32,8 @@ export type ChatReference = {
   kind: "event" | "task" | "request" | "gap";
   id: string;
   title: string;
+  /** A registration without model copy is a system status, not an assistant turn. */
+  statusOnly?: true;
 }
 export interface MessageQuote { author: string; text: string; file?: { deliveryId: string; index: number } }
 export interface AttachmentReference { id:string; name:string; missing:boolean }

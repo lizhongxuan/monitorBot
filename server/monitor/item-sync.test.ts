@@ -362,6 +362,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("OPT-13 Scoped Single-Item Sy
     );
     expect(page3).toMatchObject({ ok: true, status: "ok_no_new", insertedCount: 0 });
 
+    // Read active records -> externalStatusOnly: true
+    const active = await run((tx) => readActiveItemRecords(tx, owner, grantId, new Date("2026-12-21T08:07:00Z")));
+    expect(active.externalStatusOnly).toBe(true);
+    expect(active.records.map((r) => r.external_id)).toEqual(["c-1", "c-2"]);
+
     // 4. Record failure -> keeps cursor intact
     const failed = await run((tx) =>
       recordSyncFailure(tx, owner, grantId, "disconnected", "upstream timeout", new Date("2026-12-21T08:06:00Z")),
@@ -370,10 +375,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("OPT-13 Scoped Single-Item Sy
     expect(failed?.cursor).toBe("cursor-2");
     expect(failed?.last_error).toBe("upstream timeout");
 
-    // 5. Read active records -> externalStatusOnly: true
-    const active = await run((tx) => readActiveItemRecords(tx, owner, grantId));
-    expect(active.externalStatusOnly).toBe(true);
-    expect(active.records.map((r) => r.external_id)).toEqual(["c-1", "c-2"]);
+    const offline=await run(tx=>readActiveItemRecords(tx,owner,grantId,new Date("2026-12-21T08:07:00Z")));
+    expect(offline.records).toEqual([]);
 
     // 6. Member-level RLS isolation: otherUser cannot read owner's grant/records
     const otherRead = await run((tx) => readActiveItemRecords(tx, otherUser, grantId), otherUser);
@@ -386,7 +389,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("OPT-13 Scoped Single-Item Sy
     );
     expect(quarantined).toEqual({ quarantinedCount: 2, revokedGrantCount: 1 });
 
-    const afterQuarantine = await run((tx) => readActiveItemRecords(tx, owner, grantId));
+    const afterQuarantine = await run((tx) => readActiveItemRecords(tx, owner, grantId, new Date("2026-12-21T08:07:00Z")));
     expect(afterQuarantine.records).toEqual([]);
     expect(afterQuarantine.externalStatusOnly).toBe(true);
 

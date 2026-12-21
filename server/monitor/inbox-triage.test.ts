@@ -153,6 +153,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("OPT-14 Daily Inbox Triage & 
 
     // Owner corrects misattribution -> user_corrected = true
     const taskId = randomUUID();
+    expect(await run(tx=>reassignInboxItem(tx,owner,nonOwnerIngest.item.id,{status:"linked",linkedTaskId:taskId}))).toBeNull();
+    await run(async tx=>{
+      const chatId=await ensureMainSession(tx);
+      // Create work goal + task for confirmations FK
+      await tx.query(
+        `INSERT INTO monitor_work_goals (
+           id, organization_id, project_id, user_id, chat_id, request_id, title
+         ) VALUES ($1,$2,$3,$4,$5,$6,'发布审批')`,
+        [taskId, owner.organizationId, owner.projectId, owner.userId, chatId, randomUUID()],
+      );
+      await tx.query(
+        `INSERT INTO monitor_tasks (
+           id, organization_id, project_id, user_id, goal_id,
+           request_id, request_digest, title, status, revision
+         ) VALUES ($1,$2,$3,$4,$1,$5,'dig','发布审批','RUNNING',1)`,
+        [taskId, owner.organizationId, owner.projectId, owner.userId, randomUUID()],
+      );
+
+    });
     const reassigned = await run((tx) =>
       reassignInboxItem(tx, owner, nonOwnerIngest.item.id, {
         status: "linked",
@@ -165,7 +184,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("OPT-14 Daily Inbox Triage & 
     expect(reassigned?.triage_status).toBe("linked");
     expect(reassigned?.linked_task_id).toBe(taskId);
 
-    // Owner's own message can be marked for direct execution
+    // Even owner attribution is not an execution grant
     const ownerIngest = await run((tx) =>
       ingestInboxItem(tx, owner, {
         sourceKind: "im",
@@ -186,7 +205,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("OPT-14 Daily Inbox Triage & 
     );
     expect(ownerDecision.ok).toBe(true);
     if (ownerDecision.ok) {
-      expect(ownerDecision.canExecuteDirectly).toBe(true);
+      expect(ownerDecision.canExecuteDirectly).toBe(false);
       expect(ownerDecision.requiresOwnerDelegation).toBe(false);
     }
   });

@@ -6,7 +6,8 @@ import { currentAction, nativeTurn, unfinishedAfter } from "../../../server/rout
 import { stepView } from "../../../server/monitor/tasks.ts";
 import { describeAction, rawArgs, reviewToolLabel } from "./action-text";
 import { requestIntent } from "../../../server/routes/monitor/demo/request-intent.ts";
-import { missingSourceLine } from "../../../server/routes/monitor/demo/chat-demand.ts";
+import { capabilityBlockerText, releaseScope } from "../../../server/monitor/request-analysis.ts";
+import { HEAD_OBJECT, headScope } from "../../../server/monitor/github-head.ts";
 import { doingLine, stepLine, taskStage } from "./sessions";
 
 it("keeps full and truncated legacy tool invocations out of the review list", () => {
@@ -76,12 +77,20 @@ describe("R7 说要采集器和告警规则就是登记监控需求", () => {
     // Never a hands-on task either.
     expect(splitDelegation(said)).toBeUndefined();
   });
-  it("没有来源时说清缺什么", () => {
-    expect(missingSourceLine("我需要你开一个采集器每30秒查看一下,并设置好告警规则,当有commit的时候告诉我"))
-      .toMatch(/^还缺数据来源：代码仓库的提交记录。消息里没说哪个仓库和哪个分支，补上会更准。我还读不到这个仓库的提交记录，暂时无法启用监控。/);
-    expect(missingSourceLine("建一个采集器，lizhongxuan/monitorBot 的 release 分支有新提交时提醒我"))
-      .toMatch(/^还缺数据来源：GitHub 仓库 lizhongxuan\/monitorBot（release 分支）的提交记录。我还读不到这个仓库的提交记录，暂时无法启用监控。/);
-    expect(missingSourceLine("配置告警规则：订单失败时通知我")).toBe("还缺数据来源：能提供这件事数据的来源（系统、接口或文件）还没接入。");
+  it("按真实来源检查说明缺口，无仓库凭据时不猜仓库或分支", () => {
+    const missing=capabilityBlockerText("MISSING_SOURCE");
+    expect(missing.receipt).toContain("监控还没开始");
+    expect(missing.reason).not.toContain("GitHub");
+    const github=capabilityBlockerText("MISSING_SOURCE",{
+      objectType:HEAD_OBJECT,scope:headScope("example/project","release")
+    });
+    expect(github.receipt).toContain("只读接入");
+    expect(github.reason).toContain("example/project");
+    expect(github.reason).toContain("release");
+    const release=capabilityBlockerText("MISSING_FIELDS",{
+      objectType:"用户故事",scope:{description:releaseScope}
+    });
+    expect(release.receipt).toContain("完成状态");
   });
 });
 

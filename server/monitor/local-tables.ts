@@ -1,15 +1,16 @@
+import { MAX_LOCAL_FILES } from "../../web/monitor/src/local-delivery-contract.ts";
 import { createHash } from "node:crypto";
 import Papa from "papaparse";
 import { assertOfficeZipInflates } from "../../web/monitor/src/files/office-limits.ts";
 import { isTableNumber, tableDelimiter } from "../../web/monitor/src/files/table-helpers.ts";
 
 export type LocalTableFile = { name: string; bytes: Buffer };
-export type LocalTableRule = { groupBy: string; latestBy: string; sourceFirst: boolean };
+export type LocalTableRule = { groupBy: string; latestBy: string; sourceFirst: boolean; earliest?: true };
 type Origin = { file: number; row: number };
 type Evidence = Origin & { decision: "keep" | "review" | "drop" };
 
 // The existing reader previews at most 200 columns / 500,000 cells. Never deliver a truncated table.
-export const MAX_FILES = 32;
+export const MAX_FILES = MAX_LOCAL_FILES;
 const MiB = 1024 * 1024;
 const maxRows = 100_000,
   maxColumns = 200,
@@ -230,7 +231,9 @@ export async function mergeLocalTables(files: readonly LocalTableFile[], rule: L
       reviewGroups++;
       continue;
     }
-    const latest = group.reduce((max, r) => Math.max(max, r.stamp!.time), -Infinity);
+    const latest = rule.earliest
+      ? group.reduce((min, r) => Math.min(min, r.stamp!.time), Infinity)
+      : group.reduce((max, r) => Math.max(max, r.stamp!.time), -Infinity);
     const candidates = group.filter((r) => r.stamp!.time === latest);
     const first = candidates[0]!;
     if (candidates.every((r) => same(r.values, first.values))) winners.add(first);
@@ -291,7 +294,7 @@ export async function verifyLocalTables(files: readonly LocalTableFile[], rule: 
       reviewGroups++;
       continue;
     }
-    const [first, ...rest] = group.toSorted((a, b) => b.stamp!.time - a.stamp!.time);
+    const [first, ...rest] = group.toSorted((a, b) => rule.earliest ? a.stamp!.time - b.stamp!.time : b.stamp!.time - a.stamp!.time);
     const tied = rest.filter((r) => r.stamp!.time === first!.stamp!.time);
     const conflict = tied.some((r) => !same(r.values, first!.values));
     if (conflict) reviewGroups++;

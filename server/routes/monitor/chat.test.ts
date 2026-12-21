@@ -19,7 +19,8 @@ import type { StoredJob } from "../../monitor/store/types.ts";
 import { releaseScope } from "../../monitor/request-analysis.ts";
 import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob, reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
-import { acceptTask } from "../../monitor/tasks.ts";
+import { acceptTask, ensureMainSession, getTask, taskChanges } from "../../monitor/tasks.ts";
+import { beginRouting, finishRouting } from "./review-fixture.ts";
 import { SLOW_TURN } from "./chat.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -87,8 +88,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(res.statusCode).toBe(200);
     return { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
   }
+  const otherProject = { organizationId: "00000000-0000-4000-8000-000000000002", projectId: "00000000-0000-4000-8000-000000000201", userId: "fixture-other-org" };
   async function loginOtherProject() {
-    const other = { organizationId: "00000000-0000-4000-8000-000000000002", projectId: "00000000-0000-4000-8000-000000000201", userId: "fixture-other-org" };
+    const other = otherProject;
     await database.transaction(other, tx => tx.query(
       "UPDATE project_memberships SET role='ADMIN' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3",
       [other.organizationId, other.projectId, other.userId],
@@ -1097,12 +1099,66 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect((await pool.query("SELECT count(*) FROM jobs WHERE aggregate_id=$1",[ref!.id])).rows[0].count).toBe("0");
   });
 
+  it("folds only a linked problem in an old monitor receipt and keeps the original and its bookmark", async () => {
+    const member = otherProject;
+    const auth = await loginOtherProject();
+    const actor: import("../../monitor/domain.ts").Actor = {...member,roles:["admin"],displayName:"测试",authMode:"fixture",csrfToken:""};
+    const chat = await database.transaction(member,ensureMainSession);
+    const before = await database.transaction(member,tx=>taskChanges(tx));
+    const message = "每天查看测试仓库的提交";
+    const {routingId} = await database.transaction(member,tx=>beginRouting(tx,actor,{
+      chat,bot:"dev",message,semantic:true,primary:true,requestId:randomUUID(),digest:"b".repeat(64),targets:[]
+    }));
+    await database.transaction(member,tx=>finishRouting(tx,actor,"http://127.0.0.1:9",routingId,
+      {action:"work",items:[{kind:"monitor",quote:message,object:"测试仓库"}]},true));
+    const {task,request,gap} = await database.transaction(member,async tx=>{
+      const {rows} = await tx.query<{task:string;request:string;gap:string}>(`
+        UPDATE monitor_tasks t SET native_run=t.native_run-'monitorRequestId'
+        FROM monitor_chat_turns c JOIN gaps g ON (c.refs->0->>'id')::uuid=ANY(g.related_request_ids)
+        WHERE c.id=$1 AND t.request_id='follow:'||c.id::text
+        RETURNING t.id AS task,c.refs->0->>'id' AS request,g.id AS gap`,[routingId]);
+      return rows[0]!;
+    });
+    const old = [{kind:"gap",id:gap,title:"来源"},{kind:"request",id:request,title:message}];
+    const save = (refs:typeof old) => database.transaction(member,tx=>tx.query(
+      "UPDATE monitor_chat_turns SET refs=$2,answer='原始登记记录' WHERE id=$1",[routingId,JSON.stringify(refs)]));
+    const read = async () => (await get("/"+chat,auth)).json<ChatDetail>().messages;
+    await save(old);
+    expect((await get("/"+chat)).statusCode).toBe(404);
+    const messages = await read();
+    expect(messages.find(m=>m.id===routingId)?.content).toBe(message);
+    expect(messages.find(m=>m.id===routingId+"-reply")).toMatchObject({
+      role:"NOTICE",content:"暂时读不到所需的记录，监控还没开始。",references:[old[1]]
+    });
+    await database.transaction(member,async tx=>{
+      expect((await tx.query("SELECT answer,refs FROM monitor_chat_turns WHERE id=$1",[routingId])).rows[0])
+        .toEqual({answer:"原始登记记录",refs:old});
+      expect((await getTask(tx,task))?.monitorRequestId).toBe(request);
+      for (const since of [undefined,before.cursor]) {
+        const changes=await taskChanges(tx,since);
+        expect(changes.counts).toEqual(before.counts);
+        expect(changes.items.some(t=>t.id===task)).toBe(false);
+      }
+      await tx.query("UPDATE gaps SET version=version+1 WHERE id=$1",[gap]);
+    });
+    expect((await read()).find(m=>m.id===routingId+"-reply")?.content).toBe("登记时监控尚未启用。");
+    const other = {kind:"gap",id:randomUUID(),title:"来源"};
+    await save([other,...old]);
+    expect((await read()).find(m=>m.id===routingId+"-reply")).toMatchObject({
+      content:"原始登记记录",references:[other,old[1]]
+    });
+  });
+
   it("checks release sources, records one actionable gap and prepares reusable drafts only with the required fields",async()=>{
     const message="我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成.";
     const ask = async () => (await send(message)).json<ChatDetail>().messages.at(-1)!;
     const initial=await ask();
-    expect(initial.content).toContain("监控缺口");
-    expect(initial.references?.map(x=>x.kind)).toEqual(["request","gap"]);
+    expect(initial.content).toContain("监控尚未启用");
+    expect(initial.content).not.toContain("监控缺口");
+    expect(initial.references?.map(x=>x.kind)).toEqual(["request"]);
+    const problem=async (requestId:string)=>(await app.inject({method:"GET",url:"/api/monitor/requests/"+requestId,headers})).json().gaps;
+    const gaps=await problem(initial.references![0]!.id);
+    expect(gaps).toEqual([expect.objectContaining({status:"OPEN",id:expect.any(String)})]);
     const id=randomUUID();
     const register=(fields:Record<string,unknown>)=>database.transaction(scope,tx=>upsertCapability(tx,{
       id,name:"版本故事清单",objectType:"用户故事",scope:{description:releaseScope},
@@ -1112,8 +1168,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const pair={releaseId:{type:"string"},storyId:{type:"string"}};
     await register(pair);
     const partial=await ask();
-    expect(partial.references?.[1]?.id).toBe(initial.references?.[1]?.id);
+    expect(partial.references?.map(x=>x.kind)).toEqual(["request"]);
+    expect(await problem(partial.references![0]!.id)).toEqual([expect.objectContaining({id:gaps[0].id})]);
     expect(partial.content).toContain("无法完整提供");
+    const first=initial.references![0]!.id, second=partial.references![0]!.id;
+    const evidence=[{kind:"capability_recheck",available:false,checkedAt:new Date().toISOString(),requests:[
+      {id:first,available:true,blocker:null},{id:second,available:false,blocker:"MISSING_FIELDS"}
+    ]}];
+    await database.transaction(scope,tx=>tx.query("UPDATE gaps SET evidence=$2 WHERE id=$1",[gaps[0].id,JSON.stringify(evidence)]));
+    expect((await problem(first))[0].summary).toContain("已通过复检");
+    expect((await problem(second))[0].summary).toContain("无法完整提供");
     await register({...pair,completed:{type:"boolean"}});
     expect((await ask()).content).toContain("新建采集器草稿，新建规则草稿");
     expect((await ask()).content).toContain("复用已有采集器，复用已有规则");

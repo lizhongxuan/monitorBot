@@ -87,6 +87,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D1 一行告知 and 
     const gap = items.find(i => i.title === "缺订单来源");
     expect(gap).toMatchObject({ part: "monitors", kind: "gap", taskId: null });
     expect(Number.isFinite(Date.parse(gap!.updatedAt))).toBe(true);
-    expect(pendingPlace(gap!)).toBe("缺的数据来源 · 在监控页「监控缺口」");
+    expect(pendingPlace(gap!)).toBe("缺的数据来源 · 在监控页「监控需求」");
   });
 });

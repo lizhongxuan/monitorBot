@@ -80,6 +80,7 @@ export interface ApprovedCollectionSnapshot {
   incompleteReason?: string;
   files: CollectionReadFile[];
   manifestPresent: boolean;
+  unchanged: () => Promise<boolean>;
 }
 
 interface ManifestEntry {
@@ -109,6 +110,8 @@ function parseManifest(bytes: Buffer): Map<string, ManifestEntry> | null {
     if (typeof rec.replaces === "string" && rec.replaces.trim()) entry.replaces = rec.replaces.trim();
     if (typeof rec.submittedAt === "string" && rec.submittedAt.trim()) entry.submittedAt = rec.submittedAt.trim();
     if (rec.zone === "formal" || rec.zone === "draft") entry.zone = rec.zone;
+    if (map.has(key.trim()) || ["memberId","version","replaces","zone","submittedAt"].some(k => k in rec && !(k in entry))) return false;
+    if (entry.submittedAt && (!Number.isFinite(Date.parse(entry.submittedAt)) || !/(Z|[+-]\d\d:\d\d)$/.test(entry.submittedAt))) return false;
     map.set(key.trim(), entry);
     return true;
   };
@@ -175,6 +178,7 @@ export async function readApprovedCollectionDirectory(
     coverageComplete: false,
     incompleteReason,
     files: [],
+    unchanged: async () => false,
     manifestPresent,
   });
 
@@ -274,7 +278,7 @@ export async function readApprovedCollectionDirectory(
     files.push({
       path: item.relPath,
       name: item.name,
-      zone: meta?.zone ?? item.defaultZone,
+      zone: item.defaultZone === "draft" ? "draft" : meta?.zone ?? item.defaultZone,
       ...(meta?.memberId ? { memberId: meta.memberId } : {}),
       ...(meta?.version ? { version: meta.version } : {}),
       ...(meta?.replaces ? { replaces: meta.replaces } : {}),
@@ -285,31 +289,26 @@ export async function readApprovedCollectionDirectory(
     });
   }
 
-  // Re-verify all read files and directory ctimeNs to reject unstable concurrent writes.
-  for (const [filePath, key] of seen) {
+  // Recheck metadata again after verification without rereading the owner's files.
+  const unchanged = async () => {
     try {
-      const st = await lstat(filePath, { bigint: true });
-      if (key !== [st.dev, st.ino, st.size, st.ctimeNs].join(":")) {
-        return incomplete("读取期间文件发生变化，未查全。", manifestPresent);
+      for (const [filePath, key] of seen) {
+        const st = await lstat(filePath, { bigint: true });
+        if (!st.isFile() || st.nlink !== 1n || key !== [st.dev, st.ino, st.size, st.ctimeNs].join(":")) return false;
       }
-    } catch {
-      return incomplete("读取期间文件状态变化，未查全。", manifestPresent);
-    }
-  }
-  for (const [subPath, beforeCtime] of subdirStats) {
-    const st = await lstat(subPath, { bigint: true });
-    if (st.ctimeNs !== beforeCtime) {
-      return incomplete("读取期间子目录发生变化，未查全。", manifestPresent);
-    }
-  }
-  const afterRoot = await checkRoot();
-  if (afterRoot.ctimeNs !== beforeRoot.ctimeNs) {
-    return incomplete("读取期间目录发生变化，未查全。", manifestPresent);
-  }
+      for (const [subPath, beforeCtime] of subdirStats) {
+        const st = await lstat(subPath, { bigint: true });
+        if (!st.isDirectory() || st.ctimeNs !== beforeCtime) return false;
+      }
+      return (await checkRoot()).ctimeNs === beforeRoot.ctimeNs;
+    } catch { return false; }
+  };
+  if (!await unchanged()) return incomplete("读取期间文件或目录发生变化，未查全。",manifestPresent);
 
   return {
     directory: dirRecord,
     coverageComplete: true,
+    unchanged,
     files,
     manifestPresent,
   };

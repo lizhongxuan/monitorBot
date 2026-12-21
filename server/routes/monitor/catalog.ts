@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import type { Actor } from "../../monitor/domain.ts";
+import { capabilityBlockerText } from "../../monitor/request-analysis.ts";
 import { hasRole } from "../../monitor/auth.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { validateInputContract } from "../../monitor/connector-parameters.ts";
@@ -49,11 +50,25 @@ function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolea
   };
 }
 
-function publicGap(row: Record<string, unknown>): Record<string, unknown> {
+function gapSummary(row: Record<string, unknown>, request?: Record<string, unknown>) {
+  if (row.status !== "OPEN" || !Array.isArray(row.evidence)) return;
+  const check = row.evidence[0];
+  if (check?.kind === "capability_lookup" && check.blocker)
+    return capabilityBlockerText(check.blocker, request ?? check).receipt;
+  // One shared source can pass for one request and still block another.
+  if (check?.kind !== "capability_recheck" || !request || !Array.isArray(check.requests)) return;
+  const own = check.requests.find((r: { id: string }) => r.id === request.id);
+  if (own?.available) return "这项需求的数据源已通过复检，关联的其他需求仍需处理。";
+  if (own?.blocker) return capabilityBlockerText(own.blocker,request).receipt;
+}
+
+export function publicGap(row: Record<string, unknown>, request?: Record<string, unknown>): Record<string, unknown> {
+  const summary = gapSummary(row, request);
   const last = Array.isArray(row.evidence) && row.evidence.find(e => e?.kind === "capability_recheck");
   return {
     id: row.id,
     title: row.title,
+    ...(summary && {summary}),
     reason: row.status === "OPEN" && Array.isArray(row.evidence) && row.evidence[0]?.kind === "recheck_interrupted"
       ? "复检中断，请重试。" + row.reason : row.reason,
     impact: row.impact,
@@ -219,7 +234,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
   app.get("/api/monitor/gaps", async (request) => {
     const actor = requestActor(request);
     const items = await deps.database.transaction(actorScope(actor), (tx) => listGaps(tx, { limit: 200 }));
-    return { items: items.map(publicGap) };
+    return { items: items.map(gap=>publicGap(gap)) };
   });
 
   app.post<{ Params: { id: string }; Body: { requestId: string; expectedVersion?: number } }>("/api/monitor/gaps/:id/rechecks", {

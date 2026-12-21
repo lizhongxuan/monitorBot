@@ -8,7 +8,8 @@ import { once } from "node:events";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { instruction, mainInstruction, mainToolScope, verify, type Binding } from "../../routes/monitor/native-bots.ts";
 import { ensurePlanner, plannerOf, PLANNER_SOUL, retirePlanner } from "./runner.ts";
-import { RESEARCH_SOUL, researcherOf, ROUTER_SOUL, routerOf } from "./planner.ts";
+import { conversationRouter, RESEARCH_SOUL, researcherOf, ROUTER_SOUL, routerOf } from "./planner.ts";
+import { nativeSubmit } from "../../routes/monitor/native-run.ts";
 
 interface FakeBot { [k: string]: unknown; id: string; memoryEnabled: boolean; busy: boolean }
 const CREATE_SETTINGS = new Set(["name", "soul", "approvalMode", "browser", "browserProfile", "computer", "toolScope", "cwd"]);
@@ -34,7 +35,7 @@ beforeAll(async () => {
     const m = /^bots\/([\w-]+)$/.exec(path);
     const bot = m && bots.get(m[1]!);
     if (!bot) return json({ error: "no such bot" }, 404);
-    if (req.method === "GET") return json({ bot: { ...bot, tasks: bot.busy ? [{ threadId: "11111111-1111-4111-8111-111111111111", busy: true }] : [] } });
+    if (req.method === "GET") return json({ bot: { ...bot, tasks: bot.tasks ?? (bot.busy ? [{ threadId: "11111111-1111-4111-8111-111111111111", busy: true }] : []) } });
     if (req.method === "PATCH") {
       // OpenMausBot bot-patch.ts: a memory change while a turn runs is refused.
       if ("memoryEnabled" in body && bot.busy) return json({ error: "stop this bot's turn before changing its memory setting" }, 409);
@@ -54,6 +55,51 @@ const main: Binding = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "moni"
 const patches = () => calls.filter(c => c.method === "PATCH");
 
 describe("L3: MonitorBot's Bots run with OpenMausBot's memory off", () => {
+  it("reuses one restricted conversation identity per member, role and configuration",async()=>{
+    const router=(owner=main,name="moni",review=false)=>conversationRouter(owner,"openai-compat",name,review);
+    const profile=router();
+    expect(profile.id).toBe(router().id);
+    for(const other of [router({...main,id:"another"}),router(main,"new name"),router(main,"moni",true),
+      router({...main,model:"other"}),router({...main,intensity:"effort:low"}),routerOf(main),plannerOf(main)])
+      expect(other.id).not.toBe(profile.id);
+    await ensurePlanner(origin,profile,ROUTER_SOUL);
+    await ensurePlanner(origin,router(),ROUTER_SOUL);
+    expect(calls.filter(c=>c.method==="POST")).toHaveLength(1);
+    expect(bots.get(profile.id)).toMatchObject({memoryEnabled:false,browser:false,toolScope:{allow:[]}});
+  });
+
+  it("only retires the completed private thread, even beside an active sibling",async()=>{
+    const profile=conversationRouter(main,"codex","moni",false);
+    await ensurePlanner(origin,profile,ROUTER_SOUL);
+    const bot=bots.get(profile.id)!;
+    bot.mainThreadId="main";
+    bot.tasks=[{threadId:"main"},{threadId:"active",busy:true},{threadId:"done",busy:false}];
+    for(const thread of ["main","active","foreign","done"])await retirePlanner(origin,main,profile,thread);
+    expect(calls.filter(c=>c.method==="DELETE").map(c=>c.path)).toEqual(["bots/"+profile.id+"/tasks/done"]);
+    expect(bots.has(profile.id)).toBe(true);
+  });
+
+  it("only creates a missing profile on a new send, never on drift or resume",async()=>{
+    const profile=conversationRouter(main,"codex","moni",false);
+    let created=0;
+    const send=(thread:string|null)=>nativeSubmit(origin,{profile,thread,message:"问题",turnId:"test",
+      createIfMissing:async()=>{created++;await ensurePlanner(origin,profile,ROUTER_SOUL);}});
+    await send("unknown");
+    expect(created).toBe(0);
+    await send(null);
+    expect(created).toBe(1);
+    const bot=bots.get(profile.id)!;
+    bot.memoryEnabled=true;
+    bot.busy=true;
+    calls.length=0;
+    expect((await send(null)).status).toBe("FAILED");
+    bot.memoryEnabled=false;
+    bot.toolScope={allow:["*"]};
+    expect((await send(null)).status).toBe("FAILED");
+    expect(created).toBe(1);
+    expect(calls.some(c=>c.method==="POST")).toBe(false);
+  });
+
   it("isolates public research by member and model, rejecting changes to its guest tools", async () => {
     const plan = {...main, driver:"openai-compat"};
     const worker = researcherOf(plan,"one");

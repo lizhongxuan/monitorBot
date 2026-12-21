@@ -81,8 +81,8 @@ export function gateTally(items: readonly GateItem[]): GateReport {
   const knownNew = reworked.every(i => i.reworks.every(r => r.outcome === "timeout" || r.newErrors !== null));
   const correctDrafts = items.filter(i => i.draft?.truth === "correct");
   const delivered = (t: Truth | null) => items.filter(i => i.delivered === t).length;
-  const dueItems = items.filter(i => i.due === true);
-  const condItems = items.filter(i => i.conditionMet === true);
+  const dueItems = items.filter(i => i.due === true && !i.proactiveCancelled);
+  const condItems = items.filter(i => i.conditionMet === true && !i.proactiveCancelled);
   const byPhase: Partial<Record<GatePhase, GatePhaseSummary>> = {};
   for (const phase of ["judgment", "execution", "follow_up"] as const) {
     const sub = items.filter(i => i.phase === phase);
@@ -115,7 +115,7 @@ export function gateTally(items: readonly GateItem[]): GateReport {
       : unknownRatio(NO_TRUTH),
     wrongDelivered: ratio(delivered("wrong"), n), undelivered: ratio(delivered(null), n),
     unknownDelivered: ratio(delivered("unknown"), n), correctDelivered: ratio(delivered("correct"), n),
-    unpromptedOnTimeRate: ratio(dueItems.filter(i => i.unpromptedOnTime === true).length, dueItems.length),
+    unpromptedOnTimeRate: ratio(dueItems.filter(i => i.unpromptedOnTime === true && i.delivered === "correct" && i.inTime === true).length, dueItems.length),
     autoAdvanceRate: ratio(condItems.filter(i => i.autoAdvanced === true).length, condItems.length),
     byPhase,
     proactiveCancelled: items.filter(i => i.proactiveCancelled === true).length,

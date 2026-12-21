@@ -1,4 +1,4 @@
-import { controlLocalCase } from "../../monitor/local-deliveries.ts";
+import { controlLocalCase, retryPendingDisplay } from "../../monitor/local-deliveries.ts";
 import { registerMergeDemoRoutes } from "./merge-demo.ts";
 import { registerBotConfig } from "./bot-config.ts";
 import { randomUUID } from "node:crypto";
@@ -43,11 +43,21 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
       database.transaction(storeScope(requestActor(request)), work);
     const scope = (request: Parameters<typeof requestActor>[0]) => storeScope(requestActor(request));
 
+    routes.post<{Params:{id:string}}>("/api/monitor/local-deliveries/:id/displayed", {
+      schema:{params:{type:"object",required:["id"],properties:{id:uuid}},
+        body:{type:"object",additionalProperties:false,maxProperties:0}}
+    },async(request,reply)=>{
+      if (requestActor(request).authMode!=="local" || config.personal!=="local")
+        return reply.code(403).send(errorBody("FORBIDDEN","仅本机可确认展示。"));
+      await tx(request,t=>retryPendingDisplay(t,request.params.id));
+      return {ok:true};
+    });
+
     routes.post<{Params:{id:string};Body:{revision:number;generation:number;action:"allow"|"stop"|"decline";folder?:string}}>("/api/monitor/local-cases/:id", {
       preValidation:strictKeys(["revision","generation","action","folder"]),
       schema:{params:{type:"object",required:["id"],properties:{id:uuid}},
         body:{type:"object",additionalProperties:false,required:["revision","generation","action"],properties:{
-          revision:{type:"integer",minimum:1},generation:{type:"integer",minimum:0},
+          revision:{type:"integer",minimum:0},generation:{type:"integer",minimum:0},
           action:{type:"string",enum:["allow","stop","decline"]},folder:{type:"string",minLength:1,maxLength:4096}
         }}}
     },async(request,reply)=>{

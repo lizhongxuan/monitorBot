@@ -6,25 +6,8 @@ import { prepareRequest, releaseScope } from "../../../monitor/request-analysis.
 import { registerDemand } from "../requests.ts";
 import { requireRoles } from "../shared.ts";
 
-/**
- * R7 (user run): a monitor request without a source said only "能力目录中没有…匹配的已启用数据源", so the owner
- * could not tell what to connect. Names the source the request needs, from its own words.
- */
 function releaseStoryIntent(text:string) {
   return /发版|版本发布|发布版本/.test(text) && /用户故事/.test(text) && /完成/.test(text);
-}
-
-export function missingSourceLine(text: string): string {
-  const repo = /(?:github\.com\/)?\b([A-Za-z0-9][\w.-]{0,38}\/[\w.-]{1,100})\b/.exec(text)?.[1];
-  const branch = /([\w./-]{1,60})\s*分支/.exec(text)?.[1] ?? /\bbranch\s+([\w./-]{1,60})/i.exec(text)?.[1];
-  if (/github|commit|提交|仓库|分支|\bPR\b|合并请求/i.test(text)) {
-    const which = repo ? `GitHub 仓库 ${repo}` : "代码仓库";
-    const missing = [!repo ? "哪个仓库" : "", !branch ? "哪个分支" : ""].filter(Boolean);
-    return `还缺数据来源：${which}${branch ? `（${branch} 分支）` : ""}的提交记录。` +
-      (missing.length ? `消息里没说${missing.join("和")}，补上会更准。` : "") +
-      "我还读不到这个仓库的提交记录，暂时无法启用监控。";
-  }
-  return "还缺数据来源：能提供这件事数据的来源（系统、接口或文件）还没接入。";
 }
 
 export async function chatDemand(tx: StoreTransaction, actor: Actor, message: string,
@@ -71,14 +54,9 @@ export async function chatDemand(tx: StoreTransaction, actor: Actor, message: st
   if (!item) throw new Error("REQUEST_NOT_REGISTERED");
   references.push({kind:"request",id:String(item.id),title:String(item.title)});
   const plan = await prepareRequest(tx,String(item.id));
-  const saved = `已登记监控需求「${item.title}」。`;
   if (plan.status === "FAILED") throw new Error(plan.reason);
-  if (plan.status === "GAPS") {
-    references.push({kind:"gap",id:plan.gapIds[0]!,title:"监控缺口"});
-    return { content:saved+(stories ? "" : missingSourceLine(text))+plan.reason+"已记录到「监控缺口」，监控尚未启用。"+
-      "\n接入这个来源后，我会自动建采集器和告警规则的草稿，你在「监控」页审核后启用。", references };
-  }
+  if (plan.status === "GAPS") return { content: plan.receipt, references };
   const collector = plan.newCollector ? "新建采集器草稿" : "复用已有采集器";
   const rule = plan.newRule ? "新建规则草稿" : "复用已有规则";
-  return {content:saved+`已匹配本地样本来源，${collector}，${rule}。新草稿须审核通过后启用。`, references};
+  return {content:`已匹配本地样本来源，${collector}，${rule}。新草稿须审核通过后启用。`, references};
 }

@@ -1,3 +1,5 @@
+import { readAdvisorAnswer } from "../../monitor/advisor-session.ts";
+import type { DevTradeoffReport } from "../../monitor/dev-expert.ts";
 import { parseLocal, type LocalChoice } from "./local-intent.ts";
 import { parseConfig, type ConfigChoice } from "./conversation-settings.ts";
 import { readQuestionCard } from "../../monitor/ledger/question-card.ts";
@@ -19,15 +21,27 @@ import {
   type OwnerConstraintScopeType,
 } from "../../monitor/owner-constraints.ts";
 
+// Both alternatives are reviewed with the proposal. Neither is evidence that
+// a source was found, a rule approved or a schedule started.
+interface MonitorReply { label:string; blocked:string; draft:string }
 export type WorkItem =
   | { kind:"task"; quote:string; contextTurns?:number[]; rowPolicy?:RowPolicy; policyTurn?:number; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
   | { kind:"watch"; quote:string; minutes:number; depends?:boolean; until?:Deadline|null }
-  | { kind:"monitor"; quote:string; object:string; githubRepo?:string; githubBranch?:string; githubDailyAt?:string; githubWatch?:number; githubNew?:true; githubDefault?:true; prior?:string; scope?:string; from?:string; to?:string };
+  | { kind:"monitor"; quote:string; object:string; reply?:MonitorReply; githubRepo?:string; githubBranch?:string; githubDailyAt?:string; githubWatch?:number; githubNew?:true; githubDefault?:true; prior?:string; scope?:string; from?:string; to?:string };
 
 const string = (v:unknown, max:number): v is string =>
   typeof v==="string" && !!v.trim() && v.length<=max && !v.includes("\0");
+
+// Plain display fields cannot carry links, paths, markup blocks or credentials.
+const copy = (v:unknown, max:number) => string(v,max) && !SECRET.test(v) && !/[\r\n`{}]|https?:|[\/\\]/i.test(v) ? v.trim() : "";
+function monitorReply(value:unknown):MonitorReply|undefined {
+  if (!value || typeof value!=="object" || Array.isArray(value) || Object.keys(value).length!==3) return;
+  const fields=value as Record<string,unknown>;
+  const label=copy(fields.label,24), blocked=copy(fields.blocked,120), draft=copy(fields.draft,120);
+  if (label && blocked && draft) return {label,blocked,draft};
+}
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
@@ -48,7 +62,6 @@ function workItem(raw:unknown): WorkItem | undefined {
     if (inputs!=null && !(Array.isArray(inputs) && inputs.length>0 && inputs.length<=16 &&
         inputs.every(i=>Number.isSafeInteger(i) && i>0) && new Set(inputs).size===inputs.length)) return;
     // Optional presentation only. Never put a paraphrase in quote, sources or the execution spec.
-    const copy = (v:unknown, max:number) => string(v,max) && !SECRET.test(v) && !/[\r\n`{}]|https?:|[\/\\]/i.test(v) ? v.trim() : "";
     const name=copy(title,24), receipt=copy(ack,100);
     return {kind,quote,...(rowPolicy ? {rowPolicy}:{}),...(typeof policyTurn==="number" ? {policyTurn}:{}),...(contextTurns ? {contextTurns}:{}),...(inputs ? {inputs} : {}),...(repeatOf ? {repeatOf} : {}),...(groupBy ? {groupBy} : {}),
       ...(typeof tableTurn==="number" ? {tableTurn} : {}),...(typeof groupTurn==="number" ? {groupTurn} : {}),...(name ? {title:name} : {}),...(receipt ? {ack:receipt} : {})};
@@ -59,7 +72,10 @@ function workItem(raw:unknown): WorkItem | undefined {
     return {kind,quote,target};
   if (kind==="watch" && (depends===undefined || typeof depends==="boolean") && (until===null && !depends || validDeadline(until)) && Object.keys(raw).length===4+Number(depends!==undefined) && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
     return {kind,quote,minutes,until,...(depends===true ? {depends:true} : {})};
-  if (kind!=="monitor" || !string(object,150) || size!==3+Number(githubRepo!=null)+Number(githubBranch!=null)+Number(githubDailyAt!=null)+Number(githubWatch!=null)+Number(githubNew!=null)+Number(githubDefault!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
+  const display=(raw as Record<string,unknown>).reply;
+  if (kind!=="monitor" || !string(object,150) || size!==3+Number(display!=null)+Number(githubRepo!=null)+Number(githubBranch!=null)+Number(githubDailyAt!=null)+Number(githubWatch!=null)+Number(githubNew!=null)+Number(githubDefault!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
+  const reply=monitorReply(display);
+  if (display!==undefined && (!reply || githubRepo!=null)) return;
   if (prior!=null && !string(prior,600)) return;
   if (scope!=null && !string(scope,240)) return;
   if (githubRepo==null && (githubWatch!=null || githubBranch!=null || githubNew!=null || githubDefault!=null)) return;
@@ -75,11 +91,12 @@ function workItem(raw:unknown): WorkItem | undefined {
     return { kind,quote,object,githubRepo,...(githubDailyAt ? {githubDailyAt} : {}),...(githubBranch ? {githubBranch} : {}),...(githubWatch ? {githubWatch} : {}),
       ...(githubNew ? {githubNew} : {}),...(githubDefault ? {githubDefault} : {}),...(prior ? {prior} : {}) };
   }
+  const fields={...(prior ? {prior} : {}),...(scope ? {scope} : {}),...(reply ? {reply} : {})};
   if (from!=null || to!=null) {
     if (!string(from,16) || !string(to,16)) return;
-    return {kind,quote,object,...(prior ? {prior} : {}),...(scope ? {scope} : {}),from,to};
+    return {kind,quote,object,...fields,from,to};
   }
-  return {kind,quote,object,...(prior ? {prior} : {}),...(scope ? {scope} : {})};
+  return {kind,quote,object,...fields};
 }
 
 export interface ForgetPart { memory?:number; topic?:string; quote:string }
@@ -224,13 +241,17 @@ type Decision =
   | { action:"work"; items:WorkItem[]; track?:ReuseWatch; invalidTrack?:true; forget?:ForgetPart[] }
   | { action:"chat" | "inspect" | "preference" | "revoke" | "retry" | "recall" }
   | ConfigChoice
+  | { action:"dev_advice" }
+  | { action:"triage"; items:("archived"|"candidate"|"linked")[] }
+  | { action:"attention" }
+  | { action:"collection_history"; target:number; member:number }
   | { action:"list"; next?:true }
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
   | { action:"remember"; items:PlannedItem[] }
   | { action:"forget"; memory?:number; topic?:string; quote:string }
   // OPT-01: explicit owner prohibitions and one-off exceptions (strict structural JSON only).
-  | { action:"constrain"; constraints:PlannedConstraint[] }
-  | { action:"allow_once"; subject:string; scopeRef?:string; exceptionRef?:string }
+  | { action:"constrain"; constraints:PlannedConstraint[]; ack?:string }
+  | { action:"allow_once"; subject:string; scopeRef?:string; exceptionRef?:string; ack?:string }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string; forget?:ForgetPart[] }
   | { action:"task_access"; target:number; mode:"existing"|"ask"; evidence:string; ack:string }
@@ -245,7 +266,7 @@ type Decision =
   | { action:"update"; target:number; delta:string; consolidated?:string }
   | { action:"same"; target:number; evidence?:string }
   | { action:"progress"; target:number; text?:string }
-  | { action:"ask" | "answer"; text:string; unverifiedFile?:true };
+  | { action:"ask" | "answer"; text:string; report?:DevTradeoffReport; unverifiedFile?:true };
 
 // Keep extraction identical for dispatch, diagnostics and safe correction hints.
 function decisionEnvelope(raw:string) {
@@ -261,10 +282,28 @@ function decisionEnvelope(raw:string) {
   return {warning,source,record};
 }
 
+// A successful native search is already a completed answer. Decode only
+// the optional text envelope, never pass retrieved content to dispatch.
+export function readWebAnswer(raw:string):Choice|undefined {
+  const {source,record}=decisionEnvelope(raw);
+  let text=raw.trim();
+  if (source.startsWith("{")) {
+    if (record?.action!=="answer" || typeof record.text!=="string" || Object.keys(record).length!==2) return;
+    text=record.text.trim();
+  }
+  if (text && !text.includes("\0")) return {action:"answer",text:redactSecrets(text)};
+}
+
 // Model output cannot specify a command, tool, task ID, version, authorization or replacement spec.
 export function readChoice(raw: string): Choice | undefined {
   const {warning,source,record}=decisionEnvelope(raw);
   if (!record) return;
+  if (record.action==="social") {
+    // Decode a greeting that was already in flight before the upgrade.
+    if (warning || !source.endsWith("}") || Object.keys(record).length!==2 ||
+        !string(record.text,4000) || SECRET.test(record.text)) return;
+    return {action:"answer",text:redactSecrets(record.text.trim())};
+  }
   if(record.action==="local_files")return parseLocal(record);
   if(["configure","source_off","tool_off","config_read"].includes(String(record.action)))return parseConfig(record);
   // A decision has its own protocol action. Publish its response in the same
@@ -351,6 +390,14 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
   // work/update/pause/cancel/clarify/access keep exact-size 逐字绑定 (信任关口 below), unchanged.
   if (action==="new" || action==="amend" || action==="chat" || action==="inspect" ||
       action==="revoke" || action==="retry") return {action};
+  if (action==="collection_history" && size===3 && typeof value.target==="number" &&
+      Number.isInteger(value.target) && value.target>=1 && value.target<=4 &&
+      typeof value.member==="number" && Number.isInteger(value.member) && value.member>=1 && value.member<=32)
+    return {action,target:value.target,member:value.member};
+  if (action==="dev_advice" && size===1) return {action};
+  if (action==="triage" && size===2 && Array.isArray(value.items) && value.items.length && value.items.length<=20 &&
+      value.items.every(k=>k==="archived" || k==="candidate" || k==="linked")) return {action,items:value.items};
+  if (action==="attention" && size===1) return {action};
   if (action==="list") {
     const {next}=value as Record<string,unknown>;
     if (next==null || next===false) return {action};
@@ -363,9 +410,9 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
     if (kept.every((entry):entry is PlannedItem=>!!entry)) return {action,items:kept};
     return;
   }
-  if (size===2 && action==="constrain" && Array.isArray(value.constraints) && value.constraints.length>0 && value.constraints.length<=5) {
+  if (size===2+Number(value.ack!=null) && (value.ack==null || string(value.ack,240)) && action==="constrain" && Array.isArray(value.constraints) && value.constraints.length>0 && value.constraints.length<=5) {
     const parsed=value.constraints.map(constraintItem);
-    if (parsed.every((entry):entry is PlannedConstraint=>!!entry)) return {action,constraints:parsed};
+    if (parsed.every((entry):entry is PlannedConstraint=>!!entry)) return {action,constraints:parsed,...(typeof value.ack==="string"?{ack:value.ack.trim()}:{})};
     return;
   }
   if (action==="allow_once") {
@@ -373,9 +420,11 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
     if (!string(subject,240)) return;
     if (scopeRef!=null && (typeof scopeRef!=="string" || scopeRef.length>200 || scopeRef.includes("\0"))) return;
     if (exceptionRef!=null && !string(exceptionRef,200)) return;
-    if (size!==2+Number(scopeRef!=null)+Number(exceptionRef!=null)) return;
+    if (value.ack!=null && !string(value.ack,240)) return;
+    if (size!==2+Number(scopeRef!=null)+Number(exceptionRef!=null)+Number(value.ack!=null)) return;
     return {
       action,
+      ...(typeof value.ack==="string"?{ack:value.ack.trim()}:{}),
       subject:subject.trim(),
       ...(typeof scopeRef==="string" && scopeRef.trim() ? {scopeRef:scopeRef.trim()} : {}),
       ...(typeof exceptionRef==="string" ? {exceptionRef:exceptionRef.trim()} : {}),
@@ -437,6 +486,12 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
       return {action,target,delta:delta.trim(),consolidated:consolidated.trim()};
     }
   }
+  if ("report" in value) {
+    const report=readAdvisorAnswer(value.report);
+    if (size!==3 || action!=="answer" || !string(text,4000) || SECRET.test(JSON.stringify(value)) ||
+        !report) return;
+    return {action,text:text.trim(),report};
+  }
   // Review #5/B: ask / answer carry only text; extra irrelevant fields are ignored, not failed.
   if ((action==="ask" || action==="answer") && typeof text==="string" && text.trim() && text.length<=4000 && !text.includes("\0"))
     return {action,text:redactSecrets(text.trim()),
@@ -445,17 +500,18 @@ function readDecision(value:Record<string,unknown>,warning:string):Choice|undefi
 
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
-  local_files:["method","options","target","ack","track"],
+  social:["text"],
+  local_files:["method","options","target","ack","track","roster","noRemind","ownerNotice","deadlinePlan","graceMinutes"],
   daily_lookup:[...dailyKeys,"questionTurn"], daily_reminder:[...reminderKeys,"questionTurn"],
   reschedule:["target","at","quote","state"],
   github_cadence:["target","seconds","quote","questionTurn"],
   configure:["patch","quote","ack"],config_read:[],source_off:["source","quote"],tool_off:["tool","quote","ack"],
   choose:["target","quote","text","input"], detach:["target","quote","text","input"],
-  superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
+  superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], dev_advice:[], triage:["items"], attention:[], collection_history:["target","member"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
   cancel:["target","evidence"], task_access:["target","mode","evidence","ack"], clarify:["target","option"], task_card_edit:["target","slot","card"], lookup:["order","ack"], refine:["order"], update:["target","delta","consolidated"],
-  same:["target","evidence"], progress:["target","text"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
-  constrain:["constraints"], allow_once:["subject","scopeRef","exceptionRef"],
+  same:["target","evidence"], progress:["target","text"], ask:["text"], answer:["text","unverifiedFile","follow","report"], remember:["items"], forget:["memory","topic","quote","items"],
+  constrain:["constraints","ack"], allow_once:["subject","scopeRef","exceptionRef","ack"],
 };
 /**
  * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;
@@ -503,6 +559,8 @@ export function correctionFor(raw:string) {
         return base+"work.items[].monitor 不接受 minutes。调整已有 GitHub 检查间隔用 github_cadence；每天定点交付按内容选简报动作，不能用间隔检查替代。";
       if (item?.kind==="monitor" && item.githubDailyAt!=null && !validDailyTime(item.githubDailyAt))
         return base+"work.items[].githubDailyAt 不合要求。"+clockField;
+      if (item?.kind==="monitor" && item.reply!==undefined && (item.githubRepo!=null || !monitorReply(item.reply)))
+        return base+"只有普通监控填写 reply，只含 label（24 字内）、blocked 和 draft（各 120 字内），用单行纯文本，不带链接或凭证。";
       if (!workItem(item)) return base+"work.items 中有无效工作项。逐项核对 kind 所需字段、取值类型、范围及原文。";
     }
   }

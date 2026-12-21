@@ -17,7 +17,7 @@ const components: Components = {
     // GFM includes trailing Chinese punctuation and verification notes in bare URLs.
     let suffix = "";
     if (typeof children === "string" && parseUrl(children)?.href === url.href) {
-      const end = children.search(/[。，“”！？、【】（）]/);
+      const end = children.search(/[。，；：“”！？、【】（）]/);
       if (end > 0) {
         const trimmed = parseUrl(children.slice(0, end));
         if (!trimmed) return <>{children}</>;

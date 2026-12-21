@@ -10,6 +10,22 @@
 
 [主会话](http://127.0.0.1:4170/#chat/main)顶部直接显示 moni 和上次相比的表现。点开看跟进写稿、合表各做对多少，也能暂停或恢复。个人工作台每周自动用同一组虚构任务评测一次，使用真实模型额度。关机期间到期的只补一次。首次完成后留作下次比较。[实测结果和方法](docs/个人助理/MonitorBot成长评测.md)
 
+## 构建 macOS 安装包
+
+在 Apple 芯片的 Mac 上准备好 Node.js 26、npm、Xcode 或可用的 Swift 命令行工具，以及 OpenMausBot。在项目根目录运行下面的命令。
+
+```sh
+npm run package:mac
+```
+
+输出 `release/MonitorBot-<package.json 版本号>-arm64.dmg`，面向 Apple M1 及更新芯片、macOS 13.5 及以上。每次从当前工作区重建，包括尚未提交的源码。应用内的构建号随时间更新。类型检查、迁移校验、签名检查、原生窗口启动和磁盘映像校验通过后，才替换同版本的上一个安装包。
+
+- **构建机** 默认从 `/Applications/OpenMausBot.app/Contents/Resources` 读取开源服务、连接设置页面、浏览器组件、技能和许可文件，排除 `enterprise`。其他路径可设置 `OMB_RESOURCES_PATH`。首次构建会下载并校验独立 Node 和 PostgreSQL，缓存在 `tmp/mac-cache/`。项目依赖按锁文件在空目录安装，构建不载入项目的 `.env`，不连接开发库。
+- **试用者** 打开 DMG，把 MonitorBot 拖到「应用程序」再启动。无需安装 Node、PostgreSQL 或 OpenMausBot。在「设置 → Bot 设置」选择已登录的本机工具，或点「模型连接设置」自行填写 API Key，再创建主 Bot。模型服务可能需要联网并使用个人额度。安装包不提供共享模型或密钥。
+- **运行与数据** 关闭窗口后后台继续运行，点 Dock 图标回到主会话。用 ⌘Q 完全退出。安装版单独使用 `~/Library/Application Support/MonitorBot/desktop/`，在首次启动时建库，新增迁移前备份停机数据库，日志在该目录的 `logs/`。它不会自动导入开发目录的数据。更新前请先完全退出，替换应用即可。
+- **验证安装包** 运行 `npm run test:mac`。脚本只读挂载 DMG，将应用复制到临时目录并卸载映像，再用隔离环境验证启动、会话、设置、重复打开、端口冲突、备份和退出恢复。不会调用模型或修改个人配置。
+- **签名** 默认使用本地临时签名。可设置 `MONITOR_MAC_SIGN_IDENTITY` 指定本机 Developer ID Application 证书进行签名。脚本不上传安装包、不执行 Apple 公证。未经公证的下载副本可能被其他 Mac 拦截。
+
 ## 本地开发
 
 [机制复盘](docs/个人助理/MonitorBot机制复盘.md)记录反复返工的原因和回归方法，也说明如何查看本机自动汇总的失败分布。

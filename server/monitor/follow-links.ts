@@ -1,3 +1,4 @@
+import { retireWatchCommitment } from "./task-commitments.ts";
 // A delivered result can depend on a new or an existing local check until a
 // user-specified deadline. Reusing a check never changes its lifetime. The
 // reply, reminder and assignment read the same evidence in the owner's scope.
@@ -642,6 +643,7 @@ export async function endWatchIfDue(tx: StoreTransaction, taskId: string): Promi
       watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||jsonb_build_object('ended','deadline','nextAt',NULL)
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND kind='monitor' AND (watch_state->>'ended') IS NULL`,
     [...keys, taskId, WATCH_ENDED]);
+  if (ended.rowCount) await retireWatchCommitment(tx,tx.scope,taskId,"done");
   if (ended.rowCount) await appendAudit(tx, { action: "task.watch.ended", objectType: "task", objectId: taskId, outcome: "SUCCEEDED", details: { reason: "deadline" } });
   return true;
 }

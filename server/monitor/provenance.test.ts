@@ -11,7 +11,7 @@ import { applyMigrations } from "./store/migrations.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import { checkQuote, handoverPieces, namedProjects, projectOf, recordSources, renderSources, taskSources, type TaskSource } from "./provenance.ts";
 import { childRequestId, fixChildren } from "./dispatch-keys.ts";
-import { acceptTask, commandTask, ensureMainSession } from "./tasks.ts";
+import { acceptTask, commandTask, ensureMainSession, taskChanges } from "./tasks.ts";
 import { answerSources, correctProxyAnswer, recordProxyAnswer } from "./proxy-answer.ts";
 import { parseAnswer, parsePlan, planPrompt, PROPOSAL_LABEL } from "./managed-bots/spec.ts";
 import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
@@ -444,6 +444,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
         native_run->>'mainTurn' AS main FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id`, ["follow:" + turn + "%"]))).rows;
     expect(rows.map(x => [x.request_id, x.main])).toEqual([["follow:" + turn + ":0", null], ["follow:" + turn + ":1", turn]]);
     expect(rows[1]!.status).toBe("DONE");
+    // Older split receipts lack the direct request id. The ordinary task stays visible.
+    await tx(t=>t.query("UPDATE monitor_tasks SET native_run=native_run-'monitorRequestId' WHERE id=$1",[rows[1]!.id]));
+    const visible = (await tx(t=>taskChanges(t,undefined,{workOnly:true}))).items.map(item=>item.id);
+    expect(visible).toContain(rows[0]!.id);
+    expect(visible).not.toContain(rows[1]!.id);
     expect(await tx(t => taskSources(t, rows[1]!.id, 1))).toEqual([]);
     const tasks = rows.slice(0, 1);
     expect((await tx(t => t.query("SELECT 1 FROM monitor_requests WHERE object_type='支付成功率' AND description LIKE $1", ["%" + m + "%"]))).rowCount).toBe(1);

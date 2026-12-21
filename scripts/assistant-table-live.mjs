@@ -183,6 +183,9 @@ await withStack(
       await writeFile(join(out, name + ".csv"), bytes, { flag: "wx" });
       await preview.getByRole("button", { name: "关闭预览", exact: true }).click();
       await preview.waitFor({ state: "hidden" });
+      await until("visible card acknowledged", async ()=>(await sql(
+        "SELECT id FROM monitor_local_events WHERE case_id=$1 AND revision=$2 AND file_id IS NOT NULL AND display_state='displayed'",
+        [event.case_id,event.revision]))[0], {timeout:10000});
       console.log("OPEN", name, event.revision, sha(bytes));
       return sha(bytes);
     }

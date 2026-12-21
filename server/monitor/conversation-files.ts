@@ -110,9 +110,15 @@ const catalog = `WITH ctx AS (
     f.filename,NULL::text AS title,NULL::uuid AS task,e.revision AS version,NULL::integer AS based_on,
     coalesce(e.at,m.created_at,f.created_at) AS at,e.id AS delivery,0 AS idx,'ready' AS state,
     coalesce(e.turn_id::text||'-reply',e.id::text,m.id::text,c.id::text) AS message,octet_length(f.content) AS size,
-    NULL::text AS path,NULL::int AS attempt,NULL::text AS workspace,NULL::uuid AS workspace_id,coalesce(e.evidence->>'output',d.output_digest) AS digest,NULL::jsonb AS checks
+    NULL::text AS path,NULL::int AS attempt,NULL::text AS workspace,NULL::uuid AS workspace_id,coalesce(e.evidence->>'output',d.output_digest,partial.digest) AS digest,NULL::jsonb AS checks
   FROM monitor_chat_files f JOIN ctx ON f.chat_id=ctx.id OR (f.chat_id IS NULL AND ctx.main)
   LEFT JOIN monitor_local_events e ON (e.organization_id,e.project_id,e.user_id,e.file_id)=(f.organization_id,f.project_id,f.user_id,f.id)
+  LEFT JOIN LATERAL (
+    SELECT p.evidence->>'output' AS digest FROM monitor_local_events p
+    WHERE f.request_id LIKE 'local-partial:%' AND p.kind='partial_ready'
+      AND (p.organization_id,p.project_id,p.user_id)=(f.organization_id,f.project_id,f.user_id)
+      AND p.evidence->>'draft'=f.id::text ORDER BY p.at DESC LIMIT 1
+  ) partial ON true
   LEFT JOIN monitor_merge_results d ON (d.organization_id,d.project_id,d.user_id,d.file_id)=(f.organization_id,f.project_id,f.user_id,f.id)
   LEFT JOIN monitor_local_cases c ON (c.organization_id,c.project_id,c.user_id,c.chat_id)=(f.organization_id,f.project_id,f.user_id,f.chat_id)
     AND f.id=ANY(c.inputs)

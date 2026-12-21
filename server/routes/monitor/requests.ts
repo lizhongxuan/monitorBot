@@ -1,4 +1,5 @@
 import { serviceText } from "./assistant-profile.ts";
+import { publicGap } from "./catalog.ts";
 import { HEAD_OBJECT } from "../../monitor/github-head.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
@@ -219,7 +220,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       return {
         request: publicRequest(row),
         messages: messages.map(publicRequestMessage).filter((message): message is Record<string, unknown> => message !== null),
-        gaps,
+        gaps: gaps.map(gap=>publicGap(gap,row)),
       };
     });
     if (!result) return reply.code(404).send(errorBody("NOT_FOUND", "需求不存在或不可见", request.id));

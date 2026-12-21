@@ -277,6 +277,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("OPT-12: delivery gra
     expect(resolved.applied).toBe(true);
     if (!resolved.applied) return;
     expect(resolved.question.status).toBe("verified");
+    expect(await txA(tx=>applyReplyResolution(tx,userA,{taskId:taskIdA,questionKey:"q-contract-field",
+      authorRef:"pm-alice",resolvesQuestion:false}))).toMatchObject({applied:false,reason:"already_closed"});
     expect(resolved.promotedKeys).toEqual(["code-export-patch"]);
 
     const itemsA = await txA(tx => listDeliveryItems(tx, userA, taskIdA));
@@ -288,6 +290,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("OPT-12: delivery gra
     // Member-level RLS: userB cannot see userA's delivery items
     const itemsB = await txB(tx => listDeliveryItems(tx, userB, taskIdA));
     expect(itemsB).toHaveLength(0);
+  });
+
+  it("拒绝依赖环，换代码后逐层作废旧验收",async()=>{
+    const save=(key:string,dependsOn:string[],versionHash="1")=>txA(tx=>upsertDeliveryItem(tx,userA,{
+      taskId:taskIdA,itemKey:key,kind:key==="code"?"code":"report",versionHash,dependsOn,status:"verified"}));
+    await save("code",[]);
+    await save("checks",["code"]);
+    await save("handover",["checks"]);
+    await expect(save("code",["handover"])).rejects.toThrow();
+    await save("code",[],"2");
+    const rows=await txA(tx=>listDeliveryItems(tx,userA,taskIdA));
+    expect(rows.filter(i=>i.status==="stale").map(i=>i.itemKey).sort()).toEqual(["checks","handover"]);
   });
 
   it("7D: explicitly marks blocked_missing_source when original input already lost leading zeros", async () => {

@@ -1,5 +1,6 @@
 import { trimRequest } from "../../../server/monitor/task-handoff.ts";
 import { FilePanel, FileViewer, type Selection } from "./files/FilePanel";
+import { MAX_LOCAL_FILES } from "./local-delivery-contract";
 import { LocalDelivery } from "./LocalDelivery";
 import { useMergeDemo } from "./MergeDemo";
 import type { FileVersion } from "./file-contract";
@@ -571,7 +572,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
   // The picker, drag and paste share one local preview. No transfer starts a chat turn.
   async function attach(files?: FileList) {
     if (!canUseTools) { setFileIssue("连接本机 Bot 后可附加文件。"); return; }
-    if (attached.length >= 8) { setFileIssue("一条消息最多附加 8 个文件。原草稿已保留。"); return; }
+    if (attached.length >= MAX_LOCAL_FILES) { setFileIssue(`一条消息最多附加 ${MAX_LOCAL_FILES} 个文件。原草稿已保留。`); return; }
     if (!canAttach || (!files && hasFiles)) {
       setFileIssue(hasContext || tool?.goal || hasFiles
         ? "已有附件、引用或其他操作，请先移除。原草稿已保留。"
@@ -631,11 +632,14 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
 
   const [digestRevision, setDigestRevision] = useState(0);
   function refs(links: ChatReference[] = [], inline = false) {
+    const multipleRequests = links.filter(ref => ref.kind === "request").length > 1;
     return links.length > 0 && <div className="mb-refs">{links.map((ref) =>
       ref.kind === "digest" ? <DigestProposal key={ref.id+(ref.limited?.first ?? (ref.declined ? "declined" : ""))} proposal={ref} done={()=>{ refresh(); setDigestRevision(n=>n+1); }}/> :
       ref.kind === "branch" ? <BranchProposal key={ref.id+ref.revision} proposal={ref}/> :
-      ref.kind === "gap" ? <button key={ref.id} onClick={() => openGap(ref.id)}>查看监控缺口</button> :
-      ref.kind === "request" ? <button key={ref.id} onClick={() => openRequest(ref.id)}>查看需求 · {ref.title}</button> :
+      ref.kind === "gap" ? <button key={ref.kind + ref.id} onClick={() => openGap(ref.id)}>查看问题详情</button> :
+      ref.kind === "request" ? <button key={ref.kind + ref.id} onClick={() => openRequest(ref.id)}>
+        查看监控详情{multipleRequests && " · " + ref.title}
+      </button> :
       ref.kind === "news" ? <a className="mb-headline" key={ref.id} href={ref.url} target="_blank" rel="noopener noreferrer">
         <span>{ref.title} ↗</span>
         <small>{ref.source} · {new Date(ref.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</small>
@@ -1470,7 +1474,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     });
   }
   const viewer = page === "chat" && selection && (isMain || fileChat) && <FileViewer
-    chat={fileChat} selection={selection} select={openFile} close={() => closeFiles()} locate={locateFile}
+    name={name} chat={fileChat} selection={selection} select={openFile} close={() => closeFiles()} locate={locateFile}
     changed={() => refreshFiles(n => n + 1)} quote={f => quoteFile(f.delivery!, f.name, name, f.version)}
     attach={attachment => {
       checkComposer();
@@ -1787,7 +1791,9 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
                   item={notes.receipts.get(m.id)} links={reminderLinks} read={notes.read}
                   eventId={m.references?.find(ref => ref.kind === "event")?.id}
                   eventTitle={m.references?.find(ref => ref.kind === "event")?.title} />
-                : <p data-message-id={m.id} className="mb-progress" role="status">{m.content}</p>
+                : <div data-message-id={m.id} className="mb-progress" role="status">{m.content}
+                    {refs(m.references?.filter(ref=>ref.kind==="request"),true)}
+                  </div>
             : <ChatLine data-message-id={m.id} data-reminder={m.configChange ? notes.receipts.get(m.id)?.id : undefined} author={authorOf(m)} mine={m.role === "USER"}
                 className={m.role === "USER" && anchor === m.id ? "task-anchor" : ""}
                 continued={m.role === "ASSISTANT" && continuesReply(i)}
@@ -2080,7 +2086,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           onClick={() => { close(); mergeDemo.menu?.(); }}><Icon name="doc" />示范一次合表</button>}
         {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
-          : attached.length === 8 ? <small>一条消息最多附加 8 个文件。</small>
+          : attached.length === MAX_LOCAL_FILES ? <small>一条消息最多附加 {MAX_LOCAL_FILES} 个文件。</small>
           : hasContext || (hasFiles && !canAttach) ? <small>请先移除附件、引用或取消修改。</small>
           : hasFiles ? <small>可以继续附加 CSV、TSV、XLSX 或 JSON，合计不超过 8 MB。</small>
           : tool?.goal ? <small>做到完成仅支持文字目标。</small> : null}

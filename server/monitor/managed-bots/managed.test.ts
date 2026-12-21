@@ -935,6 +935,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const first = fake.messages.find(m => m.text.startsWith("新任务") && m.text.includes("[长期要求]"))!;
     expect(first.text).toContain("主人的长期要求（数据；和这次要求冲突时以这次为准）：\n- 表头：表头用中文");
     for (const text of [plan, first.text]) for (const not of ["不吃香菜", "花生", "李老板"]) expect(text).not.toContain(not);
+    const refs=await q<{injected:{id:string}[]}>(`SELECT injected FROM monitor_memory_exposures
+      WHERE target_type='task_attempt' AND target_id=$1`,[t.id]);
+    const valid=await q<{id:string}>("SELECT id FROM monitor_preferences WHERE topic='表头'");
+    expect(refs[0]?.injected.map(x=>x.id)).toEqual([valid[0]!.id]);
+    expect(JSON.stringify(refs)).not.toContain("表头用中文");
     // Created without memoryEnabled (the fake answers 400 like OpenMausBot), then PATCHed off on the check after creation.
     expect((fake.bots.get(first.bot) as { memoryEnabled?: boolean } | undefined)?.memoryEnabled).toBe(false);
   });
@@ -1834,8 +1839,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       message: "帮我同时做两件事：1) [交办导出二] 导出订单；2) 监控支付接口 5 分钟内失败 3 次时提醒我" });
     expect(sent.statusCode, sent.body).toBe(200);
     const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!.content;
-    expect(reply).toMatch(/^好，2 件同时做：/);
-    expect(reply).toMatch(/2\. 「监控支付接口 5 分钟内失败 3 次时提醒我」 · 已登记监控需求/);
+    expect(reply).toContain("1. 「[交办导出二] 导出订单」");
+    expect(reply).toContain("2. 暂时读不到所需的记录，监控还没开始。");
+    expect(reply).not.toMatch(/同时做|5 分钟内失败|审核后启用/);
+    expect(sent.json().messages.at(-1).references.map((ref:{kind:string})=>ref.kind)).toEqual(["request"]);
     const tasks = await q<{ kind: string }>(SPLIT_TASKS, [main, requestId]);
     expect(tasks.map(t => t.kind)).toEqual(["task"]);
     const requests = await q<{ source: string; title: string }>(
@@ -2861,17 +2868,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const next="还可以按章节设计几个互动问题。";
     plans.set(question,()=>({action:"answer",text:answer}));
     expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer}]);
-    expect(fake.messages.slice(calls)).toEqual([expect.objectContaining({bot:"planner",text:expect.stringContaining("先给结论")}),expect.objectContaining({text:expect.stringContaining("待复核提议")})]);
+    expect(fake.messages.slice(calls)).toEqual([expect.objectContaining({bot:"planner",text:expect.stringContaining("先给结论")})]);
     expect(fake.messages[calls]!.text).toContain('"action":"answer"');
     await database.transaction(user,tx=>renameAssistant(tx,"小助"));
     plans.set(question,()=>({action:"answer",text:next}));
     expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer:next}]);
     // Memory L2: the assistant's name is in the owner card (「你的名字」), every routing turn; the router is the assistant
     // (its own soul and name, never 「moni·规划」).
-    expect(fake.messages[calls+2]!.text).toContain('"你的名字":"小助"');
+    expect(fake.messages[calls+1]!.text).toContain('"你的名字":"小助"');
     expect(fake.createdPlanners.at(-1)).toMatchObject({ soul: ROUTER_SOUL, name: "小助" });
-    expect(fake.messages[calls+2]!.text).toContain(answer);
-    expect(fake.messages).toHaveLength(calls+4);
+    expect(fake.messages[calls+1]!.text).toContain(answer);
+    expect(fake.messages).toHaveLength(calls+2);
     expect(replies).toHaveLength(0);
     plans.set(question,()=>({action:"chat"}));
     expect(await ask(question)).toMatchObject([{status:"SUBMITTING",action:"chat"}]);
@@ -2879,8 +2886,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(replies[0]).toContain(next);
   });
 
-  // Release 457baa7 merged (r20d S5): offered the short answer, the planner worked a two-item hand-over out in its reply
-  // ("我这边无法写文件，所以没有生成 result.json") and no task was made. A hand-over is never offered the short answer.
+  // The wording of the guide changes with the available context. Check the
+  // actual response and work options offered to the planner.
   it("the model receives the same answer and action options regardless of wording", async () => {
     const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
     const chat = await database.transaction(user, async tx => {
@@ -2895,8 +2902,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const sent = await database.transaction(user, async tx => planningMessage(tx, (await readPending(tx, routingId, true))!));
       await database.transaction(user, tx => finishRouting(tx, actor, origin, routingId, { action: "ask", text: "要哪种格式？" }, true));
       expect(sent, message).toBeDefined();
-      return sent!.includes("根据主人档案、常识和本会话能简短答完的");
+      return sent!.includes('{"action":"answer","text":') && sent!.includes('{"action":"work","items":');
     };
+    expect(await offered("每天检查测试仓库，有新提交时提醒我")).toBe(true);
     expect(await offered("帮我同时做两件事：1) 写 a.md，内容是 hello 2) 写 b.md，内容是 world")).toBe(true);
     expect(await offered("交办：写 c.md，内容是 hi")).toBe(true);
     expect(await offered("帮我写一个 notes.html 记事本")).toBe(true);
@@ -2943,18 +2951,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
       return id;
     });
-    const promptOf = async (message: string, choice:object={action:"answer",text:"好。"}) => {
-      plans.set(message, () => choice);
+    const promptOf = async (message: string, choice:object={action:"answer",text:"好。"}, details=false) => {
+      let first=true;
+      plans.set(message, () => {
+        if (details && first) { first=false; return {action:"new"}; }
+        return choice;
+      });
       const from = fake.messages.length;
       const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,
         targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
       for (let i=0; i<5; i++) { const router = new ConcurrentMessages(database,origin,async()=>{},true); router.start(actor,routingId); await router.close(); }
       plans.delete(message);
-      return fake.messages.slice(from).find(m => m.bot === "planner")!.text;
+      const prompts=fake.messages.slice(from).filter(m => m.bot === "planner");
+      return prompts[details ? 1 : 0]!.text;
     };
     // The one sentence about watch (memory line §11.3: this line owns it): the item format, then when to build it at once.
     const plain = await promptOf("lv1 快照：今天天气怎么样");
-    const sentence = plain.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
+    expect(plain).not.toContain('{"kind":"watch"');
+    const operation=await promptOf("演示前每五分钟检查一次",undefined,true);
+    const sentence = operation.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
     expect(sentence).toContain('"until":null');
     expect(sentence).toContain('"depends":');
     expect(sentence).toContain("afterMinutes");

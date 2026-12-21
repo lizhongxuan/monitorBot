@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { observeMerge } from "./merge-demo.ts";
 import { createHash } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
@@ -29,7 +30,7 @@ import {
 import { reconcileCollection, type CollectionRoster } from "./local-collection.ts";
 import type { LocalChoice, LocalOperation } from "../routes/monitor/local-intent.ts";
 import type {
-  LocalDeliveryView,
+  LocalDeliveryView, LocalWatch,
   LocalCheckState,
   LocalReceipt,
   LocalSchedule,
@@ -65,7 +66,9 @@ type Case = {
   reminded_at: Date | null;
   problem: string | null;
   roster: CollectionRoster | null;
-  collection_state: Record<string, unknown> | null;
+  collection_state: (Record<string, unknown> & {
+    partial?: { key: string; inputs: string[]; file?: {id:string; name:string}; failed?: boolean };
+  }) | null;
   deadline_plan: Record<string, unknown> | null;
   read_retry_count: number;
   rework_retry_count: number;
@@ -139,10 +142,10 @@ export async function localCases(tx: StoreTransaction, chat: string, turn: strin
   // Ignore later sends and never give file data, paths, grants, or stored vendor snapshots to the planner.
   const rows = (
     await tx.query<
-      LocalRef & { headers: (string[] | null)[]; state: string; plan: Plan | null; message: string; current: boolean }
+      LocalRef & { headers: (string[] | null)[]; state: string; plan: Plan | null; roster: CollectionRoster | null; message: string; current: boolean }
     >(
       `
- SELECT c.id,c.generation,c.headers,c.state,COALESCE(e.evidence->'plan',c.plan) AS plan,t.message,t.id=$5 AS current,
+ SELECT c.id,c.generation,c.headers,c.state,c.roster,COALESCE(e.evidence->'plan',c.plan) AS plan,t.message,t.id=$5 AS current,
  e.revision AS "quotedVersion"
  FROM monitor_local_cases c JOIN monitor_chat_turns t ON t.id=c.id AND t.chat_id=c.chat_id
  LEFT JOIN monitor_local_events e ON (e.organization_id,e.project_id,e.user_id,e.case_id)=(c.organization_id,c.project_id,c.user_id,c.id)
@@ -168,6 +171,7 @@ export async function localCases(tx: StoreTransaction, chat: string, turn: strin
       初次要求: r.message.slice(0, 1200),
       状态: r.state,
       已确认参数: r.plan,
+      ...(r.roster && r.plan?.method!=="collect_merge" ? {收表名单:r.roster.members.map(m=>m.name)} : {}),
     })),
   };
 }
@@ -287,7 +291,7 @@ async function produce(files: LocalTableFile[], plan: Plan, now: Date, c: Case):
     bytes: result.bytes,
     signature: checked.sha256,
     proof: checked.evidence,
-    receipt: { type: "merge", ...checked.counts, latestBy: plan.options.latestBy },
+    receipt: { type: "merge", ...checked.counts, latestBy: plan.options.latestBy, ...(plan.options.earliest ? {earliest:true} : {}) },
   };
 }
 async function publish(
@@ -314,13 +318,15 @@ async function publish(
     at,
     file,
     ...(turn ? { turn } : {}),
-    displayState: opts?.displayState ?? "displayed",
+    displayState: opts?.displayState ?? "pending",
     evidence: {
       receipt: v.receipt,
       proof: v.proof,
       output: sha(v.bytes),
       sources: files.map((f) => sha(f.bytes)),
+      inputIds:c.basis??c.inputs,
       plan: c.plan,
+      ...(c.collection_state ? {collectionState:c.collection_state} : {}),
     },
   });
   if (turn && c.plan?.method === "merge" && c.revision === 1) await observeMerge(tx, c.chat_id, c.id, c.plan.options);
@@ -335,6 +341,11 @@ function schedule(at: Date, track: LocalSchedule) {
   return { due: wall(track.deadline), until: wall(track.end) };
 }
 async function save(tx: StoreTransaction, c: Case, changed = true) {
+  if (["stopped","expired","declined"].includes(c.state)) {
+    await tx.query(`UPDATE monitor_local_events SET superseded_at=clock_timestamp(),correction_reason='已结束跟进'
+      WHERE ${scope} AND case_id=$4 AND kind IN ('deadline_risk','missing','conflict','expiring') AND superseded_at IS NULL`,
+      [...owner(tx),c.id]);
+  }
   await tx.query(
     `UPDATE monitor_local_cases SET revision=$5,plan=$6,state=$7,signature=$8,snapshot=$9,directory=$10,
  next_at=$11,until_at=$12,due_at=$13,checked_at=$14,reminded_at=$15,problem=$16,basis=$17,generation=generation+$18,received_signature=$19,
@@ -400,21 +411,53 @@ export async function handleLocalChoice(
     return {};
   }
   if (await isOff(tx, "code_write")) return { error: "写文件工具已关闭，原件保留，未生成新文件。" };
-  if (c.plan && choice.method !== c.plan.method)
+  if (await caseBlocked(tx,c,now,choice.method !== "merge"))
+    return { error: "当前限制不允许这次操作。原件和已有成果已保留。" };
+  const reviseCollection = c.plan?.method === "collect_merge" && c.state === "done" && c.basis?.length && choice.method === "merge";
+  if (c.plan && choice.method !== c.plan.method && !reviseCollection)
     return { error: "处理方式与原任务不一致，已保留原件和已有成果。请另附要处理的材料。" };
   if (choice.method === "collect_merge") {
+    if (!choice.roster.complete || !choice.track.update)
+      return { error: "还需要完整名单和收齐后合表的委托，未开始检查。" };
+    if (c.state === "done") return { error: "这批表已交付。请直接说明要怎样修改成品。" };
     if (c.state === "declined" || c.state === "stopped" || c.state === "expired")
       return { error: "这次跟进已拒绝、停止或到期。请重新发起新的收表跟进。" };
     const { due, until } = schedule(requested, choice.track);
+    const previous = c.plan?.method === "collect_merge" ? c.plan : null;
+    const unchangedScope = previous && c.state === "active" && c.directory && c.until_at && c.until_at > now &&
+      (!choice.deadlinePlan?.preparePartial || previous.deadlinePlan?.preparePartial) &&
+      previous.track.minutes === choice.track.minutes && c.due_at?.getTime() === due.getTime() &&
+      c.until_at.getTime() === until.getTime() && isDeepStrictEqual(previous.roster,choice.roster);
     c.plan = {
       method: "collect_merge",
       options: choice.options,
       track: choice.track,
       roster: choice.roster,
+      ...(choice.graceMinutes ? {graceMinutes: choice.graceMinutes} : {}),
+      ...(choice.deadlinePlan ? {deadlinePlan:choice.deadlinePlan} : {}),
       ...(choice.noRemind !== undefined ? { noRemind: choice.noRemind } : {}),
     };
     c.roster = choice.roster;
-    c.deadline_plan = { ...choice.track, noRemind: Boolean(choice.noRemind) };
+    c.deadline_plan = { ...choice.track, noRemind: Boolean(choice.noRemind), ...choice.deadlinePlan };
+    if (previous && (!isDeepStrictEqual(previous.deadlinePlan,choice.deadlinePlan) || !unchangedScope)) {
+      await retireLocalNotices(tx,c.id,now,["deadline_risk"],"时限安排已更改");
+    }
+    if (!unchangedScope || previous?.graceMinutes !== choice.graceMinutes || choice.noRemind) {
+      await retireLocalNotices(tx,c.id,now,["missing","incomplete"],"缺交安排已更改");
+      if (!unchangedScope || previous?.graceMinutes !== choice.graceMinutes) c.reminded_at = null;
+    }
+    if (unchangedScope) {
+      if (c.collection_state && (!choice.deadlinePlan?.preparePartial ||
+          !isDeepStrictEqual(previous.options,choice.options) || !isDeepStrictEqual(previous.deadlinePlan,choice.deadlinePlan)))
+        delete c.collection_state.partial;
+      if (previous.graceMinutes !== choice.graceMinutes && c.next_at && c.checked_at)
+        c.next_at = nextAfter(c, c.checked_at, c.checked_at);
+      await log(tx,c,"updated",{at:now,turn,evidence:{plan:c.plan}});
+      await checkDeadlinePlanRisk(tx,c,now,c.next_at);
+      await save(tx,c);
+      return {};
+    }
+    c.collection_state = null;
     c.due_at = due;
     c.until_at = until;
     c.next_at = null;
@@ -424,7 +467,7 @@ export async function handleLocalChoice(
     c.checked_at = null;
     c.state = until <= now ? "expired" : "pending";
     c.problem = until <= now ? "约定的截止时间已过，未开始检查。" : null;
-    await log(tx, c, "requested", { at: now, turn });
+    await log(tx, c, "requested", { at: now, turn, evidence: {plan:c.plan} });
     await save(tx, c);
     return {};
   }
@@ -487,13 +530,18 @@ export async function handleLocalChoice(
   return {};
 }
 
+function missingAt(plan: Plan | null, deadline: Date) {
+  const grace = plan?.method === "collect_merge" ? plan.graceMinutes ?? 0 : 0;
+  return new Date(deadline.getTime() + grace * 60000);
+}
 function nextAfter(c: Case, at: Date, from: Date) {
   const plan = c.plan;
   const track = plan?.method === "compare" || plan?.method === "collect_merge" ? plan.track : undefined;
   if (!track || !c.due_at || !c.until_at) fail(409, "检查约定不完整。");
   const step = track.minutes * 60000;
   const next = from.getTime() + (1 + Math.floor((at.getTime() - from.getTime()) / step)) * step;
-  return new Date(Math.min(next, c.due_at > at ? c.due_at.getTime() : Infinity, c.until_at.getTime()));
+  const due = missingAt(plan,c.due_at);
+  return new Date(Math.min(next, due > at ? due.getTime() : Infinity, c.until_at.getTime()));
 }
 
 export interface SweepCollectionOptions {
@@ -521,6 +569,8 @@ export async function controlLocalCase(
   )
     fail(409, "这份对比或检查安排已变化，请查看最新版本。");
   if (action === "stop" ? c.state !== "active" : c.state !== "pending") fail(409, "当前安排已经变化，请查看最新状态。");
+  if (action === "allow" && await caseBlocked(tx,c,now,true))
+    fail(409,"这项检查已被限制，未读取文件夹。");
   if (action === "stop" || action === "decline") {
     stop(c, action === "stop" ? "stopped" : "declined");
   } else if (c.plan.method === "collect_merge") {
@@ -560,7 +610,8 @@ export async function controlLocalCase(
     }
     if (output.receipt.type !== "compare" || output.receipt.uncertain.length)
       fail(409, "当前目录里有无法核实的报价版本，请确认版本关系后重试。");
-    if (output.signature !== c.signature || now >= c.due_at) {
+    if (output.signature !== c.signature || now >= c.due_at ||
+        (output.compared && detectExpiringWinningOffer(output.compared, c.until_at, now).shouldWarnEarly)) {
       c.directory = grant;
       c.state = "active";
       c.next_at = now;
@@ -583,23 +634,35 @@ async function hasDecisionKey(tx: StoreTransaction, caseId: string, decisionKey:
   return !!(await tx.query(sql, [...owner(tx), caseId, decisionKey])).rowCount;
 }
 
-async function isRemindSuppressed(tx: StoreTransaction, c: Case, now: Date): Promise<boolean> {
-  if (c.plan?.method === "collect_merge" && c.plan.noRemind) return true;
-  if ((c.deadline_plan as { noRemind?: boolean } | null)?.noRemind) return true;
-  const res = await tx.query(
-    `SELECT 1 FROM monitor_owner_constraints
-     WHERE ${scope}
-       AND status = 'active'
-       AND kind IN ('no_remind', 'stop_check', 'stop_follow')
-       AND (expires_at IS NULL OR expires_at > $4)
-       AND (scope_type = 'global' OR (scope_type = 'local_case' AND scope_ref = $5))
-     LIMIT 1`,
-    [...owner(tx), now, c.id],
-  );
-  return !!res.rowCount;
+async function caseBlocked(tx: StoreTransaction, c: Case, now: Date, follow: boolean) {
+  const kinds = follow ? ["no_execute","stop_check","stop_follow"] as const : ["no_execute"] as const;
+  for (const kind of kinds) {
+    if ((await isBlockedByConstraint(tx,tx.scope,{kind, localCaseId:c.id, project:tx.scope.projectId, topic:c.plan?.method ?? "local_files", now})).blocked) return true;
+  }
+  return false;
 }
 
-async function checkDeadlinePlanRisk(tx: StoreTransaction, c: Case, now: Date, slot: Date | null): Promise<void> {
+async function isRemindSuppressed(tx: StoreTransaction, c: Case, now: Date): Promise<boolean> {
+  if (c.plan?.method === "collect_merge" && c.plan.noRemind) return true;
+  return (await isBlockedByConstraint(tx, tx.scope, {
+    kind:"no_remind", deliverLocalNotice:true, localCaseId:c.id, project:tx.scope.projectId, topic:c.plan?.method ?? "local_files", now,
+  })).blocked;
+}
+
+async function stopBlocked(tx: StoreTransaction, c: Case, now: Date) {
+  stop(c,"stopped");
+  c.problem = null;
+  await log(tx,c,"stopped",{at:now,evidence:{reason:"owner_constraint"}});
+  return save(tx,c);
+}
+
+async function retireLocalNotices(tx:StoreTransaction, id:string, now:Date, kinds:string[], reason:string) {
+  await tx.query(`UPDATE monitor_local_events SET superseded_at=$5,correction_reason=$6
+    WHERE ${scope} AND case_id=$4 AND kind=ANY($7::text[]) AND notice IS NOT NULL AND superseded_at IS NULL`,
+    [...owner(tx),id,now,reason,kinds]);
+}
+
+async function checkDeadlinePlanRisk(tx: StoreTransaction, c: Case, now: Date, slot: Date | null): Promise<boolean | undefined> {
   const rawPlan = c.deadline_plan;
   if (!rawPlan || typeof rawPlan !== "object") return;
   const rawSteps = (rawPlan as { steps?: unknown }).steps;
@@ -622,17 +685,86 @@ async function checkDeadlinePlanRisk(tx: StoreTransaction, c: Case, now: Date, s
   } catch {
     return;
   }
-  if (planResult.status !== "impossible") return;
+  if (!["impossible","at_risk"].includes(planResult.status)) return;
+  // A confirmed electronic copy uses the same verified local output. Never infer
+  // consent from a shortfall or remove prerequisites from the printed plan.
+  const choice = c.plan?.method === "collect_merge" && c.plan.deadlinePlan;
+  if (choice && choice.electronicSteps?.length) {
+    const ids = new Set(choice.electronicSteps);
+    planResult = planDeadlines({ ...choice, now, steps: choice.steps.filter(s=>ids.has(s.id)),
+      ...(c.next_at ? { nextCheckAt:c.next_at } : {}) });
+    if (!["impossible","at_risk"].includes(planResult.status)) return;
+  }
   const riskKey = "deadline_risk:" + c.id;
-  if (await hasDecisionKey(tx, c.id, riskKey)) return;
+  if (await hasDecisionKey(tx, c.id, riskKey) || await isRemindSuppressed(tx,c,now)) return true;
   const shortfall = planResult.shortfallMinutes != null ? Math.ceil(planResult.shortfallMinutes) : null;
-  const riskNotice = `按当前步骤倒推，最早完成时间为 ${planResult.earliestFinishAt ?? "未知"}，晚于目标时间 ${planResult.targetAt}${shortfall ? `（预计超出 ${shortfall} 分钟）` : ""}，按现有安排已无法按时完成，请决定是否调整时间或精简步骤。`;
+  const wall = (at: string | null) => at ? at.slice(11,16) : "未知";
+  const riskNotice = planResult.status === "impossible"
+    ? `按现有安排，最早 ${wall(planResult.earliestFinishAt)} 完成，赶不上 ${wall(planResult.targetAt)}${shortfall ? `（晚 ${shortfall} 分钟）` : ""}。是否调整交付方式？未确认前仍按原安排核对。`
+    : `最晚 ${wall(planResult.latestActionAt)} 要开始处理，下次检查可能来不及。是否调整交付安排？未确认前不改变计划。`;
   await log(tx, c, "deadline_risk", {
     at: now,
     notice: riskNotice,
     decisionKey: riskKey,
-    evidence: { deadlinePlan: planResult },
+    evidence: { deadlinePlan: planResult, slot },
   });
+  return true;
+}
+
+// Freeze only the approved, unambiguous formal rows. Publish the time warning in
+// this transaction and do the expensive draft work in a separate sweep.
+async function stagePartial(tx: StoreTransaction, c: Case, files: LocalTableFile[], now: Date,
+  previous: NonNullable<Case["collection_state"]>["partial"]) {
+  if (!c.collection_state || c.plan?.method !== "collect_merge" || !c.plan.deadlinePlan?.preparePartial ||
+      files.length < 2 || await caseBlocked(tx,c,now,true)) return;
+  const key = sha(Buffer.from(JSON.stringify([c.plan.options.groupBy,c.plan.options.latestBy,c.plan.options.sourceFirst,
+    !!c.plan.options.earliest,files.map(f=>[f.name,sha(f.bytes)])])));
+  if (previous?.key === key) {
+    c.collection_state.partial = previous;
+    return;
+  }
+  const inputs: string[] = [];
+  for (const f of files) {
+    inputs.push(await storeAttachment(tx,c.chat_id,"local-basis:"+c.id+":draft:"+key+":"+inputs.length,{
+      name:f.name, mime:/\.json$/i.test(f.name) ? "application/json" : "text/csv",data:f.bytes.toString("base64"),
+    }));
+  }
+  c.collection_state.partial = {key,inputs};
+}
+
+export async function sweepLocalDrafts(tx:StoreTransaction,now=new Date()) {
+  const {rows} = await tx.query<Case>(`SELECT * FROM monitor_local_cases WHERE ${scope}
+    AND state='active' AND until_at>$4 AND next_at>$4 AND directory IS NOT NULL
+    AND collection_state->'partial' IS NOT NULL
+    AND NOT (collection_state->'partial' ?| ARRAY['file','failed'])
+    ORDER BY checked_at LIMIT 1 FOR UPDATE SKIP LOCKED`,[...owner(tx),now]);
+  for (const c of rows) {
+    const pending = c.collection_state?.partial;
+    if (!pending || c.plan?.method !== "collect_merge" || !c.plan.deadlinePlan?.preparePartial) continue;
+    if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
+    if (await isOff(tx,"code_write")) return;
+    const sources = await loadInputs(tx,c,pending.inputs);
+    let draft: Verified;
+    try {
+      draft = await produce(sources,c.plan,now,c);
+      if (draft.bytes.length>8*1024*1024) throw new Error("draft too large");
+    } catch {
+      pending.failed = true;
+      await log(tx,c,"partial_rejected",{at:now,evidence:{key:pending.key}});
+      return save(tx,c,false);
+    }
+    if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
+    if (await isOff(tx,"code_write")) return;
+    const name = `收表草稿（${sources.length}／${c.plan.roster.members.length} 份）.csv`;
+    const id = await storeAttachment(tx,c.chat_id,"local-partial:"+c.id+":"+pending.key,
+      {name,mime:"text/csv",data:draft.bytes.toString("base64")});
+    if (!(await loadInputs(tx,c,[id]))[0]?.bytes.equals(draft.bytes)) fail(409,"草稿核对失败。");
+    pending.file = {id:"a-"+id,name};
+    await log(tx,c,"partial_ready",{at:now,evidence:{key:pending.key,output:sha(draft.bytes),receipt:draft.receipt,
+      sources:sources.map(f=>sha(f.bytes)),checkedAt:c.checked_at,draft:id,
+      collectionState:{coverageComplete:c.collection_state?.coverageComplete,members:c.collection_state?.members}}});
+    await save(tx,c,false);
+  }
 }
 
 async function inspectCollection(
@@ -645,13 +777,18 @@ async function inspectCollection(
   if (!c.until_at || !c.due_at || c.plan?.method !== "collect_merge") return;
   const plan = c.plan;
   if (now >= c.until_at) {
+    const neverApproved=c.state==="pending";
     stop(c, "expired");
+    if (neverApproved) {
+      await log(tx,c,"expired",{at:now,evidence:{reason:"not_approved"}});
+      return save(tx,c);
+    }
     const expiredKey = "expired:" + c.id;
     const already = await hasDecisionKey(tx, c.id, expiredKey, true);
     if (!already) {
       const state = c.collection_state as { formalCount?: number; expectedCount?: number | null; missingMembers?: string[] } | null;
-      const missing = state?.missingMembers?.length ? `，仍缺：${state.missingMembers.join("、")}` : "";
-      const summary = `已到截止时间，收表跟进自动停止${missing}。`;
+      const missing = !c.problem && state?.missingMembers?.length ? `，仍缺：${state.missingMembers.join("、")}` : "";
+      const summary = c.state === "expired" && !c.checked_at ? "已到截止时间，未能确认收齐，已停止检查。" : `截至上次核对未收齐${missing}。已到截止时间，收表跟进自动停止。`;
       c.problem = summary;
       await log(tx, c, "expired", { at: now, notice: summary, decisionKey: expiredKey });
     }
@@ -706,13 +843,16 @@ async function inspectCollection(
     snapshot = undefined;
   }
 
+  if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
   if (readErr || !snapshot || !snapshot.coverageComplete) {
     const reason = readErr ?? snapshot?.incompleteReason ?? "本轮目录未查全，暂不判定缺失。";
-    c.read_retry_count = (c.read_retry_count ?? 0) + 1;
+    c.read_retry_count = Math.min(2,(c.read_retry_count ?? 0) + 1);
+    c.collection_state = {coverageComplete:false,checkedAt:now.toISOString(),coverageStatus:"incomplete"};
     c.last_failure_digest = sha(Buffer.from(reason)).slice(0, 32);
     const notice = `本轮目录未查全，暂不判定任何对象缺失（${reason}），将继续按计划检查。`;
-    await log(tx, c, "incomplete", { at: now, slot, ...(c.problem !== notice ? { notice } : {}) });
-    c.problem = notice;
+    const show = now >= missingAt(plan,c.due_at) && c.problem !== notice && !await isRemindSuppressed(tx,c,now);
+    await log(tx, c, "incomplete", { at:now,slot, evidence:{collectionState:c.collection_state,reason}, ...(show ? {notice} : {}) });
+    c.problem = show ? notice : c.problem;
     return save(tx, c, false);
   }
 
@@ -722,11 +862,23 @@ async function inspectCollection(
     files: snapshot.files,
     coverageComplete: snapshot.coverageComplete,
     deadlineAt: c.due_at,
+    graceMinutes: plan.graceMinutes ?? 0,
     now,
   });
+  const previousPartial = c.collection_state?.partial;
   c.checked_at = now;
   c.problem = null;
   c.collection_state = {
+    coverageComplete: true, checkedAt:now.toISOString(),
+    deadlineAt:c.due_at.toISOString(), missingAt:missingAt(plan,c.due_at).toISOString(),
+    members: rec.members.map(member => ({
+      id:member.memberId,name:member.name,status:member.status,
+      submittedAt:member.activeFile?.submittedAt ?? null,
+      observedAt:member.activeFile?.observedAt ?? (member.status==="draft" ? member.draftFiles[0]?.observedAt : null) ?? null,
+      digest:member.activeFile?.sha256,version:member.activeFile?.version,
+      superseded:member.supersededFiles.map(f => f.sha256),duplicates:member.duplicateFiles.map(f => f.sha256),
+      drafts:member.draftFiles.map(f => f.sha256),conflicts:member.conflictFiles.map(f => f.sha256),
+    })),
     rosterIncomplete: rec.rosterIncomplete,
     coverageStatus: rec.coverageStatus,
     formalCount: rec.formalCount,
@@ -737,6 +889,7 @@ async function inspectCollection(
     allFormalReady: rec.allFormalReady,
   };
 
+  if (!rec.allFormalReady) await retireLocalNotices(tx,c.id,now,["incomplete"],"已重新查全");
   if (rec.conflictMembers.length > 0) {
     const conflictKey = "conflict:" + c.id;
     const names = rec.conflictMembers.map((m) => m.name).join("、");
@@ -751,14 +904,18 @@ async function inspectCollection(
     return save(tx, c, !!baseline);
   }
 
-  if (rec.allFormalReady) {
-    const byPath = new Map(snapshot.files.map((f) => [f.path, f]));
-    const activeTableFiles: LocalTableFile[] = rec.activeFormalFiles.map((f) => ({
-      name: f.name,
-      bytes: byPath.get(f.path)!.bytes,
-    }));
+  const byPath = new Map(snapshot.files.map((f) => [f.path, f]));
+  const activeTableFiles: LocalTableFile[] = rec.activeFormalFiles.map((f) => ({
+    name: f.name,
+    bytes: byPath.get(f.path)!.bytes,
+  }));
 
-    // Merge + independent verification with persistent rework_retry_count cap. NEVER publish an unverified draft!
+  if (rec.allFormalReady) {
+    // The worker reservation survives the savepoint. Release the row lock after
+    // reading so that stop and edit can commit while the draft is being checked.
+    // Approval's inline baseline belongs to its own transaction and stays locked.
+    if (!baseline) await tx.query("ROLLBACK TO SAVEPOINT local_case_read");
+    const rejected: {attempt:number;digest:string}[] = [];
     let verified: Verified | undefined;
     let lastError: string | undefined;
     while ((c.rework_retry_count ?? 0) < MAX_REWORK_RETRIES) {
@@ -773,25 +930,44 @@ async function inspectCollection(
           bytes: draft.bytes,
           signature: checked.sha256,
           proof: checked.evidence,
-          receipt: { type: "merge", ...checked.counts, latestBy: plan.options.latestBy },
+          receipt: { type: "merge", ...checked.counts, latestBy: plan.options.latestBy, ...(plan.options.earliest ? {earliest:true} : {}) },
         };
         break;
       } catch (e) {
         c.rework_retry_count = attempt;
         lastError = e instanceof Error ? e.message : "合表验收未通过";
-        c.last_failure_digest = sha(Buffer.from(lastError)).slice(0, 32);
+        const digest = sha(Buffer.from(lastError)).slice(0,32);
+        rejected.push({attempt,digest});
+        if (c.last_failure_digest === digest) break;
+        c.last_failure_digest = digest;
       }
     }
 
+    if (!baseline) {
+      const current = await locked(tx,c.id);
+      if (!current || current.generation !== c.generation || current.state !== "active" ||
+          current.next_at?.getTime() !== slot.getTime() || !isDeepStrictEqual(current.directory,c.directory)) return;
+    }
+    if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
+    if (await isOff(tx,"code_write")) {
+      stop(c,"stopped");
+      c.problem = "写文件工具已关闭，已停止合表。";
+      await log(tx,c,"stopped",{at:now,slot,evidence:{reason:"write_disabled"}});
+      return save(tx,c);
+    }
+    for (const evidence of rejected) await log(tx,c,"draft_rejected",{at:now,evidence});
+    await retireLocalNotices(tx,c.id,now,["incomplete"],"已重新查全");
     if (!verified) {
-      const notice = `已收齐全部 ${rec.formalCount} 份正式文件，但合表验收未通过（已重试 ${c.rework_retry_count} 次），未发布未核验草稿。`;
+      const notice = `已收齐 ${rec.formalCount} 份正式表，合并结果未通过核对。原件已保留，请核对表头和数据后重新发起收表。`;
+      stop(c,"stopped");
       c.problem = notice;
       await log(tx, c, "incomplete", { at: now, slot, notice, evidence: { lastError } });
-      return save(tx, c, false);
+      return save(tx, c);
     }
 
     // Final re-verification of directory identity & generation right before atomic publish.
-    if (!(await verifyDirAndGen())) {
+    if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
+    if (!(await verifyDirAndGen()) || !(await snapshot.unchanged())) {
       const notice = "发布前目录授权已撤销或变化，已取消发布。";
       c.problem = notice;
       await log(tx, c, "incomplete", { at: now, slot, notice });
@@ -813,13 +989,13 @@ async function inspectCollection(
       );
     }
     const deliveryEventId = await publish(tx, c, verified, activeTableFiles, now, undefined, {
-      displayState: opts?.displayState ?? "displayed",
+      displayState: opts?.displayState ?? "pending",
     });
     // Supersede any prior missing/conflict notice now that all formal files arrived and merged.
     await tx.query(
       `UPDATE monitor_local_events
        SET superseded_at = $5, superseded_by = $6, correction_reason = $7
-       WHERE ${scope} AND case_id = $4 AND decision_key IN ($8, $9) AND superseded_at IS NULL`,
+       WHERE ${scope} AND case_id = $4 AND decision_key IN ($8, $9, $10) AND superseded_at IS NULL`,
       [
         ...owner(tx),
         c.id,
@@ -828,23 +1004,28 @@ async function inspectCollection(
         "全部正式文件已到齐并完成合表交付",
         "missing:" + c.id,
         "conflict:" + c.id,
+        "deadline_risk:" + c.id,
       ],
     );
     return save(tx, c, true);
   }
 
   // Coverage complete, not yet all ready.
-  await checkDeadlinePlanRisk(tx, c, now, slot);
+  await retireLocalNotices(tx,c.id,now,["conflict"],"版本冲突已解除");
+  const atRisk = await checkDeadlinePlanRisk(tx, c, now, slot);
+  if (atRisk && plan.deadlinePlan?.preparePartial && await snapshot.unchanged()) {
+    await stagePartial(tx,c,activeTableFiles,now,previousPartial);
+  }
   const missingKey = "missing:" + c.id;
   const shouldRemind =
     now >= c.due_at &&
     rec.canDeclareMissing &&
     rec.missingMembers.length > 0 &&
     !c.reminded_at &&
-    !(await hasDecisionKey(tx, c.id, missingKey)) &&
-    !(await isRemindSuppressed(tx, c, now));
+    !(await hasDecisionKey(tx, c.id, missingKey));
+  if (shouldRemind) c.reminded_at = now;
 
-  if (shouldRemind) {
+  if (shouldRemind && !await isRemindSuppressed(tx,c,now)) {
     const names = rec.missingMembers.join("、");
     const notice = `截至本次查全（${now.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}），已收到 ${rec.formalCount}/${rec.expectedCount} 份正式文件，仍缺：${names}。将继续跟进至 ${c.until_at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}。`;
     c.reminded_at = now;
@@ -873,11 +1054,29 @@ async function inspect(
   baseline?: { files: LocalTableFile[]; output: Verified },
   opts?: SweepCollectionOptions,
 ) {
+  if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
   if (c.plan?.method === "collect_merge") {
     return inspectCollection(tx, c, now, undefined, opts);
   }
   if (!c.until_at || !c.due_at || c.plan?.method !== "compare" || !c.plan.track) return;
   if (now >= c.until_at) {
+    // The last check may fall before an offer's expiry. Reprice only the frozen
+    // inputs, never touch the folder or move the last complete observation.
+    if (c.state === "active" && c.plan.track.update && c.snapshot?.facts.rows.some(
+      row => row.eligible && row.validUntil !== null && row.validUntil <= now.getTime())) {
+      let final: Verified | undefined;
+      let frozen: LocalTableFile[] = [];
+      if (!(await isOff(tx, "code_write"))) {
+        try {
+          frozen = await loadInputs(tx, c);
+          final = comparison(frozen, c.plan, now, c.snapshot);
+        } catch { /* retain the last verified version with an explicit warning */ }
+      }
+      if (await caseBlocked(tx, c, now, true)) return stopBlocked(tx, c, now);
+      if (!final || final.receipt.type !== "compare" || final.receipt.uncertain.length)
+        c.problem = "已有报价过期，未能重新核实。请勿沿用上一版建议。";
+      else if (final.signature !== c.signature) await publish(tx, c, final, frozen, now);
+    }
     if (c.state === "active" && c.next_at && c.next_at < c.until_at && !c.problem)
       c.problem = "截止前有未能确认的检查时段，请以最后查全时间为准。";
     stop(c, "expired");
@@ -897,6 +1096,7 @@ async function inspect(
       /* A failed read cannot establish absence or replace an accepted result. */
     }
   }
+  if (await caseBlocked(tx,c,now,true)) return stopBlocked(tx,c,now);
   if (!v || !files || v.receipt.type !== "compare" || v.receipt.uncertain.length) {
     const issue = blocked
       ? "写文件工具已关闭，对比停止更新，已有文件仍可打开。"
@@ -922,12 +1122,7 @@ async function inspect(
     if (expiringAlert.shouldWarnEarly && expiringAlert.earliestValidUntil) {
       const expiringKey = `expiring:${c.id}:${expiringAlert.earliestValidUntil}`;
       if (!(await hasDecisionKey(tx, c.id, expiringKey))) {
-        const constraintCheck = await isBlockedByConstraint(tx, tx.scope, {
-          kind: "no_remind",
-          localCaseId: c.id,
-          now,
-        });
-        if (!constraintCheck.blocked) {
+        if (!await isRemindSuppressed(tx,c,now)) {
           const vendorNames = expiringAlert.expiringVendors.length
             ? expiringAlert.expiringVendors.join("、")
             : "当前领先报价";
@@ -978,6 +1173,7 @@ async function inspect(
     notice = "已收到符合本次核对范围的含税报价。按约只提醒，保留原对比表。";
     c.received_signature = v.signature;
   }
+  if (notice && await isRemindSuppressed(tx,c,now)) notice = undefined;
   if (update) {
     // Freeze the exact newly verified inputs so later budget edits never reopen a stopped folder.
     c.basis = [];
@@ -1001,14 +1197,19 @@ async function inspect(
   await save(tx, c, update || !!baseline);
 }
 export async function sweepLocalCases(tx: StoreTransaction, now = new Date(), opts?: SweepCollectionOptions) {
-  const rows = (
-    await tx.query<Case>(
-      `SELECT * FROM monitor_local_cases WHERE ${scope} AND state IN ('active','pending')
- AND (until_at<=$4 OR next_at<=$4) ORDER BY next_at LIMIT 8 FOR UPDATE SKIP LOCKED`,
-      [...owner(tx), now],
-    )
-  ).rows;
-  for (const c of rows) await inspect(tx, c, now, undefined, opts);
+  const due = `${scope} AND state IN ('active','pending') AND (until_at<=$4 OR next_at<=$4)`;
+  const {rows} = await tx.query<{id:string}>(
+    `SELECT id FROM monitor_local_cases WHERE ${due} ORDER BY next_at,id LIMIT 8`,[...owner(tx),now]);
+  for (const {id} of rows) {
+    // Only workers share this reservation. Never make a user's change wait on it.
+    if (!(await tx.query("SELECT 1 WHERE pg_try_advisory_xact_lock(hashtextextended($1,0))",
+      ["monitor:local-sweep:"+id])).rowCount) continue;
+    await tx.query("SAVEPOINT local_case_read");
+    const c = (await tx.query<Case>(`SELECT * FROM monitor_local_cases WHERE ${due} AND id=$5 FOR UPDATE SKIP LOCKED`,
+      [...owner(tx),now,id])).rows[0];
+    if (c) await inspect(tx,c,now,undefined,opts);
+    await tx.query("RELEASE SAVEPOINT local_case_read");
+  }
 }
 
 /**
@@ -1035,7 +1236,7 @@ export async function retryPendingDisplay(
   }
   const row = (
     await tx.query<{ id: string; file_id: string | null; display_state: "pending" | "displayed" | "failed" }>(
-      `SELECT id, file_id, display_state FROM monitor_local_events WHERE ${scope} AND id=$4 FOR UPDATE`,
+      `SELECT id, file_id, display_state FROM monitor_local_events WHERE ${scope} AND id=$4 AND superseded_at IS NULL AND file_id IS NOT NULL FOR UPDATE`,
       [...owner(tx), eventId],
     )
   ).rows[0];
@@ -1055,6 +1256,25 @@ export async function retryPendingDisplay(
   return { updated: true, eventId, displayState: "displayed" };
 }
 
+function watchOf(row: Pick<Case,"plan"|"generation"|"state"|"due_at"|"until_at"|"checked_at"|"next_at"|"problem"|"collection_state">): LocalWatch | undefined {
+  const track = row.plan?.method === "compare" || row.plan?.method === "collect_merge" ? row.plan.track : undefined;
+  if (!track || !row.due_at || !row.until_at) return;
+  return {
+    generation:row.generation,update:track.update,state:row.state,minutes:track.minutes,
+    due:row.due_at.toISOString(), until:row.until_at.toISOString(),
+    checked:row.checked_at?.toISOString() ?? null,
+    next:row.next_at && row.next_at < row.until_at ? row.next_at.toISOString() : null,
+    problem:row.problem,
+    ...(row.plan?.method==="collect_merge" ? {collection:{
+      names:row.plan.roster.members.map(m=>m.name),noRemind:!!row.plan.noRemind,
+      ...(row.plan.deadlinePlan?.preparePartial ? {preparePartial:true} : {}),
+      ...(row.state === "active" && row.collection_state?.partial?.file ? {draft:row.collection_state.partial.file} : {}),
+      ...(row.plan.graceMinutes ? {graceMinutes:row.plan.graceMinutes, missingAt:missingAt(row.plan,row.due_at).toISOString()} : {}),
+      received:typeof row.collection_state?.formalCount==="number" ? row.collection_state.formalCount : null,
+    }} : {}),
+  };
+}
+
 export async function localCards(tx: StoreTransaction, chat: string, ids: string[]) {
   const inputs = new Map<string, AttachmentReference[]>(),
     results = new Map<string, LocalDeliveryView>();
@@ -1071,9 +1291,26 @@ export async function localCards(tx: StoreTransaction, chat: string, ids: string
     group.push({ id: "a-" + f.id, name: f.name, missing: false });
     inputs.set(f.turn, group);
   }
+  // Collection requests have no output yet. Only the latest request owns the decision.
+  const requests = await tx.query<Case & { turn:string }>(`
+    SELECT c.id,c.generation,c.revision,c.plan,c.state,c.due_at,c.until_at,c.checked_at,c.next_at,c.problem,c.collection_state,
+      req.turn_id AS turn
+    FROM monitor_local_cases c
+    JOIN LATERAL (SELECT turn_id FROM monitor_local_events p
+      WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3 AND p.case_id=c.id AND p.kind='requested'
+      ORDER BY p.at DESC,p.id DESC LIMIT 1) req ON true
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.chat_id=$4
+      AND c.plan->>'method'='collect_merge' AND c.revision=0 AND req.turn_id=ANY($5::uuid[])`,
+    [...owner(tx),chat,ids]);
+  for (const row of requests.rows) {
+    if (row.plan?.method !== "collect_merge") continue;
+    const watch = watchOf(row);
+    if (watch) results.set(row.turn,{caseId:row.id,revision:row.revision,watchOnly:true,watch});
+  }
   const events = await tx.query<
     Omit<Case, "snapshot"> & {
       turn: string;
+      pending_display: string | null;
       request: string | null;
       version: number;
       filename: string;
@@ -1083,6 +1320,7 @@ export async function localCards(tx: StoreTransaction, chat: string, ids: string
   >(
     `
  SELECT c.id,c.revision,c.state,c.generation,c.plan,c.checked_at,c.next_at,c.due_at,c.until_at,c.problem,
+ CASE WHEN e.display_state<>'displayed' THEN e.id END AS pending_display,
  req.turn_id AS request,coalesce(e.turn_id,e.id) AS turn,e.revision AS version,f.filename,e.file_id,e.evidence->'receipt' AS receipt
  FROM monitor_local_events e JOIN monitor_local_cases c ON c.id=e.case_id AND (c.organization_id,c.project_id,c.user_id)=(e.organization_id,e.project_id,e.user_id)
  JOIN monitor_chat_files f ON f.id=e.file_id AND (f.organization_id,f.project_id,f.user_id,f.chat_id)=(c.organization_id,c.project_id,c.user_id,c.chat_id)
@@ -1095,26 +1333,13 @@ export async function localCards(tx: StoreTransaction, chat: string, ids: string
     [...owner(tx), chat, ids],
   );
   for (const row of events.rows) {
-    const track = row.plan?.method === "compare" || row.plan?.method === "collect_merge" ? row.plan.track : undefined;
-    const watch =
-      track && row.version === row.revision && row.due_at && row.until_at
-        ? {
-            generation: row.generation,
-            update: track.update,
-            state: row.state,
-            minutes: track.minutes,
-            due: row.due_at.toISOString(),
-            until: row.until_at.toISOString(),
-            checked: row.checked_at?.toISOString() ?? null,
-            next: row.next_at && row.next_at < row.until_at ? row.next_at.toISOString() : null,
-            problem: row.problem,
-          }
-        : undefined;
+    const watch = row.version === row.revision && row.state !== "done" ? watchOf(row) : undefined;
     const result = {
       caseId: row.id,
       revision: row.version,
       file: { id: "a-" + row.file_id, name: row.filename },
       receipt: row.receipt,
+      ...(row.pending_display ? {pendingDisplay:row.pending_display} : {}),
     };
     results.set(row.turn, { ...result, ...(watch && !row.request ? { watch } : {}) });
     if (row.request && watch) results.set(row.request, { ...result, watchOnly: true, watch });

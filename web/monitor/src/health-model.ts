@@ -246,7 +246,7 @@ export function healthNotices(health: Health, actions: Issue[]): Notice[] {
           destination: "jobs", record: has("bot-rate-limited") ? "limited" : "due" }, issue);
         break;
       case "open-gaps":
-        add("gaps", { title: n("openGaps", "项") + "监控缺口待处理", detail: "补齐缺少的数据或权限后才能继续。", destination: "gaps" }, issue);
+        add("gaps", { title: n("openGaps", "项") + "监控条件待补齐", detail: "补齐缺少的数据或权限后才能继续。", destination: "gaps" }, issue);
         break;
       case "gateway":
         add("gateway", { title: "暂时查不到最新进度", detail: "下次发消息时会重新连接，可查询任务进度确认恢复。", destination: "jobs", record: "gateway" }, issue);

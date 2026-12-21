@@ -9,6 +9,14 @@ type Frame = {
     itemId?: string; streamKind?: string; delta?: string; synthetic?: boolean };
 };
 
+// OpenMausBot may mark a previously received text as terminal by patching
+// that same message. The provider's turn.completed alone is not a receipt.
+function terminalFor(frame:Frame, thread:string, request:string) {
+  return (frame.kind==="message" || frame.kind==="message.patch") && frame.threadId===thread &&
+    frame.message?.role==="bot" && frame.message.requestMessageId===request && frame.message.turnTerminal===true;
+}
+
+const RECONCILE_MS=4000;
 async function frames(body: ReadableStream<Uint8Array>, consume: (frame: Frame) => void) {
   const decoder = new TextDecoder();
   let pending = "";
@@ -28,7 +36,18 @@ async function frames(body: ReadableStream<Uint8Array>, consume: (frame: Frame) 
 export class ChatStreams {
   // Structured replies are private. A terminal receipt only wakes the normal
   // authenticated inspector. No event data can settle a turn or reach the UI.
-  private wakeups = new Map<string, () => void>();
+  private wakeups = new Map<string, { stop:()=>void; nextCheck:number }>();
+
+  // The live feed normally wakes settlement. Reconcile periodically in case
+  // the terminal frame preceded subscription or a connection stalls.
+  awaitingTerminal(turn:string) {
+    const watch=this.wakeups.get(turn);
+    if (!watch?.nextCheck) return false;
+    const now=Date.now();
+    if (now<watch.nextCheck) return true;
+    watch.nextCheck=now+RECONCILE_MS;
+    return false;
+  }
 
   watchTerminal(origin: string, turn: string, thread: string, request: string, wake: () => void) {
     if (!thread || !request || this.wakeups.has(turn) || this.wakeups.size >= 20) return;
@@ -41,16 +60,17 @@ export class ChatStreams {
     };
     const timer = setTimeout(stop, 120_000);
     timer.unref();
-    this.wakeups.set(turn, stop);
+    const watch={stop,nextCheck:0};
+    this.wakeups.set(turn, watch);
     // Best effort, after POST. A missed frame, disconnect, queue or restart
     // just falls back to the ordinary database poll.
     void fetch(origin + "/api/events?screens=off", {
       headers: { Origin: origin, Accept: "text/event-stream" }, signal: controller.signal, redirect: "error", credentials: "omit",
     }).then(async response => {
       if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) return;
+      watch.nextCheck=Date.now()+RECONCILE_MS;
       await frames(response.body, frame => {
-        if (!controller.signal.aborted && frame.kind === "message" && frame.threadId === thread &&
-            frame.message?.role === "bot" && frame.message.requestMessageId === request && frame.message.turnTerminal === true) {
+        if (!controller.signal.aborted && terminalFor(frame,thread,request)) {
           stop();
           wake();
         }
@@ -112,8 +132,7 @@ export class ChatStreams {
         request = frame.message.id;
         return;
       }
-      if(frame.kind==="message" && frame.threadId===thread && request && frame.message?.role==="bot" &&
-        frame.message.requestMessageId===request && frame.message.turnTerminal){
+      if(request && terminalFor(frame,thread,request)){
         if(flush){clearTimeout(flush);publish();}
         return stop();
       }
@@ -157,6 +176,6 @@ export class ChatStreams {
     return thread && request && live?.thread === thread ? live.listen(request) : undefined;
   }
 
-  finish(turn: string) { this.wakeups.get(turn)?.(); this.live.get(turn)?.stop(); }
-  close() { for (const stop of this.wakeups.values()) stop(); for (const live of this.live.values()) live.stop(); }
+  finish(turn: string) { this.wakeups.get(turn)?.stop(); this.live.get(turn)?.stop(); }
+  close() { for (const {stop} of this.wakeups.values()) stop(); for (const live of this.live.values()) live.stop(); }
 }

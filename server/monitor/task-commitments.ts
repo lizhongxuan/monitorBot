@@ -206,7 +206,7 @@ export async function upsertCommitment(
        next_check_at = EXCLUDED.next_check_at,
        latest_action_at = EXCLUDED.latest_action_at,
        stop_at = EXCLUDED.stop_at,
-       budget_left = EXCLUDED.budget_left,
+       budget_left = LEAST(monitor_task_commitments.budget_left, EXCLUDED.budget_left),
        stop_reason = EXCLUDED.stop_reason,
        deadline_plan = EXCLUDED.deadline_plan,
        updated_at = clock_timestamp()
@@ -274,6 +274,8 @@ export async function verifyHandoffReady(
   }
 
   const missing: Array<{ stepKey: string; reasons: string[] }> = [];
+  if (commitments.every(c=>TERMINAL_OR_PAUSED_STATUSES.has(c.status)))
+    missing.push({stepKey:"*",reasons:["no_active_step"]});
   for (const c of commitments) {
     if (TERMINAL_OR_PAUSED_STATUSES.has(c.status)) continue;
     const reasons = missingReadinessReasons(c);
@@ -299,6 +301,7 @@ export async function wakeDependentSteps(
   tx: Queryable,
   scope: StoreScope,
   evidenceKey: string,
+  taskId: string,
   now: Date | string = new Date(),
 ): Promise<TaskCommitmentRow[]> {
   const nowDate = toDate(now);
@@ -308,8 +311,12 @@ export async function wakeDependentSteps(
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
         AND status = 'waiting_evidence'
         AND (waiting_for = $4 OR depends_on ? $4)
-      ORDER BY created_at ASC, step_key ASC`,
-    [scope.organizationId, scope.projectId, scope.userId, evidenceKey],
+        AND task_id=$5 AND (stop_at IS NULL OR stop_at>$6)
+        AND step_key NOT IN ('execution','watch')
+        AND EXISTS (SELECT 1 FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
+          AND t.id=$5 AND t.revision=task_revision AND t.status IN ('RUNNING','QUEUED','CHECKING'))
+      ORDER BY created_at ASC, step_key ASC FOR UPDATE`,
+    [scope.organizationId, scope.projectId, scope.userId, evidenceKey, taskId, nowDate],
   );
 
   const candidates = candidatesResult.rows.map(normalizeRow);
@@ -317,10 +324,7 @@ export async function wakeDependentSteps(
 
   const eligibleIds: string[] = [];
   for (const step of candidates) {
-    if (step.waitingFor === evidenceKey) {
-      eligibleIds.push(step.id);
-      continue;
-    }
+    if (step.taskId !== taskId || (step.waitingFor && step.waitingFor !== evidenceKey)) continue;
     const remainingDeps = step.dependsOn.filter((dep) => dep !== evidenceKey);
     if (remainingDeps.length === 0) {
       eligibleIds.push(step.id);
@@ -347,7 +351,7 @@ export async function wakeDependentSteps(
     `UPDATE monitor_task_commitments
         SET status = 'queued',
             waiting_for = CASE WHEN waiting_for = $4 THEN NULL ELSE waiting_for END,
-            last_progress_at = $5,
+            last_progress_at = $5, next_check_at = $5, schedule_verified=false,
             updated_at = clock_timestamp()
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
         AND id = ANY($6::uuid[])
@@ -398,7 +402,7 @@ export async function findStalledCommitments(
         AND (
           (status = 'queued' AND (executor IS NULL OR executor = '') AND (next_check_at IS NULL OR next_check_at <= $4))
           OR (status IN ('queued', 'running', 'waiting_evidence') AND next_check_at IS NULL)
-          OR (status IN ('running', 'waiting_evidence') AND (last_progress_at IS NULL OR last_progress_at <= $5))
+          OR ((status='running' OR (status='waiting_evidence' AND next_check_at <= $4)) AND (last_progress_at IS NULL OR last_progress_at <= $5))
           OR (stop_at IS NOT NULL AND stop_at <= $4)
         )
       ORDER BY COALESCE(stop_at, next_check_at, created_at) ASC, step_key ASC`,
@@ -423,7 +427,7 @@ export async function findStalledCommitments(
       reasons.push("missing_next_check");
     }
     if (
-      (c.status === "running" || c.status === "waiting_evidence") &&
+      (c.status === "running" || (c.status === "waiting_evidence" && c.nextCheckAt && c.nextCheckAt <= nowDate)) &&
       (c.lastProgressAt === null || nowMs - c.lastProgressAt.getTime() >= staleMs)
     ) {
       reasons.push("heartbeat_stale");
@@ -473,7 +477,7 @@ export async function reconcileCommitmentsOnRestart(
     `UPDATE monitor_task_commitments
         SET status = 'queued',
             executor = NULL,
-            stop_reason = 'needs_restart_verification',
+            stop_reason = 'needs_restart_verification', schedule_verified=false,
             next_check_at = LEAST(COALESCE(next_check_at, $4), $4),
             updated_at = clock_timestamp()
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
@@ -764,4 +768,28 @@ export async function recordBudgetFailure(
       review_veto: after.reviewVetoCount,
     },
   };
+}
+
+/** The receipt belongs to the already scheduled watch. Never enqueue a second timer here. */
+export async function recordWatchCommitment(tx: Queryable, scope: StoreScope, taskId:string, revision:number, jobId:string) {
+  const {rows:[receipt]}=await tx.query<{title:string; available_at:Date; executor:string}>(`
+    SELECT t.title,j.available_at,coalesce(t.watch_state->'brief'->>'bot',t.bot_id,'worker') AS executor
+    FROM monitor_tasks t JOIN jobs j ON j.organization_id=t.organization_id AND j.project_id=t.project_id
+      AND j.aggregate_id=t.id AND j.payload->>'userId'=t.user_id
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 AND t.revision=$5
+      AND j.id=$6 AND j.status='QUEUED' AND j.payload->>'revision'=t.revision::text
+      AND j.payload->>'holderSeq'=t.holder_seq::text AND t.status='DONE' AND t.acceptance='PASSED'
+      AND t.watch_state->>'nextAt' IS NOT NULL`,
+    [scope.organizationId,scope.projectId,scope.userId,taskId,revision,jobId]);
+  if (!receipt) return;
+  await upsertCommitment(tx,scope,{taskId,taskRevision:revision,stepKey:"watch",title:receipt.title.slice(0,240),
+    executor:receipt.executor.slice(0,160),status:"waiting_evidence",waitingFor:jobId,sourceVerified:true,
+    permissionVerified:true,scheduleVerified:true,lastProgressAt:new Date(),nextCheckAt:receipt.available_at});
+}
+
+export async function retireWatchCommitment(tx:Queryable, scope:StoreScope, taskId:string,status:"paused"|"stopped"|"done"){
+  await tx.query(`UPDATE monitor_task_commitments SET status=$5, next_check_at=NULL, schedule_verified=false,
+    waiting_for=NULL, updated_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    AND task_id=$4 AND step_key='watch' AND status NOT IN ('stopped','done','failed')`,
+    [scope.organizationId,scope.projectId,scope.userId,taskId,status]);
 }

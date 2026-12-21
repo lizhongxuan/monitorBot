@@ -251,7 +251,7 @@ const templateFor = (key: string | null) => TEMPLATES.find(t => t.item === key);
 export interface CarriedLesson { id: string; version: number; stateVersion: number; template: string; templateVersion: number;
   mode: TemplateLine["mode"]; chars: number; clipped: false }
 export interface SkippedLesson { id: string; version: number; reason: "not_applicable" | "same_template" | "over_count" | "over_chars" }
-export interface LessonManifest { version: 1; policyVersion?: string; accessVersion?: string; learning: boolean; carried: CarriedLesson[]; skipped: SkippedLesson[] }
+export interface LessonManifest { version: 1; preferences?:{id:string;updatedAt:string}[]; policyVersion?: string; accessVersion?: string; learning: boolean; carried: CarriedLesson[]; skipped: SkippedLesson[] }
 export interface LessonBrief { lines: string[]; manifest: LessonManifest }
 export const NO_LESSONS = (learning: boolean): LessonBrief => ({ lines: [], manifest: { version: 1, learning, carried: [], skipped: [] } });
 
@@ -295,6 +295,12 @@ export async function lessonBrief(tx: StoreTransaction, capability: string, curr
 
 /** Before a brief is sent (5.4): true when a lesson in it was invalidated, retired or changed since it was assembled. */
 export async function manifestStale(tx: StoreTransaction, manifest: LessonManifest): Promise<boolean> {
+  if (manifest.preferences?.length) {
+    const rows=(await tx.query<{id:string;updated_at:Date}>(`SELECT id,updated_at FROM monitor_preferences
+      WHERE ${scoped} AND id=ANY($4::uuid[]) AND status='active' AND confirmed AND NOT sensitive AND "use"='交付'
+        AND (expires_at IS NULL OR expires_at>clock_timestamp())`,[...owner(tx),manifest.preferences.map(r=>r.id)])).rows;
+    if (manifest.preferences.some(ref=>!rows.some(r=>r.id===ref.id && r.updated_at.toISOString()===ref.updatedAt))) return true;
+  }
   if (!manifest.carried.length) return false;
   const now = (await tx.query<{ id: string; content_version: number; state_version: number; live: boolean }>(`SELECT id,content_version,state_version,
       invalidated_at IS NULL AND retired_at IS NULL AS live FROM monitor_improvement_records WHERE ${scoped} AND id=ANY($4::uuid[])`,

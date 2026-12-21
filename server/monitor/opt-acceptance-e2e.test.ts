@@ -1,3 +1,7 @@
+import { weeklyReceipts } from "./weekly-receipts.ts";
+import { reviewExport } from "./export-review.ts";
+import { storeAttachment, versionContent } from "./conversation-files.ts";
+import { reconcileTaskCommitments } from "./commitment-recovery.ts";
 /**
  * OPT-09 End-to-End Acceptance Test Suite (Real PostgreSQL + Member-level RLS)
  *
@@ -84,13 +88,16 @@ import {
   scheduledMonitors,
 } from "./tasks.ts";
 
-const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL || process.env.DATABASE_URL;
+import { isDisposableTestDatabaseUrl } from "./test-database.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
 
 const TEN_STORES = ["东店", "西店", "南店", "北店", "中店", "新店", "老店", "湖店", "山店", "海店"] as const;
 const clock = (hour: number, minute: number) => new Date(2026, 11, 21, hour, minute, 0, 0);
 
-describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptance Suite", () => {
-  const pool = new Pool({ connectionString: databaseUrl });
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("OPT-09 Real PostgreSQL + RLS End-to-End Acceptance Suite", () => {
+  const schema = "opt09_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
   const db = new MonitorDatabase(pool);
 
   const orgId = randomUUID();
@@ -106,14 +113,20 @@ describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptanc
     userId: `opt09-b-${randomUUID().slice(0, 8)}`,
   };
 
-  const runA = <T>(fn: (tx: StoreTransaction) => Promise<T>) => db.transaction(memberA, fn);
-  const runB = <T>(fn: (tx: StoreTransaction) => Promise<T>) => db.transaction(memberB, fn);
+  const asMember = <T>(scope: StoreScope, fn: (tx: StoreTransaction) => Promise<T>) =>
+    db.transaction(scope, async tx => {
+      await tx.query("SET LOCAL ROLE monitor_app");
+      return fn(tx);
+    });
+  const runA = <T>(fn: (tx: StoreTransaction) => Promise<T>) => asMember(memberA, fn);
+  const runB = <T>(fn: (tx: StoreTransaction) => Promise<T>) => asMember(memberB, fn);
 
   let tempRoot = "";
   let mainChatA = "";
 
   beforeAll(async () => {
     tempRoot = await mkdtemp(join(tmpdir(), "opt09-acceptance-"));
+    await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
     await pool.query(
       `INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)`,
@@ -137,50 +150,66 @@ describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptanc
     clearConstraintStorageUnverified(memberConstraintKey(memberA));
     clearConstraintStorageUnverified(memberConstraintKey(memberB));
 
-    // Delete all tenant rows across both member scopes cleanly
-    const memberTables = [
-      "monitor_local_events",
-      "monitor_local_cases",
-      "monitor_chat_files",
-      "monitor_chat_turns",
-      "monitor_task_commitments",
-      "monitor_confirmations",
-      "monitor_task_commands",
-      "monitor_task_revisions",
-      "monitor_tasks",
-      "monitor_chats",
-      "monitor_work_goals",
-      "monitor_channel_sends",
-      "monitor_plugins",
-      "monitor_owner_constraints",
-      "monitor_memory_exposures",
-      "monitor_preferences",
-      "monitor_delivery_items",
-      "monitor_impact_links",
-      "monitor_defect_records",
-      "monitor_improvement_evals",
-      "monitor_native_bots",
-      "monitor_assistant_profiles",
-    ];
-
-    for (const scope of [memberA, memberB]) {
-      await db.transaction(scope, async (tx) => {
-        for (const tbl of memberTables) {
-          await tx.query(
-            `DELETE FROM ${tbl} WHERE organization_id = $1 AND project_id = $2 AND user_id = $3`,
-            [scope.organizationId, scope.projectId, scope.userId],
-          );
-        }
-      });
+    try {
+      await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    } finally {
+      await db.close();
+      if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
     }
+  });
 
-    await pool.query(`DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2`, [orgId, projectId]);
-    await pool.query(`DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2`, [orgId, projectId]);
-    await pool.query(`DELETE FROM project_memberships WHERE organization_id = $1 AND project_id = $2`, [orgId, projectId]);
-    await pool.query(`DELETE FROM projects WHERE id = $1`, [projectId]);
-    await pool.query(`DELETE FROM organizations WHERE id = $1`, [orgId]);
-    await db.close();
-    if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
+  it("OPT-03 · rebuild a lost poll once, preserve progress on lease heartbeat, close on pause", async () => {
+    const taskId = await runA(async tx => {
+      const goal=await createGoal(tx,{requestId:randomUUID(),title:"核实进度",chatId:mainChatA});
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:mainChatA,title:"检查",message:"查看进度"},null,goal);
+      await tx.query(`UPDATE monitor_tasks SET status='RUNNING', native_run='{}',thread_id='isolated',
+          holder=NULL,holder_seq=holder_seq+1 WHERE id=$1`,[task.id]);
+      return task.id;
+    });
+    const now=new Date(Date.now()+60000);
+    expect(await runB(tx=>reconcileTaskCommitments(tx,now))).toBe(0);
+    expect(await runA(tx=>reconcileTaskCommitments(tx,now))).toBe(1);
+    const state=()=>runA(async tx=>(await tx.query(`SELECT c.status,c.source_verified,c.permission_verified,c.schedule_verified,c.last_progress_at,j.kind
+      FROM monitor_task_commitments c LEFT JOIN jobs j ON j.id::text=c.waiting_for
+      WHERE c.task_id=$1 AND c.step_key='execution'`,[taskId])).rows);
+    const [first]=await state();
+    expect(first).toMatchObject({status:"queued",kind:"task.refresh",source_verified:false,permission_verified:false,schedule_verified:true});
+    expect(await runA(tx=>reconcileTaskCommitments(tx,now))).toBe(0);
+    expect(await state()).toEqual([first]);
+    await runA(async tx=>{await tx.query("UPDATE monitor_tasks SET status='PAUSED' WHERE id=$1",[taskId]);
+      await reconcileTaskCommitments(tx,now);});
+    expect(await state()).toMatchObject([{status:"paused",kind:null}]);
+  });
+
+  it("OPT-12 · 负责人回复后核对样表，按授权只修副本，保留编号和其他列",async()=>{
+    await runA(async tx=>{
+      const goal=await createGoal(tx,{requestId:randomUUID(),title:"导出",chatId:mainChatA});
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:mainChatA,title:"导出",message:"核对导出"},null,goal);
+      const taskId=task.id;
+      const save=(s:string)=>storeAttachment(tx,mainChatA,randomUUID(),{name:"样表.csv",mime:"text/csv",data:Buffer.from(s).toString("base64")});
+      const source="会员编号,姓名\n007,甲\n7,乙";
+      const sample="会员编号,姓名\n7,甲\n7,乙";
+      const originalId=await save(source),sampleId=await save(sample);
+      const input={originalId,sampleId,revision:1,column:"会员编号",codeVersion:"v2",questionKey:"format",mode:"review" as const};
+      await upsertDeliveryItem(tx,memberA,{taskId,itemKey:"implementation",kind:"code",versionHash:"v2"});
+      await upsertDeliveryItem(tx,memberA,{taskId,itemKey:"format",kind:"question",ownerRef:"author",status:"waiting_reply"});
+      const first=await reviewExport(tx,taskId,input);
+      expect(first.ready).toBe(false);
+      expect(first.draftId).toBeTruthy();
+      const reply={taskId,questionKey:"format",authorRef:"author",resolvesQuestion:true,decision:"保留编号原文",evidenceQuote:"编号是文本字段"};
+      expect((await applyReplyResolution(tx,memberA,reply)).applied).toBe(true);
+      const before=await reviewExport(tx,taskId,input);
+      expect(before.differences).toBe(1);
+      expect(before.fixedId).toBeUndefined();
+      const after=await reviewExport(tx,taskId,{...input,mode:"repair_copy"});
+      expect(after.ready).toBe(true);
+      expect(after.test).toMatchObject({exitCode:0,passed:2,skipped:0});
+      const read=async (id:string)=>(await versionContent(tx,undefined,"a-"+id,mainChatA)).bytes.toString();
+      expect(Papa.parse(await read(after.fixedId!)).data).toEqual(Papa.parse(source).data);
+      expect(await read(sampleId)).toBe(sample);
+      expect(await read(originalId)).toBe(source);
+      expect((await reviewExport(tx,taskId,{...input,originalId:sampleId,mode:"repair_copy"})).ready).toBe(false);
+    });
   });
 
   async function insertChatTurnA(tx: StoreTransaction, message = "收表与报价"): Promise<string> {
@@ -323,6 +352,9 @@ describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptanc
     );
     expect(saved.saved).toBe(true);
 
+    // No user predicate here. Only the database policy can hide the other member's record.
+    expect((await runB(tx => tx.query("SELECT id FROM monitor_owner_constraints"))).rowCount).toBe(0);
+    expect((await runA(tx => tx.query("SELECT id FROM monitor_owner_constraints"))).rowCount).toBe(1);
     // memberB must NOT see memberA's constraint
     const checkB = await runB((tx) =>
       isBlockedByConstraint(tx, memberB, {
@@ -471,7 +503,7 @@ describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptanc
     const deliveriesA = eventsA.filter((e) => e.kind === "delivery");
     expect(deliveriesA).toHaveLength(1);
     const deliveryA = deliveriesA[0]!;
-    expect(deliveryA.display_state).toBe("displayed");
+    expect(deliveryA.display_state).toBe("pending");
 
     // Prior missing notice is superseded by the delivery
     const supersededMissing = eventsA.find((e) => e.kind === "missing")!;
@@ -1387,6 +1419,9 @@ describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptanc
     expect(check1.inspected).toBe(true);
     expect(check1.outcome).toBe("UNKNOWN");
 
+    await runA(tx=>tx.query("UPDATE monitor_channel_sends SET provider_ref='msg-provider-999' WHERE id=$1",[sendId]));
+    const wrong=await inspectChannelSendReceipt(db,memberA,sendId,async()=>({status:"delivered",providerRef:"unrelated"}));
+    expect(wrong.outcome).toBe("UNKNOWN");
     // Confirmed delivered -> CAS transitions UNKNOWN -> SENT, zero resend
     const check2 = await inspectChannelSendReceipt(db, memberA, sendId, async () => ({
       status: "delivered",
@@ -1618,5 +1653,39 @@ describe.skipIf(!databaseUrl)("OPT-09 Real PostgreSQL + RLS End-to-End Acceptanc
     const finalTask = await runA((tx) => getTask(tx, taskId));
     expect(finalTask?.status).toBe("PAUSING");
     expect(finalTask?.summary).not.toBe("迟到的旧结果");
+  });
+  it("OPT-01 · 禁存也拦派生样本，跨执行者的同一例外只随实际建议使用一次",async()=>{
+    const save=async(kind:"no_store_category"|"no_suggest")=>{
+      const result=await runA(tx=>recordConstraint(tx,memberA,{kind,scopeType:"project",scopeRef:"甲",subject:"交付改进",quote:"这个项目不用了"}));
+      if (!result.saved) throw Error("未保存");
+      return result.constraint.id;
+    };
+    const learn=(defectKey:string,scopeRef="甲")=>runA(tx=>recordUserWorkaround(tx,memberA,{
+      defectKey,scopeRef,learningEnabled:true,reproSample:{sample:1}}));
+    const blocked=await save("no_store_category");
+    expect((await learn("导出")).recorded).toBe(false);
+    expect((await learn("导出","乙")).recorded).toBe(true);
+    await runA(tx=>revokeConstraint(tx,memberA,blocked));
+    const mute=await save("no_suggest");
+    await learn("交付检查");
+    const again=await learn("交付检查");
+    expect(again.canSuggest).toBe(false);
+    const publish=()=>runA(tx=>markDefectSuggested(tx,memberA,again.record!.id));
+    expect(await publish()).toBeNull();
+    await runA(tx=>grantOnceException(tx,memberA,mute,"once-only"));
+    expect((await learn("交付检查")).canSuggest).toBe(true);
+    expect((await Promise.all([publish(),publish()])).filter(Boolean)).toHaveLength(1);
+    const second=await learn("检查表单");
+    expect((await learn("检查表单")).canSuggest).toBe(false);
+    expect(await runA(tx=>markDefectSuggested(tx,memberA,second.record!.id))).toBeNull();
+    await runA(tx=>revokeConstraint(tx,memberA,mute));
+  });
+
+  it("OPT-18 · weekly receipts count only member-owned nodes with explicit unknowns", async()=>{
+    const report=await runA(tx=>weeklyReceipts(tx,new Date(2026,11,22)));
+    expect(Object.keys(report.current.counts)).toHaveLength(5);
+    for (const group of Object.values(report.current.counts))
+      expect(group.total).toBe(group.correct+group.wrong+group.unknown+group.undelivered);
+    expect(JSON.stringify(report)).not.toContain(memberA.userId);
   });
 });

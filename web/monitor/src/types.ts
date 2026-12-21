@@ -101,6 +101,7 @@ export interface Capability {
 }
 
 export interface Gap {
+  summary?: string;
   id: string;
   title: string;
   reason: string;

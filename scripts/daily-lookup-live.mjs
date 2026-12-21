@@ -1,5 +1,6 @@
 // OMB_SOURCE=/path/to/OpenMausBot node --env-file=.env scripts/daily-lookup-live.mjs
 // Add --on-clock to verify a real upcoming minute across a worker restart.
+// Add --paired-reminders to cross both schedule slots with two local reminders and a worker restart.
 // Add --move to move the dispatch via chat and verify that the original minute stays quiet.
 // Add --reminder for a real, timed text reminder and the subsequent controls.
 // Add --clarify to give identical answers to two different scheduling questions.
@@ -21,7 +22,7 @@ await withStack(out,async ctx=>{
   assert.equal((await api("chats/bots/main",{instanceId:"openaiCompat",model:ctx.omb.model})).status,200);
   await page.reload();
   await page.getByLabel(/给 .+ 发消息/).waitFor({timeout:60000});
-  const mode=["--controls","--reminder","--clarify","--monitors"].find(flag=>process.argv.includes(flag));
+  const mode=["--paired-reminders","--controls","--reminder","--clarify","--monitors"].find(flag=>process.argv.includes(flag));
   if (mode) {
     const {dailyControls}=await import("./daily-controls.mjs");
     return dailyControls(ctx,mode);

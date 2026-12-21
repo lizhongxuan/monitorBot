@@ -8,6 +8,7 @@ import { registerImpactLink } from "../../monitor/impact-graph.ts";
 import { recordRepeatedOmission } from "../../monitor/improvement-loop.ts";
 import { ingestInboxItem } from "../../monitor/inbox-triage.ts";
 import { syncSingleItemPage } from "../../monitor/item-sync.ts";
+import { recordConstraint, revokeConstraint } from "../../monitor/owner-constraints.ts";
 import { recordMemoryExposure } from "../../monitor/memory/memory-provenance.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
 import { applyMigrations, MonitorDatabase } from "../../monitor/store/index.ts";
@@ -490,6 +491,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P1/P2 proactivity HT
       externalStatusOnly: true,
     });
     expect(records.json<{ records: unknown[] }>().records).toHaveLength(1);
+    const {items}= (await call("fixture-admin","GET","/api/monitor/inbox"))
+      .json<{items:Array<{id:string;source_kind:string;raw_excerpt:string}>}>();
+    const item=items.find(i=>i.source_kind==="item_sync")!;
+    expect(item.raw_excerpt).toBe("");
+    const original="/api/monitor/inbox/"+item.id;
+    expect((await call("fixture-admin","GET",original)).json()).toMatchObject({item:{original:"已处理"}});
+    expect((await call("fixture-operator","GET",original)).statusCode).toBe(404);
+    const stop=await db.transaction(admin.scope,tx=>recordConstraint(tx,admin.scope,{
+      kind:"stop_check",scopeType:"topic",scopeRef:"LIN-42",subject:"LIN-42",quote:"不再查这条需求",
+    }));
+    expect(stop.saved).toBe(true);
+    expect((await call("fixture-admin","GET",original)).statusCode).toBe(404);
+    if (stop.saved) await db.transaction(admin.scope,tx=>revokeConstraint(tx,admin.scope,stop.constraint.id));
+    expect((await call("fixture-admin","GET",original)).statusCode).toBe(404);
+    expect((await call("fixture-admin","GET",`/api/monitor/item-sync/grants/${grantId}/records`)).json())
+      .toMatchObject({records:[],grant:{revoke_reason:"owner_constraint"}});
 
     // Cross-member cannot read or revoke
     expect((await call("fixture-operator", "GET", `/api/monitor/item-sync/grants/${grantId}/records`)).statusCode).toBe(
@@ -505,6 +522,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P1/P2 proactivity HT
     });
     expect(revoked.statusCode).toBe(200);
     expect(revoked.json<{ state: { last_status: string } }>().state.last_status).toBe("stopped");
+    expect((await call("fixture-admin","GET",original)).statusCode).toBe(404);
   });
 
   it("serves today-attention and inbox triage with reassign", async () => {

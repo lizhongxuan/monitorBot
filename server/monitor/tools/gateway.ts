@@ -311,7 +311,7 @@ export async function authorizedTaskRead(tx: StoreTransaction, key: {
   if (typeof task === "string" || task.id !== key.taskId || task.revision !== key.revision || task.attempt !== key.attempt) return false;
   const blocked = await isBlockedByConstraint(tx, tx.scope, { kind: "no_execute", taskId: task.id, topic: name });
   if (blocked.blocked) return false;
-  const grant = name === "data_query" ? await queryAccess(tx, task.id, args.source) : undefined;
+  const grant = name === "data_query" ? await queryAccess(tx, task.id, args.source, args.objectRef) : undefined;
   if (grant && !grant.grantId) return false;
   await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: task.id, outcome: "ALLOWED",
     authorizationRef: grant?.grantId ?? token.id, details: { revision: task.revision, attempt: task.attempt, actionId: card.id,
@@ -435,6 +435,8 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     if (row.expired) return { done: await deny("TOKEN_EXPIRED", "这个工具连接已过期，不能再用。") };
 
     if (batch) {
+      if (row.tools && !row.tools.includes("moni_call"))
+        return { done: await deny("PERMISSION_DENIED", "你没有这个工具。") };
       const reads = row.role === "main" && Buffer.byteLength(JSON.stringify(args)) <= MAX_ARGS_BYTES && readBatch(args, registry);
       if (!reads || reads.some(({ def }) => row.tools && !row.tools.includes(def.name)))
         return { done: await deny("PERMISSION_DENIED", "每批只接受 2 至 3 个相互独立、已开放的只读查询。") };
@@ -452,14 +454,19 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       return { reads };
     }
 
+    if (via === "moni_call" && row.tools && !row.tools.includes("moni_call")) {
+      return { done: await deny("PERMISSION_DENIED", "你没有这个工具。") };
+    }
     if (tool === "moni_find" && !via && row.role === "main") {
+      if (row.tools && !row.tools.includes("moni_find"))
+        return { done: await deny("PERMISSION_DENIED", "你没有这个工具。") };
       const q = isObj(a) && typeof a.query === "string" ? a.query.slice(0, 120) : "";
       if (!q.trim()) return { done: await record({ outcome: "FAILED", code: "VALIDATION_ERROR", result: { text: "query 不能为空。", isError: true } }) };
       // Audit P2-2: residents are set aside before the top 3 are taken (they were cut after, leaving only weak
       // matches), and a resident that matched is named, since the Bot already has it in its list.
       // D10: a tool the owner turned off is not found (定法 22).
       const off = new Set((await offTools(tx)).map(p => p.tool));
-      const all = searchTools(q, "main", registry, 10).filter(h => !off.has(h.entry.name));
+      const all = searchTools(q, "main", registry, 10).filter(h => !off.has(h.entry.name) && (!row.tools || row.tools.includes(h.entry.name)));
       const hits = all.filter(h => !h.entry.resident).slice(0, 3);
       const resident = all.filter(h => h.entry.resident).slice(0, 3).map(h => h.entry.name);
       await tx.query(`INSERT INTO monitor_tool_searches (id,organization_id,project_id,user_id,bot_id,role,query,returned,miss)
@@ -843,7 +850,12 @@ export async function handleRpc(db: MonitorDatabase, env: GatewayEnv, token: str
         capabilities: { tools: { listChanged: false } }, serverInfo: { name: "monitorbot", version: "2" } });
     }
     case "ping": return reply({});
-    case "tools/list": return reply({ tools: visibleTools(role.role, role.tools, env.registry ?? REGISTRY) });
+    case "tools/list": {
+      const scope = tokenScope(token);
+      const off = scope ? new Set((await db.transaction(scope, tx => offTools(tx))).map(p => p.tool)) : new Set<string>();
+      const list = visibleTools(role.role, role.tools, env.registry ?? REGISTRY).filter(t => !off.has(t.name));
+      return reply({ tools: list });
+    }
   }
   return fail(-32601, "Method not found");
 }

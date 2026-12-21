@@ -38,6 +38,16 @@ await withStack(out, async ctx => {
     return row.published === "true" && row;
   }, { timeout: 180000, every: 500 });
   assert.deepEqual(final.ack, ack);
+  const [task]=await sql(`SELECT t.thread_id, t.native_run->>'request' AS request FROM monitor_tasks t
+    JOIN monitor_chat_turns c ON t.id=(c.routing->>'taskId')::uuid WHERE c.id=$1`,[turn.id]);
+  assert.ok(task?.thread_id && task.request);
+  const origin=ctx.omb.origin;
+  const response=await fetch(origin+"/api/threads/"+task.thread_id+"/messages?limit=100",{headers:{Origin:origin}});
+  const {messages}=await response.json();
+  const tools=messages.filter(m=>m.requestMessageId===task.request && m.kind==="activity" && m.tool);
+  console.log("Lookup receipts", tools.map(m=>[m.tool.name,m.tool.ok]));
+  assert.ok(tools.some(m=>m.tool.name==="browser_agent_browser_open" && m.tool.ok &&
+    JSON.parse(m.tool.input).url==="https://example.com/"));
   if (final.failed === "true") {
     await page.reload();
     await line.waitFor();
@@ -48,6 +58,9 @@ await withStack(out, async ctx => {
   for (const reload of [false, true]) {
     if (reload) await page.reload();
     await reply.waitFor();
+    const sources=await reply.locator("a[href]").evaluateAll(links=>links.map(link=>link.href));
+    assert.ok(sources.includes("https://example.com/"), "the reply must include a working source link");
+    assert.ok(sources.every(href=>!decodeURI(href).includes("；")), "punctuation must stay outside the URL");
     assert.equal(await line.innerText(), text);
     assert.deepEqual(await feed.locator("[data-message-id]").evaluateAll(rows => rows.map(e => e.dataset.messageId)),
       [turn.id, ack.id, turn.id + "-reply"]);

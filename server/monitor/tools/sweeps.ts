@@ -1,4 +1,4 @@
-import { sweepLocalCases } from "../local-deliveries.ts";
+import { sweepLocalCases, sweepLocalDrafts } from "../local-deliveries.ts";
 import { randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
@@ -177,6 +177,8 @@ export async function toolSweep(database: MonitorDatabase, projectScope: StoreSc
     // Independent transaction: maintenance must not delay expiry or roll back alert decisions.
     await database.transaction({ ...projectScope, userId }, tx => sweepLocalCases(tx, now))
       .catch(() => process.stderr.write("local comparison unavailable; retrying on next sweep\n"));
+    await database.transaction({ ...projectScope, userId }, tx => sweepLocalDrafts(tx, new Date()))
+      .catch(() => process.stderr.write("local draft unavailable; retrying on next sweep\n"));
     await database.transaction({ ...projectScope, userId }, tx => scheduledUpkeep(tx, now))
       .catch(() => process.stderr.write("memory upkeep unavailable; retrying on next sweep\n"));
     await database.transaction({ ...projectScope, userId }, async tx => {

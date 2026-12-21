@@ -1,4 +1,4 @@
-import { Glyph } from "./Navigation";
+import { Glyph, paths } from "./Navigation";
 import { MarkdownReply } from "./MarkdownReply";
 import { workSources } from "./work-sources";
 import { SourceDetails } from "./SourceDetails";
@@ -399,7 +399,7 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
   // A deep link must never fall through to a different task while it loads.
   const row = picked ? rows.find(r => r.taskId === picked) : phone ? undefined : entries[0];
   const task = row?.taskId ? data.tasks.find(t => t.id === row.taskId) : undefined;
-  // Old bookmarks and reminder links used the task route for daily monitors.
+  // Old bookmarks used the task route for daily monitors and registrations.
   // Resolve only a missing, explicitly linked id. Never select another row.
   const legacyId=picked && !row && data.loaded && !data.warning && hashTask(location.hash)===picked ? picked : undefined;
   const [checked,setChecked]=useState<string>();
@@ -407,10 +407,13 @@ export function TaskPage({ data, start, pending, name, openSession, confirmCard,
     if (!legacyId) {setChecked(undefined);return;}
     const controller=new AbortController();
     const {signal}=controller;
-    void taskApi.schedules({signal}).then(({items})=>{
-      if (!signal.aborted && hashTask(location.hash)===legacyId && items.some(s=>s.id===legacyId)) {
-        location.replace("#monitors/rules/"+legacyId);
-      } else if (!signal.aborted) setChecked(legacyId);
+    void taskApi.schedules({signal}).then(async ({items})=>{
+      if (signal.aborted || hashTask(location.hash)!==legacyId) return;
+      if (items.some(s=>s.id===legacyId)) return location.replace("#"+paths.reviews+"/"+legacyId);
+      const {monitorRequestId}=await taskApi.get(legacyId);
+      if (signal.aborted || hashTask(location.hash)!==legacyId) return;
+      if (monitorRequestId) location.replace("#"+paths.requests+"/"+monitorRequestId);
+      else setChecked(legacyId);
     }).catch(()=>{if (!signal.aborted) setChecked(legacyId);});
     return ()=>controller.abort();
   },[legacyId]);

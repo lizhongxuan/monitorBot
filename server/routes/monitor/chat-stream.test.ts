@@ -92,7 +92,7 @@ describe("active reply feed", () => {
     expect(streams.subscribe("send","other","receipt")).toBeUndefined();
   });
 
-  it("wakes the private inspector once for its own terminal receipt and never exposes a plan", async () => {
+  it.each(["message","message.patch"])("wakes once on a matching %s without exposing a plan", async kind => {
     let enqueue!: (s: Uint8Array) => void;
     const body = new ReadableStream<Uint8Array>({ start(c) { enqueue = x => c.enqueue(x); } });
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, {
@@ -103,7 +103,7 @@ describe("active reply feed", () => {
     streams.watchTerminal(origin, "send", "thread", "receipt", wake);
     expect(request).toHaveBeenCalledTimes(1);
     expect(streams.subscribe("send", "thread", "receipt")).toBeUndefined();
-    const terminal = {kind:"message",threadId:"thread",message:{role:"bot", requestMessageId:"receipt",turnTerminal:true}};
+    const terminal = {kind,threadId:"thread",message:{role:"bot", requestMessageId:"receipt",turnTerminal:true}};
     const emit = (frame: object) => enqueue(Buffer.from("data: "+JSON.stringify(frame)+"\n\n"));
     emit(delta("1","private plan"));
     emit({...terminal, threadId:"other"});
@@ -111,11 +111,33 @@ describe("active reply feed", () => {
     emit({...terminal, message:{...terminal.message, turnTerminal:false}});
     await new Promise(resolve=>setImmediate(resolve));
     expect(wake).not.toHaveBeenCalled();
+    expect(streams.awaitingTerminal("send")).toBe(true);
     emit(terminal);
     emit(terminal);
     await vi.waitFor(()=>expect(wake).toHaveBeenCalledExactlyOnceWith());
+    expect(streams.awaitingTerminal("send")).toBe(false);
     expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true);
     await body.cancel().catch(()=>{});
+  });
+
+  it("reconciles missed events and resumes normal checks on disconnect",async()=>{
+    let close!:()=>void;
+    const body=new ReadableStream<Uint8Array>({start(c){close=()=>c.close();}});
+    vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(body,{headers:{"content-type":"text/event-stream"}}));
+    const now=vi.spyOn(Date,"now").mockReturnValue(1000);
+    const wake=vi.fn();
+    streams.watchTerminal(origin,"send","thread","receipt",wake);
+    expect(streams.awaitingTerminal("send")).toBe(false);
+    await new Promise(resolve=>setImmediate(resolve));
+    expect(streams.awaitingTerminal("send")).toBe(true);
+    expect(streams.awaitingTerminal("other")).toBe(false);
+    now.mockReturnValue(5001);
+    expect(streams.awaitingTerminal("send")).toBe(false);
+    expect(streams.awaitingTerminal("send")).toBe(true);
+    close();
+    await new Promise(resolve=>setImmediate(resolve));
+    expect(streams.awaitingTerminal("send")).toBe(false);
+    expect(wake).not.toHaveBeenCalled();
   });
 
   it("stops listening on settlement without a terminal frame", async () => {

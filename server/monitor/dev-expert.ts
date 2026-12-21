@@ -62,6 +62,7 @@ export interface ExpertVersionView {
 
 export interface RecordExpertOutcomeInput {
   expertVersionId: string;
+  reportTurnId?: string;
   taskId?: string | null;
   verdict: ExpertOutcomeVerdict;
   modificationNote?: string | null;
@@ -349,14 +350,21 @@ export async function recordExpertOutcome(
   if (!(EXPERT_OUTCOME_VERDICTS as readonly string[]).includes(input.verdict)) {
     throw Object.assign(new Error(`Invalid verdict: ${input.verdict}`), { statusCode: 400 });
   }
+  if (input.reportTurnId && !(await tx.query(`SELECT FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND id=$4 AND routing->>'advisorId'=$5 AND routing ? 'report' FOR SHARE`,
+    [...ownerParams(scope),input.reportTurnId,input.expertVersionId])).rowCount)
+    throw Object.assign(new Error("未找到本次建议"),{statusCode:409});
+  if (input.taskId && !(await tx.query(`SELECT FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND id=$4 FOR SHARE`,[...ownerParams(scope),input.taskId])).rowCount)
+    throw Object.assign(new Error("未找到本次任务"),{statusCode:409});
   const modificationNote = input.modificationNote?.trim().slice(0, 500) || null;
   const followUpResult = input.followUpResult?.trim().slice(0, 500) || null;
   const id = randomUUID();
   const result = await tx.query<ExpertOutcomeRow>(
     `INSERT INTO monitor_expert_outcomes (
        organization_id, project_id, user_id, id,
-       expert_version_id, task_id, verdict, modification_note, follow_up_result
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       expert_version_id, task_id, verdict, modification_note, follow_up_result,report_turn_id,observed_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,$10,CASE WHEN $9::text IS NOT NULL THEN now() END)
      RETURNING *`,
     [
       ...ownerParams(scope),
@@ -365,7 +373,7 @@ export async function recordExpertOutcome(
       input.taskId ?? null,
       input.verdict,
       modificationNote,
-      followUpResult,
+      followUpResult,input.reportTurnId??null,
     ],
   );
   return toExpertOutcomeView(result.rows[0]!);
@@ -386,10 +394,7 @@ function hasCounterEvidence(item: EvidenceItem): boolean {
 }
 
 function isBaselineOption(option: TradeoffOption): boolean {
-  if (option?.isBaseline === true) return true;
-  if (typeof option?.name !== "string") return false;
-  const lower = option.name.trim().toLowerCase();
-  return option.name.includes("维持现状") || lower === "baseline" || lower === "status quo";
+  return option?.isBaseline === true;
 }
 
 function isDisallowedAuditAction(action: DevExpertAuditAction, toolScope: ExpertToolScope): string | null {
@@ -423,7 +428,9 @@ function validateEvidenceList(
     }
     if (!isNonEmptyString(item.source)) errors.push(`${label}[${idx}]: missing source`);
     if (!isNonEmptyString(item.version)) errors.push(`${label}[${idx}]: missing version`);
-    if (!isNonEmptyString(item.date)) errors.push(`${label}[${idx}]: missing date`);
+    if (!isNonEmptyString(item.date) || !/^\d{4}-\d{2}-\d{2}$/.test(item.date) ||
+        !Number.isFinite(Date.parse(item.date)) || new Date(item.date).toISOString().slice(0,10)!==item.date)
+      errors.push(`${label}[${idx}]: invalid evidence date`);
     if (!isNonEmptyString(item.applicability)) errors.push(`${label}[${idx}]: missing applicability`);
     if (item.contradicts === true || item.unresolvedContradiction === true || hasCounterEvidence(item)) {
       foundContradiction = true;
@@ -461,6 +468,10 @@ export function validateDevTradeoffReport(
     if (violation) errors.push(violation);
   }
 
+  return validateReportFields(report,errors);
+}
+
+export function validateReportFields(report:DevTradeoffReport,errors:string[]=[]):DevTradeoffValidationResult {
   // Required report fields
   if (!isNonEmptyString(report.primaryRecommendation)) {
     errors.push("missing_field: primaryRecommendation is required");
@@ -476,7 +487,7 @@ export function validateDevTradeoffReport(
     errors.push("missing_field: risks must be a non-empty array of strings");
   }
 
-  if (!Array.isArray(report.missingData)) {
+  if (!Array.isArray(report.missingData) || !report.missingData.every(isNonEmptyString)) {
     errors.push("missing_field: missingData must be an array");
   }
 
@@ -514,8 +525,13 @@ export function validateDevTradeoffReport(
     errors.push("missing_alternatives: report must include at least one non-baseline alternative");
   }
 
+  if (baselines.length > 1) errors.push("duplicate_baseline: select one baseline");
   const budgets = new Set<string>();
   allOptions.forEach((opt, idx) => {
+    if (!opt || typeof opt !== "object") {
+      errors.push(`option[${idx}]: invalid option`);
+      return;
+    }
     if (!isNonEmptyString(opt.name)) {
       errors.push(`option[${idx}]: name is required`);
     }
@@ -538,9 +554,10 @@ export function validateDevTradeoffReport(
       errors.push("missing_evidence: at least one localEvidence or publicEvidence item is required");
     }
     const localKeys = new Set(
-      report.localEvidence.map(item => `${(item.source ?? "").trim()}@${(item.version ?? "").trim()}`),
+      report.localEvidence.filter(item=>item && isNonEmptyString(item.source) && isNonEmptyString(item.version)).map(item => `${(item.source ?? "").trim()}@${(item.version ?? "").trim()}`),
     );
     for (const pub of report.publicEvidence) {
+      if (!pub || !isNonEmptyString(pub.source) || !isNonEmptyString(pub.version)) continue;
       const key = `${(pub.source ?? "").trim()}@${(pub.version ?? "").trim()}`;
       if (key !== "@" && localKeys.has(key)) {
         errors.push(`evidence_not_separated: ${pub.source}@${pub.version} appears in both localEvidence and publicEvidence`);

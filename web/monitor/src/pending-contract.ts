@@ -38,8 +38,8 @@ export function pendingPlace(item: Pick<PendingItem, "part" | "kind">): string {
     case "triage": return "主会话 · 需要判断";
     case "event": return "异常 · 在「异常」页";
     case "rule": case "collector": return "等待确认 · 在监控页「监控列表」";
-    case "gap": return "缺的数据来源 · 在监控页「监控缺口」";
-    case "plugin": return "缺的数据来源 · 卡在主会话，监控页「监控缺口」里也是这张";
+    case "gap": return "缺的数据来源 · 在监控页「监控需求」";
+    case "plugin": return "缺的数据来源 · 主会话和监控需求共用这张卡";
     case "source-off": return "数据中断 · 在监控页「监控列表」";
     default: return item.part === "main" ? "主会话" : "任务";
   }

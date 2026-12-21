@@ -33,11 +33,10 @@ describe("UI P0-1 一句话交办多件事", () => {
     expect(d.items[1]).not.toHaveProperty("everyMinutes");
     // A monitor word the request parser does not take stays a monitor task (no silent drop).
     expect(splitDelegation("帮我做两件事：1) 导出订单 2) 持续关注报表")!.items.map(i => i.kind)).toEqual(["task", "monitor"]);
-    const text = delegationAnswer([{ receipt: "T-000001", title: "导出订单" }, { title: "监控支付接口", demand: "已登记监控需求「支付接口」。" }]);
-    expect(text).toContain("好，2 件同时做：");
-    expect(text).toContain("2. 「监控支付接口」 · 已登记监控需求");
-    expect(text).toMatch(/每件做好告诉你。监控需求在「监控」页审核后启用。$/);
-    expect(delegationAnswer([{ title: "监控支付接口", demand: "已登记。" }])).toMatch(/^好的，这件事我登记成了监控需求：\n「监控支付接口」 · 已登记。\n监控需求在「监控」页审核后启用/);
+    const request={title:"监控支付接口",demand:"还读不到支付记录，暂时无法检查失败次数。"};
+    const text = delegationAnswer([{ receipt: "T-000001", title: "导出订单" }, request]);
+    expect(text).toBe("1. 「导出订单」\n2. "+request.demand);
+    expect(delegationAnswer([request])).toBe(request.demand);
   });
   it("说明背景时每一项都带上", () => {
     const d = splitDelegation("在 R17 项目里帮我做两件事：1) 加导出 2) 加筛选")!;

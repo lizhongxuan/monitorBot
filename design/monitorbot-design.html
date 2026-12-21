@@ -1734,7 +1734,7 @@ dialog:has(.rail-tasks) .rail{height:100%}
      缺口关联多个需求时展开选择，复检旁说明不会自动授权或开启。密钥按表单隔离，试读失败可回到原决定。跨页起草保留输入，用户发送后才执行。
      文件筛选无结果时可一键回到最近文件。任务记录和工具返回读取失败时，原地重新读取，不重做任务。
      输入框提示用「交代任务或提问…」。对话加载时按回车，说明尚未发送并保留输入。断线保留原文。服务尚未配置时显示 Bot 设置入口，发送结果未知时只重试原消息。
-     监控列表和需求页均可添加监控。监控缺口列出缺少的来源和相关需求。异常链接已失效时可以返回列表。异常按未查看筛选。
+     从监控列表添加监控。需求里直接看原因和复检，多个需求共用的来源也可按问题查看。异常链接已失效时可以返回列表。异常按未查看筛选。
      监控概况看监控成效，服务状态看运行问题，通知回执给出异常与渠道的入口。高级指标默认折叠。
      设置按页保留编辑内容，工具按名称或用途查找。敏感操作保持逐次确认。 -->
 <style>
@@ -1777,6 +1777,7 @@ dialog:has(.rail-tasks) .rail{height:100%}
   </article>
 </section>
 <div class="storage-alert" role="alert" id="storageAlert"></div>
+<!-- macOS 原生窗口在工作台就绪后原位切回主会话。用 ?mac=start 或 ?mac=error 预览。 -->
 <div id="shell"></div>
 <input type="file" id="localFile" accept=".txt,.csv,.tsv,.xlsx,.md,.json,.log" aria-label="选择附件" multiple hidden>
 <dialog id="modal" aria-labelledby="modalTitle"></dialog>
@@ -2002,7 +2003,7 @@ function closeModal(){
 }
 const mobile=()=>matchMedia('(max-width:760px)').matches;
 const current=yes=>yes?'aria-current="page"':'';
-const tabs=items=>`<nav class="tabs scrollable" aria-label="分类">${items.map(([key,label,count])=>`<button data-do="tab:${key}" ${current(tab===key)}>${label}${count!=null?`<span class="count">${count}</span>`:''}</button>`).join('')}</nav>`;
+const tabs=items=>`<nav class="tabs scrollable" aria-label="分类">${items.map(([key,label,count])=>`<button data-do="tab:${key}" ${current(tab===key||(tab==='gaps'&&key==='requests'))}>${label}${count!=null?`<span class="count">${count}</span>`:''}</button>`).join('')}</nav>`;
 let watchSize=5;
 function pager(total,size=5,watch=false){
   const last=Math.max(1,Math.ceil(total/size));page=Math.min(last,Math.max(page,1));
@@ -2223,6 +2224,11 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
       ['me','乙还会补含税价。每 15 分钟查一下报价文件夹，下午 3 点没收到就提醒我，补价后更新对比表和建议，4 点停。',null,null,'14:30'],
       ['bot','目前建议选甲。甲含税 4,800 元，周四 18 点前可免费取消。乙报 4,500 元，含税总价还不确定。','delivery','quotes','14:30']);
     db.localFollow='waiting';
+  }
+  if(!db.collectFollow){
+    mainChat().messages.push(['me','帮我收齐东店和西店的正式表，按会员编号保留更新时间最晚的一条，来源放第一列。每五分钟查一次，三点缺谁告诉我，五点停。',null,null,'14:50'],
+      ['bot','收齐后会在这里交付合并表。','collectFollow',null,'14:50']);
+    db.collectFollow='waiting';
   }
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
@@ -3207,14 +3213,14 @@ document.addEventListener('keydown',e=>{
 function sentFiles(t,i){return [t.attachments?.[i]??[]].flat()}
 function draftFiles(t){return [t.attachment??[]].flat().map(id=>db.files.find(f=>f.chat===t.id&&f.id===id)).filter(Boolean)}
 function tableSource(file){return /\.(csv|tsv|xlsx|json)$/i.test(file.name)}
-function canAddTable(t){const files=draftFiles(t);return isMain(t)&&files.length<8&&files.every(f=>f.source&&tableSource(f))}
+function canAddTable(t){const files=draftFiles(t);return isMain(t)&&files.length<32&&files.every(f=>f.source&&tableSource(f))}
 async function attachLocal(input){
   const t=conversation(),before=t.attachment,prior=draftFiles(t),files=Array.from(input.files),count=prior.length+files.length;
   if(input instanceof HTMLInputElement)input.value='';
   if(!files.length)return;
   if(before&&!canAddTable(t)||t.eventRef||t.replyTo||t.goalMode)return fail('已有附件、引用或目标，请先移除。原草稿已保留。');
   if(count>1&&!isMain(t))return fail('一次只能附加一个文件。');
-  if(count>8)return fail('一条消息最多附加 8 个文件。原草稿已保留。');
+  if(count>32)return fail('一条消息最多附加 32 个文件。原草稿已保留。');
   if(count>1&&!files.every(tableSource))return fail('多选只支持 CSV、TSV、XLSX 和 JSON。其他格式请一次附加一个。');
   if(count===1&&!tableSource(files[0])&&!/\.(txt|md|log)$/i.test(files[0].name))return fail('请选择文本、Markdown、表格、JSON 或日志文件。');
   if(files.some(f=>!f.size)||[...prior,...files].reduce((sum,f)=>sum+f.size,0)>8*1024*1024)return fail('请选择非空文件，合计不超过 8 MB。');
@@ -3233,7 +3239,9 @@ async function attachLocal(input){
 
 // The offline examples use headings, bullet lists, emphasis and inline code.
 function demoReply(text){
-  const inline=line=>esc(line).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+  const inline=line=>esc(line).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')
+    // 来源链接在中文标点前结束，后面的日期和核对说明仍是普通正文。
+    .replace(/(https:\/\/[a-zA-Z0-9./_-]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
   return '<div class="reply-md">'+String(text??'').split(/\n{2,}/).map(block=>{
     if(/^## [^\n]+$/.test(block))return '<h2>'+inline(block.slice(3))+'</h2>';
     const lines=block.split('\n');
@@ -3262,7 +3270,7 @@ const roleHost={
   subWaitingList:()=>subChats().filter(t=>jobFor(t.ref)?.state==='等你决定').map(t=>({key:t.ref||t.id,where:'sub',title:subInfo(t).title,place:'子会话',open:jobFor(t.ref)?'jobInfo:'+t.ref:'sub:'+t.id})),
   subWaiting:()=>roleCounts().sub,
   // 通知不计入等你决定。需要用户判断的独立卡片仍在主会话里。
-  otherWaiting:()=>todos().map(x=>({key:x.id,where:'monitor',title:x.title,place:gapById(x.id)?'缺的数据来源 · 在监控页「监控缺口」':'监控草稿 · 在监控页「监控需求」',open:'talk:'+x.id})),
+  otherWaiting:()=>todos().map(x=>({key:x.id,where:'monitor',title:x.title,place:gapById(x.id)?'缺的数据来源 · 在监控页「监控需求」':'监控草稿 · 在监控页「监控需求」',open:'talk:'+x.id})),
   subwait(){
     const j=jobFor('JOB-3'),open=j?.state==='等你决定';
     return {quiet:true,tone:open?'ask':'',head:open?'子会话有问题':'子会话已回答',time:'10:21',title:`「${j.title}」有个问题需要你补充`,
@@ -4382,6 +4390,15 @@ function exampleCsv(row){
   return row?.[3]===2?'id,name,age,city,score,部门\n1,Lin,29,Shanghai,86,研发\n2,Li,31,Hangzhou,92,财务\n'
     :'id,name,age,city,score\n1,Lin,29,Shanghai,86\n2,Li,31,Hangzhou,92\n';
 }
+function collectionRow(){
+  if(db.collectFollow==='active')return `<div class="local-check">正式表已收 2/3 · 下次 14:55 · 17:00 结束　${link('停止检查','collectFollow:stopped')}<div class="chat-file">收表草稿（2／3 份）.csv · 未收齐</div></div>`;
+  if(db.collectFollow!=='waiting')return '<div class="local-check">已停止检查</div>';
+  return `<section class="attention-card mb-action"><div class="stack"><b>允许跟进这 3 份表吗？</b>
+    <p>东店、西店、北店，每 5 分钟核对。15:00 截止，宽限 10 分钟。15:10 还缺谁就提醒你，收齐即合表，17:00 停止。来不及时，用已收的正式表准备本机草稿。</p>
+    <label>本机收表文件夹<input id="collectionPath" autocomplete="off" placeholder="粘贴文件夹的完整路径"></label>
+    <small>仅读本机表格和版本清单，不改原件。不跟进就不读取。设计稿不读取目录。</small><details><summary>文件怎么放？</summary>按名单命名。根目录或 formal 放正式表，draft 放草稿。最多 32 份，共 8 MB。</details><p class="error" role="alert"></p></div>
+    <div class="action-row actions">${btn('不跟进','collectFollow:declined')}${btn('允许读取并跟进','collectFollow:active','primary')}</div></section>`;
+}
 function localFollowRow(){
   if(db.localFollow==='active')return `<div class="local-check">跟进中 · 上次查全 14:30 · 下次 14:45 · 16:00 结束　${link('停止检查','localFollow:stopped')}</div>`;
   if(db.localFollow!=='waiting')return `<div class="local-check">${db.localFollow==='stopped'?'已停止检查，最后查全时间 14:30。此后未读取。':'未安排跟进，已有对比表仍可使用。'}</div>`;
@@ -4400,6 +4417,7 @@ function bubble(t,row,i){
   const tools=`<div class="msg-tools">${time}${tool('复制消息','copy','messageCopy')}${tool('引用消息','reply','messageQuote')}${mine?tool('重新编辑','edit','reuse'):''}</div>`;
   const end=html.lastIndexOf('</');
   const message=html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
+  if(row[2]==='collectFollow')return message+'<div class="local-delivery" id="collectCard" tabindex="-1">'+collectionRow()+'</div>';
   if(row[2]!=='delivery')return message;
   const f=deliveredSample(row),csv=f.text;
   const card=`<article class="chat-bubble file-message" data-msg="file-${i}">
@@ -4447,7 +4465,9 @@ function messageBody(t,[who,text,kind,refs],i){
     return `<div class="chat-bubble"><div class="bubble">${query?demoReply(query):esc(result)}${files}</div></div>`;
   }
   const quote=kind==='eventQuote'&&incident(refs[0]);
-  const links=quote?`<div class="row tight">${link('引用异常 · '+quote.title,'roleAnomaly:'+quote.id)}</div>`:kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('看任务 · '+jobFor(id).title,'roleTaskOpen:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看监控缺口','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
+  // 同一项监控只给一个详情入口。只合并确有关联的记录，保留其他事项和独立问题。
+  const visibleRefs=kind==='lookup'?refs?.filter(id=>!gapById(id)?.ids.some(r=>refs.includes(r))):[];
+  const links=quote?`<div class="row tight">${link('引用异常 · '+quote.title,'roleAnomaly:'+quote.id)}</div>`:visibleRefs?.length?`<div class="row tight">${visibleRefs.map(id=>jobFor(id)?link('看任务 · '+jobFor(id).title,'roleTaskOpen:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看问题详情','open:'+id):monitor(id)?link('查看监控详情'+(visibleRefs.filter(monitor).length>1?' · '+specs[monitor(id).type].name:''),'inspect:'+id):'').join('')}</div>`:'';
   const mine=who==='me',files=sentFiles(t,i),reply=kind==='replyTo'&&refs;
   const lookingUp=kind==='lookup'&&refs?.some(id=>jobFor(id)?.lookup&&subGroup(subStatus({ref:id}))==='run');
   const job=i===0&&mine&&!isMain(t)&&jobFor(t.ref);
@@ -4598,7 +4618,7 @@ const _mineAction=roleAction;roleAction=(key,id,arg)=>key.startsWith('roleMine')
 // 装插件卡挂在「缺 GitHub 数据来源」上，到了草稿等你审就挂在那条监控需求上：都算在「监控」里，不算「异常」，标题按阶段换。
 const _mineDecisions=roleDecisions;
 roleDecisions=()=>_mineDecisions().map(x=>x.where==='anomaly'&&db.mine&&(x.key===db.mine.gap||x.key===db.mine.req)?{...x,where:'monitor',title:mineStageTitle(),
-  place:mineStage()==='draft'?'监控草稿 · 卡在主会话，监控页「监控需求」里也是这张':'缺的数据来源 · 卡在主会话，监控页「监控缺口」里也是这张',open:'roleJump:plugin'}:x);
+  place:mineStage()==='draft'?'监控草稿 · 卡在主会话，监控页「监控需求」里也是这张':'缺的数据来源 · 主会话和监控需求共用这张卡',open:'roleJump:plugin'}:x);
 // 从「设置」某一行点撤回、那一项又不在最近 5 次里：钉在列表最后并选中（D10：打开的还是这张撤回卡，同一时间只留一张）。
 const _mineNewRevoke=roleNewRevoke;
 roleNewRevoke=key=>{
@@ -4691,7 +4711,7 @@ function mineSeed(){
   if(db.mineSeed)return;
   db.mineSeed=true;
   const main=roleHost.main(),n=roleName();
-  // 缺来源时登记一条监控需求和一条「缺的数据来源」（监控页「监控缺口」），和装插件卡是同一件事。
+  // 缺来源时登记一条监控需求和一条「缺的数据来源」（监控页「监控需求」），和装插件卡是同一件事。
   const req=seedMonitor('github',`REQ-${String(db.monitors.length+1).padStart(3,'0')}`,'11:10');
   req.originals=[{text:'帮我盯 GitHub 提交',source:'Bot 对话',time:'11:10'}];req.log=[['11:10','缺 GitHub 数据来源，等装上插件']];
   db.monitors.push(req);
@@ -5620,7 +5640,7 @@ function demoAnswer(t,text,reply){
       log:[[time,'打开网页 · 成功',{input:url,output:'已打开 npm 包信息页'}],
         [time,'读取页面 · 成功',{input:url,output:'typescript · tsc'}]]});
     // 来源按回复原文展示，核验范围只在正文说明，不给每个链接追加标签。
-    return reply('## 查询结果\n\n**包名**  `typescript`\n**命令**  `tsc`\n\n## 来源依据\n\n- npm 包信息页（离线示例）');
+    return reply('## 查询结果\n\n**包名**  `typescript`\n**命令**  `tsc`\n\n## 来源依据\n\n- https://registry.npmjs.org/typescript/latest；核对日期见原文（离线示例）');
   }
   const last=t.lastLookup;
   delete t.lastLookup;
@@ -5804,7 +5824,9 @@ function sendMessage(value){
     }
     item.originals.push({text,time,source:'Bot 对话'});
     const gap=gapFor(item);
-    return gap?reply('已登记监控需求。缺少发版清单、关联用户故事和完成状态，已记录到「监控缺口」。监控尚未启用。',[item.id,gap.id]):reply('已关联原监控需求。',[item.id]);
+    // 回复只说当下能否办到，把原话、检查和操作留在详情。仓库例子见下方。
+    // 我还看不到这个仓库的提交记录，暂时没法每天帮你查。〔查看监控详情〕
+    return gap?reply('我还看不到每次发版关联的用户故事，暂时没法帮你检查哪些还没完成。',[item.id]):reply('这项检查之前就有了，沿用原来的安排。',[item.id]);
   }
   const request=asksForMonitor(text);
   const editing=m&&/^(?:改成|改为|修改|调整)?\s*\d+\s*(分钟|次)/.test(normalizeQuantity(text))&&!/[？?]/.test(text);
@@ -5844,6 +5866,14 @@ function sendMessage(value){
   t.messages.push(['me',text]);parseTurn(text);
 }
 function render(keep=false){
+  const mac=new URLSearchParams(location.search).get('mac');
+  if(mac==='start'||mac==='error'||mac==='port'){
+    $('#shell').innerHTML='<main style="display:grid;place-content:center;text-align:center;min-height:100vh;gap:16px">'+
+      (mac==='start'?'<p role="status">正在启动 MonitorBot…</p>':
+      mac==='port'?'<p role="alert">本机端口被占用。请退出占用端口的应用，再重新打开 MonitorBot。</p>':
+      '<p role="alert">本机服务未能启动。请重新打开 MonitorBot，已有数据会保留。</p>')+'</main>';
+    return;
+  }
   const old=keep?$('.detail')?.scrollTop:0,scroll=keep?$('.queue')?.scrollTop:0;
   clearToast();
   const content=view==='chat'?chatPage():view==='tasks'?taskPage():view==='desk'?desk():view==='monitors'?library():view==='settings'?minePage():health();
@@ -6114,14 +6144,16 @@ function publicWatchExample(){
       <details><summary>版本与高级设置</summary>提醒条件 · v1　采集方式 · v1</details></details></article>`;
 }
 function library(){
-  const nav=tabs([['rules','监控列表'],['requests','监控需求'],['gaps','监控缺口',db.gaps.filter(g=>!g.closed&&!g.rejected).length],['catalog','能力目录']]);
+  // 监控登记回执只留在对话和监控，不在任务侧栏或计数里显示为已完成。
+  const nav=tabs([['rules','监控列表'],['requests','监控需求'],['catalog','能力目录']]);
+  const mode=tab==='requests'?link('按问题查看','tab:gaps'):tab==='gaps'?link('按需求查看','tab:requests'):'';
   let rows,heads,filters=[],placeholder=tab==='rules'?'搜索名称、分支或条件':'搜索名称、条件或编号';
   if(tab==='catalog'){
     placeholder='搜索能力、标签或对象';heads=['能力 / 标签','业务域','类型','范围','状态','操作'];filters=['接口','工具','Skill','可用','待补条件','数据中断','凭证失效'];
     rows=catalog().filter(x=>(!domain||x.domain===domain)&&(!filter||[x.kind,x.status].includes(filter))&&searchMatch(x.name,x.tag,x.scope,x.domain,x.kind)).map(x=>[
       link(x.name,`cap:${x.type}:${x.kind}`,'name')+`<small>${esc(x.tag)} · v${x.kind==='Skill'?skillSnapshot(x.type).v:1}</small>`,x.domain,x.kind,esc(x.scope),pill(x.status,x.status==='可用'?'green':'amber'),x.type==='connection'&&x.kind==='接口'?link('用户与采集器','profiles'):x.kind==='Skill'?link('管理版本',`skillVersion:${x.type}`):link('用于监控',`template:${x.type}`)]);
   }else if(tab==='gaps'){
-    heads=['缺口','受影响需求','最近验证','状态','操作'];filters=['等你决定','复检中','复检未通过','已关闭'];placeholder='搜索缺口、来源或编号';
+    heads=['问题','受影响需求','最近验证','状态','操作'];filters=['等你决定','复检中','复检未通过','已关闭'];placeholder='搜索问题、来源或编号';
     const shut=g=>g.closed||g.rejected;
     const gapState=g=>shut(g)?'已关闭':g.checking?'复检中':g.failed?'复检未通过':'等你决定';
     rows=db.gaps.filter(g=>(!filter||filter===gapState(g))&&searchMatch(g.id,gapName(g),gapSource(g),...g.ids)).map(g=>[
@@ -6163,11 +6195,11 @@ function library(){
       ${catalogRow?`<details><summary>接入详情</summary>${meta} · ${info}</details>`:meta}
     </article>`;
   }).join('');
-  return `<section class="panel column grow"><div class="tools between">${nav}<div class="line tight">${tab==='rules'?btn('添加监控','startWatch','compact','plus'):tab==='catalog'?btn('登记能力','catalogAdd','compact','plus'):''}${square(showSearch?'清除监控筛选':'搜索与筛选监控',showSearch?'close':'search','search')}</div></div>
+  return `<section class="panel column grow"><div class="tools between">${nav}<div class="line tight">${mode}${tab==='rules'?btn('添加监控','startWatch','compact','plus'):tab==='catalog'?btn('登记能力','catalogAdd','compact','plus'):''}${square(showSearch?'清除监控筛选':'搜索与筛选监控',showSearch?'close':'search','search')}</div></div>
     ${!showSearch&&!query&&!filter&&!domain?'':`<div class="filters"><input id="query" aria-label="搜索" type="search" placeholder="${placeholder}" value="${esc(query)}">
     ${tab==='catalog'?select('domain','业务域',['全部业务域',...new Set(catalog().map(x=>x.domain))],domain):''}${select('filter','筛选',['全部',...filters],filter)}
     </div>`}
-    <div class="scroll watch-library">${repoVisible&&page===1?publicWatchExample():''}${slice.length?(tab==='rules'?table(heads,slice):compact):tab==='rules'&&!filter&&!query?'':empty(query||filter||domain?'没有符合条件的记录':tab==='gaps'?'暂无缺口':'暂无记录',query||filter||domain?link('清除筛选','clear'):'')}</div>${tab==='rules'||rows.length>8?foot:''}</section>`;
+    <div class="scroll watch-library">${repoVisible&&page===1?publicWatchExample():''}${slice.length?(tab==='rules'?table(heads,slice):compact):tab==='rules'&&!filter&&!query?'':empty(query||filter||domain?'没有符合条件的记录':tab==='gaps'?'暂无问题':'暂无记录',query||filter||domain?link('清除筛选','clear'):'')}</div>${tab==='rules'||rows.length>8?foot:''}</section>`;
 }
 function capability(type,kind){
   const s=specs[type],skill=kind==='Skill';
@@ -6437,7 +6469,7 @@ if(d?.trialState==='QUEUED')return {body:`<div class="decision"><p class="prompt
   if(inChat&&d){
     const heading=g?'还需要数据权限':d.reason?'已退回，请修改后再试':'这次试跑未完成';
     const message=g?gapName(g):d.reason||d.trialError;
-    const next=g?btn('查看缺口',`talk:${g.id}`,'primary'):d.reason?btn('修改并重试',`edit:${m.id}`,'primary'):btn('重新试跑',`retryTrial:${m.id}`,'primary');
+    const next=g?btn('查看问题详情',`talk:${g.id}`,'primary'):d.reason?btn('修改并重试',`edit:${m.id}`,'primary'):btn('重新试跑',`retryTrial:${m.id}`,'primary');
     return {body:`<div class="decision"><p class="prompt-line">${heading}</p><p>${esc(message)}</p>
       ${m.active?`<small>当前 v${m.active.v} · ${liveStatus(m)}，未被替换。</small>`:''}
       <div class="actions">${next}${m.active?link('查看当前监控',`live:${m.id}`):''}</div>
@@ -6446,7 +6478,7 @@ if(d?.trialState==='QUEUED')return {body:`<div class="decision"><p class="prompt
   const history=db.events.filter(e=>e.mid===m.id);
   const state=g?'需补齐授权后按原范围试跑。':d?.trialError|| (d?.reason?'退回原因 · '+d.reason:m.paused?'已暂停新检查，历史工单保留。':'已按批准版本启用，发现风险时通知我。');
   const activeNote=d&&m.active?`<p class="notice">现有 v${m.active.v} ${m.paused?'已暂停':'仍在运行'}，新版本验证通过后才替换。</p>`:'';
-  const controls=d?g?btn('处理缺口',`${inChat?'talk':'open'}:${g.id}`,'primary'):d.trialError?btn('重新试跑',`retryTrial:${m.id}`,'primary'):d.reason?btn('修改并重试',`edit:${m.id}`,'primary'):btn('修改需求',`edit:${m.id}`,'','edit'):
+  const controls=d?g?btn('查看数据来源',`${inChat?'talk':'open'}:${g.id}`,'primary'):d.trialError?btn('重新试跑',`retryTrial:${m.id}`,'primary'):d.reason?btn('修改并重试',`edit:${m.id}`,'primary'):btn('修改需求',`edit:${m.id}`,'','edit'):
     btn('修改监控',`edit:${m.id}`,'primary','edit');
   return {body:`<div class="intro"><div class="row meta">${badge(phase(m))}<span class="code">${m.id} · v${c.v}</span>${link(`${m.originals.length} 条原始记录`,`originals:${m.id}`)}</div>
     <h2>${s.name}</h2><p>${esc(state)}</p>${activeNote}</div>${inChat?'':stepper(m)}
@@ -6458,6 +6490,13 @@ if(d?.trialState==='QUEUED')return {body:`<div class="decision"><p class="prompt
     dock:`<div class="actions">${!inChat?link('在对话中处理',`talk:${m.id}`):''}${!g?btn('历史回放',`replay:${m.id}`,'ghost','play'):''}</div>${controls}`};
 }
 function inspect(m){
+  const g=gapFor(m);
+  if(g&&!m.active){
+    const card=roleCardFor(g.id);
+    return modal('监控详情',`<div class="intro"><div class="row">${badge('待补条件')}</div><h2>${esc(specs[m.type].name)}</h2>
+      <p>监控尚未启用。${esc(g.log.at(-1)[1])}</p></div>${card||''}${fold('检查记录',historyList(g.log))}`,
+      link('补充说明','talk:'+m.id)+(card?'':btn('复检','open:'+g.id,'primary')),true);
+  }
   const {body,dock}=monitorDetail(m);
   modal('监控详情',body,dock,true);
 }
@@ -6551,7 +6590,7 @@ function gapDetail(g){
       ${decisionDetails(g.closed?'查看检测记录':`影响 ${g.ids.length} 条需求 · 查看详情`,(g.closed?'':related)+historyList(g.log))}
     </div>`,dock:''};
   }
-  return {body:`<div class="intro"><div class="row">${pill(g.closed?'已关闭':g.checking?'复检中':g.failed?'复检未通过':'待补条件',g.closed?'green':'amber')}<span class="code">${g.id}</span>监控缺口</div>
+  return {body:`<div class="intro"><div class="row">${pill(g.closed?'已关闭':g.checking?'复检中':g.failed?'复检未通过':'待补条件',g.closed?'green':'amber')}<span class="code">${g.id}</span>接入问题</div>
     <h2>${g.closed?'已通过复检 · '+gapSource(g):gapName(g)}</h2><p>${g.closed?'权限和样本均已核验。请逐项复核下方生成的草稿。':`请在授权系统为 monitor-reader 补齐${gapSource(g)}原范围只读权限，然后复检。`}</p></div>
     <div class="section">${facts([['对象范围',s.scope],['所需能力',`${gapSource(g)} · 只读`],['验证内容',`${s.key}、操作结果与时间、样本时效、原判断`],['最近证据',g.log.at(-1)[1]]])}</div>
     <div class="section"><h3>受影响需求 · ${g.ids.length}</h3>${g.ids.map(id=>`<div class="between pair">${link(specs[monitor(id).type].name,`${view==='chat'?'talk':'inspect'}:${id}`)}<small>${id} · ${phase(monitor(id))}</small></div>`).join('')}</div>
@@ -7419,8 +7458,16 @@ function action(value){
       t.attachment=id;return refreshChat(true);
     }
     case 'attach':closeModal();$('#localFile').multiple=isMain(conversation());return $('#localFile').click();
+    case 'collectFollow':{
+      const card=$('#collectCard'),path=$('#collectionPath');
+      if(id==='active'&&!path.value.trim()){
+        card.querySelector('.error').textContent='请填写本机收表文件夹。';
+        return path.focus();
+      }
+      db.collectFollow=id;save();card.innerHTML=collectionRow();card.focus({preventScroll:true});return;
+    }
     case 'localFollow':{
-      const card=$('.local-delivery'),path=$('#quotePath');
+      const card=$('.local-delivery:not(#collectCard)'),path=$('#quotePath');
       if(id==='active'&&!path.value.trim()){
         card.querySelector('.error').textContent='请填写要跟进的本机报价文件夹。';
         return path.focus();

@@ -154,7 +154,7 @@ try {
   await invalid("capabilities",{name:" ",sourceType:"api"});
   for(const width of [1320,1112,768,713,375,320]) {
     await page.setViewportSize({width,height:720});
-    for(const tab of ["Bot 对话","监控","监控需求","监控缺口","能力目录","系统健康","通知回执","操作记录","异常"]) {
+    for(const tab of ["Bot 对话","监控","监控需求","按问题查看","能力目录","系统健康","通知回执","操作记录","异常"]) {
       await visit(tab);
       assert.equal(await page.locator('nav[aria-label="主导航"] [aria-current]').count(),1);
       assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="Bot 对话" || tab==="异常"?0:1);
@@ -234,20 +234,29 @@ try {
   assert.equal(await field.inputValue(),"");
   await field.fill("下一条草稿");
   await click("重试原消息");
-  await by("查看需求 · 发版检查").waitFor();
+  await by("查看监控详情").waitFor();
   assert.equal(await pendingTurn.count(),0);
   assert.equal(await field.inputValue(),"下一条草稿");
   await field.fill("");
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/request-chat.png"});
-  await click("查看需求 · 发版检查");
+  const reply=page.locator(".mb-reply").filter({has:by("查看监控详情")});
+  assert.equal(await reply.locator(".mb-refs button").count(),1);
+  assert.doesNotMatch(await reply.innerText(),/监控缺口|发版检查|能力目录/);
+  await by("查看监控详情").press("Enter");
   await page.getByRole("heading",{name:"发版检查"}).waitFor();
-  assert.equal(await page.getByLabel("搜索需求").inputValue(),"发版检查");
+  assert.match(new URL(page.url()).hash,/^#monitors\/requests\/[a-f0-9-]{36}$/);
+  await page.locator(".request-row .request-condition").getByText(/监控还没开始/).waitFor();
+  await page.reload();
+  await by("复检").waitFor();
+  assert.equal(await by("发起试跑").count(),0);
   assert.equal(ids.length,2);
   assert.equal(ids[0],ids[1]);
   assert.equal(await page.locator(".request-row").count(),1);
   assert.equal(await by("新建需求").count(),0);
   assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='request.trial'")).rows[0].count,"0");
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/request-inbox.png"});
+  await visit("全部需求");
+  await click("搜索与筛选需求");
   await page.getByLabel("需求状态").selectOption({label:"待补条件"});
   await page.getByLabel("搜索需求").fill("不存在的需求");
   await page.getByText("没有匹配的需求").waitFor();
@@ -280,7 +289,7 @@ try {
     SELECT gen_random_uuid(),organization_id,project_id,'fixture-'||n,'DATA','缺少发货记录 '||n,'还没有发货单','请连接订单来源',
       ARRAY[id],CASE WHEN n=1 THEN 'OPEN' ELSE 'RESOLVED' END,submitted_by
     FROM monitor_requests CROSS JOIN generate_series(1,9) n WHERE id=$1`,[extra]);
-  const gaps=()=>page.locator(".section-nav button").filter({hasText:"监控缺口"}).click();
+  const gaps=()=>page.getByRole("button",{name:/^按问题查看/}).click();
   await gaps();
   await page.locator(".gap-row").nth(7).waitFor();
   assert.match(await page.locator(".gap-row").first().innerText(),/待补充/);
@@ -289,19 +298,20 @@ try {
   await page.getByText("原始原因",{exact:true}).first().click();
   await page.locator(".gap-row details[open]").getByText("还没有发货单",{exact:true}).waitFor();
   await click("上一页");
-  await click("搜索与筛选缺口");
-  await page.getByLabel("搜索缺口").fill("查发货进度");
-  await page.getByLabel("缺口状态").selectOption("OPEN");
+  await click("搜索与筛选问题");
+  await page.getByLabel("搜索问题").fill("查发货进度");
+  await page.getByLabel("问题状态").selectOption("OPEN");
   assert.equal(await page.locator(".gap-row").count(),1);
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/gap-open.png"});
   await page.getByRole("link",{name:"查看数据来源"}).click();
   await page.waitForURL(/#settings\/mine\/sources/);
   await page.goBack();
   await page.locator(".gap-row").first().getByRole("button",{name:"查看需求"}).click();
-  assert.equal(await page.getByLabel("搜索需求").inputValue(),"查发货进度");
-  await click("查看监控缺口");
+  await page.getByRole("heading",{name:"查发货进度"}).waitFor();
+  await page.locator(".request-condition").getByText("还没有发货单").waitFor();
+  assert.equal(await page.locator(".request-row").count(),1);
   await click("复检");
-  await page.locator(".gap-row").getByText("复检中",{exact:true}).waitFor();
+  await page.locator(".request-condition").getByText(/正在复检/).waitFor();
   await page.locator(".operation-banner").waitFor();
   assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='gap.recheck'")).rows[0].count,"1");
   await visit("监控需求");

@@ -19,7 +19,7 @@ export default defineConfig({
     },
   }],
   // `npm test` runs with --root .; a git worktree under .worktrees/ (another branch, same test database) is not ours.
-  test: { exclude: ["**/node_modules/**", "**/.git/**", ".worktrees/**"] },
+  test: { exclude: ["**/node_modules/**", "**/.git/**", ".worktrees/**", "tmp/**", "dist/**"] },
   build: {
     outDir: resolve(root, "../../dist/web"),
     emptyOutDir: true,

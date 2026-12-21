@@ -1,3 +1,4 @@
+import { MAX_LOCAL_FILES } from "../../../web/monitor/src/local-delivery-contract.ts";
 import { acceptLocalInputs, localCards, localQuote } from "../../monitor/local-deliveries.ts";
 import { eventTitleSql, patrolTitleSql, quotedCheck, readGapSql } from "../../monitor/incident.ts";
 import { trimRequest } from "../../monitor/task-handoff.ts";
@@ -18,13 +19,15 @@ import { localActor } from "../../monitor/personal.ts";
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, MAIN_MEMORY_PENDING, type Binding, type MainBotState } from "./native-bots.ts";
 import { FALLBACK_NOTE,chatTranscript,gatewayAction,matchesAction,nativeTurn,REPLYING,savedAnswer,type NativeRun } from "./native-run.ts";
 import { gatewayFailure } from "../../monitor/tools/connection.ts";
-import { appRead, grantedApps, type AppServer } from "./app-connections.ts";
+import { directAccountRef, appRead, grantedApps, type AppServer } from "./app-connections.ts";
 import { ensureMainTools } from "./main-tools.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { githubUpdates } from "../../monitor/github-update.ts";
+import { HEAD_OBJECT } from "../../monitor/github-head.ts";
+import { capabilityBlockerText } from "../../monitor/request-analysis.ts";
 import { pairs } from "../../monitor/github-watch.ts";
 import { ASSISTANT_NOT_CONNECTED, type ChatDecision, type ChatDetail, type ChatMessage, type ChatReference, type ChatSummary, type SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
 import type { AppConfig } from "../../config.ts";
@@ -64,7 +67,7 @@ import {
   recordConstraint,
   type OwnerConstraintView,
 } from "../../monitor/owner-constraints.ts";
-import { validateScopedToolCall } from "../../monitor/item-sync.ts";
+import { quarantineAccountRecords, validateScopedToolCall } from "../../monitor/item-sync.ts";
 import type { Choice } from "./turn-decision.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 import { handoverPieces, knownProjects, projectOf, recordSources, taskSources, withHanded } from "../../monitor/provenance.ts";
@@ -158,6 +161,43 @@ async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefi
 // Older desktop releases stored this diagnostic directly in the answer. Preserve the record and
 // never infer the provider or allow a retry from a historical error message alone.
 const legacyLoginFailure = "这一轮没能开始：模型服务没有登录，或者登录已过期。详细记录可以点「上游会话」查看。";
+
+// Old chat receipts published both sides of a request/problem relation.
+// Match ids within each reply, including shared sources, never link text or
+// array position. Only an original, single registration has a replaceable
+// status line. An install decision or a mixed turn keeps its entire answer.
+async function compactMonitorReceipts(tx:StoreTransaction, turns:{
+  id:string; isReply:boolean; refs:ChatReference[]; answer:string|null;
+}[]) {
+  const old=turns.filter(t=>t.isReply && t.refs?.some(r=>r.kind==="gap") && t.refs.some(r=>r.kind==="request"));
+  if (!old.length) return;
+  const {rows}=await tx.query<{turn:string;request:string;gap:string;single:boolean;objectType:string;scope:unknown;
+    blocker:Parameters<typeof capabilityBlockerText>[0]}>(`
+    SELECT c.id AS turn,r.id AS request,g.id AS gap,r.object_type AS "objectType",r.scope,
+      CASE WHEN g.version=1 AND g.evidence->0->>'kind'='capability_lookup'
+        THEN g.evidence->0->>'blocker' END AS blocker,
+      (r.source='chat' AND r.task_id IS NULL AND r.object_type<>$5
+        AND EXISTS (SELECT FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
+          AND t.parent_chat_id=c.chat_id AND t.id::text=c.routing->>'taskId'
+          AND t.request_id='follow:'||c.id::text AND t.native_run->>'mainTurn'=c.id::text)) AS single
+    FROM monitor_chat_turns c CROSS JOIN LATERAL jsonb_array_elements(c.refs) ref
+    JOIN monitor_requests r ON r.organization_id=$1 AND r.project_id=$2 AND r.submitted_by=$3
+      AND ref->>'kind'='request' AND r.id::text=ref->>'id'
+    JOIN gaps g ON g.organization_id=$1 AND g.project_id=$2 AND r.id=ANY(g.related_request_ids)
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=ANY($4::uuid[])
+      AND c.refs @> jsonb_build_array(jsonb_build_object('kind','gap','id',g.id))`,
+    [...owner(tx),old.map(t=>t.id),HEAD_OBJECT]);
+  for (const turn of old) {
+    const pairs=rows.filter(r=>r.turn===turn.id);
+    const pair=pairs[0];
+    if (turn.refs.length===2 && pair?.single) {
+      turn.answer=pair.blocker ? capabilityBlockerText(pair.blocker,pair).receipt : "登记时监控尚未启用。";
+      const request=turn.refs.find(ref=>ref.kind==="request" && ref.id===pair.request);
+      if (request?.kind==="request") request.statusOnly=true;
+    }
+    turn.refs=turn.refs.filter(ref=>ref.kind!=="gap" || !pairs.some(p=>p.gap===ref.id));
+  }
+}
 
 // A short conversational answer is plain text in a dedicated tool-restricted
 // turn. Match both the member and its exact send receipt, never a planner run.
@@ -336,6 +376,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     FROM page JOIN activity USING(id)
     ORDER BY page.at DESC,id DESC,is_reply DESC`, [...owner(tx), id, before]);
   const turns = result.rows.slice(0, 50).reverse();
+  await compactMonitorReceipts(tx,turns);
   // Older receipts linked a local schedule to a native task drawer. Resolve
   // typed references in one owner-scoped read, without rewriting history or
   // removing the delivery id used by actual digest messages.
@@ -445,6 +486,10 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         : retryable ? issue.retryHint! : presentReply(savedAnswer(row.answer, row.run), chat.assistantName,
           chat.botId?.startsWith("native:") ? "native" : "legacy");
       const d = decisions.get(row.id);
+      if (!d && row.refs.length===1 && row.refs[0]?.kind==="request" && row.refs[0].statusOnly) {
+        messages.push({id:row.id+"-reply",role:"NOTICE",content,createdAt:row.updatedAt,references:row.refs});
+        continue;
+      }
       messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: chatTranscript(content, row.run), createdAt: row.updatedAt,
         references: row.refs.filter(ref=>ref.kind!=="task" || !schedules.has(ref.id)),
         ...(localDelivery ? {localDelivery}:{}),
@@ -696,6 +741,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     const executor = await mainBot(tx, config, actor);
     const tasks: TaskView[] = [];
     const entries: DelegatedEntry[] = [];
+    const monitorRefs: ChatReference[] = [];
     // PA-21: the tasks of one hand-over share a goal, made with its first task (a monitor request is not an item).
     let goal: string | undefined;
     const taskItems = handed.items.filter(i => i.kind !== "demand");
@@ -712,7 +758,11 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
       const registered = item.kind === "demand"
         ? await chatDemand(tx, actor, demandText(item.title), childKeys[i]!, false, false) : null;
-      if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
+      if (registered) {
+        entries.push({ title: item.title, demand: registered.content });
+        monitorRefs.push(...registered.references);
+        continue;
+      }
       // Review P1-3/P2-6: a goal only for two or more tasks, named after its items, not a cut of the message.
       if (taskItems.length > 1) goal ??= await createGoal(tx, { requestId: body.requestId, title: goalTitle(taskItems.map(t => taskTitle(t.title))), chatId: id });
       const accepted = await acceptTask(tx, { requestId: childKeys[i]!,
@@ -725,9 +775,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     }
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
-        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-      [...owner(tx), id, turnId, body.requestId, digest, message, delegationAnswer(entries)]);
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer,refs)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9,$10)`,
+      [...owner(tx), id, turnId, body.requestId, digest, message, delegationAnswer(entries), JSON.stringify(monitorRefs)]);
     await appendAudit(tx, actor, { action: "chat.task.delegated", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
       details: { tasks: tasks.map(t => t.receipt), monitors: tasks.filter(t => t.monitor).length, requests: entries.length - tasks.length } });
     return id;
@@ -863,21 +913,21 @@ export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | {
  */
 const LEADING_VERB = /^(?:做|写|开发|搭|建|弄|整理|生成|导出|画|改|查|跑|装|配)/;
 export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
-  const line = (t: DelegatedEntry) => "demand" in t ? `「${t.title}」 · ${t.demand}` : t.title === PENDING_TITLE
+  const line = (t: DelegatedEntry) => "demand" in t ? t.demand : t.title === PENDING_TITLE
     ? "我先把要做的事理清楚" : `「${t.title}」` +
     (t.monitor ? ` · 跑通后每 ${t.monitor.everyMinutes} 分钟检查一次，有变化就提醒你` : "");
   const tasks = entries.filter(t => !("demand" in t)).length;
-  const demands = entries.length - tasks;
-  const tail = [tasks ? (entries.length === 1 ? "做好告诉你。" : "每件做好告诉你。") : "", demands ? "监控需求在「监控」页审核后启用。" : ""].join("");
+  const tail = tasks ? (entries.length === 1 ? "做好告诉你。" : "每件做好告诉你。") : "";
   if (entries.length === 1) {
     const only = entries[0]!;
-    return "demand" in only ? `好的，这件事我登记成了监控需求：\n${line(only)}\n${tail}`
+    return "demand" in only ? only.demand
       : only.title === PENDING_TITLE ? `好，${line(only)}，${tail}`
       : only.monitor ? `好，我来盯${line(only)}。`
       // Fix round 2 (D1 on the real base): a title that starts with its own verb read 「我来做「做一个五子棋…」」.
       : LEADING_VERB.test(only.title) ? `好，我来${only.title}，${tail}` : `好，我来做${line(only)}，${tail}`;
   }
-  return [`好，${entries.length} 件同时做：`, ...entries.map((t, i) => `${i + 1}. ${line(t)}`), tail].join("\n");
+  const lines=entries.map((t, i) => `${i + 1}. ${line(t)}`);
+  return tasks===entries.length ? [`好，${entries.length} 件同时做：`, ...lines, tail].join("\n") : lines.join("\n");
 }
 
 /** An instruction to remember how the owner wants things (not a task): saved with user_profile_write. */
@@ -990,16 +1040,13 @@ export async function applyOwnerConstraintChoice(
   }
 
   const now = ctx.now ?? new Date();
-  let active = await listActiveConstraints(tx, tx.scope, {
-    ...(choice.scopeRef ? { scopeRef: choice.scopeRef } : {}),
-    now,
+  const active = await listActiveConstraints(tx, tx.scope, {
+    ...(choice.scopeRef ? { scopeRef: choice.scopeRef } : {}), now,
   });
-  let matched = active.filter(
-    c => c.subject === choice.subject || (choice.scopeRef ? c.scopeRef === choice.scopeRef : false),
-  );
-  if (!matched.length && choice.scopeRef) {
-    active = await listActiveConstraints(tx, tx.scope, { now });
-    matched = active.filter(c => c.subject === choice.subject || c.scopeRef === choice.subject);
+  const matched = active.filter(c => c.subject === choice.subject);
+  if (matched.length !== 1) {
+    return {action:"allow_once",granted:false,constraints:[],
+      answer:"没有找到唯一对应的限制，未放行。请指定要临时放行的事项。"};
   }
   const ref = choice.exceptionRef ?? ctx.turnId ?? randomUUID();
   const granted: OwnerConstraintView[] = [];
@@ -1012,7 +1059,7 @@ export async function applyOwnerConstraintChoice(
       action: "allow_once",
       granted: false,
       constraints: [],
-      answer: `当前没有生效中的「${choice.subject}」限制，无需添加一次性例外。`,
+      answer: `未能核实这次例外，原限制仍然有效。`,
     };
   }
   return {
@@ -1035,18 +1082,9 @@ export async function mainBotMessage(tx: StoreTransaction, turnId: string, threa
   // OPT-10: record memory exposure (candidates vs actually injected) for this chat turn.
   try {
     await tx.query("SAVEPOINT memory_exposure_audit");
-    const prefs = await preferencesFor(tx, project);
     const epoch = await currentMemoryEpoch(tx, tx.scope);
-    const candidates = prefs.map(p => ({ id: p.id, topic: p.topic, project: p.project }));
-    const injectedTopics = new Set(card.card.偏好.map(([topic]) => topic));
-    const injectedFocus = new Set(card.card.关注);
-    const injected = last === card.digest
-      ? []
-      : prefs
-          .filter(p => (p.kind === "name" && Boolean(card.card.主人的称呼))
-            || (p.kind === "preference" && injectedTopics.has(p.topic))
-            || (p.kind === "focus" && injectedFocus.has(p.topic)))
-          .map(p => ({ id: p.id, topic: p.topic, project: p.project }));
+    const candidates = card.candidates;
+    const injected = last === card.digest ? [] : card.injected;
     await recordMemoryExposure(tx, tx.scope, {
       targetType: "chat_turn",
       targetId: turnId,
@@ -1208,13 +1246,21 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
       if (await mainBotId(tx,origin)!==current.id) return "skip" as const;
       // OPT-13: when a single-item resource sync grant is active for this member + service,
       // enforce strict single-item tool & parameter isolation (deny broad listing / sibling reads).
-      const activeGrants = (await tx.query<{ id: string; account_ref: string }>(
-        `SELECT id, account_ref FROM monitor_resource_sync_grants
-          WHERE ${scoped} AND app_slug=$4 AND revoked_at IS NULL AND expires_at > clock_timestamp()
+      const scopedGrants = (await tx.query<{ id: string; account_ref: string; mcp_server_name:string; live:boolean }>(
+        `SELECT id,account_ref,mcp_server_name,revoked_at IS NULL AND expires_at > clock_timestamp() AS live
+          FROM monitor_resource_sync_grants WHERE ${scoped} AND app_slug=$4
           ORDER BY created_at DESC`,
         [...owner(tx), read.slug],
       )).rows;
-      if (activeGrants.length > 0) {
+      // Never fall back to the connector-wide grant after expiry, disconnect or revocation.
+      if (scopedGrants.length > 0) {
+        const server=servers.find(s=>s.name===read.name && s.bot===current.id);
+        const account=server && directAccountRef(server,current.id,read.slug,"connected");
+        if (!account) return "skip" as const;
+        const activeGrants=scopedGrants.filter(g=>g.live && g.mcp_server_name===read.name);
+        for (const previous of new Set(activeGrants.map(g=>g.account_ref))) {
+          if (previous!==account) await quarantineAccountRecords(tx,tx.scope,previous);
+        }
         let parsedInput: Record<string, unknown> | null = null;
         if (typeof input === "string" && input.trim()) {
           try {
@@ -1232,7 +1278,7 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
             grantId: grant.id,
             tool,
             input: parsedInput,
-            currentAccountRef: grant.account_ref,
+            currentAccountRef: account,
           });
           if (check.ok) {
             scopedAllowed = true;
@@ -1595,7 +1641,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
           type: "object", additionalProperties: false, required: ["requestId", "message"], properties: {
             requestId: requestIdSchema,
             mode:{type:"string",enum:["goal"]},
-            attachments:{type:"array",minItems:2,maxItems:8,items:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
+            attachments:{type:"array",minItems:2,maxItems:MAX_LOCAL_FILES,items:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
               name:{type:"string",minLength:1,maxLength:255},mime:{type:"string",maxLength:120,pattern:"^[a-zA-Z0-9./+_-]*$"},
               data:{type:"string",minLength:4,maxLength:11184812}
             }}},

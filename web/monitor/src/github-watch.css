@@ -202,6 +202,9 @@
 .monitor-actions .button-secondary { margin-inline-start:auto; padding:5px 12px; font-size:13px; }
 .monitor-actions .button-secondary:first-child { margin-inline-start:0; }
 .monitor-actions details[open] { width:100%; }
+.request-condition { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; margin-top:12px; }
+.request-condition small { color:var(--subtle); flex-basis:100%; }
+.request-condition button { margin-inline-start:auto; }
 .monitor-row .gap-requests button { display:block; text-align:left; }
 .monitor-row dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 18px; font:inherit; }
 .monitor-row dt { color:var(--subtle); }

@@ -1,3 +1,4 @@
+import { recordMemoryExposure, currentMemoryEpoch } from "./memory/memory-provenance.ts";
 // 飞轮 P1-01 (design 5.3): what each real submission of a task attempt carried to the executor (migration 089,
 // monitor_context_deliveries). The lessons a brief selected are not the lessons the sub-Bot got: a brief that is never
 // sent carries nothing, a continuation in the same thread sends only the change (the earlier brief may still be in
@@ -71,20 +72,31 @@ export async function unblocking<T>(tx: StoreTransaction, work: () => Promise<T>
   }
 }
 
+async function recordCarriedPreferences(tx:StoreTransaction,a:Attempt,manifest:LessonManifest|null|undefined) {
+  const refs=manifest?.preferences;
+  if (!refs?.length) return;
+  const injected=refs.map(ref=>({...ref,attempt:a.attempt}));
+  await recordMemoryExposure(tx,tx.scope,{targetType:"task_attempt",targetId:a.taskId,revision:a.revision,
+    memoryEpoch:await currentMemoryEpoch(tx,tx.scope),candidates:injected,injected,cited:[]});
+}
+
 /** What the executor answered to submission `seq`. Only a still unanswered row changes, so a late answer cannot rewrite one. */
 export async function recordReceipt(tx: StoreTransaction, a: Attempt & { seq: number }, state: { status: string; run?: NativeRun | null }): Promise<void> {
   const r = receiptOf(state);
-  await tx.query(`UPDATE monitor_context_deliveries SET receipt_state=$8,message_ref=$9,receipt_at=clock_timestamp()
-    WHERE ${scoped} AND task_id=$4 AND revision=$5 AND attempt=$6 AND submission_seq=$7 AND receipt_state='submitted'`,
+  const updated=await tx.query<{manifest:LessonManifest|null;carry:string}>(`UPDATE monitor_context_deliveries SET receipt_state=$8,message_ref=$9,receipt_at=clock_timestamp()
+    WHERE ${scoped} AND task_id=$4 AND revision=$5 AND attempt=$6 AND submission_seq=$7 AND receipt_state='submitted' RETURNING manifest,carry`,
     [...owner(tx), a.taskId, a.revision, a.attempt, a.seq, r.state, r.ref?.slice(0, 200) ?? null]);
+  if ((r.state==="accepted" || r.state==="queued") && updated.rows[0]?.carry==="new")
+    await recordCarriedPreferences(tx,a,updated.rows[0].manifest);
 }
 
 /** A send found in the thread after its answer was lost (task-runner's UNKNOWN check): the newest unanswered submission is accepted. */
 export async function confirmSubmission(tx: StoreTransaction, a: Attempt, messageRef: string): Promise<void> {
-  await tx.query(`UPDATE monitor_context_deliveries SET receipt_state='accepted',message_ref=$7,receipt_at=clock_timestamp()
+  const updated=await tx.query<{manifest:LessonManifest|null;carry:string}>(`UPDATE monitor_context_deliveries SET receipt_state='accepted',message_ref=$7,receipt_at=clock_timestamp()
     WHERE ${scoped} AND task_id=$4 AND revision=$5 AND attempt=$6 AND receipt_state IN ('submitted','unknown') AND submission_seq=(
-      SELECT max(submission_seq) FROM monitor_context_deliveries WHERE ${scoped} AND task_id=$4 AND revision=$5 AND attempt=$6)`,
+      SELECT max(submission_seq) FROM monitor_context_deliveries WHERE ${scoped} AND task_id=$4 AND revision=$5 AND attempt=$6) RETURNING manifest,carry`,
     [...owner(tx), a.taskId, a.revision, a.attempt, messageRef.slice(0, 200)]);
+  if (updated.rows[0]?.carry==="new") await recordCarriedPreferences(tx,a,updated.rows[0].manifest);
 }
 
 /**

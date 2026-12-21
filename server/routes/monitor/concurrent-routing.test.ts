@@ -14,6 +14,7 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
+import { upsertCapability } from "../../monitor/store/repositories.ts";
 import { settleResearch } from "../../monitor/scheduled-research.ts";
 import { changeScheduledMonitor, scheduledMonitors, taskChanges, cancelTask, mainBotId, acceptTask, commandTask, ensureMainSession, getTask, taskWork } from "../../monitor/tasks.ts";
 import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
@@ -22,7 +23,7 @@ import { activeTargets, beginRouting, finishRouting, rejectProposal } from "./re
 import { localGuide, localReview } from "./local-intent.ts";
 import { botEditGuide } from "./conversation-settings.ts";
 import { followGuide } from "../../monitor/follow-links.ts";
-import { reviewFailure, reviewPrompt, reviewVerdict } from "./proposal-review.ts";
+import { isMonitorRegistration, rejectedService, reviewFailure, reviewPrompt, reviewVerdict } from "./proposal-review.ts";
 import { clockField, correctionFor, dailyExample, readChoice, type Choice } from "./turn-decision.ts";
 import { writeBack } from "../../monitor/task-runner.ts";
 import { UNREAD_FILE } from "./native-run.ts";
@@ -850,7 +851,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect(id).toBeTruthy();
     const inspect=()=>tx(async t=>{
       const {watch_state:state,revision,status,holder_seq:version}=(await t.query("SELECT watch_state,revision,status,holder_seq FROM monitor_tasks WHERE id=$1",[id])).rows[0]!;
-      const jobs=(await t.query("SELECT payload FROM jobs WHERE kind='task.watch' AND aggregate_id=$1 AND status='QUEUED'",[id])).rows;
+      const jobs=(await t.query("SELECT id,payload,available_at FROM jobs WHERE kind='task.watch' AND aggregate_id=$1 AND status='QUEUED'",[id])).rows;
+      const commitments=(await t.query("SELECT * FROM monitor_task_commitments WHERE task_id=$1 AND step_key='watch'",[id])).rows;
+      expect(commitments).toHaveLength(1);
+      expect(commitments[0]).toMatchObject(status==="DONE"
+        ? {status:"waiting_evidence",schedule_verified:true,waiting_for:jobs[0]?.id,next_check_at:jobs[0]?.available_at}
+        : {status:status==="PAUSED"?"paused":"stopped",schedule_verified:false,next_check_at:null});
       expect(revision).toBe(1);
       expect(state.brief.query).toBe(dailyExample.query);
       if (status==="DONE") {
@@ -905,6 +911,80 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect(cancelled.truncated).toContain("audit");
   });
 
+  it("reviews a generic repository watch before recording it once, without starting a schedule",async()=>{
+    const object="https://gitlab.example.org/group/project";
+    const quote="每天看看 "+object+" 有哪些新提交";
+    const reply={label:"每日提交汇总",blocked:"我还读不到提交记录，暂时没法每天帮你看。",draft:"草稿已经备好，检查范围等你确认。"};
+    const proposal:Choice={action:"work",items:[{kind:"monitor",quote,object,reply}]};
+    const id=await say(quote);
+    const recorded=()=>tx(async t=>(await t.query(
+      "SELECT status FROM monitor_requests WHERE object_type=$1 AND description=$2",[object,quote])).rows);
+    const first=await stage(id,{action:"work",items:[{kind:"monitor",quote,object,reply:{...reply,blocked:"已开启，每天通知你。"}}]});
+    expect(await recorded()).toEqual([]);
+    await verdict(id,first,false);
+    await verdict(id,first,true);
+    expect(await recorded()).toEqual([]);
+    expect((await turn(id)).answer).toBeNull();
+    const second=await stage(id,proposal);
+    await verdict(id,second,true);
+    await verdict(id,second,true);
+    expect(await recorded()).toEqual([{status:"NEEDS_CLARIFICATION"}]);
+    expect((await turn(id)).answer).toBe(reply.blocked);
+    const saved=await tx(t=>t.query("SELECT title,description FROM monitor_requests WHERE object_type=$1",[object]));
+    expect(saved.rows).toEqual([{title:reply.label,description:quote}]);
+    const report=await tx(t=>trace(t,{mode:"turn",id,limit:10,offset:0}));
+    expect(report.sections.tasks).toMatchObject([{status:"DONE",active_slots:0,watching:null}]);
+    expect(report.sections.jobs??[]).toEqual([]);
+  });
+
+  it("publishes the reviewed draft message only when a matching source exists at execution",async()=>{
+    const object="纸箱库存",scope="西区仓库",quote="帮我盯着西区仓库的纸箱库存，少于30个就提醒我";
+    const reply={label:"纸箱余量",blocked:"我还看不到库存记录，暂时没法判断余量。",draft:"库存提醒的草稿准备好了，先核对一下提醒条件吧。"};
+    const id=await say(quote);
+    const thread=await stage(id,{action:"work",items:[{kind:"monitor",object,scope,quote,reply}]});
+    expect((await turn(id)).answer).toBeNull();
+    await tx(t=>upsertCapability(t,{id:randomUUID(),name:"库存样本",objectType:object,scope:{description:scope},
+      sourceType:"DATA_SOURCE",sourceRef:"fixture://inventory"}));
+    await verdict(id,thread,true);
+    expect((await turn(id)).answer).toBe(reply.draft);
+    const result=await tx(t=>t.query("SELECT status FROM monitor_requests WHERE description=$1",[quote]));
+    expect(result.rows).toEqual([{status:"READY"}]);
+  });
+});
+
+it("keeps monitor display fields out of commands and dedicated GitHub proposals",()=>{
+  const item={kind:"monitor",object:"库存",quote:"库存不够就提醒我"};
+  const reply={label:"库存",blocked:"暂无库存记录。",draft:"草稿待确认。"};
+  const raw=(fields:object)=>JSON.stringify({action:"work",items:[{...item,...fields}]});
+  expect(readChoice(raw({reply}))).toEqual({action:"work",items:[{...item,reply}]});
+  for (const invalid of [null,{}, {...reply,label:" "},{...reply,blocked:"https://example.org"},
+    {...reply,draft:"a".repeat(121)}, {...reply,tool:"approve"}]) {
+    expect(readChoice(raw({reply:invalid}))).toBeUndefined();
+    expect(correctionFor(raw({reply:invalid}))).toContain("reply");
+  }
+  const extraAction=raw({reply:{...reply,action:"approve"}});
+  expect(readChoice(extraAction)).toBeUndefined();
+  expect(correctionFor(extraAction)).toContain("只允许一个 action");
+  expect(readChoice(raw({reply,githubRepo:"example/project"}))).toBeUndefined();
+  expect(readChoice(raw({}))).toEqual({action:"work",items:[item]});
+  const mixed:Choice={action:"work",items:[{kind:"monitor",object:item.object,quote:item.quote,reply},{kind:"task",quote:"另外导出报表"}]};
+  expect(reviewPrompt(mixed,[item.quote,"另外导出报表"],{})).toContain("任一说法误导都要否决");
+});
+
+it("keeps dedicated and mixed work out of the generic registration review",()=>{
+  const item={kind:"monitor" as const,quote:"跟进 example/project",object:"example/project"};
+  const proposal:Choice={action:"work",items:[item]};
+  expect(isMonitorRegistration(proposal)).toBe(true);
+  expect(isMonitorRegistration({...proposal,items:[{...item,githubRepo:item.object}]})).toBe(false);
+  expect(isMonitorRegistration({...proposal,items:[item,{kind:"task",quote:"交表"}]})).toBe(false);
+  expect(isMonitorRegistration({...proposal,forget:[{quote:"忘记"}]})).toBe(false);
+  const prompt=reviewPrompt(proposal,[item.quote],{});
+  expect(prompt).not.toContain("rowPolicy");
+  const [pass,veto,redirect]=examples(prompt,"valid");
+  expect(reviewVerdict(pass!,1)).toEqual({independent:false});
+  expect(reviewVerdict(veto!,1)).toBeUndefined();
+  expect(reviewVerdict(redirect!,1)).toBeUndefined();
+  expect(rejectedService(redirect!,proposal)).toBe("github_daily");
 });
 
 it("accepts only the daily public lookup protocol, with no model-supplied channel, tool or authority",()=>{

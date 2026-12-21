@@ -4,7 +4,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { mainBotId } from "../../monitor/tasks.ts";
 import { appendAudit, idempotent, maskToolText, requestActor, SECRET, storeScope } from "./shared.ts";
 import { randomUUID } from "node:crypto";
-import { ownedApp, providers, type AppServer, type Provider } from "./app-connections.ts";
+import { directAccountRef, ownedApp, providers, type AppServer, type Provider } from "./app-connections.ts";
 import { native, NativeHttpError, refuse } from "./native-bots.ts";
 import { clean, key, stamp, stateOf, validId } from "./task-model.ts";
 import { cadence } from "../../../web/monitor/src/watch-state.ts";
@@ -52,10 +52,6 @@ function singleAccount(service: Inventory["services"][string] | undefined) {
     : undefined;
 }
 const appServers = async (origin: string) => (await native<{ servers: AppServer[] }>(origin, "mcp/servers")).servers;
-function directIdentity(entry: AppServer): string {
-  const raw = entry.accountId ?? entry.workspaceId ?? entry.subject ?? entry.user ?? entry.email ?? "";
-  return typeof raw === "string" ? raw.trim() : "";
-}
 function directCards(servers: AppServer[], bot: string): AppConnection[] {
   return providers.map((p) => {
     const owned = servers.filter((s) => ownedApp(s, p, bot));
@@ -75,7 +71,7 @@ function directCards(servers: AppServer[], bot: string): AppConnection[] {
       direct: true,
       status,
       ...(entry && status !== "unknown"
-        ? { accountRef: key(bot, p.slug, entry.name, status, directIdentity(entry)) }
+        ? { accountRef: directAccountRef(entry,bot,p.slug,status) ?? key(bot,p.slug,entry.name,status,entry.workspaceId ?? "") }
         : {}),
     };
   });

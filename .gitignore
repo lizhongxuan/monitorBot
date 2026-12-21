@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/release/
 coverage/
 .env
 .env.*
@@ -10,3 +11,4 @@ coverage/
 .growth-local/
 tests
 tmp
+poject

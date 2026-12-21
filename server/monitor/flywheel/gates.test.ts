@@ -103,6 +103,13 @@ describe("neighbours", () => {
     const r = gateTally([]);
     expect([r.wrongDelivered.text, r.firstDraftRecurrence.text, r.wrongCaught.text]).toEqual(["证据不足", "证据不足", "证据不足"]);
   });
+  it("does not credit unverified, incorrect or late delivery and reports cancellations separately",()=>{
+    const r=gateTally([g("a",{delivered:"unknown"}),g("b",{delivered:"wrong"}),g("c",{inTime:false}),
+      g("d",{proactiveCancelled:true}),g("e",{})].map(i=>({...i,due:true,unpromptedOnTime:true})));
+    expect(r.unpromptedOnTimeRate.text).toBe("1/4（25%）");
+    expect(r.proactiveCancelled).toBe(1);
+  });
+
   it("OPT-18: tallies proactive on-time, auto-advance, phase breakdowns, false positives/negatives, late reminders, and extra user ops", () => {
     const r = gateTally([
       g("p1", { phase: "judgment", due: true, unpromptedOnTime: true, conditionMet: true, autoAdvanced: true, extraUserOps: 0 }),
@@ -110,7 +117,7 @@ describe("neighbours", () => {
       g("p3", { phase: "follow_up", conditionMet: true, autoAdvanced: false, proactiveCancelled: true, falsePositive: true, delivered: null, inTime: null, extraUserOps: 1 }),
     ]);
     expect(r.unpromptedOnTimeRate.text).toBe("1/2（50%）");
-    expect(r.autoAdvanceRate.text).toBe("1/2（50%）");
+    expect(r.autoAdvanceRate.text).toBe("1/1（100%）");
     expect(r.proactiveCancelled).toBe(1);
     expect(r.falsePositives).toBe(1);
     expect(r.falseNegatives).toBe(1);

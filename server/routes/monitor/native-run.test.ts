@@ -312,6 +312,19 @@ describe("Kiro ACP integration",()=>{
       JSON.stringify({text:"文件里面是推荐",author:"moni"})};
     expect(unreadFileNote("好的",[scripted] as never)).toBe("好的");
   });
+  it("retains a successful public read when a supplementary snapshot fails, without hiding a failed write",()=>{
+    const base={role:"bot",requestMessageId:"request"};
+    const final={...base,kind:"text",turnSucceeded:true,turnTerminal:true,text:"页面标题"};
+    const open={...base,kind:"activity",tool:{name:"browser_agent_browser_open",ok:true,input:'{"url":"https://example.com/"}'}};
+    const read={...base,kind:"activity",tool:{name:"browser_agent_browser_read",ok:false}};
+    const write={...base,kind:"activity",tool:{name:"Write File",ok:false}};
+    const check=(lines:unknown[])=>unfinishedAfter(lines as never,final as never);
+    expect(check([open,final,read])).toBeUndefined();
+    expect(check([final,read])).toBeDefined();
+    expect(check([{...open,requestMessageId:"other"},final,read])).toBeDefined();
+    expect(check([open,final,write,read])).toBeDefined();
+    expect(check([open,final,{...read,tool:{name:"browser_agent_browser_open",ok:false}}])).toBeDefined();
+  });
   it("K4: a read-only gateway lookup failing after the answer does not mark the chat turn unfinished",()=>{
     const final={id:"t",at:1,role:"bot",kind:"text",text:"工具连不上，只能先说这些。",turnTerminal:true};
     // Real base (DeepSeek): the activity names the gateway tool as <server>_<tool> with one underscore.
@@ -774,6 +787,11 @@ describe("Kiro ACP integration",()=>{
       {...parent, id:"old",at:2,requestMessageId:"other",tool:{name:"web_search",ok:true}},
       {id:"a",at:4,requestMessageId:"q",role:"bot",kind:"text",text:"新闻摘要",turnTerminal:true,turnSucceeded:true}
     ];
+    const direct=()=>nativeSettle(origin,send,{
+      run:{since:1,steps:[],nativeWeb:true,refuseNative:true},thread:send.thread,ordered:lines,
+      job:{threadId:send.thread,state:"completed",nodes:[],roots:[]}
+    });
+    expect((await direct()).run?.webReceipt).toBeUndefined();
     const call=()=>nativeSettle(origin,send,{
       run:{since:1,steps:[],publicLookup:true},thread:send.thread,ordered:lines,
       job:{threadId:send.thread,state:"completed",nodes:[],roots:[]}
@@ -781,7 +799,10 @@ describe("Kiro ACP integration",()=>{
     expect((await call()).status).toBe("FAILED");
     lines.splice(2,0,{...parent,id:"read",at:3,requestMessageId:"q",tool:{name:"Tool Load",ok:true}});
     expect((await call()).status).toBe("FAILED");
+    lines[2]!.tool={name:"web_search",ok:false};
+    expect((await direct()).status).toBe("FAILED");
     lines[2]!.tool={name:"web_search",ok:true};
+    expect(await direct()).toMatchObject({status:"READY",run:{webReceipt:"read"}});
     expect(await call()).toMatchObject({status:"READY",answer:"新闻摘要"});
     lines[2]!.tool={name:"Fetch URL",input:JSON.stringify({url:"https://example.org/"}),ok:true};
     expect(await call()).toMatchObject({status:"READY",answer:"新闻摘要"});

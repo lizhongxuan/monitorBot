@@ -1,3 +1,4 @@
+import { weeklyReceipts } from "../../monitor/weekly-receipts.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import { localGrowth } from "../../monitor/growth.ts";
@@ -26,7 +27,8 @@ export function registerGrowth(
     )
       return reply.code(403).send(errorBody("FORBIDDEN", "只允许本人查看或暂停成长评测。"));
   };
-  app.get(path, { preHandler: check }, async () => schedule.view());
+  app.get<{Querystring:{weekly?:string}}>(path, { preHandler: check }, async request =>
+    request.query.weekly==="1" ? db.transaction(owner,tx=>weeklyReceipts(tx)) : schedule.view());
   app.post<{ Body: { enabled: boolean } }>(
     path,
     {

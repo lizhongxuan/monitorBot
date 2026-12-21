@@ -231,10 +231,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("OPT-11: expert versi
     const activeB = await txB(tx => getActiveExpert(tx, userB, "dev-advisor"));
     expect(activeB).toBeNull();
 
+    await expect(txA(tx=>recordExpertOutcome(tx,userA,{
+      expertVersionId:v1.id,taskId:randomUUID(),verdict:"modified"
+    }))).rejects.toThrow("未找到本次任务");
     // Record outcomes
     const outcome = await txA(tx => recordExpertOutcome(tx, userA, {
       expertVersionId: v1.id,
-      taskId: randomUUID(),
       verdict: "modified",
       modificationNote: "采纳了索引方案但调整了上线窗口",
       followUpResult: "P95 延迟下降 60%",

@@ -1,3 +1,5 @@
+import { reviewExport, type ExportReview } from "../../monitor/export-review.ts";
+import type { AttendancePlan } from "../../monitor/attendance-copy.ts";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import { revokeGrantAndCancelQueued } from "../../monitor/authorization.ts";
@@ -31,7 +33,7 @@ import {
   type CorrectEventInPlaceInput,
 } from "../../monitor/explain-judgment.ts";
 import {
-  IMPACT_LINK_STATUSES,
+  bindAttendancePlan, IMPACT_LINK_STATUSES,
   IMPACT_TARGET_KINDS,
   listImpactLinks,
   propagateFactChange,
@@ -48,7 +50,7 @@ import {
   type EvaluateCandidateInput,
 } from "../../monitor/improvement-loop.ts";
 import {
-  listPendingTriage,
+  inboxOriginal, listPendingTriage,
   reassignInboxItem,
   todayAttention,
   type ReassignInboxItemInput,
@@ -348,16 +350,20 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
       },
       async (request, reply) => {
         try {
+          if (["watch","execution"].includes(request.body.stepKey.trim()))
+            return reply.code(409).send(errorBody("SCHEDULE_RECEIPT","定时记录由实际检查安排更新。"));
           const commitment = await withTx(request, async (tx, scope) => {
             const exists = (
-              await tx.query<{ id: string }>(
-                `SELECT id FROM monitor_tasks
-                  WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4`,
+              await tx.query<{ id: string; revision:number }>(
+                `SELECT id, revision FROM monitor_tasks
+                  WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4 FOR UPDATE`,
                 [scope.organizationId, scope.projectId, scope.userId, request.params.id],
               )
             ).rows[0];
             if (!exists) return null;
-            return upsertCommitment(tx, scope, { ...request.body, taskId: request.params.id });
+            if (request.body.taskRevision!==undefined && request.body.taskRevision!==exists.revision)
+              throw new CommitmentNotReadyError(request.body.stepKey,["task_revision_changed"]);
+            return upsertCommitment(tx, scope, { ...request.body, taskRevision:exists.revision, taskId: request.params.id });
           });
           if (!commitment) {
             return reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见。"));
@@ -541,9 +547,9 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
 
     routes.post<{
       Params: { id: string };
-      Body: { taskId?: string | null; verdict: ExpertOutcomeVerdict; modificationNote?: string | null; followUpResult?: string | null };
+      Body: { reportTurnId?:string; taskId?: string | null; verdict: ExpertOutcomeVerdict; modificationNote?: string | null; followUpResult?: string | null };
     }>("/api/monitor/experts/:id/outcomes", {
-      preValidation: strictKeys(["taskId", "verdict", "modificationNote", "followUpResult"]),
+      preValidation: strictKeys(["reportTurnId","taskId", "verdict", "modificationNote", "followUpResult"]),
       schema: {
         params: idParams,
         body: {
@@ -552,6 +558,7 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
           required: ["verdict"],
           properties: {
             taskId: { anyOf: [uuid, { type: "null" }] },
+            reportTurnId:uuid,
             verdict: { type: "string", enum: [...EXPERT_OUTCOME_VERDICTS] },
             modificationNote: { anyOf: [{ type: "string", maxLength: 500 }, { type: "null" }] },
             followUpResult: { anyOf: [{ type: "string", maxLength: 500 }, { type: "null" }] },
@@ -570,6 +577,7 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
         if (!exists) return null;
         return recordExpertOutcome(tx, scope, {
           expertVersionId: request.params.id,
+          ...(request.body.reportTurnId ? {reportTurnId:request.body.reportTurnId}:{}),
           verdict: request.body.verdict,
           ...(request.body.taskId !== undefined ? { taskId: request.body.taskId } : {}),
           ...(request.body.modificationNote !== undefined ? { modificationNote: request.body.modificationNote } : {}),
@@ -580,6 +588,18 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
         return reply.code(404).send(errorBody("NOT_FOUND", "专家版本不存在或不可见。"));
       }
       return reply.code(201).send({ outcome: result });
+    });
+
+    routes.post<{Params:{id:string};Body:{result:string}}>("/api/monitor/expert-outcomes/:id/observation",{
+      schema:{params:idParams,body:{type:"object",additionalProperties:false,required:["result"],properties:{result:short(500)}}}
+    },async(request,reply)=>{
+      const observation=await withTx(request,async(tx,scope)=>(await tx.query(`UPDATE monitor_expert_outcomes
+        SET follow_up_result=$5,observed_at=coalesce(observed_at,clock_timestamp())
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+          AND verdict<>'rejected' AND (follow_up_result IS NULL OR follow_up_result=$5)
+        RETURNING report_turn_id,verdict,follow_up_result,observed_at`,
+        [scope.organizationId,scope.projectId,scope.userId,request.params.id,request.body.result])).rows[0]);
+      return observation??reply.code(409).send(errorBody("STALE","没有可补记效果的决定。"));
     });
 
     routes.post<{ Body: { report: DevTradeoffReport; env: DevExpertValidationEnv } }>(
@@ -602,6 +622,13 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
         return validateDevTradeoffReport(request.body.report, request.body.env);
       },
     );
+
+    routes.post<{Params:{id:string};Body:ExportReview}>("/api/monitor/tasks/:id/export-review",{
+      schema:{params:idParams,body:{type:"object",additionalProperties:false,
+        required:["revision","originalId","sampleId","column","questionKey","mode","codeVersion"],
+        properties:{revision:{type:"integer",minimum:1},originalId:uuid,sampleId:uuid,column:short(180),
+          questionKey:short(120),mode:{enum:["review","repair_copy"]},codeVersion:short(120)}}}
+    },async request=>withTx(request,tx=>reviewExport(tx,request.params.id,request.body)));
 
     // ----- Multi-Artifact Delivery Graph (OPT-12) -----
 
@@ -674,7 +701,6 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
           "resolvesQuestion",
           "decision",
           "evidenceQuote",
-          "now",
           "deadlineAt",
         ]),
         schema: {
@@ -689,7 +715,6 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
               resolvesQuestion: { type: "boolean" },
               decision: { anyOf: [{ type: "string", maxLength: 500 }, { type: "null" }] },
               evidenceQuote: { anyOf: [{ type: "string", maxLength: 500 }, { type: "null" }] },
-              now: { anyOf: [{ type: "string", maxLength: 64 }, { type: "number" }] },
               deadlineAt: { anyOf: [{ type: "string", maxLength: 64 }, { type: "number" }, { type: "null" }] },
             },
           },
@@ -720,7 +745,6 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
         "taskRevision",
         "expiresAt",
         "baselineAt",
-        "now",
       ]),
       schema: {
         body: {
@@ -742,7 +766,6 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
             taskRevision: { type: "integer", minimum: 1 },
             expiresAt: short(64),
             baselineAt: { anyOf: [short(64), { type: "null" }] },
-            now: short(64),
           },
         },
       },
@@ -751,10 +774,10 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
       return reply.code(result.ok ? 201 : 200).send(result);
     });
 
-    routes.post<{ Params: { id: string }; Body: { reason?: string; now?: string } }>(
+    routes.post<{ Params: { id: string }; Body: { reason?: string } }>(
       "/api/monitor/item-sync/grants/:id/revoke",
       {
-        preValidation: strictKeys(["reason", "now"]),
+        preValidation: strictKeys(["reason"]),
         schema: {
           params: idParams,
           body: {
@@ -762,14 +785,13 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
             additionalProperties: false,
             properties: {
               reason: short(200),
-              now: short(64),
             },
           },
         },
       },
       async (request, reply) => {
         const result = await withTx(request, (tx, scope) =>
-          revokeSyncGrant(tx, scope, request.params.id, request.body?.reason ?? "revoked", request.body?.now),
+          revokeSyncGrant(tx, scope, request.params.id, request.body?.reason ?? "revoked"),
         );
         if (!result.grant) {
           return reply.code(404).send(errorBody("NOT_FOUND", "同步授权不存在或不可见。"));
@@ -815,6 +837,10 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
       return { items };
     });
 
+    routes.get<{ Params:{id:string} }>("/api/monitor/inbox/:id",{schema:{params:idParams}},async (request,reply)=>{
+      const item=await withTx(request,tx=>inboxOriginal(tx,request.params.id));
+      return item ? {item} : reply.code(404).send(errorBody("NOT_FOUND","原文不存在或已停止访问。"));
+    });
     routes.post<{ Params: { id: string }; Body: ReassignInboxItemInput }>("/api/monitor/inbox/:id/reassign", {
       preValidation: strictKeys(["status", "linkedTaskId", "linkedDecisionId", "reason"]),
       schema: {
@@ -861,6 +887,13 @@ export async function registerProactivityRoutes(app: FastifyInstance, { database
       const items = await withTx(request, (tx, scope) => listImpactLinks(tx, scope, request.query));
       return { items };
     });
+
+    routes.post<{Body:AttendancePlan}>("/api/monitor/impact-links/attendance",{
+      schema:{body:{type:"object",additionalProperties:false,
+        required:["eventKey","fileId","headcount","capacity","sequenceColumn","maintainCopy","prepareInquiry"],
+        properties:{eventKey:short(160),fileId:uuid,headcount:{type:"integer",minimum:1,maximum:10000},
+          capacity:{type:"integer",minimum:1},sequenceColumn:short(160),maintainCopy:{const:true},prepareInquiry:{const:true}}}}
+    },async request=>withTx(request,tx=>bindAttendancePlan(tx,request.body)));
 
     routes.post<{ Body: PropagateFactChangeInput }>("/api/monitor/impact-links/propagate", {
       preValidation: strictKeys(["eventKey", "factKey", "newValue", "newVersion", "note"]),

@@ -1,3 +1,5 @@
+import { grantOnceException, recordConstraint, revokeConstraint, isBlockedByConstraint } from "./owner-constraints.ts";
+import { correctEventInPlace } from "./explain-judgment.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile, symlink, unlink, rename, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,6 +22,7 @@ import {
   controlLocalCase,
   localCards,
   sweepLocalCases,
+  sweepLocalDrafts,
   retryPendingDisplay,
 } from "./local-deliveries.ts";
 
@@ -71,6 +74,10 @@ it("模型只可提议本机处理，不可选择读取路径、越权或放大�
     ack: "已申请授权，将按名册跟进收表并自动合并。",
   };
   expect(readChoice(JSON.stringify(collectProposal))).toEqual(collectProposal);
+  expect(readChoice(JSON.stringify({...collectProposal,graceMinutes:7}))).toEqual({...collectProposal,graceMinutes:7});
+  for (const graceMinutes of [-1,0.5,120,180,"1",null]) {
+    expect(readChoice(JSON.stringify({...collectProposal,graceMinutes}))).toBeUndefined();
+  }
   expect(readChoice(JSON.stringify({ ...collectProposal, noRemind: true }))).toEqual({
     ...collectProposal,
     noRemind: true,
@@ -181,6 +188,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
       put: (change = {}) => writeFile(join(dir, "乙2.json"), JSON.stringify({ ...replacement, ...change })),
     };
   }
+  it("最后一个检查间隔内报价过期，只用冻结副本更新，不重开目录", async () => {
+    const c = await fixture();
+    await c.put({validUntil:at(85).toISOString()});
+    await tick(75);
+    expect((await c.events()).filter(e=>e.file_id).at(-1)?.evidence.receipt?.recommended).toEqual(["乙"]);
+    await rm(c.dir,{recursive:true});
+    await tick(90);
+    await tick(105);
+    const files = (await c.events()).filter(e=>e.file_id);
+    expect(files).toHaveLength(3);
+    expect(files.at(-1)?.evidence.receipt?.recommended).toEqual(["甲"]);
+    expect((await c.state()).checked_at).toEqual(at(75));
+  });
+
   it("拒绝、跨成员读取和旧决定不得再开启检查", async () => {
     const c = await fixture(false);
     await tick(15);
@@ -371,7 +392,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
     const collectTrack = { minutes: 10, deadline: "15:00", end: "17:00", update: true };
     const clock = (h: number, m: number) => new Date(2026, 11, 9, h, m, 0, 0);
 
-    async function setupTenStoreFixture(opts?: { noRemind?: boolean }) {
+    const meeting = {targetAt:"2026-12-09T16:00:00+08:00",timezone:"Asia/Shanghai",
+      earliestEvidenceAt:"2026-12-09T15:40:00+08:00",steps:[
+        {id:"check",label:"校对",durationMinutes:15},
+        {id:"print",label:"打印",durationMinutes:30,dependsOn:["check"]},
+      ]};
+    async function setupTenStoreFixture(opts?: { noRemind?: boolean; graceMinutes?: number; deadlinePlan?:typeof meeting & {preparePartial?:boolean} }) {
       const dir = await mkdtemp(join(base, "ten-stores-"));
       await mkdir(join(dir, "formal"));
       await mkdir(join(dir, "draft"));
@@ -425,6 +451,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
               options: collectRule,
               track: collectTrack,
               roster: tenRoster,
+              ...(opts?.deadlinePlan ? {deadlinePlan:opts.deadlinePlan} : {}),
+              ...(opts?.graceMinutes ? {graceMinutes:opts.graceMinutes} : {}),
               ...(opts?.noRemind ? { noRemind: true } : {}),
               ack: "已登记 10 店收表合表，请先授权读取目录。",
             },
@@ -474,6 +502,101 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
       return { id, dir, getState, getEvents };
     }
 
+    it("先给出 16:25 的时限风险，再按授权单独准备九份草稿。未授权或叫停不生成，补齐后只交一份成品",async()=>{
+      const approved = {...meeting,preparePartial:true};
+      const a = await setupTenStoreFixture({deadlinePlan:approved});
+      const b = await setupTenStoreFixture({deadlinePlan:meeting});
+      const c = await setupTenStoreFixture({deadlinePlan:approved});
+      const state=await c.getState();
+      await run(tx=>controlLocalCase(tx,c.id,state.revision,state.generation,"stop",undefined,clock(14,31)));
+      const drafts=()=>run(async tx=>(await tx.query<{content:Buffer;request_id:string}>(
+        "SELECT content,request_id FROM monitor_chat_files WHERE request_id LIKE 'local-partial:%' AND chat_id=$1",[chat])).rows);
+      const risks=(await a.getEvents()).filter(e=>e.kind==="deadline_risk");
+      expect(risks).toHaveLength(1);
+      expect(risks[0]?.notice).toContain("16:25");
+      expect(await drafts()).toHaveLength(0);
+      await run(tx=>sweepLocalDrafts(tx,clock(14,32)));
+      await run(tx=>sweepLocalCases(tx,clock(14,40)));
+      await run(tx=>sweepLocalDrafts(tx,clock(14,41)));
+      expect((await a.getEvents()).filter(e=>e.kind==="partial_ready")).toHaveLength(1);
+      expect((await b.getEvents()).some(e=>e.kind==="partial_ready")).toBe(false);
+      const saved=await drafts();
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.request_id).toContain(a.id);
+      expect(saved[0]?.content.toString()).toContain("007");
+      expect(saved[0]?.content.toString()).not.toMatch(/DRAFT-888|OLD-999/);
+      expect((await a.getState()).revision).toBe(0);
+      const card = await run(tx=>localCards(tx,chat,[a.id]));
+      const file=card.results.get(a.id)?.watch?.collection?.draft;
+      expect(file?.name).toContain("9／10");
+      const generated=await run(tx=>listFiles(tx,{chat,source:"delivery"}));
+      expect(generated.items.find(x=>x.id===file?.id)).toMatchObject({source:"delivery",name:file?.name});
+      expect((await run(tx=>listFiles(tx,{chat,source:"mine"}))).items.some(x=>x.id===file?.id)).toBe(false);
+      await writeFile(join(a.dir,"formal","西店.csv"),"客户编号,更新时间,金额\n007,14:42,888\n");
+      await run(tx=>sweepLocalCases(tx,clock(14,50)));
+      expect((await a.getState()).revision).toBe(1);
+      expect((await a.getEvents()).filter(e=>e.kind==="delivery")).toHaveLength(1);
+      expect((await a.getEvents()).filter(e=>e.kind==="deadline_risk" && !e.superseded_at)).toHaveLength(0);
+    });
+
+    it("宽限期内只查收，不提前提醒。宽限到点再查，下一轮不重复", async () => {
+      const c = await setupTenStoreFixture({graceMinutes:7});
+      const card = await run(tx=>localCards(tx,chat,[c.id]));
+      expect(card.results.get(c.id)?.watch?.collection).toMatchObject({graceMinutes:7,missingAt:clock(15,7).toISOString()});
+      await run(tx=>sweepLocalCases(tx,clock(15,0)));
+      expect((await c.getState()).next_at).toEqual(clock(15,7));
+      await run(tx=>sweepLocalCases(tx,clock(15,6)));
+      expect((await c.getEvents()).filter(e=>e.notice)).toEqual([]);
+      await run(tx=>sweepLocalCases(tx,clock(15,7)));
+      expect((await c.getState()).reminded_at).toEqual(clock(15,7));
+      await run(tx=>sweepLocalCases(tx,clock(15,17)));
+      expect((await c.getEvents()).filter(e=>e.notice).map(e=>e.kind)).toEqual(["missing"]);
+    });
+
+    it("宽限内交齐直接合并，不先发送过时的缺交提醒", async () => {
+      const c = await setupTenStoreFixture({graceMinutes:7});
+      await run(tx=>sweepLocalCases(tx,clock(15,0)));
+      await writeFile(join(c.dir, "formal", "西店.csv"), "客户编号,更新时间,金额\n007,15:03,555\n");
+      await run(tx=>sweepLocalCases(tx,clock(15,7)));
+      expect((await c.getState()).state).toBe("done");
+      expect((await c.getEvents()).filter(e=>e.notice)).toEqual([]);
+    });
+
+    it("单次提醒例外只在对应安排发出时消耗，长期限制保留",async()=>{
+      const c=await setupTenStoreFixture();
+      const saved=await run(tx=>recordConstraint(tx,owner,{kind:"no_remind",scopeType:"local_case",scopeRef:c.id,
+        subject:"本次收表提醒",quote:"本次不要提醒我"}));
+      expect(saved.saved).toBe(true);
+      if (!saved.saved) return;
+      await run(tx=>grantOnceException(tx,owner,saved.constraint.id,"receipt-1"));
+      await run(tx=>sweepLocalCases(tx,clock(14,40)));
+      const check=()=>run(tx=>isBlockedByConstraint(tx,owner,{kind:"no_remind",localCaseId:c.id}));
+      expect((await check()).constraint?.exceptionOnceUsedAt).toBeNull();
+      await run(tx=>sweepLocalCases(tx,clock(15,0)));
+      expect((await c.getEvents()).filter(e=>e.notice)).toHaveLength(1);
+      const after=await check();
+      expect(after.blocked).toBe(true);
+      expect(after.constraint?.exceptionOnceUsedAt).toBeTruthy();
+    });
+
+    it("停查立即生效，撤回禁令也不会重新开启已停安排", async () => {
+      const a=await setupTenStoreFixture(), b=await setupTenStoreFixture();
+      const result=await run(tx=>recordConstraint(tx,owner,{kind:"stop_follow",scopeType:"local_case",
+        scopeRef:a.id,subject:"收表",quote:"停止跟进这次收表"}));
+      expect(result.saved).toBe(true);
+      if (!result.saved) return;
+      expect(await a.getState()).toMatchObject({state:"stopped",next_at:null});
+      await run(tx=>revokeConstraint(tx,owner,result.constraint.id));
+      await run(tx=>sweepLocalCases(tx,clock(15,0)));
+      expect((await a.getEvents()).filter(e=>e.notice)).toHaveLength(0);
+      const missing=(await b.getEvents()).find(e=>e.kind==="missing")!;
+      const next=randomUUID();
+      await run(tx=>correctEventInPlace(tx,owner,missing.id,{correctedNotice:"补交时间待核实",reason:"需要核对",replacementEventId:next}));
+      const events=await b.getEvents();
+      expect(events.find(e=>e.id===missing.id)?.superseded_by).toBe(next);
+      expect(events.find(e=>e.id===next)?.notice).toBe("补交时间待核实");
+    });
+
     it("handles 15:00 incomplete coverage vs complete coverage, 15:20 West formal arrival -> auto-merge with 007/7 preserved and prior missing notice superseded", async () => {
       const c = await setupTenStoreFixture();
 
@@ -516,7 +639,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
       const events = await c.getEvents();
       const delivery = events.find((e) => e.kind === "delivery")!;
       expect(delivery).toBeTruthy();
-      expect(delivery.display_state).toBe("displayed");
+      expect(delivery.display_state).toBe("pending");
       const supersededMissing = events.find((e) => e.kind === "missing")!;
       expect(supersededMissing.superseded_at).not.toBeNull();
       expect(supersededMissing.superseded_by).toBe(delivery.id);
@@ -539,6 +662,61 @@ describe.skipIf(!isDisposableTestDatabaseUrl(url))("独立目录跟进与本机�
       const row7 = parsed.find((r) => r[1] === "7")!;
       expect(row007[3]).toBe("555");
       expect(row7[3]).toBe("666");
+    });
+
+    it.each([true,false])("更正判断后按冻结原件复验交付，摘要匹配为 %s",async intact=>{
+      const c=await setupTenStoreFixture();
+      await writeFile(join(c.dir,"formal","西店.csv"),"客户编号,更新时间,金额\n007,14:36,500\n");
+      await run(tx=>sweepLocalCases(tx,clock(14,40)));
+      const delivery=(await c.getEvents()).find(e=>e.kind==="delivery")!;
+      const replacementEventId=randomUUID();
+      const result=await run(async tx=>{
+        const {rows:[event]}=await tx.query<{id:string}>(`INSERT INTO monitor_local_events
+          (organization_id,project_id,user_id,case_id,revision,kind,notice)
+          SELECT organization_id,project_id,user_id,id,revision,'missing','西店缺交'
+          FROM monitor_local_cases WHERE id=$1 RETURNING id`,[c.id]);
+        if (!intact) await tx.query(`UPDATE monitor_local_events SET evidence=evidence || '{"output":"invalid"}'
+          WHERE id=$1`,[delivery.id]);
+        return correctEventInPlace(tx,owner,event!.id,{reason:"核实提交时间",correctedNotice:"西店已交",replacementEventId});
+      });
+      expect(result.rechecked).toEqual([{id:delivery.id,verified:intact}]);
+      expect((await c.getEvents()).find(e=>e.id===delivery.id)?.superseded_by).toBe(intact ? null : replacementEventId);
+    });
+
+    it.each(["stop","edit"] as const)("合并中可以 %s，未提交的旧版不得入账或覆盖新安排", async action=>{
+      const c=await setupTenStoreFixture();
+      const state=await c.getState();
+      await writeFile(join(c.dir,"formal","西店.csv"),"客户编号,更新时间,金额\n007,14:36,500\n");
+      let drafts=0;
+      let modified=false;
+      await run(tx=>sweepLocalCases(tx,clock(14,40),{draftProducer:async(files,rule)=>{
+        drafts++;
+        await run(async other=>{
+          await other.query("SET LOCAL lock_timeout='1s'");
+          if (action==="stop") {
+            await controlLocalCase(other,c.id,state.revision,state.generation,"stop",undefined,clock(14,41));
+          } else {
+            const result=await handleLocalChoice(other,{id:c.id,generation:state.generation},chat,await turn(other),
+              {action:"local_files",target:1,method:"collect_merge",options:{...collectRule,sourceFirst:false},
+                track:collectTrack,roster:tenRoster,ack:"本次来源放末列。"},clock(14,41),clock(14,41));
+            if (result.error) throw new Error(result.error);
+          }
+          modified=true;
+        });
+        return mergeLocalTables(files,rule);
+      }}));
+      expect(modified).toBe(true);
+      expect(drafts).toBe(1);
+      expect((await c.getState()).revision).toBe(0);
+      expect((await c.getEvents()).filter(e=>e.file_id)).toHaveLength(0);
+      await run(tx=>sweepLocalCases(tx,clock(14,50)));
+      if (action==="stop") expect(await c.getState()).toMatchObject({state:"stopped",revision:0});
+      else {
+        expect(await c.getState()).toMatchObject({state:"done",revision:1});
+        const f=(await c.getEvents()).find(e=>e.file_id)!;
+        const file=await run(tx=>tx.query<{content:Buffer}>("SELECT content FROM monitor_chat_files WHERE id=$1",[f.file_id]));
+        expect(file.rows[0]!.content.toString().replace(/^\uFEFF/,"").split(",")[0]).toBe("客户编号");
+      }
     });
 
     it("intercepts bad merge draft via verifyLocalTables rework loop and supports X2 retryPendingDisplay without re-merging", async () => {

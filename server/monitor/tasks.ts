@@ -1,3 +1,4 @@
+import { recordWatchCommitment, retireWatchCommitment } from "./task-commitments.ts";
 import { RESEARCH_NAME, researchTaskSql } from "./research-lookup.ts";
 import { BARE_REPLY, CHOICE_REPLY, taskGoal, HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, COMPLETE_TABLE, tableLines, taskInstruction, trimRequest } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
@@ -361,10 +362,19 @@ export async function pendingCards(tx: StoreTransaction, offset: number, limit: 
 }
 
 export async function getTask(tx: StoreTransaction, id: string): Promise<TaskView | undefined> {
-  const result = await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t
+  const result = await tx.query<TaskRow & { registration: string|null }>(`SELECT ${TASK_COLUMNS},
+    CASE WHEN ${registrationSql} THEN (
+      SELECT min(r.id::text) FROM monitor_requests r
+      WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.submitted_by=t.user_id AND r.source='chat'
+        AND (r.id::text=t.native_run->>'monitorRequestId' OR r.task_id=t.id OR EXISTS (
+          SELECT FROM audit_log a WHERE a.organization_id=t.organization_id AND a.project_id=t.project_id AND a.user_id=t.user_id
+            AND a.action='request.create' AND a.object_type='request' AND a.object_id=r.id::text AND a.details->>'requestId'=t.request_id
+        )) HAVING count(*)=1
+    ) END AS registration FROM monitor_tasks t
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, [...owner(tx), id]);
   if (!result.rows[0]) return undefined;
   const view = taskView(result.rows[0], await assistantName(tx));
+  if (result.rows[0].registration) view.monitorRequestId = result.rows[0].registration;
   // Retest2 P2-1: the task's token use as the gateway last metered it, so the owner sees usage/budget on the task
   // page. `estimated` (P1-V3/N7): under kiro or mid-turn the number is the gateway's per-call estimate, shown as 估算.
   const meter = (await tx.query<{ used: number; budget: number; estimated: boolean }>(`SELECT thread_tokens AS used,token_budget AS budget,tokens_estimated AS estimated
@@ -493,7 +503,7 @@ export async function createGoal(tx: StoreTransaction, input: { requestId: strin
 
 // An in-thread lookup already has an executor. Record its receipt without a sub-session or dispatch job.
 interface MainQueryReceipt {
-  run: { mainTurn: string; steps: unknown[] } | { digestTurn: string; steps: [] };
+  run: { mainTurn: string; monitorRequestId?: string; steps: unknown[] } | { digestTurn: string; steps: [] };
   status: "RUNNING" | "DONE" | "FAILED";
   summary: string;
   createdAt: Date;
@@ -622,7 +632,16 @@ export const COUNT_KEYS: Record<TaskStatus, keyof TaskCounts> = {
 // when paused or cancelled. Exclude before LIMIT and from counts, never from
 // the planner's active targets or the worker's visibility.
 export const dailyMonitorSql = `(t.kind='monitor' AND coalesce(t.watch_state ?| array['brief','digest'],false))`;
-const workFilter = (workOnly?:boolean) => workOnly ? " AND NOT "+dailyMonitorSql : "";
+// Registration receipts use the same inline executor as real main-chat
+// queries. Before monitorRequestId, only registrations used the follow key
+// with mainTurn (for a split, the dispatch ledger identifies the demand).
+export const registrationSql = `(t.kind='task' AND t.status='DONE' AND t.native_run->>'mainTurn' IS NOT NULL AND (
+  t.native_run->>'monitorRequestId' IS NOT NULL OR t.request_id='follow:'||(t.native_run->>'mainTurn')
+  OR EXISTS (SELECT FROM monitor_dispatch_children d
+    WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id AND d.user_id=t.user_id
+      AND d.parent_request_id='follow:'||(t.native_run->>'mainTurn') AND d.item_kind='demand'
+      AND d.child_request_id=t.request_id)))`;
+const workFilter = (workOnly?:boolean) => ` AND NOT ${registrationSql}` + (workOnly ? " AND NOT "+dailyMonitorSql : "");
 
 export async function taskCounts(tx: StoreTransaction, workOnly=false): Promise<TaskCounts> {
   const counts: TaskCounts = { total: 0, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0, cancelled: 0 };
@@ -809,7 +828,8 @@ async function saveDailySchedule(tx:StoreTransaction, taskId:string, task:DailyT
     WHERE organization_id=$1 AND project_id=$2 AND payload->>'userId'=$3 AND payload->>'taskId'=$4
       AND kind=$5 AND status='QUEUED' AND dedupe_key=$6 AND operation_id IS NULL`,
     [...owner(tx),taskId,TASK_WATCH,watchKey(taskId,task.revision,task.holder_seq)]);
-  if (!paused) await enqueueWatch(tx,{taskId,revision:task.revision,holderSeq:Number(task.holder_seq)+1,
+  if (paused) await retireWatchCommitment(tx,tx.scope,taskId,"paused");
+  else await enqueueWatch(tx,{taskId,revision:task.revision,holderSeq:Number(task.holder_seq)+1,
     attempt:task.attempt},Math.max(0,next-Date.now()));
 }
 
@@ -871,9 +891,10 @@ const watchKey=(taskId:string, revision:number, holderSeq:number|string)=>`${TAS
 
 export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
-  await enqueueJob(tx, { id: randomUUID(), kind: TASK_WATCH, aggregateType: "task", aggregateId: input.taskId,
+  const { job }=await enqueueJob(tx, { id: randomUUID(), kind: TASK_WATCH, aggregateType: "task", aggregateId: input.taskId,
     dedupeKey: watchKey(input.taskId,input.revision,input.holderSeq), payload,
     maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+  await recordWatchCommitment(tx,tx.scope,input.taskId,input.revision,job.id);
 }
 
 /**
@@ -1141,6 +1162,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       ((body.kind==="pause" && watching(task)) || (body.kind==="resume" && task.status==="PAUSED" && task.watch_state.paused))) {
     await saveDailySchedule(tx,taskId,task,(task.watch_state.brief ?? task.watch_state.digest)!.at,body.kind==="pause");
   } else if (body.kind === "pause" && watching(task)) {
+    await retireWatchCommitment(tx,tx.scope,taskId,"paused");
     await set(`status='PAUSED',summary='监控已暂停，不再定时检查',watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||'{"paused":true}'::jsonb`, []);
   } else if (body.kind === "resume" && task.kind === "monitor" && task.status === "PAUSED" && task.watch_state?.paused) {
     await set(`status='DONE',summary='监控已继续，马上检查一次',watch_state=watch_state-'paused'`, []);
@@ -1224,6 +1246,7 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
     // D6: a task the owner ended still counts towards retiring the capability's lessons when it was accepted without the miss.
     await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId, input.learning);
   }
+  await retireWatchCommitment(tx,tx.scope,taskId,"stopped");
   // Any card still open on it (an executor's, a grant request, a tool approval) can no longer be answered.
   await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='任务已取消' WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,
     [...keys, taskId]);

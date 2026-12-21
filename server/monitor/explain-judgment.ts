@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { verifyLocalTables, type LocalTableRule, type LocalTableFile } from "./local-tables.ts";
+import { verifyLocalComparison, type ComparisonCriteria } from "./local-comparison.ts";
 import type { QueryResult, QueryResultRow } from "pg";
 import type { StoreScope } from "./store/types.ts";
 
@@ -9,6 +12,8 @@ export interface Queryable {
 }
 
 export type JudgmentRootCause =
+  | "unknown"
+  | "on_time"
   | "page_missing_false_positive"
   | "sync_delay"
   | "real_late_submission"
@@ -116,7 +121,7 @@ export function classifyJudgmentCause(input: JudgmentClassificationInput): Judgm
     return "real_late_submission";
   }
 
-  return "real_late_submission";
+  return submittedMs === null ? "unknown" : "on_time";
 }
 
 interface RosterMember {
@@ -275,7 +280,7 @@ export async function reconstructJudgmentTimeline(
             resolved_at AS "resolvedAt"
        FROM collector_coverage_gaps
       WHERE organization_id = $1 AND project_id = $2
-        AND ($3::text IS NULL OR collector_id::text = $3)
+        AND collector_id::text = $3
       ORDER BY gap_start ASC, id ASC
       LIMIT 100`,
     [scope.organizationId, scope.projectId, input.collectorId ?? null],
@@ -305,13 +310,13 @@ export async function reconstructJudgmentTimeline(
 
   const rosterMembers = extractRosterMembers(localCase.roster);
   const rosterEntry = rosterMembers.find((m) => matchesMember(m, input.memberKey)) ?? null;
-  const memberState = extractCollectionMember(localCase.collectionState, input.memberKey);
+  const memberState = extractCollectionMember(localCase.collectionState, rosterEntry?.id ?? input.memberKey);
   const memberName = rosterEntry?.name ?? rosterEntry?.storeName ?? memberState?.name ?? input.memberKey;
 
   const deadlineIso = toIso(input.deadlineAt ?? localCase.dueAt);
   const lastEventAt = eventsResult.rows.at(-1)?.at ?? null;
   const judgedIso = toIso(
-    memberState?.checkedAt ?? localCase.collectionState?.checkedAt ?? localCase.checkedAt ?? lastEventAt,
+    eventsResult.rows.find(e => e.kind === "missing")?.at ?? memberState?.checkedAt ?? localCase.collectionState?.checkedAt ?? localCase.checkedAt ?? lastEventAt,
   );
   const submittedIso = toIso(memberState?.submittedAt);
   const observedIso = toIso(memberState?.observedAt);
@@ -416,9 +421,9 @@ export async function reconstructJudgmentTimeline(
 
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
-  const rootCause = classifyJudgmentCause({
-    deadlineAt: deadlineIso ?? judgedIso ?? new Date(0).toISOString(),
-    judgedAt: judgedIso ?? deadlineIso ?? new Date(0).toISOString(),
+  const rootCause = !deadlineIso || !judgedIso ? "unknown" : classifyJudgmentCause({
+    deadlineAt: deadlineIso,
+    judgedAt: judgedIso,
     coverageComplete,
     overlappingCoverageGaps,
     memberStatus,
@@ -455,6 +460,42 @@ export interface CorrectEventInPlaceResult {
   reason: string;
   supersededAt: string;
   mutatedAlertRules: false;
+  rechecked?: {id:string;verified:boolean}[];
+}
+
+async function recheckDeliveries(tx:Queryable,scope:StoreScope,caseId:string,correction:string) {
+  const key=[scope.organizationId,scope.projectId,scope.userId];
+  const {rows}=await tx.query<{id:string;content:Buffer;at:Date;inputs:string[];evidence:{
+    output:string;sources:string[];plan:{method:"compare";options:ComparisonCriteria}|{method:"merge"|"collect_merge";options:LocalTableRule}}}>(`
+    SELECT e.id,e.at,e.evidence,f.content,CASE WHEN e.evidence ? 'inputIds' THEN
+      ARRAY(SELECT jsonb_array_elements_text(e.evidence->'inputIds'))::uuid[] ELSE coalesce(c.basis,c.inputs) END AS inputs
+    FROM monitor_local_events e JOIN monitor_local_cases c ON c.id=e.case_id
+      AND c.organization_id=e.organization_id AND c.project_id=e.project_id AND c.user_id=e.user_id
+    JOIN monitor_chat_files f ON f.id=e.file_id AND f.organization_id=e.organization_id AND f.project_id=e.project_id AND f.user_id=e.user_id
+    WHERE e.organization_id=$1 AND e.project_id=$2 AND e.user_id=$3 AND e.case_id=$4 AND e.kind='delivery'
+      AND e.superseded_at IS NULL ORDER BY e.revision FOR UPDATE OF e`,[...key,caseId]);
+  const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
+  const results=[];
+  for (const row of rows) {
+    const files=(await tx.query<LocalTableFile>(`SELECT filename AS name,content AS bytes FROM monitor_chat_files
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=ANY($4::uuid[]) ORDER BY array_position($4::uuid[],id)`,
+      [...key,row.inputs])).rows;
+    const {sources,output,plan}=row.evidence;
+    let verified=false;
+    if (output===sha(row.content) && files.length===sources?.length && files.every((f,i)=>sha(f.bytes)===sources[i])) {
+      if (plan?.method==="compare") verified=verifyLocalComparison(files,plan.options,row.at.toISOString(),row.content);
+      else if (plan?.method==="merge" || plan?.method==="collect_merge")
+        verified=await verifyLocalTables(files,plan.options,row.content).then(v=>v.sha256===output,()=>false);
+    }
+    await tx.query(`UPDATE monitor_local_events SET evidence=evidence||jsonb_build_object('recheck', $5::jsonb),
+      superseded_at=CASE WHEN NOT $6 THEN clock_timestamp() END,
+      superseded_by=CASE WHEN NOT $6 THEN $7::uuid END,
+      correction_reason=CASE WHEN NOT $6 THEN '依据更正后未通过复验' END
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+      [...key,row.id,{correction,verified},verified,correction]);
+    results.push({id:row.id,verified});
+  }
+  return results;
 }
 
 /**
@@ -472,24 +513,35 @@ export async function correctEventInPlace(
   if (!input.reason.trim() || input.reason.length > 300) {
     throw new Error("correction reason must be 1..300 characters");
   }
-  if (!input.replacementEventId.trim()) {
+  if (!input.correctedNotice.trim() || input.correctedNotice.length > 2000) throw new Error("invalid correction notice");
+  if (!input.replacementEventId.trim() || input.replacementEventId === eventId) {
     throw new Error("replacementEventId is required");
   }
 
   const result = await tx.query<{
     id: string;
+    caseId:string;
     supersededAt: Date;
     supersededBy: string;
     correctionReason: string;
   }>(
-    `UPDATE monitor_local_events
+    `WITH original AS (
+       SELECT * FROM monitor_local_events WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+         AND id=$4::uuid AND superseded_at IS NULL AND notice IS NOT NULL AND file_id IS NULL FOR UPDATE
+     ), replacement AS (
+       INSERT INTO monitor_local_events (organization_id,project_id,user_id,id,case_id,revision,kind,notice,evidence)
+         SELECT organization_id,project_id,user_id,$5::uuid,case_id,revision,'correction',$7,
+                jsonb_build_object('corrects',id) FROM original
+       RETURNING id
+     )
+     UPDATE monitor_local_events
         SET superseded_at = clock_timestamp(),
             superseded_by = $5::uuid,
             correction_reason = $6
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
-        AND id = $4::uuid
+        AND id = $4::uuid AND EXISTS (SELECT 1 FROM replacement)
         AND superseded_at IS NULL
-      RETURNING id,
+      RETURNING id,case_id AS "caseId",
                 superseded_at AS "supersededAt",
                 superseded_by AS "supersededBy",
                 correction_reason AS "correctionReason"`,
@@ -500,6 +552,7 @@ export async function correctEventInPlace(
       eventId,
       input.replacementEventId,
       input.reason,
+      input.correctedNotice,
     ],
   );
 
@@ -509,6 +562,7 @@ export async function correctEventInPlace(
   }
 
   return {
+    ...(row.caseId ? {rechecked:await recheckDeliveries(tx,scope,row.caseId,row.supersededBy)}:{}),
     supersededEventId: row.id,
     replacementEventId: row.supersededBy,
     correctedNotice: input.correctedNotice,
@@ -600,6 +654,8 @@ export function replaySanitizedCase(
     sync_delay: 0,
     real_late_submission: 0,
     draft_only: 0,
+    unknown: 0,
+    on_time: 0,
   };
 
   const results: ReplayMemberResult[] = sanitizedSnapshot.members.map((member) => {

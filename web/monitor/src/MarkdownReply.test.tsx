@@ -4,6 +4,13 @@ import { MarkdownReply, QuotePreview } from "./MarkdownReply";
 
 const render = (content: string) => renderToStaticMarkup(<MarkdownReply content={content} />);
 
+it("keeps a verification date outside the clickable source URL", () => {
+  const html=render("来源：https://example.com/；核对日期：2026-12-21。");
+  expect(html).toContain('href="https://example.com/"');
+  expect(html).toContain('>https://example.com/</a>；核对日期：2026-12-21。');
+  expect(render("[原文](https://example.com/a；b)")).toContain('href="https://example.com/a%EF%BC%9Bb"');
+});
+
 it("formats the historical CLI answer and preserves field line breaks", () => {
   const html = render([
     "## 查询结果", "", "**name**: `@yunzhijia/cli`", "**version**: `0.1.10`",

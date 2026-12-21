@@ -1,7 +1,7 @@
 import { taskPhaseSql } from "./task-list-reply.ts";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { acceptTask, HANDOVER_CHARS, scheduleWatchEnd, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, HANDOVER_CHARS, scheduleWatchEnd, commandTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, watchingSql, registrationSql, type HandoverTurn } from "../../monitor/tasks.ts";
 import { QUOTE_BACKGROUND, tableLines, trimRequest } from "../../monitor/task-handoff.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { withRowPolicy, effectiveSelection, groupedSelection, selectionForTask, ungroupedSelection } from "../../monitor/managed-bots/selection-input.ts";
@@ -324,7 +324,14 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   const no=(i:number)=>items.length>1 ? `${i+1}. ` : "";
   // P0-13: a split keeps the follow:<turn id>:<i> keys (fixed length, never cut) and fixes which key is which item,
   // so a retry reuses them and the reconciliation links every item back to this turn (monitor_dispatch_children).
-  const childKeys=items.length===1 ? [key] : await fixChildren(tx,key,items.map(i=>({kind:SPLIT_KIND[i.kind],payload:i})),FOLLOW_PROTOCOL);
+  const childKeys=items.length===1 ? [key] : await fixChildren(tx,key,items.map(i=>{
+    // Display copy is not part of the action or its idempotency key.
+    if (i.kind==="monitor") {
+      const {reply:_,...payload}=i;
+      return {kind:SPLIT_KIND[i.kind],payload};
+    }
+    return {kind:SPLIT_KIND[i.kind],payload:i};
+  }),FOLLOW_PROTOCOL);
   // R3 P1-3: the same rows in the same order, so a turn that already became a task is named in the brief, not quoted.
   const brief=history.map((h,i)=>turns[i]?.handed ? {...h,handed:turns[i]!.handed} : h);
   // P0-01: a change of an existing task (release's update / edit items) records this turn as the owner's requirement.
@@ -349,7 +356,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     } else if (item.kind==="monitor") {
       const context=monitorContext(item,previous);
       const description=context ? context+"\n"+words[i]! : words[i]!;
-      const title=description.length<=100 ? description.replace(/\s+/g," ") : item.object.slice(0,100);
+      const title=item.reply?.label ?? (description.length<=100 ? description.replace(/\s+/g," ") : item.object.slice(0,100));
       if (item.githubDailyAt && item.githubRepo && item.githubBranch) {
         const target={repo:item.githubRepo,branch:item.githubBranch,at:item.githubDailyAt};
         const name=target.repo+" · "+branchLabel(target.branch);
@@ -414,34 +421,40 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
         timeWindow:item.from && item.to ? {from:localTime(item.from)!,to:localTime(item.to)!} : {}},"chat");
       if (!saved) throw new Error("REQUEST_NOT_REGISTERED");
       const id=String(saved.id);
-      refs.push({kind:"request",id,title:String(saved.title)});
       const plan=await prepareRequest(tx,id);
       if (plan.status==="FAILED") throw new Error(plan.reason);
+      // The reviewed copy is conditional. Reusing an existing configuration
+      // cannot substantiate a new draft, nor can a proposal start a schedule.
+      const reply = plan.status==="GAPS" ? item.reply?.blocked :
+        plan.newRule || plan.newCollector ? item.reply?.draft : undefined;
+      const statusOnly = !source && !reply && only && !track;
+      refs.push({kind:"request",id,title:String(saved.title),...(statusOnly && {statusOnly:true as const})});
       // Registration is the completed operation. The monitor itself still
       // requires the existing data-source and approval checks before activation.
       const at=new Date();
       if (existing?.task_id) ids.push(existing.task_id);
       else {
         const {task}=await acceptTask(tx,{requestId,sessionId:row.chat_id,title:"登记监控需求 · "+title,message:description},null,undefined,
-          {run:{mainTurn:row.id,steps:[{at:at.getTime(),label:"登记监控需求",result:"成功"}]},
+          {run:{mainTurn:row.id,monitorRequestId:id,steps:[{at:at.getTime(),label:"登记监控需求",result:"成功"}]},
             status:"DONE",summary:"需求已登记，监控尚未启用",createdAt:at,updatedAt:at});
         ids.push(task.id);
         if (source) await tx.query("UPDATE monitor_requests SET task_id=$5 WHERE organization_id=$1 AND project_id=$2 AND submitted_by=$3 AND id=$4",
           [s.organizationId,s.projectId,s.userId,id,task.id]);
       }
       if (plan.status==="GAPS") {
-        if (plan.gapIds[0]) refs.push({kind:"gap",id:plan.gapIds[0],title:"监控缺口"});
         if (source && plan.gapIds[0]) {
           const install = await requestInstall(tx,source,{words:description,gapId:plan.gapIds[0],gapTitle:item.githubRepo+" "+branchLabel(item.githubBranch)+"提交监控"});
           lines.push(no(i)+plan.reason+(install.kind==="card" ? "请确认只读接入。试读通过后还需审核启用，当前未监控。" :
             install.kind==="refused" ? install.reason : install.notice));
-        } else lines.push(no(i)+"已登记「"+saved.title+"」。"+plan.reason+"已记录到「监控缺口」，监控尚未启用。");
+        } else lines.push(no(i)+(reply ?? plan.receipt));
       } else if (source && plan.rule?.status==="ACTIVE" && plan.rule.runningVersion &&
           plan.collector.status==="ACTIVE" && plan.collector.runningVersion) {
         lines.push(no(i)+item.githubRepo+" "+branchLabel(item.githubBranch)+"的提交监控已启用，采集器和提醒规则都在运行。");
       } else if (source && (plan.rule?.status==="PAUSED" || plan.collector.status==="PAUSED")) {
         lines.push(no(i)+item.githubRepo+" 的提交监控已暂停。请在监控列表确认是否恢复。");
-      } else lines.push(no(i)+"已登记「"+saved.title+"」。请在监控页核对来源和规则，审核后启用。");
+      } else if (plan.newRule || plan.newCollector) {
+        lines.push(no(i)+(reply ?? "监控草稿待审核，尚未启用。"));
+      } else lines.push(no(i)+"已有相关监控配置，当前状态可在详情中查看。");
     } else {
       const sources=item.kind==="task" ? item.inputs?.map(n=>files.get(n)!) ?? [] : [];
       const background=row.reply_to && !row.reply_to.file ? QUOTE_BACKGROUND+JSON.stringify(row.reply_to) : "";
@@ -615,6 +628,7 @@ export async function conversationTasks(tx:StoreTransaction,chat:string) {
       FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
         AND (t.parent_chat_id=$4 OR (t.chat_id=$4 AND t.owner_kind='sub'))
+        AND NOT ${registrationSql}
     ), ranked AS (
       SELECT *,count(*) OVER (PARTITION BY ended)::int AS total,row_number() OVER (PARTITION BY ended ORDER BY updated_at DESC,id) AS rank FROM scoped
     )

@@ -26,6 +26,12 @@ describe("OPT-08 误判溯源、时间线还原、原地更正与脱敏回放 (e
   const deadline = "2026-12-21T15:00:00+08:00";
   const judgedAt = "2026-12-21T15:05:00+08:00";
 
+  it("缺少提交回执时保留未知，按时提交不能归为晚交", () => {
+    const sample = { deadlineAt: deadline, judgedAt, coverageComplete: true };
+    expect(classifyJudgmentCause(sample)).toBe("unknown");
+    expect(classifyJudgmentCause({...sample, submittedAt:deadline, observedAt:deadline})).toBe("on_time");
+  });
+
   it("准确区分四类根因：分页漏读误报 / 同步延迟 / 真正晚交 / 仅保存草稿", () => {
     // 1a. coverageComplete === false -> page_missing_false_positive
     expect(
@@ -214,7 +220,7 @@ describe("OPT-08 误判溯源、时间线还原、原地更正与脱敏回放 (e
         const wrap = (rows: unknown[]): QueryResult<Row> =>
           ({ rows: rows as Row[], rowCount: rows.length, command: "", oid: 0, fields: [] });
 
-        if (sql.startsWith("UPDATE monitor_local_events")) {
+        if (sql.includes("UPDATE monitor_local_events")) {
           const ev = events.find(
             (e) =>
               e.organization_id === values[0] &&
@@ -344,6 +350,7 @@ describe("OPT-08 误判溯源、时间线还原、原地更正与脱敏回放 (e
       { memberKey: "store-4", rootCause: "draft_only" },
     ]);
     expect(replay.summary).toEqual({
+      on_time: 0, unknown: 0,
       page_missing_false_positive: 1,
       sync_delay: 1,
       real_late_submission: 1,

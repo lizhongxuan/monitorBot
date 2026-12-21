@@ -88,7 +88,8 @@ import { memberPluginSource, type PluginFetch } from "./monitor/plugins.ts";
 import { channelPass, coalesced, inspectChannelSendReceipt, listenChannelWake, type ChannelReceiptLookupFn } from "./monitor/channels.ts";
 import { memberScopes, ownerScope } from "./monitor/member-scope.ts";
 import { settingNumber } from "./monitor/settings.ts";
-import { findStalledCommitments, reconcileCommitmentsOnRestart } from "./monitor/task-commitments.ts";
+import { reconcileTaskCommitments } from "./monitor/commitment-recovery.ts";
+import { reconcileCommitmentsOnRestart } from "./monitor/task-commitments.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -4602,11 +4603,7 @@ async function run(): Promise<void> {
       try {
         const members = await memberScopes(database, scope);
         for (const member of members) {
-          const stalled = await database.transaction(member, (tx) =>
-            findStalledCommitments(tx, member, new Date(), SUBMIT_STALE_MS));
-          if (stalled.length > 0) {
-            process.stderr.write(`stalled commitments detected (${stalled.length}) for member ${member.userId}\n`);
-          }
+          await database.transaction(member, tx => reconcileTaskCommitments(tx));
         }
       } catch (error: unknown) {
         process.stderr.write(`stalled commitment sweep failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);

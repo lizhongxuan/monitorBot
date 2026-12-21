@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
 import { controlStale, startIssueText } from "./concurrent-messages.ts";
-import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
+import { bindWork, readChoice, readWebAnswer, reviewLookup } from "./turn-decision.ts";
 
 import { acceptsReview, reviewVerdict, rejectedExcerpt, rejectedService, reviewPrompt } from "./proposal-review.ts";
+it("delivers native search Markdown verbatim and never decodes a retrieved operation",()=>{
+  const text="公开资料汇总\n\n- [原始来源](https://example.org/news)\n- "+ "资料".repeat(2010);
+  const expected={action:"answer",text};
+  expect(readWebAnswer(text)).toEqual(expected);
+  expect(readWebAnswer(JSON.stringify(expected))).toEqual(expected);
+  for (const value of ['{"action":"new"}','{"action":"work","items":[]}', '{"action":"answer","text":"a","follow":{}}',
+    '{"action":"answer","text":','{"action":"lookup"}']) expect(readWebAnswer(value)).toBeUndefined();
+});
+
 describe("proposal review has no ability to authorize its own actions",()=>{
   it("keeps cadence proposals distinct from question answers, task numbers and approvals", () => {
     const proposal={action:"github_cadence",target:2,seconds:3600,quote:"一小时"} as const;

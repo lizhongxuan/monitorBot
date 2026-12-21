@@ -235,6 +235,21 @@ describe("reconcileCollection (OPT-06)", () => {
     expect(result.conflictMembers).toHaveLength(1);
   });
 
+  it("独立第三份正式版不能掩盖循环替换，重名版本也不得擅选",()=>{
+    const east = (label:string,version:string,replaces?:string)=>makeFile({
+      memberId:"east",name:label+".csv",sha256:label,version,...(replaces ? {replaces} : {}),
+    });
+    for (const files of [
+      [east("a","1","2"),east("b","2","1"),east("c","3")],
+      [east("a","1"),east("b","1"),east("c","3","1")],
+      [east("a","1","1")],
+    ]) {
+      const result = reconcileCollection({roster:TEN_STORES,files,coverageComplete:true,now:new Date()});
+      expect(result.conflictMembers.map(m=>m.name)).toEqual(["东店"]);
+      expect(result.activeFormalFiles).toHaveLength(0);
+    }
+  });
+
   it("collapses exact-content sha256 duplicates into a single formal submission", () => {
     const result = reconcileCollection({
       roster: { complete: true, members: [{ id: "east", name: "东店" }] },
@@ -270,6 +285,7 @@ describe("reconcileCollection (OPT-06)", () => {
       now: "2026-12-09T15:05:00+08:00",
     });
     expect(result.pastDeadline).toBe(false);
+    expect(result.canDeclareMissing).toBe(false);
     expect(result.allFormalReady).toBe(true);
     expect(result.activeFormalFiles).toHaveLength(2);
   });

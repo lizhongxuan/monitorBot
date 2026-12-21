@@ -4,6 +4,7 @@ import { appendAudit } from "./store/repositories.ts";
 import { storeAttachment } from "./conversation-files.ts";
 import { mergeLocalTables, verifyLocalTables, type LocalTableFile, type LocalTableRule } from "./local-tables.ts";
 import { SECRET } from "../routes/monitor/shared.ts";
+import { isBlockedByConstraint } from "./owner-constraints.ts";
 import { isOff } from "./tool-prefs.ts";
 import type { DemoDecision, MergeDemo } from "../../web/monitor/src/merge-demo-contract.ts";
 
@@ -42,7 +43,7 @@ type Source = {
 // identifiers with embedded numbers, contact information and credential-like labels.
 function safe(rule: LocalTableRule) {
   return (
-    rule.groupBy !== rule.latestBy &&
+    !rule.earliest && rule.groupBy !== rule.latestBy &&
     [rule.groupBy, rule.latestBy].every(
       (k) =>
         typeof k === "string" &&
@@ -120,7 +121,7 @@ function repeated(pair: Source[]) {
     a &&
     b &&
     a.case_id !== b.case_id &&
-    safe(a.options) &&
+    safe(a.options) && safe(b.options) &&
     a.options.groupBy === b.options.groupBy &&
     a.options.latestBy === b.options.latestBy &&
     a.options.sourceFirst === b.options.sourceFirst &&
@@ -147,7 +148,7 @@ export async function mergeDemo(tx: StoreTransaction, chat: string): Promise<Mer
     };
   if (d && d.state !== "draft") return { ...base, state: d.state };
   const rows = await sources(tx, chat, d?.evidence_ids ?? null);
-  if (!d && !repeated(rows)) return { ...base, state: "off" };
+  if (!d && (!repeated(rows) || (await isBlockedByConstraint(tx,tx.scope,{kind:"no_suggest",topic:"merge_demo",localCaseId:rows[0]!.case_id})).blocked)) return { ...base, state: "off" };
   const file = d?.result_id ? { file: { id: "a-" + d.result_id, name: "合并表.csv" } } : {};
   if (d && d.evidence_ids!.length !== rows.length) return { ...base, ...file, state: "stale" };
   const trial = d?.trial;

@@ -60,7 +60,7 @@ describe("主会话本机附件", () => {
     await expect(prepareAttachments(pair, [], false)).rejects.toThrow(/一个/);
     await expect(prepareAttachments([...pair, sheet("说明.pdf")], [], true)).rejects.toThrow(/CSV/);
     await expect(prepareAttachments([sheet("空.csv", "")], [first], true)).rejects.toThrow(/非空/);
-    await expect(prepareAttachments(Array(8).fill(pair[0]), [first], true)).rejects.toThrow(/8/);
+    await expect(prepareAttachments(Array(32).fill(pair[0]), [first], true)).rejects.toThrow(/32/);
     await expect(
       prepareAttachments([new File([new Uint8Array(8 * 1024 * 1024 - 2)], "大.csv")], [first], true),
     ).rejects.toThrow(/8 MB/);
@@ -75,11 +75,11 @@ describe("主会话本机附件", () => {
     expect(current).toEqual([first]);
     expect(
       await prepareAttachments(
-        Array.from({ length: 7 }, (_, i) => sheet(i + ".csv")),
+        Array.from({ length: 31 }, (_, i) => sheet(i + ".csv")),
         current,
         true,
       ),
-    ).toHaveLength(8);
+    ).toHaveLength(32);
   });
 
   it("多附件只在当前成员的内存发件箱可重试，连发和乱序回执都不把文件内容写进草稿存储", () => {

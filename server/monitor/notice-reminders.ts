@@ -157,13 +157,15 @@ export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]>
           WHERE rc.organization_id=$1 AND rc.project_id=$2 AND rc.user_id=$3 AND rc.status='OPEN'
         -- OPT-04: pending local delivery cases converge into the same unified pending decision count.
         UNION ALL SELECT 'main', 'ask', lc.id::text,
-          left(COALESCE(NULLIF(trim(lc.problem), ''), NULLIF(trim(lc.plan->>'title'), ''), NULLIF(trim(lc.plan->>'summary'), ''), '本地核对等你决定'), 200),
+          left(COALESCE(NULLIF(trim(lc.problem), ''), NULLIF(trim(lc.plan->>'title'), ''), NULLIF(trim(lc.plan->>'summary'), ''),
+            CASE lc.plan->>'method' WHEN 'collect_merge' THEN '允许读取收表文件夹并跟进'
+              WHEN 'compare' THEN '允许读取报价文件夹并跟进' ELSE '本地核对等你决定' END), 200),
           NULL, COALESCE(lc.checked_at, lc.reminded_at, lc.next_at, ct.created_at, clock_timestamp()),
           ARRAY['local_case:' || lc.id::text]
           FROM monitor_local_cases lc
           LEFT JOIN monitor_chat_turns ct ON ct.organization_id=lc.organization_id AND ct.project_id=lc.project_id
             AND ct.user_id=lc.user_id AND ct.id=lc.id
-          WHERE lc.organization_id=$1 AND lc.project_id=$2 AND lc.user_id=$3 AND lc.state='pending'
+          WHERE lc.organization_id=$1 AND lc.project_id=$2 AND lc.user_id=$3 AND lc.state='pending' AND (lc.until_at IS NULL OR lc.until_at>clock_timestamp())
         UNION ALL SELECT 'tasks', 'task', w.id::text, w.title, w.id::text, w.updated_at, w.keys FROM waiting w WHERE NOT w.own
         -- R3 P2-3 (092): a done task whose file changed after the pass waits on the owner's pick (用哪份), once, as that task.
         UNION ALL SELECT 'tasks', 'task', t.id::text, t.title, t.id::text, t.updated_at, NULL FROM monitor_tasks t

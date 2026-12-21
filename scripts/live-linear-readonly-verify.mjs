@@ -17,6 +17,8 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import pg from "pg";
+import { isDisposableTestDatabaseUrl } from "../server/monitor/test-database.ts";
+import { ensureMainSession, createGoal, acceptTask, cancelTask } from "../server/monitor/tasks.ts";
 import {
   isSingleItemScopedTool,
   SINGLE_ITEM_TOOLS,
@@ -583,7 +585,7 @@ async function runMockVerification(db, scope) {
       assert.equal(p3Sync.status, "ok_no_new");
       assert.equal(p3Sync.state.cursor, "cur-202-2");
 
-      const active = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId));
+      const active = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId, new Date("2026-12-21T08:30:00Z")));
       assert.deepEqual(
         active.records.map((r) => r.external_id),
         ["c-202-1", "c-202-2"],
@@ -685,7 +687,7 @@ async function runMockVerification(db, scope) {
       assert.equal(resumeSync.status, "ok_updated");
       assert.equal(resumeSync.state.cursor, "cur-303-p2");
 
-      const active = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId));
+      const active = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId, new Date("2026-12-21T08:30:00Z")));
       assert.deepEqual(
         active.records.map((r) => r.external_id),
         ["c-303-1", "c-303-2"],
@@ -743,7 +745,7 @@ async function runMockVerification(db, scope) {
         }),
       );
 
-      const beforeSwitch = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId));
+      const beforeSwitch = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId, new Date("2026-12-21T08:30:00Z")));
       assert.equal(beforeSwitch.records.length, 2);
 
       // Account switched to acct-B: acct-A grant must be denied with zero server calls
@@ -767,7 +769,7 @@ async function runMockVerification(db, scope) {
       assert.equal(quarantine.quarantinedCount >= 2, true);
       assert.equal(quarantine.revokedGrantCount >= 1, true);
 
-      const afterQuarantine = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId));
+      const afterQuarantine = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId, new Date("2026-12-21T08:30:00Z")));
       assert.equal(afterQuarantine.records.length, 0, "quarantined acct-A records must never be returned");
       assert.equal(afterQuarantine.externalStatusOnly, true);
 
@@ -898,7 +900,13 @@ async function runMockVerification(db, scope) {
     // Case 7: Late comment after deadline + externalStatusOnly
     // -------------------------------------------------------------------------
     {
-      const localTaskId = randomUUID();
+      const localTaskId = await db.transaction(scope,async tx => {
+        const chatId = await ensureMainSession(tx);
+        const goal = await createGoal(tx,{chatId,requestId:randomUUID(),title:"隔离验证单条需求"});
+        return (await acceptTask(tx,{requestId:randomUUID(),sessionId:chatId,title:"核对导出",message:"核对指定需求"},null,goal)).task.id;
+      });
+      const taskState = () => db.transaction(scope,async tx => (await tx.query(
+        "SELECT status,acceptance FROM monitor_tasks WHERE id=$1",[localTaskId])).rows[0]);
       const created = await db.transaction(scope, (tx) =>
         createResourceSyncGrant(tx, scope, {
           appSlug: "linear",
@@ -935,7 +943,7 @@ async function runMockVerification(db, scope) {
         tool: "list_comments",
         input: { issueId: "LIN-707", cursor: "" },
         currentAccountRef: "acct-B",
-        now: new Date("2026-12-21T08:10:00Z"),
+        now: new Date("2026-12-21T08:15:00Z"),
       });
       assert.equal(commentsCall.httpOk, true);
       await db.transaction(scope, (tx) =>
@@ -946,15 +954,19 @@ async function runMockVerification(db, scope) {
           nextCursor: commentsCall.result.nextCursor,
           hasMore: false,
           baselineAt: t0,
-          now: new Date("2026-12-21T08:10:00Z"),
+          now: new Date("2026-12-21T08:15:00Z"),
         }),
       );
 
       // Verify externalStatusOnly: true — external closed status never marks local acceptance passed
-      const activeBeforeDeadline = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId));
+      const activeBeforeDeadline = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId, new Date("2026-12-21T08:30:00Z")));
       assert.equal(activeBeforeDeadline.externalStatusOnly, true);
-      let localTaskState = { id: "local-task-707", status: "closed", localAcceptancePassed: false };
-      assert.equal(localTaskState.localAcceptancePassed, false);
+      const before = await taskState();
+      assert.equal(before.status,"QUEUED");
+      assert.equal(before.acceptance,"NONE");
+      await db.transaction(scope,tx=>cancelTask(tx,localTaskId,{requestId:randomUUID(),reason:"隔离验证结束",learning:false}));
+      const closed = await taskState();
+      assert.equal(closed.status,"CANCELLED");
 
       // After deadline (expires_at = 09:00:00Z, now = 10:30:00Z): late comment must be denied & never reopen task
       const afterDeadline = new Date("2026-12-21T10:30:00Z");
@@ -993,22 +1005,25 @@ async function runMockVerification(db, scope) {
       assert.equal(lateSync.status, "stopped");
       assert.equal(lateSync.reason, "grant_expired");
 
-      const activeAfterDeadline = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId));
+      const activeAfterDeadline = await db.transaction(scope, (tx) => readActiveItemRecords(tx, scope, grantId,afterDeadline));
       assert.deepEqual(
         activeAfterDeadline.records.map((r) => r.external_id),
-        ["c-707-1"],
-        "late comment must not be stored",
+        [],
+        "expired grant cannot expose earlier records",
       );
-      assert.equal(localTaskState.status, "closed", "closed local task must never be reopened");
+      assert.deepEqual(await db.transaction(scope,async tx=>(await tx.query(
+        "SELECT external_id FROM monitor_item_records WHERE grant_id=$1",[grantId])).rows),
+        [{external_id:"c-707-1"}],"late comment must not be stored");
+      assert.deepEqual(await taskState(), closed, "closed local task must never be reopened");
 
       cases.case7_late_comment_and_external_status_only = {
         pass: true,
         externalStatusOnly: activeBeforeDeadline.externalStatusOnly,
-        localAcceptancePassed: localTaskState.localAcceptancePassed,
+        localAcceptancePassed: before.acceptance === "PASSED",
         lateCallReason: lateCall.reason,
         lateSyncReason: lateSync.reason,
         lateServerCalls: mock.calls.length - callsBeforeLate,
-        localTaskStatus: localTaskState.status,
+        localTaskStatus: closed.status,
       };
     }
 
@@ -1174,15 +1189,21 @@ async function runLiveLinearVerification(db, scope, { linearToken, issueId }) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const dbUrl = process.env.MONITOR_TEST_DATABASE_URL || process.env.DATABASE_URL;
-  if (!dbUrl) {
-    console.error("Missing MONITOR_TEST_DATABASE_URL or DATABASE_URL");
+  const dbUrl = process.env.MONITOR_TEST_DATABASE_URL;
+  if (!isDisposableTestDatabaseUrl(dbUrl)) {
+    console.error("Set MONITOR_TEST_DATABASE_URL to a disposable loopback database ending in _test");
     process.exit(1);
   }
 
-  const pool = new pg.Pool({ connectionString: dbUrl });
+  const schema="linear_"+randomUUID().replaceAll("-","");
+  const pool = new pg.Pool({ connectionString: dbUrl, options:"-c search_path="+schema });
+  await pool.query("CREATE SCHEMA "+schema);
   await applyMigrations(pool);
-  const db = new MonitorDatabase(pool);
+  const database = new MonitorDatabase(pool);
+  const db = { transaction: (member,fn)=>database.transaction(member,async tx=>{
+    await tx.query("SET LOCAL ROLE monitor_app");
+    return fn(tx);
+  }) };
 
   const scope = {
     organizationId: randomUUID(),
@@ -1199,27 +1220,16 @@ async function main() {
     [scope.projectId, scope.organizationId],
   );
 
+  await pool.query(`INSERT INTO project_memberships(organization_id,project_id,user_id,role,status) VALUES($1,$2,$3,'ADMIN','ACTIVE')`,
+    [scope.organizationId,scope.projectId,scope.userId]);
   let report;
   try {
     report = opts.mockLinear
       ? await runMockVerification(db, scope)
       : await runLiveLinearVerification(db, scope, opts);
   } finally {
-    await db.transaction(scope, async (tx) => {
-      for (const tbl of [
-        "monitor_item_records",
-        "monitor_item_sync_state",
-        "monitor_resource_sync_grants",
-      ]) {
-        await tx.query(
-          `DELETE FROM ${tbl} WHERE organization_id = $1 AND project_id = $2 AND user_id = $3`,
-          [scope.organizationId, scope.projectId, scope.userId],
-        );
-      }
-    });
-    await pool.query(`DELETE FROM projects WHERE id = $1`, [scope.projectId]);
-    await pool.query(`DELETE FROM organizations WHERE id = $1`, [scope.organizationId]);
-    await db.close();
+    try { await pool.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE"); }
+    finally { await database.close(); }
   }
 
   const allPass = report.mode === "mock-linear"

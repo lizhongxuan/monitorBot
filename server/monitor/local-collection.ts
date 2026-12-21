@@ -78,9 +78,8 @@ function matchMember(file: CollectionFile, members: readonly CollectionRosterMem
     const target = file.memberId.trim();
     const exactId = members.find((m) => m.id === target);
     if (exactId) return exactId;
-    const exactToken = members.find((m) => memberTokens(m).includes(target));
-    if (exactToken) return exactToken;
-    return null;
+    const matches = members.filter((m) => memberTokens(m).includes(target));
+    return matches.length === 1 ? matches[0]! : null;
   }
 
   const stem = fileStem(file.name).trim();
@@ -137,33 +136,36 @@ function reconcileMember(member: CollectionRosterMember, memberFiles: readonly C
     };
   }
 
-  // Resolve explicit replaces chains. NEVER use file mtime to resolve conflicts.
+  // A separate unreferenced file must not mask a cycle. Resolve only
+  // unambiguous edges, including when a version label is also a filename.
+  const conflict = (): MemberReconciliation => ({
+    memberId: member.id, name: member.name, status: "conflict", supersededFiles: [],
+    duplicateFiles: [], draftFiles, conflictFiles: [...formalFiles],
+  });
+  const edges = new Map<CollectionFile, CollectionFile[]>();
   const superseded = new Set<CollectionFile>();
   for (const newer of formalFiles) {
-    if (!newer.replaces) continue;
-    for (const older of formalFiles) {
-      if (older === newer) continue;
-      if (referencesFile(newer.replaces, older)) {
-        superseded.add(older);
-      }
-    }
+    const ref = newer.replaces;
+    if (!ref) continue;
+    const older = formalFiles.filter(f=>f!==newer && referencesFile(ref,f));
+    if (new Set(older.map(f=>f.sha256)).size > 1 ||
+        (!older.length && referencesFile(ref,newer))) return conflict();
+    edges.set(newer,older);
+    for (const f of older) superseded.add(f);
   }
-
+  const visiting = new Set<CollectionFile>(), visited = new Set<CollectionFile>();
+  function cyclic(f:CollectionFile):boolean {
+    if (visiting.has(f)) return true;
+    if (visited.has(f)) return false;
+    visiting.add(f);
+    if (edges.get(f)?.some(cyclic)) return true;
+    visiting.delete(f);
+    visited.add(f);
+    return false;
+  }
+  if (formalFiles.some(cyclic)) return conflict();
   const remaining = formalFiles.filter((f) => !superseded.has(f));
   const supersededFiles = formalFiles.filter((f) => superseded.has(f));
-
-  // Cycle in replaces chain leaves no un-superseded file -> conflict.
-  if (remaining.length === 0) {
-    return {
-      memberId: member.id,
-      name: member.name,
-      status: "conflict",
-      supersededFiles: [],
-      duplicateFiles: [],
-      draftFiles,
-      conflictFiles: [...formalFiles],
-    };
-  }
 
   // Collapse exact-content sha256 duplicates deterministically (never by mtime).
   const distinctHashes = new Set(remaining.map((f) => f.sha256));
@@ -228,8 +230,8 @@ export function reconcileCollection(input: ReconcileCollectionInput): ReconcileC
   const draftOnlyMembers = members.filter((m) => m.status === "draft").map((m) => m.name);
 
   const coverageStatus = coverageComplete ? "complete" : "incomplete";
-  const canDeclareMissing = roster.complete && coverageComplete;
-  const missingMembers = canDeclareMissing
+  const complete = roster.complete && coverageComplete;
+  const missingMembers = complete
     ? members.filter((m) => m.status === "missing" || m.status === "draft").map((m) => m.name)
     : [];
 
@@ -252,7 +254,7 @@ export function reconcileCollection(input: ReconcileCollectionInput): ReconcileC
   return {
     rosterIncomplete,
     coverageStatus,
-    canDeclareMissing,
+    canDeclareMissing: complete && (deadlineAt == null || pastDeadline),
     pastDeadline,
     allFormalReady,
     formalCount,

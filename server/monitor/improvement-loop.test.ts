@@ -43,6 +43,12 @@ function createInMemoryTx(store: InMemoryStore, scope: StoreScope): StoreTransac
     ): Promise<QueryResult<Row>> {
       const sql = text.replace(/\s+/g, " ").trim();
 
+      if (sql.includes("FROM monitor_constraint_failures") || sql.includes("FROM monitor_owner_constraints"))
+        return {rows:[],rowCount:0} as unknown as QueryResult<Row>;
+      if (sql.startsWith("SELECT defect_key,scope_ref")) {
+        const rows=store.defects.filter(r=>r.user_id===values[2] && r.id===values[3] && r.status==="open" && r.occurrences>=2);
+        return {rows,rowCount:rows.length} as unknown as QueryResult<Row>;
+      }
       if (sql.startsWith("INSERT INTO monitor_defect_records")) {
         const [org, proj, user, id, defectKey, reproSampleJson, scopeRef] = values as [
           string,
@@ -311,6 +317,11 @@ describe("OPT-17: improvement-loop", () => {
     expect(passRes.arms.candidate.passed).toBe(4);
     expect(store.evals).toHaveLength(1);
 
+    const insufficient=await evaluateCandidateImprovement(txA,userA,{
+      candidateRef:"few",modelId:"fixture",budgetCap:100,cases:passCases.slice(0,1)});
+    expect(insufficient.verdict).toBe("inconclusive");
+    await expect(evaluateCandidateImprovement(txA,userA,{
+      candidateRef:"duplicate",modelId:"fixture",budgetCap:100,cases:[...passCases,...passCases]})).rejects.toThrow();
     // 2. Regression on counterexample -> auto-disables linked defect
     const defect = await recordRepeatedOmission(txA, userA, {
       defectKey: "quote-regression-test",

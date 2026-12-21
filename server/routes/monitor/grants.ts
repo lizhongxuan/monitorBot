@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { listGrants, ensureTaskGrant, revokeGrant } from "../../monitor/authorization.ts";
+import { listGrants, ensureTaskGrant, revokeGrantAndCancelQueued, type GrantBounds } from "../../monitor/authorization.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { strictKeys } from "./tasks.ts";
 
@@ -28,12 +28,18 @@ export async function registerGrantRoutes(app: FastifyInstance, { database }: De
       schema: { querystring: { type: "object", additionalProperties: false, properties: { taskId: uuid } } },
     }, async request => tx(request, t => listGrants(t, request.query.taskId)));
 
-    routes.post<{ Body: { taskId: string; kind: string; scope: unknown; expiresInMs?: number } }>("/api/monitor/grants", {
-      preValidation: strictKeys(["taskId", "kind", "scope", "expiresInMs"]),
+    routes.post<{ Body: { taskId: string; kind: string; scope: unknown; expiresInMs?: number } & GrantBounds }>("/api/monitor/grants", {
+      preValidation: strictKeys(["taskId", "kind", "scope", "expiresInMs", "mode", "cadenceSeconds", "maxUses", "resourceRef", "accountRef", "purpose"]),
       schema: { body: { type: "object", additionalProperties: false, required: ["taskId", "kind", "scope"], properties: {
         taskId: uuid, kind: { enum: ["path", "project", "action"] },
         // Validated field by field in normalizeGrantScope (unknown keys are refused there).
         scope: { type: "object" },
+        mode: { enum: ["once", "continuous"] },
+        maxUses: {type:"integer", minimum:1,maximum:2147483647},
+        cadenceSeconds: {type:"integer",minimum:1,maximum:604800},
+        accountRef: {type:"string",minLength:1,maxLength:200},
+        resourceRef: {type:"string",minLength:1,maxLength:300},
+        purpose: {type:"string",minLength:1,maxLength:240},
         expiresInMs: { type: "integer", minimum: 60_000, maximum: 604_800_000 },
       } } },
     }, async (request, reply) => {
@@ -46,6 +52,6 @@ export async function registerGrantRoutes(app: FastifyInstance, { database }: De
       preValidation: strictKeys(["reason"]),
       schema: { params: { type: "object", required: ["id"], properties: { id: uuid } },
         body: { type: "object", additionalProperties: false, properties: { reason: { type: "string", minLength: 1, maxLength: 200 } } } },
-    }, async request => tx(request, t => revokeGrant(t, request.params.id, request.body?.reason)));
+    }, async request => tx(request, async t => (await revokeGrantAndCancelQueued(t, t.scope, request.params.id, request.body?.reason)).grant));
   });
 }

@@ -446,7 +446,7 @@ describe("OPT-03 & OPT-08 可核验跟进承诺与持久化预算 (task-commitme
     });
     await upsertCommitment(tx, scopeA, {
       taskId: task1,
-      stepKey: "final-all",
+      stepKey: "final-all", waitingFor: "west-submitted",
       title: "全区汇总",
       status: "waiting_evidence",
       dependsOn: ["north-pending", "west-submitted"],
@@ -459,7 +459,7 @@ describe("OPT-03 & OPT-08 可核验跟进承诺与持久化预算 (task-commitme
       stepKey: "other",
       title: "无关任务",
       status: "waiting_evidence",
-      waitingFor: "unrelated-key",
+      waitingFor: "west-submitted",
       ...readyMeta,
     });
     await upsertCommitment(tx, scopeA, {
@@ -471,7 +471,7 @@ describe("OPT-03 & OPT-08 可核验跟进承诺与持久化预算 (task-commitme
       ...readyMeta,
     });
 
-    const woken = await wakeDependentSteps(tx, scopeA, "west-submitted", "2026-12-21T14:20:00+08:00");
+    const woken = await wakeDependentSteps(tx, scopeA, "west-submitted", task1, "2026-12-21T14:20:00+08:00");
     expect(woken.map((w) => w.stepKey).sort()).toEqual(["merge", "publish"]);
     expect(woken.every((w) => w.status === "queued")).toBe(true);
   });

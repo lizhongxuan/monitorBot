@@ -1,4 +1,6 @@
+import { ingestInboxItem } from "./inbox-triage.ts";
 import { isSingleItemScopedTool, SINGLE_ITEM_TOOLS } from "../routes/monitor/app-connections.ts";
+import { allowsItemRead } from "./owner-constraints.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 
 export type ResourceType = "issue" | "page" | "thread" | "local_copy";
@@ -28,6 +30,7 @@ export interface ResourceSyncGrantRow {
   cadence_seconds: number | null;
   max_reads: number | null;
   used_reads: number;
+  last_read_at:Date|null;
   task_id: string | null;
   task_revision: number;
   expires_at: Date;
@@ -200,6 +203,12 @@ export async function createResourceSyncGrant(
   const mode: SyncMode = input.mode ?? "once";
   const cadenceSeconds = mode === "watch" ? (input.cadenceSeconds ?? null) : null;
   const maxReads = input.maxReads ?? (mode === "once" ? 1 : null);
+  if (!Number.isFinite(now.getTime()) || !Number.isFinite(expiresAt.getTime()) || expiresAt <= now ||
+      (mode==="watch" && (!cadenceSeconds || !Number.isSafeInteger(cadenceSeconds) || cadenceSeconds<1))) {
+    return {ok:false, fallback:"local_copy",reason:"invalid_schedule"};
+  }
+  if (!await allowsItemRead(tx,scope,{app_slug:input.appSlug,resource_id:resourceId,task_id:input.taskId??null},now))
+    return {ok:false,fallback:"local_copy",reason:"authorization_changed"};
   const nextCheckAt =
     mode === "watch" && cadenceSeconds != null ? new Date(now.getTime() + cadenceSeconds * 1000) : null;
 
@@ -257,6 +266,13 @@ export async function createResourceSyncGrant(
   return { ok: true, grant, state: stateResult.rows[0]! };
 }
 
+async function stillAuthorized(tx:StoreTransaction,scope:StoreScope,grant:ResourceSyncGrantRow,now:Date) {
+  if (grant.task_id && !(await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+      AND id=$4 AND revision=$5 AND status IN ('RUNNING','QUEUED','NEEDS_CONFIRM') FOR SHARE`,
+    [scope.organizationId,scope.projectId,scope.userId,grant.task_id,grant.task_revision])).rowCount) return false;
+  return allowsItemRead(tx,scope,grant,now);
+}
+
 /**
  * Validate a single-item tool invocation against an active, non-expired, account-matched grant,
  * enforcing read quotas and single-item parameter isolation. Increments used_reads when allowed.
@@ -306,12 +322,28 @@ export async function validateScopedToolCall(
     return { ok: false, reason: "tool_not_in_grant" };
   }
 
+  if (params.tool !== action && params.tool !== "mcp__"+grant.mcp_server_name+"__"+action &&
+      params.tool !== "@"+grant.mcp_server_name+"/"+action) return {ok:false,reason:"server_mismatch"};
+  if (Object.entries(grant.allowed_params).some(([k,v]) => params.input?.[k] !== v) ||
+      (params.input?.cloudId !== undefined && params.input.cloudId !== grant.allowed_params.cloudId))
+    return {ok:false,reason:"parameter_mismatch"};
+  if (!await stillAuthorized(tx,scope,grant,now)) return {ok:false,reason:"authorization_changed"};
+  const state = (await tx.query<ItemSyncStateRow>(`SELECT * FROM monitor_item_sync_state
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND grant_id=$4 FOR UPDATE`,
+    [scope.organizationId,scope.projectId,scope.userId,grant.id])).rows[0];
+  if (!state || ["stopped","unauthorized","disconnected"].includes(state.last_status))
+    return {ok:false,reason:"connection_disconnected"};
+  if (action==="list_comments" && (params.input?.cursor ?? "") !== (state.cursor ?? ""))
+    return {ok:false,reason:"cursor_mismatch"};
+  const continuation=action==="list_comments" && state.last_status==="partial_page" && !!state.cursor;
+  if (!continuation && grant.last_read_at && grant.cadence_seconds &&
+      now.getTime()<grant.last_read_at.getTime()+grant.cadence_seconds*1000) return {ok:false,reason:"too_soon"};
   const updated = await tx.query<ResourceSyncGrantRow>(
     `UPDATE monitor_resource_sync_grants
-        SET used_reads = used_reads + 1
+        SET used_reads = used_reads + 1,last_read_at=$5
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4
       RETURNING *`,
-    [scope.organizationId, scope.projectId, scope.userId, grant.id],
+    [scope.organizationId, scope.projectId, scope.userId, grant.id, now],
   );
 
   return { ok: true, grant: updated.rows[0]! };
@@ -346,6 +378,12 @@ export async function syncSingleItemPage(
     return { ok: false, status: "unauthorized", reason: "account_mismatch" };
   }
 
+  if (!await stillAuthorized(tx,scope,grant,now)) return {ok:false,status:"stopped",reason:"authorization_changed"};
+  const state = (await tx.query<ItemSyncStateRow>(`SELECT * FROM monitor_item_sync_state
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND grant_id=$4 FOR UPDATE`,
+    [scope.organizationId,scope.projectId,scope.userId,grant.id])).rows[0];
+  if (!state || ["stopped","unauthorized","disconnected"].includes(state.last_status) ||
+      (state.last_checked_at && state.last_checked_at > now)) return {ok:false,status:"stopped",reason:"stale_page"};
   let insertedCount = 0;
   for (const record of params.records) {
     const insertResult = await tx.query<{ id: string }>(
@@ -377,6 +415,10 @@ export async function syncSingleItemPage(
       ],
     );
     if (insertResult.rowCount && insertResult.rowCount > 0) {
+      const id=insertResult.rows[0]!.id;
+      await ingestInboxItem(tx,scope,{sourceKind:"item_sync",accountRef:grant.account_ref,
+        externalId:id,rawRef:id,senderId:record.authorRef??"",senderName:record.authorName??"",
+        sourceAt:record.sourceAt??null});
       insertedCount += 1;
     }
   }
@@ -393,7 +435,7 @@ export async function syncSingleItemPage(
       ? new Date(now.getTime() + grant.cadence_seconds * 1000)
       : null;
   const baselineAt = params.baselineAt != null ? toDate(params.baselineAt) : null;
-  const updateCursor = params.nextCursor !== undefined;
+  const updateCursor = !params.interrupted && params.nextCursor !== undefined;
 
   const stateResult = await tx.query<ItemSyncStateRow>(
     `UPDATE monitor_item_sync_state
@@ -548,6 +590,7 @@ export async function readActiveItemRecords(
   tx: StoreTransaction,
   scope: StoreScope,
   grantId: string,
+  now=new Date(),
 ): Promise<{
   grant: ResourceSyncGrantRow | null;
   records: ItemRecordRow[];
@@ -563,13 +606,18 @@ export async function readActiveItemRecords(
     return { grant: null, records: [], externalStatusOnly: true };
   }
 
+  if (grant.revoked_at || !(grant.expires_at>now) || !await stillAuthorized(tx,scope,grant,now) ||
+      !(await tx.query(`SELECT 1 FROM monitor_item_sync_state WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND grant_id=$4 AND last_status NOT IN ('stopped','unauthorized','disconnected')`,
+        [scope.organizationId,scope.projectId,scope.userId,grantId])).rowCount)
+    return {grant,records:[],externalStatusOnly:true};
   const recordsResult = await tx.query<ItemRecordRow>(
     `SELECT * FROM monitor_item_records
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
-        AND account_ref = $4 AND resource_id = $5
+        AND account_ref = $4 AND resource_id = $5 AND grant_id=$6
         AND quarantined = false
       ORDER BY source_at ASC NULLS LAST, observed_at ASC, id ASC`,
-    [scope.organizationId, scope.projectId, scope.userId, grant.account_ref, grant.resource_id],
+    [scope.organizationId, scope.projectId, scope.userId, grant.account_ref, grant.resource_id, grantId],
   );
 
   return {

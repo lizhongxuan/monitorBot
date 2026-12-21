@@ -135,6 +135,10 @@ function createInMemoryImpactTx(rows: ImpactLinkRow[], scope: StoreScope): Store
         if (!row) return { rows: [], rowCount: 0 } as unknown as QueryResult<Row>;
         row.status = "draft_ready";
         row.note = note;
+        if (values.length === 7) {
+          row.fact_version=Number(values[5]);
+          row.fact_value=JSON.parse(String(values[6]));
+        }
         row.updated_at = new Date();
         return { rows: [{ ...row } as unknown as Row], rowCount: 1 } as QueryResult<Row>;
       }
@@ -145,6 +149,10 @@ function createInMemoryImpactTx(rows: ImpactLinkRow[], scope: StoreScope): Store
         if (!row) return { rows: [], rowCount: 0 } as unknown as QueryResult<Row>;
         row.status = "needs_recheck";
         row.note = note;
+        if (values.length === 7) {
+          row.fact_version=Number(values[5]);
+          row.fact_value=JSON.parse(String(values[6]));
+        }
         row.updated_at = new Date();
         return { rows: [{ ...row } as unknown as Row], rowCount: 1 } as QueryResult<Row>;
       }
@@ -303,6 +311,12 @@ async function runScenario3D(
     factVersion: 1,
   });
 
+  for (const version of [2,1]) {
+    const stale=await propagateFactChange(txA,userA,{eventKey:eventA,factKey:"headcount",newVersion:version,newValue:version===1 ? 20:24});
+    expect(stale.updatedCopies).toHaveLength(0);
+    expect(stale.quoteDrafts).toHaveLength(0);
+    expect(stale.recheckTargets).toHaveLength(0);
+  }
   // 6. Event B (same name, different event_key) is completely untouched
   const eventBLinks = await listImpactLinks(txA, userA, { eventKey: eventB });
   expect(eventBLinks).toHaveLength(2);

@@ -330,6 +330,7 @@ export async function flushChannelSends(database: MonitorDatabase, scope: StoreS
           AND c.status='ACTIVE' AND c.active_since=s.activated_at AND c.manifest_hash=s.target_hash AND s.next_attempt_at>now()`,
         [...owner(tx), p.id, claim]);
       if (!current.rowCount) return false;
+      if (!urgent && (await isBlockedByConstraint(tx,scope,{kind:"no_remind",subject:p.ref,topic:p.title})).blocked) return false;
       return p.tier !== "decision" || !!(await tx.query(`SELECT 1 FROM (${toldRows("'-infinity'::timestamptz")}) t
         WHERE t.ref=$4 AND tier='decision'`, [...owner(tx), p.ref])).rowCount;
     });
@@ -386,14 +387,14 @@ export async function inspectChannelSendReceipt(
   }
 
   return db.transaction(scope, async tx => {
-    if (lookup?.status === "delivered") {
+    if (lookup?.status === "delivered" && (!row.provider_ref || !lookup.providerRef || row.provider_ref===lookup.providerRef)) {
       const confirmed = (await tx.query<{ outcome: string; receipt_checked_at: Date }>(
         `UPDATE monitor_channel_sends
             SET outcome='SENT', sent_at=coalesce(sent_at, clock_timestamp()), receipt_checked_at=clock_timestamp(),
                 uncertain=false, provider_ref=coalesce($5, provider_ref), detail=$6
-          WHERE ${scoped} AND id=$4 AND outcome='UNKNOWN'
+          WHERE ${scoped} AND id=$4 AND outcome='UNKNOWN' AND provider_ref IS NOT DISTINCT FROM $7
           RETURNING outcome, receipt_checked_at`,
-        [...owner(tx), row.id, lookup.providerRef?.slice(0, 240) ?? null, lookup.detail?.slice(0, 300) ?? null],
+        [...owner(tx), row.id, lookup.providerRef?.slice(0, 240) ?? null, lookup.detail?.slice(0, 300) ?? null,row.provider_ref],
       )).rows[0];
       if (confirmed) {
         await appendAudit(tx, {

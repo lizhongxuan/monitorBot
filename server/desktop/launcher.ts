@@ -364,7 +364,11 @@ function stopChild(child: ChildProcess, ms = 15_000): Promise<void> {
 
 // --- commands --------------------------------------------------------------
 
-export async function start(env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function start(env: NodeJS.ProcessEnv = process.env, desktop?: {
+  open: typeof openBrowser;
+  signal: AbortSignal;
+}): Promise<number> {
+  const show = desktop?.open ?? openBrowser;
   // A blocked browser port is refused before loadConfig writes anything (the kept session secret), so a refusal
   // leaves MONITOR_HOME untouched.
   const rawPort = Number(env.PORT ?? "4170");
@@ -396,7 +400,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
   };
   // A second launch: open the workbench with a new launch link, even under the LaunchAgent (MONITOR_OPEN_BROWSER=0).
   // Installed before the lock is visible: SIGUSR1 with no handler would end this process.
-  const onReopen = () => { void freshLink().then(link => openBrowser(link ?? url, env, true)); };
+  const onReopen = () => { void freshLink().then(link => show(link ?? url, env, true)); };
   process.on("SIGUSR1", onReopen);
   const lock = await acquireLock(paths.lock, info);
   if (!lock.ok) {
@@ -406,12 +410,13 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     // browser (SIGUSR1); the plain address is the fallback (it can view, not confirm).
     log(`MonitorBot 已在运行（pid ${lock.holder.pid}），打开工作台。`);
     // Only a holder that is really a launcher gets the signal (never pid 0, which is the whole process group: retest G2 P2).
-    if (!alive(lock.holder.pid, lock.holder.cmd)) { await openBrowser(lock.holder.url ?? url, env); return EXIT.OK; }
-    try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await openBrowser(lock.holder.url ?? url, env); }
+    if (!alive(lock.holder.pid, lock.holder.cmd)) { await show(lock.holder.url ?? url, env); return EXIT.OK; }
+    try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await show(lock.holder.url ?? url, env); }
     return EXIT.OK;
   }
-  let stopping = false;
+  let stopping = desktop?.signal.aborted ?? false;
   const onSignal = () => { stopping = true; };
+  desktop?.signal.addEventListener("abort", onSignal);
   process.once("SIGTERM", onSignal);
   process.once("SIGINT", onSignal);
   try {
@@ -428,7 +433,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     await waitPortFree(config.host, config.port);
     if (stopping) return EXIT.OK;
     // R6 P1-12: the server keeps the browser session under MONITOR_HOME, so a restart does not leave open pages view-only.
-    const childEnv = { ...env, MONITOR_HOME: paths.home };
+    const childEnv: NodeJS.ProcessEnv = { ...env, MONITOR_HOME: paths.home };
+    // Only the launcher runs migrations. Never give its owner credentials to the API or worker.
+    delete childEnv.MONITOR_MIGRATION_DATABASE_URL;
+    delete childEnv.MONITOR_APP_DB_PASSWORD;
     children.push(startChild("server", paths.logs, childEnv, link => { printedLink = link; }), startChild("worker", paths.logs, childEnv));
     await updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! });
     await waitReady(new URL("/readyz", url).href, children);
@@ -441,7 +449,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     const launchLink = config.personal ? await freshLink() : undefined;
     if (config.personal && !launchLink) log("没有拿到本机链接：页面可以查看，但不能确认或修改。请重新运行启动器。");
     if (stopping) return EXIT.OK; // retest G2 P2: a stop during start-up does not go on to open the browser
-    await openBrowser(launchLink ?? url, env);
+    await show(launchLink ?? url, env);
     // Supervise: a quit signal stops cleanly (exit 0). Tool final audit P2-13: a child that dies is started again
     // here (it said "整体重启" and then only a LaunchAgent restarted anything; started by hand, MonitorBot stayed down).
     // Past CHILD_RESTARTS within CHILD_RESTART_WINDOW_MS the launcher exits 1: the LaunchAgent starts everything again,
@@ -492,6 +500,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     stopping = true;
     await Promise.all(children.map(c => stopChild(c)));
     await releaseLock(paths.lock);
+    desktop?.signal.removeEventListener("abort", onSignal);
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
     process.off("SIGUSR1", onReopen);

@@ -53,7 +53,12 @@ export async function dailyControls(ctx,mode) {
         assert.equal(entry.at,at);
         assert.equal(entry.paused,status==="PAUSED");
       }
-      const jobs=await sql(`SELECT payload FROM jobs WHERE aggregate_id=$1 AND kind='task.watch' AND status IN ('QUEUED','RUNNING')`,[id]);
+      const jobs=await sql(`SELECT id,available_at,payload FROM jobs WHERE aggregate_id=$1 AND kind='task.watch' AND status IN ('QUEUED','RUNNING')`,[id]);
+      const [commitment]=await sql("SELECT * FROM monitor_task_commitments WHERE task_id=$1 AND step_key='watch'",[id]);
+      assert.equal(commitment.status,status==="DONE"?"waiting_evidence":status==="PAUSED"?"paused":"stopped");
+      assert.equal(commitment.schedule_verified,status==="DONE");
+      assert.equal(commitment.waiting_for,jobs[0]?.id ?? null);
+      assert.deepEqual(commitment.next_check_at,jobs[0]?.available_at ?? null);
       if (status==="DONE") {
         assert.equal(clock(Date.parse(nextAt)),at);
         assert.ok(Date.parse(nextAt)>Date.now());
@@ -64,6 +69,38 @@ export async function dailyControls(ctx,mode) {
         assert.equal(jobs.length,0);
       }
     }
+  }
+  if (mode==="--paired-reminders") {
+    const due=Math.ceil((Date.now()+120000)/60000)*60000;
+    const first=clock(due), later=clock(due+60000);
+    const a=await step("每天北京时间 "+first+" 提醒我给阳台的花浇水。","work");
+    const b=await step("再单独安排一条，每天北京时间 "+first+" 提醒我做肩颈拉伸。","work");
+    assert.notEqual(a,b);
+    await verify([[a,"DONE",first],[b,"DONE",first]]);
+    await step("只把浇花提醒改到每天北京时间 "+later+"，拉伸的保持不变。","reschedule",a);
+    await verify([[a,"DONE",later],[b,"DONE",first]]);
+    console.log("moved",first,later);
+    await ctx.restartWorker();
+    assert.ok(Date.now()<due);
+    const receipts=()=>sql("SELECT task_id,body,created_at FROM monitor_reminders WHERE dedupe_key LIKE 'digest:brief:%' ORDER BY created_at");
+    for(const [id,when,count] of [[b,due,1],[a,due+60000,2]]) {
+      const rows=await until("on time reminder",async()=>{
+        const result=await receipts();
+        return result.length>=count && result;
+      },{timeout:195000,every:500});
+      assert.equal(rows.length,count);
+      const seen=rows.at(-1);
+      assert.equal(seen.task_id,id);
+      assert.equal(seen.body,original.get(id).reminder);
+      assert.ok(+seen.created_at>=when && +seen.created_at<when+60000);
+      await page.reload();
+      await page.getByText(seen.body,{exact:true}).first().waitFor({timeout:15000});
+      console.log("verified",clock(when),count);
+    }
+    await verify([[a,"DONE",later],[b,"DONE",first]]);
+    assert.equal((await receipts()).length,2);
+    console.log("PASS paired reminders, original slot quiet for the moved reminder and new slot delivered");
+    return;
   }
   if (mode==="--monitors") {
     const id=await step("每天早上9点都给我看下最近personal agent相关的新闻","work");

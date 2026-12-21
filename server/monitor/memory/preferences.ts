@@ -1,3 +1,4 @@
+import { isBlockedByConstraint } from "../owner-constraints.ts";
 import { randomUUID } from "node:crypto";
 import { SECRET } from "../../routes/monitor/shared.ts";
 import { appendAudit } from "../store/repositories.ts";
@@ -213,9 +214,10 @@ export async function listPreferences(tx: StoreTransaction): Promise<{ items: Pr
  */
 export async function preferencesFor(tx: StoreTransaction, project = ""): Promise<PreferenceView[]> {
   // Focus items keep their creation order. Sort at PostgreSQL precision before Date drops microseconds.
-  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND p.status='active' AND subject_project IN ('',$4)
+  const rows = await tx.query<Row>(`SELECT * FROM monitor_preferences p WHERE ${scoped} AND p.status='active' AND p.confirmed AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp())
+      AND subject_project IN ('',$4)
       AND NOT (p.subject_project='' AND $4<>'' AND EXISTS (SELECT 1 FROM monitor_preferences o WHERE o.organization_id=p.organization_id
-        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic AND o.status='active'))
+        AND o.project_id=p.project_id AND o.user_id=p.user_id AND o.subject_project=$4 AND o.topic=p.topic AND o.status='active' AND o.confirmed AND (o.expires_at IS NULL OR o.expires_at>clock_timestamp())))
     ORDER BY subject_project DESC, CASE WHEN kind='focus' THEN created_at END, topic, id LIMIT 200`, [...owner(tx), project]);
   return rows.rows.map(view);
 }
@@ -233,12 +235,14 @@ export interface Fields {
 export async function writeItem(tx: StoreTransaction, f: Fields): Promise<{ row: Row; created: boolean; before?: string }> {
   // A name comes as the name itself (王总, not 主人叫王总): remember trims the planner's, the page reads its sentence.
   const project = f.kind === "name" ? "" : f.project;
+  if ((await isBlockedByConstraint(tx, tx.scope,{kind:"no_store_category",project,topic:f.topic,subject:f.kind})).blocked)
+    fail(409,"这类信息已被限制保存，原有记录没有改动。");
   const old = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='active' AND
       ${f.kind === "name" ? "kind='name'" : "subject_project=$4 AND topic=$5"} FOR UPDATE`,
     f.kind === "name" ? owner(tx) : [...owner(tx), project, f.topic])).rows[0];
   const where = [f.quote ?? null, f.chatId ?? null, f.turnId ?? null];
   if (old) {
-    const row = (await tx.query<Row>(`UPDATE monitor_preferences SET value=$5,quote=$6,chat_id=$7,turn_id=$8,source=$9,use=$10,sensitive=$11,
+    const row = (await tx.query<Row>(`UPDATE monitor_preferences SET version=version+1,value=$5,quote=$6,chat_id=$7,turn_id=$8,source=$9,use=$10,sensitive=$11,
         kind=CASE WHEN kind='name' THEN 'name' ELSE $12 END,updated_at=clock_timestamp(),
         previous_value=CASE WHEN value IS DISTINCT FROM $5 THEN value ELSE previous_value END,
         previous_quote=CASE WHEN value IS DISTINCT FROM $5 THEN quote ELSE previous_quote END
@@ -250,7 +254,7 @@ export async function writeItem(tx: StoreTransaction, f: Fields): Promise<{ row:
     `INSERT INTO monitor_preferences AS p (organization_id,project_id,user_id,id,subject_project,topic,value,source,kind,use,sensitive,quote,chat_id,turn_id)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      ON CONFLICT (organization_id,project_id,user_id,subject_project,topic) WHERE status='active'
-     DO UPDATE SET value=EXCLUDED.value,source=EXCLUDED.source,use=EXCLUDED.use,
+     DO UPDATE SET version=p.version+1,value=EXCLUDED.value,source=EXCLUDED.source,use=EXCLUDED.use,
        kind=CASE WHEN p.kind='name' OR EXCLUDED.kind='name' THEN 'name' ELSE EXCLUDED.kind END,sensitive=EXCLUDED.sensitive,quote=EXCLUDED.quote,
        chat_id=EXCLUDED.chat_id,turn_id=EXCLUDED.turn_id,updated_at=clock_timestamp(),
        previous_value=CASE WHEN p.value IS DISTINCT FROM EXCLUDED.value THEN p.value ELSE p.previous_value END,
@@ -286,6 +290,8 @@ export async function updatePreference(tx: StoreTransaction, id: string, patch: 
   const use = patch.use === undefined ? current.use : useIn(patch.use) ?? fail(400, "适用范围无效。");
   const why = refusalOf(topic, value, "", true);
   if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
+  if ((await isBlockedByConstraint(tx,tx.scope,{kind:"no_store_category",project,topic,subject:current.kind})).blocked)
+    fail(409,"这类信息已被限制保存，原有记录没有改动。");
   const clash = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active' AND subject_project=$4 AND topic=$5 AND id<>$6`,
     [...owner(tx), project, topic, id])).rowCount;
   if (clash) fail(409, "同一项目下已有同名偏好。");
@@ -294,7 +300,7 @@ export async function updatePreference(tx: StoreTransaction, id: string, patch: 
   if (kind === "name" && current.kind !== "name" && (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active'
       AND kind='name'`, owner(tx))).rowCount) fail(409, "已经有称呼了，改称呼那一行就行。");
   // D5: keep the value before this change so "不对" can put it back. The page's edit is not the owner's said words.
-  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET topic=$5,value=$6,subject_project=$7,use=$8,kind=$9,sensitive=sensitive OR $10,updated_at=clock_timestamp(),
+  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET version=version+1,topic=$5,value=$6,subject_project=$7,use=$8,kind=$9,sensitive=sensitive OR $10,updated_at=clock_timestamp(),
       previous_value=CASE WHEN value IS DISTINCT FROM $6 THEN value ELSE previous_value END,
       previous_quote=CASE WHEN value IS DISTINCT FROM $6 THEN quote ELSE previous_quote END,
       quote=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE quote END, chat_id=CASE WHEN value IS DISTINCT FROM $6 THEN NULL ELSE chat_id END,
@@ -312,12 +318,14 @@ export async function restoreForgotten(tx: StoreTransaction, id: string): Promis
   const r = (await tx.query<Row & { expired: boolean }>(`SELECT *, forgotten_at <= clock_timestamp() - make_interval(days => $5) AS expired
     FROM monitor_preferences WHERE ${scoped} AND id=$4 AND status='forgotten' FOR UPDATE`, [...owner(tx), id, FORGET_DAYS])).rows[0]
     ?? fail(404, "没有这条忘掉的事。");
+  if ((await isBlockedByConstraint(tx,tx.scope,{kind:"no_store_category",project:r.subject_project,topic:r.topic,subject:r.kind})).blocked)
+    fail(409,"这类信息已被限制保存，没有恢复。");
   if (r.expired) fail(409, `忘掉已超过 ${FORGET_DAYS} 天，不能恢复了。`);
   const newer = (await tx.query(`SELECT 1 FROM monitor_preferences WHERE ${scoped} AND status='active' AND id<>$4
       AND (${r.kind === "name" ? "kind='name'" : "subject_project=$5 AND topic=$6"})`,
     r.kind === "name" ? [...owner(tx), id] : [...owner(tx), id, r.subject_project, r.topic])).rowCount;
   if (newer) fail(409, `「${labelOf(r)}」后来又记了新的，要换回原来的就先忘掉新的。`);
-  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET status='active',forgotten_at=NULL WHERE ${scoped} AND id=$4 RETURNING *`,
+  const row = (await tx.query<Row>(`UPDATE monitor_preferences SET status='active',forgotten_at=NULL,updated_at=clock_timestamp(),version=version+1 WHERE ${scoped} AND id=$4 RETURNING *`,
     [...owner(tx), id])).rows[0]!;
   await appendAudit(tx, { action: "memory.preference.restored", objectType: "preference", objectId: id, outcome: "SUCCEEDED", details: { kind: row.kind } });
   return row;

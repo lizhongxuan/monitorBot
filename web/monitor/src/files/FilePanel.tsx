@@ -58,6 +58,7 @@ type ListProps = Source & {
   refresh: string;
 };
 type ViewerProps = Source & {
+  name: string;
   selection: Selection;
   close: () => void;
   changed: () => void;
@@ -67,6 +68,9 @@ type ViewerProps = Source & {
 };
 type VersionSet = { items: FileVersion[]; selected: string };
 type Opened = { file: File; digest: string };
+function fileSource(f: FileVersion, name: string) {
+  return f.task ?? (f.source === "mine" ? "我添加的" : name + " 生成");
+}
 function locateParams(selection: FileSelection) {
   if ("result" in selection) {
     const url = new URL(selection.result, location.href);
@@ -162,7 +166,7 @@ export function FilePanel({ name, chat, select, refresh, query: q, clearQuery }:
             <span>
               <strong>{displayName(f)}</strong>
               <small className="fp-meta">
-                <span>{f.task ?? "我添加的"}</span> · {date(f.at)}
+                <span>{fileSource(f, name)}</span> · {date(f.at)}
                 {f.size !== undefined ? " · " + fileSize(f.size) : ""}
               </small>
               {stateText[f.state] && <small>{stateText[f.state]}</small>}
@@ -198,6 +202,7 @@ export function FilePanel({ name, chat, select, refresh, query: q, clearQuery }:
 }
 
 function Details({
+  name,
   selection,
   chat,
   select,
@@ -319,7 +324,7 @@ function Details({
   const ext = f?.name.match(/\.[^.]+$/)?.[0] ?? "";
   const title = f ? displayName(f) : selection.name;
   const meta = [
-    local ? "仅本次查看 · 尚未保存" : f ? f.task || "我添加的" : "文件预览",
+    local ? "仅本次查看 · 尚未保存" : f ? fileSource(f, name) : "文件预览",
     f && date(f.at),
     file && fileSize(file.size),
     f?.archived && "已归档",

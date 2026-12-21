@@ -1,3 +1,4 @@
+import { allowsItemRead } from "./owner-constraints.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 
 export type TriageStatus = "pending" | "archived" | "linked" | "candidate";
@@ -194,7 +195,7 @@ export async function listPendingTriage(
   const result = await tx.query<InboxItemRow>(
     `SELECT * FROM monitor_inbox_items
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
-        AND triage_status = 'pending'
+        AND triage_status = 'pending' AND ${visibleInboxSource}
       ORDER BY source_at ASC NULLS LAST, created_at ASC, id ASC
       LIMIT $4`,
     [scope.organizationId, scope.projectId, scope.userId, safeLimit],
@@ -221,7 +222,7 @@ export async function applyTriageDecision(
 
   const existingResult = await tx.query<InboxItemRow>(
     `SELECT * FROM monitor_inbox_items
-      WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4
+      WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4 AND ${visibleInboxSource}
       FOR UPDATE`,
     [scope.organizationId, scope.projectId, scope.userId, itemId],
   );
@@ -230,6 +231,7 @@ export async function applyTriageDecision(
     return { ok: false, reason: "item_not_found" };
   }
 
+  if (existing.user_corrected || existing.triage_status!=="pending") return {ok:false,reason:"item_changed"};
   if (!existing.is_owner && decision.executeDirectly) {
     return { ok: false, reason: "non_owner_cannot_execute" };
   }
@@ -240,6 +242,8 @@ export async function applyTriageDecision(
 
   const linkedTaskId = decision.status === "linked" ? (decision.linkedTaskId ?? null) : null;
   const linkedDecisionId = decision.status === "linked" ? (decision.linkedDecisionId ?? null) : null;
+  if (decision.status==="linked" && !await validInboxLink(tx,scope,linkedTaskId,linkedDecisionId))
+    return {ok:false,reason:"invalid_link"};
   const reason = decision.reason != null ? decision.reason.trim().slice(0, 300) : null;
 
   const updated = await tx.query<InboxItemRow>(
@@ -267,7 +271,7 @@ export async function applyTriageDecision(
   return {
     ok: true,
     item,
-    canExecuteDirectly: existing.is_owner && Boolean(decision.executeDirectly),
+    canExecuteDirectly: false,
     requiresOwnerDelegation: !existing.is_owner && decision.status === "candidate",
   };
 }
@@ -283,7 +287,7 @@ export async function reassignInboxItem(
 ): Promise<InboxItemRow | null> {
   const existingResult = await tx.query<InboxItemRow>(
     `SELECT * FROM monitor_inbox_items
-      WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4
+      WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4 AND ${visibleInboxSource}
       FOR UPDATE`,
     [scope.organizationId, scope.projectId, scope.userId, itemId],
   );
@@ -293,10 +297,11 @@ export async function reassignInboxItem(
   }
 
   const nextStatus: TriageStatus = update.status ?? existing.triage_status;
-  const nextTaskId =
+  const nextTaskId = nextStatus!=="linked" ? null :
     update.linkedTaskId !== undefined ? update.linkedTaskId : existing.linked_task_id;
-  const nextDecisionId =
+  const nextDecisionId = nextStatus!=="linked" ? null :
     update.linkedDecisionId !== undefined ? update.linkedDecisionId : existing.linked_decision_id;
+  if (nextStatus==="linked" && !await validInboxLink(tx,scope,nextTaskId,nextDecisionId)) return null;
   const nextReason =
     update.reason !== undefined
       ? update.reason != null
@@ -310,7 +315,7 @@ export async function reassignInboxItem(
             linked_task_id = $6,
             linked_decision_id = $7,
             model_reason = $8,
-            user_corrected = true,
+            user_corrected = ($5 <> 'pending'),
             updated_at = clock_timestamp()
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND id = $4
       RETURNING *`,
@@ -338,13 +343,17 @@ export async function todayAttention(
   now: Date | string = new Date(),
 ): Promise<TodayAttentionSummary> {
   const nowDate = toDate(now);
-  const horizonDate = new Date(nowDate.getTime() + 24 * 60 * 60 * 1000);
+  const horizonDate = new Date(nowDate);
+  horizonDate.setHours(24,0,0,0);
 
   const decisionsRes = await tx.query<AttentionDecision>(
     `SELECT id, task_id, task_revision, action, state, expires_at, created_at
        FROM monitor_confirmations
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
         AND state = 'PENDING' AND expires_at > $4
+        AND EXISTS (SELECT 1 FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
+          AND t.id=monitor_confirmations.task_id AND t.revision=monitor_confirmations.task_revision
+          AND t.status NOT IN ('CANCELLED','FAILED'))
       ORDER BY expires_at ASC, created_at ASC`,
     [scope.organizationId, scope.projectId, scope.userId, nowDate],
   );
@@ -352,25 +361,26 @@ export async function todayAttention(
     `SELECT id, chat_id, state, due_at, until_at, next_at, problem
        FROM monitor_local_cases
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
+        AND (until_at IS NULL OR until_at > $5)
         AND (
           state = 'pending'
           OR (
             state IN ('new', 'active')
             AND (
-              (due_at IS NOT NULL AND due_at <= $4)
-              OR (until_at IS NOT NULL AND until_at <= $4)
+              (due_at IS NOT NULL AND due_at < $4)
+              OR (until_at IS NOT NULL AND until_at < $4)
             )
           )
         )
       ORDER BY CASE WHEN state = 'pending' THEN 0 ELSE 1 END ASC, COALESCE(due_at, until_at, next_at) ASC NULLS LAST, id ASC`,
-    [scope.organizationId, scope.projectId, scope.userId, horizonDate],
+    [scope.organizationId, scope.projectId, scope.userId, horizonDate, nowDate],
   );
   const candidatesRes = await tx.query<AttentionCandidate>(
     `SELECT id, source_kind, account_ref, external_id, sender_id, sender_name,
             is_owner, raw_ref, raw_excerpt, model_reason, user_corrected, source_at, created_at
        FROM monitor_inbox_items
       WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
-        AND triage_status = 'candidate'
+        AND triage_status = 'candidate' AND ${visibleInboxSource}
       ORDER BY source_at DESC NULLS LAST, created_at DESC, id ASC`,
     [scope.organizationId, scope.projectId, scope.userId],
   );
@@ -389,4 +399,44 @@ export async function todayAttention(
     candidates: candidatesRes.rows,
     coverageGaps: coverageGapsRes.rows,
   };
+}
+
+// A connector excerpt is usable only while the original grant, account,
+// task revision and record are still visible. Keep a reference, not a second
+// permanent copy of the remote body in the inbox.
+export const visibleInboxSource = `(source_kind<>'item_sync' OR EXISTS(
+  SELECT FROM monitor_item_records r JOIN monitor_resource_sync_grants g
+    ON (r.organization_id,r.project_id,r.user_id,r.grant_id,r.account_ref,r.resource_id)=
+       (g.organization_id,g.project_id,g.user_id,g.id,g.account_ref,g.resource_id)
+    JOIN monitor_item_sync_state s ON (s.organization_id,s.project_id,s.user_id,s.grant_id)=
+       (g.organization_id,g.project_id,g.user_id,g.id)
+  WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.id::text=monitor_inbox_items.raw_ref
+    AND r.account_ref=monitor_inbox_items.account_ref AND NOT r.quarantined AND g.revoked_at IS NULL
+    AND g.expires_at>clock_timestamp() AND s.last_status NOT IN ('stopped','unauthorized','disconnected')
+    AND (g.task_id IS NULL OR EXISTS(SELECT FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2
+      AND t.user_id=$3 AND t.id=g.task_id AND t.revision=g.task_revision AND t.status IN ('QUEUED','RUNNING','NEEDS_CONFIRM')))))`;
+
+export async function inboxOriginal(tx:StoreTransaction,id:string) {
+  const {organizationId,projectId,userId}=tx.scope;
+  const row=(await tx.query<InboxItemRow & {original:string;task_ref:string|null;resource_id:string;app_slug:string}>(`SELECT monitor_inbox_items.*,
+    coalesce(r.body,raw_excerpt) AS original, r.task_ref,r.resource_id,r.app_slug FROM monitor_inbox_items
+    LEFT JOIN LATERAL (SELECT rec.body,g.task_id AS task_ref,g.resource_id,g.app_slug FROM monitor_item_records rec
+      JOIN monitor_resource_sync_grants g ON rec.grant_id=g.id AND g.organization_id=$1 AND g.project_id=$2 AND g.user_id=$3
+      WHERE source_kind='item_sync' AND rec.organization_id=$1 AND rec.project_id=$2 AND rec.user_id=$3
+        AND rec.id::text=raw_ref) r ON true
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND ${visibleInboxSource}`,
+    [organizationId,projectId,userId,id])).rows[0];
+  if (!row) return;
+  const {resource_id,app_slug,...item}=row;
+  if (item.source_kind==="item_sync" && !await allowsItemRead(tx,tx.scope,{resource_id,app_slug,task_id:item.task_ref})) return;
+  return item;
+}
+
+async function validInboxLink(tx:StoreTransaction,scope:StoreScope,task:string|null,decision:string|null) {
+  if (!task && !decision) return false;
+  return !!(await tx.query(`SELECT 1 FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3
+      AND ($4::uuid IS NULL OR t.id=$4) AND ($5::uuid IS NULL OR EXISTS (SELECT FROM monitor_confirmations c
+        WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$5
+          AND c.task_id=t.id AND c.task_revision=t.revision))`,
+    [scope.organizationId,scope.projectId,scope.userId,task,decision])).rowCount;
 }

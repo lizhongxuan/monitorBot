@@ -1,3 +1,4 @@
+import { isBlockedByConstraint } from "./owner-constraints.ts";
 // OPT-17: Structured defect recording and fixed-input candidate improvement evaluation.
 // Strictly scoped by member-level RLS (organization_id, project_id, user_id).
 // - Repeated system omissions are recorded directly as `system_omission` defects, never disguised as user preferences.
@@ -72,7 +73,7 @@ export interface WorkaroundResult {
   recorded: boolean;
   record: DefectRecord | null;
   canSuggest: boolean;
-  reason?: "learning_disabled";
+  reason?: "learning_disabled"|"storage_restricted";
 }
 
 export interface EvalArmOutcome {
@@ -223,6 +224,9 @@ export async function recordUserWorkaround(
   }
   const defectKey = assertDefectKey(input.defectKey);
   const scopeRef = normalizeScopeRef(input.scopeRef);
+  const subject={project:scopeRef||scope.projectId,topic:defectKey,subject:"user_workaround"};
+  if ((await isBlockedByConstraint(tx,scope,{kind:"no_store_category",...subject})).blocked)
+    return { recorded:false,record:null,canSuggest:false,reason:"storage_restricted" };
   const id = randomUUID();
 
   // On conflict, NEVER change `status` — declined/disabled/suggested records stay permanently non-resurrected.
@@ -253,7 +257,8 @@ export async function recordUserWorkaround(
   return {
     recorded: true,
     record,
-    canSuggest: canSuggestImprovement(record, input.learningEnabled),
+    canSuggest: canSuggestImprovement(record, input.learningEnabled) &&
+      !(await isBlockedByConstraint(tx,scope,{kind:"no_suggest",...subject,deliverSuggestion:true,consumeException:false})).blocked,
   };
 }
 
@@ -262,6 +267,15 @@ export async function markDefectSuggested(
   scope: StoreScope,
   defectId: string,
 ): Promise<DefectRecord | null> {
+  // Only the transaction publishing an eligible suggestion may consume a
+  // single exception. A preview, failed save or repeated request never does.
+  const [item]=(await tx.query<Pick<DefectRecordRow,"defect_key"|"scope_ref">>(`
+    SELECT defect_key,scope_ref FROM monitor_defect_records
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='open'
+      AND category='user_workaround' AND occurrences>=2 FOR UPDATE`,
+    [scope.organizationId,scope.projectId,scope.userId,defectId])).rows;
+  if (!item || (await isBlockedByConstraint(tx,scope,{kind:"no_suggest",deliverSuggestion:true,
+    project:item.scope_ref||scope.projectId,topic:item.defect_key,subject:"user_workaround"})).blocked) return null;
   const { rows } = await tx.query<DefectRecordRow>(
     `UPDATE monitor_defect_records
      SET status = 'suggested',
@@ -270,7 +284,7 @@ export async function markDefectSuggested(
        AND project_id = $2
        AND user_id = $3
        AND id = $4
-       AND status = 'open'
+       AND status = 'open' AND category='user_workaround' AND occurrences>=2
      RETURNING *`,
     [scope.organizationId, scope.projectId, scope.userId, defectId],
   );
@@ -341,7 +355,10 @@ export async function evaluateCandidateImprovement(
     throw new Error("Invalid candidateRef: expected 1..200 characters");
   }
   const modelId = input.modelId.trim();
-  const budgetCap = Math.max(0, Math.floor(input.budgetCap));
+  if (!modelId || !Number.isSafeInteger(input.budgetCap) || input.budgetCap < 0)
+    throw new Error("Invalid evaluation configuration");
+  const budgetCap = input.budgetCap;
+  const caseIds=new Set<string>();
 
   const byKind: ImprovementEvalSummary["byKind"] = {
     failure: { total: 0, currentPassed: 0, checklistPassed: 0, candidatePassed: 0 },
@@ -358,6 +375,11 @@ export async function evaluateCandidateImprovement(
   const regressions: string[] = [];
 
   for (const c of input.cases) {
+    if (!Object.hasOwn(byKind,c.kind) || !c.id?.trim() || caseIds.has(c.id.trim())) throw new Error("Invalid or duplicate evaluation case");
+    caseIds.add(c.id.trim());
+    for (const arm of [c.current,c.simpleChecklist,c.candidate,...(c.swapped ? [c.swapped.current,c.swapped.simpleChecklist,c.swapped.candidate] : [])])
+      if (typeof arm?.passed!=="boolean" || !Number.isFinite(arm.cost ?? 0) || (arm.cost ?? 0)<0)
+        throw new Error("Invalid evaluation outcome");
     const bucket = byKind[c.kind];
     bucket.total += 1;
 
@@ -365,7 +387,7 @@ export async function evaluateCandidateImprovement(
     const chk = stablePass(c.simpleChecklist, c.swapped?.simpleChecklist);
     const cand = stablePass(c.candidate, c.swapped?.candidate);
 
-    if (cand.disagreed) blindDisagreements.push(c.id);
+    if (cand.disagreed || chk.disagreed || cur.disagreed) blindDisagreements.push(c.id);
 
     if (cur.passed) {
       arms.current.passed += 1;
@@ -416,6 +438,12 @@ export async function evaluateCandidateImprovement(
   } else if (blindDisagreements.length > 0) {
     verdict = "inconclusive";
     reason = `盲评换序后出现分歧：${blindDisagreements.join(", ")}`;
+  } else if (Object.values(byKind).some(bucket=>!bucket.total)) {
+    verdict="inconclusive";
+    reason="缺少失败、已正确、反例或未见样本";
+  } else if (budgetCap>0 && (arms.current.cost>budgetCap || arms.simpleChecklist.cost>budgetCap)) {
+    verdict="inconclusive";
+    reason="对照方案超出相同预算";
   } else if (byKind.failure.total > 0 && byKind.failure.candidatePassed <= byKind.failure.currentPassed) {
     verdict = "inconclusive";
     reason = "候选方案未在目标失败用例上优于当前方案";
@@ -458,18 +486,18 @@ export async function evaluateCandidateImprovement(
 
   let autoDisabled = false;
   if (verdict === "regressed") {
-    autoDisabled = true;
     if (input.defectId) {
-      await tx.query(
+      const disabled=await tx.query(
         `UPDATE monitor_defect_records
          SET status = 'disabled',
              updated_at = clock_timestamp()
          WHERE organization_id = $1
            AND project_id = $2
            AND user_id = $3
-           AND id = $4`,
+           AND id = $4 AND status NOT IN ('declined','disabled') RETURNING id`,
         [scope.organizationId, scope.projectId, scope.userId, input.defectId],
       );
+      autoDisabled=disabled.rowCount===1;
     }
   }
 

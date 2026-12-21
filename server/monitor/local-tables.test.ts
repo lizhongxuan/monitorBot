@@ -28,6 +28,16 @@ const expected = [
 ];
 
 describe("local table merge and acceptance", () => {
+  it("recalculates from original rows when the owner switches to the earliest time",async()=>{
+    const earliest={...rule,earliest:true as const};
+    const first=await mergeLocalTables(files,earliest);
+    const last=await mergeLocalTables(files,rule);
+    expect(unpack(first.bytes)).toContainEqual(["007","11:00","09:00","甲.csv","1","合并结果",""]);
+    expect((await verifyLocalTables(files,earliest,first.bytes)).counts).toEqual(counts);
+    await expect(verifyLocalTables(files,earliest,last.bytes)).rejects.toThrow();
+    await expect(verifyLocalTables(files,rule,first.bytes)).rejects.toThrow();
+  });
+
   it("preserves text IDs, records every source row and rechecks a source-first revision", async () => {
     const originals = files.map((f) => Buffer.from(f.bytes));
     expect(await localTableHeaders(files)).toEqual([header, header]);
@@ -111,6 +121,31 @@ describe("local table merge and acceptance", () => {
     await expect(
       verifyLocalTables(sources, rule, Buffer.from(Papa.unparse(unpack(bytes).filter((r) => r[2] !== "旧")))),
     ).rejects.toThrow();
+  });
+
+  it("十店复验保留三组缺少更新时间和一组并列冲突，逐行可追溯",async()=>{
+    const sources=Array.from({length:10},(_,i)=>file("店"+i+".csv",[
+      "客户编号,更新时间,备注",
+      (i===0?"007":i===1?"7":"店"+i)+",11:00,正式",
+      ...(i===0?["A,,甲","B,12:00,乙","C,,丙","D,12:00,红","D,11:00,旧"]:[]),
+      ...(i===9?["A,13:00,新","B,,丁","C,13:00,新","D,12:00,蓝","007,13:00,替换"]:[]),
+    ].join("\n")));
+    const first={...rule,sourceFirst:true};
+    const {bytes}=await mergeLocalTables(sources,first);
+    const result=await verifyLocalTables(sources,first,bytes);
+    expect(result.counts).toEqual({inputRows:20,keptRows:10,reviewRows:9,reviewGroups:4,droppedRows:1});
+    expect(result.evidence).toHaveLength(20);
+    expect(result.evidence.filter(e=>e.decision==="review")).toHaveLength(9);
+    const [head,...rows]=unpack(bytes);
+    expect(head![0]).toBe("来源");
+    for (const key of ["A","B","C","D"]) {
+      const selected=rows.filter(r=>r[1]===key);
+      expect(selected).toHaveLength(key==="D" ? 3 : 2);
+      expect(selected.every(r=>r[5]==="需要核对")).toBe(true);
+    }
+    expect(rows.find(r=>r[1]==="007")?.[3]).toBe("替换");
+    expect(rows.find(r=>r[1]==="7")?.[3]).toBe("正式");
+    await expect(verifyLocalTables(sources,first,Buffer.from(bytes.toString().replace(",007,",",7,")))).rejects.toThrow();
   });
 
   it("compares absolute instants and declines mixed calendar/clock values", async () => {

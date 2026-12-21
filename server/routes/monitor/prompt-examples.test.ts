@@ -1,3 +1,4 @@
+import { advisorPrompt, advisorExample } from "../../monitor/advisor-session.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -16,7 +17,7 @@ import { ensureMainSession } from "../../monitor/tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { isOff, turnOff } from "../../monitor/tool-prefs.ts";
 import { applyOwnerConstraintChoice } from "./chat.ts";
-import { ROUTE_CONSTRAIN, ROUTE_REMEMBER } from "./concurrent-messages.ts";
+import { ROUTE_CONSTRAIN, ROUTE_READ_ONLY, ROUTE_REMEMBER } from "./concurrent-messages.ts";
 import { localGuide, parseLocal } from "./local-intent.ts";
 import { activeTargets, beginRouting, finishRouting } from "./review-fixture.ts";
 import { readChoice, type Choice } from "./turn-decision.ts";
@@ -43,6 +44,14 @@ function extractActionExamples(instructions: string): string[] {
 }
 
 describe("Prompt examples parity with real protocol parsers", () => {
+  it("accepts both advisor examples and rejects conflicting budgets", () => {
+    expect(extractActionExamples(ROUTE_READ_ONLY).map(raw=>readChoice(raw)?.action)).toEqual(["attention","dev_advice"]);
+    expect(extractActionExamples(advisorPrompt("只读")).map(raw=>readChoice(raw)?.action)).toEqual(["answer","ask"]);
+    const conflict=structuredClone(advisorExample);
+    Object.assign(conflict.report.alternatives[1]!,{timeBudget:"3天"});
+    expect(readChoice(JSON.stringify(conflict))).toBeUndefined();
+  });
+
   it("ROUTE_REMEMBER examples all pass readChoice() and cover explicitKeep: true", () => {
     const examples = extractActionExamples(ROUTE_REMEMBER);
     expect(examples.length).toBeGreaterThanOrEqual(2);
@@ -89,6 +98,14 @@ describe("Prompt examples parity with real protocol parsers", () => {
       }
     }
     expect(sawCollectMerge).toBe(true);
+  });
+
+  it("收表记录只允许选择本轮的材料编号与名单序号，不接受路径或任务号",()=>{
+    const raw=extractActionExamples(localGuide).find(s=>JSON.parse(s).action==="collection_history")!;
+    const request=JSON.parse(raw);
+    expect(readChoice(raw)).toEqual({action:"collection_history",target:1,member:1});
+    for (const invalid of [{target:0},{target:5},{member:0},{member:33},{member:"1"},{caseId:"other"},{folder:"/"}])
+      expect(readChoice(JSON.stringify({...request,...invalid}))).toBeUndefined();
   });
 
   it("applyOwnerConstraintChoice never claims '已记住' when DB persistence fails", async () => {
@@ -180,6 +197,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("OPT-01 live routing 
         )
       ).rows[0]!,
     );
+
+  it("retries a malformed read-only report on the same expert version, then requires review",async()=>{
+    const id=await say("请开发专家比较三种方案，只给建议。");
+    await tx(t=>finishRouting(t,actor,origin,id,{action:"dev_advice"},false));
+    expect((await turn(id)).routing).toMatchObject({state:"start",advisor:{version:1}});
+    const thread=randomUUID();
+    await tx(async t=>{
+      await t.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",
+        [id,{state:"watch",thread}]);
+      await finishRouting(t,actor,origin,id,undefined,false,undefined,JSON.stringify(advisorExample)+"}",thread);
+    });
+    expect((await turn(id)).routing).toMatchObject({state:"start",advisor:{version:1},formatRetry:expect.any(String)});
+    const answer=readChoice(JSON.stringify(advisorExample));
+    await tx(t=>finishRouting(t,actor,origin,id,answer,false));
+    expect((await turn(id)).routing).toMatchObject({action:"answer",advisorVersion:1,report:expect.any(Object)});
+  });
 
   it("persists constrain and grants allow_once end-to-end even when user_profile_write is OFF", async () => {
     // Turn off ordinary preference learning (user_profile_write).

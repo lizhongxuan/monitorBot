@@ -69,31 +69,39 @@ export function assessCapabilityReadiness(matching: Record<string, unknown>[], r
   return { capability: null, blocker, matching };
 }
 
-export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], request?:Record<string,unknown>): { reason: string; recommendation: string } {
+// The receipt reports the outcome of this check. Keep connector diagnostics
+// and field names on the problem record, out of the conversation.
+export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], request?:Record<string,unknown>) {
   const repo = headTarget(request?.objectType, record(request?.scope));
   if (repo) return {
+    receipt: "监控尚未启用。请先确认仓库的只读接入。",
     reason: `还没有可读取 ${repo} ${branchLabel(record(request?.scope).branch)}最新提交的 GitHub 数据源。`,
     recommendation: "请确认只读接入并完成试读，再审核采集方式和提醒规则。",
   };
   if (releaseStories(request) && (blocker === "MISSING_FIELDS" || blocker === "MISSING_SOURCE")) {
     return {
+      receipt: blocker === "MISSING_SOURCE" ? "监控尚未启用。请接入包含关联用户故事和完成状态的发版清单，再复检。"
+        : "监控尚未启用。现有来源无法完整提供发版、用户故事和完成状态，请补齐后复检。",
       reason: blocker === "MISSING_SOURCE" ? "没有可用的数据源核对发版记录、关联的用户故事及完成状态。" : "现有来源无法完整提供发版编号、关联用户故事编号和完成状态。",
       recommendation: "请接入每次发版的完整故事清单，逐条提供 releaseId、storyId 和布尔值 completed，再复检。",
     };
   }
   if (blocker === "CONNECTOR_PARAMETERS_REQUIRED") {
     return {
+      receipt: "监控尚未启用。请补齐数据源的连接设置，再复检。",
       reason: "已登记的数据源连接器参数合同无效或含有未提供的必填参数，不能按默认值判定可用。",
       recommendation: "请补齐并校验连接器参数合同，再按原范围复检。",
     };
   }
   if (blocker === "ADAPTER_UNAVAILABLE") {
     return {
+      receipt: "监控尚未启用。当前无法读取这个数据源，请检查接入方式后复检。",
       reason: "已登记的数据源当前没有可用的读取适配器；本机只支持 fixture:// 合成来源、local-file:// 本机文件和 local-git:// 本机仓库。",
       recommendation: "配置并验证该连接器的读取适配器和受限参数，再按原范围复检。",
     };
   }
   return {
+    receipt: "暂时读不到所需的记录，监控还没开始。",
     reason: "能力目录中没有与需求对象和范围匹配的已启用数据源。",
     recommendation: "请登记并验证最小范围的数据源或样本能力，再按原范围复检。",
   };

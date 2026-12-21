@@ -10,7 +10,7 @@ import { readQuestionCard } from "../ledger/question-card.ts";
 import { maskToolText } from "../../routes/monitor/shared.ts";
 import { editTaskCard, taskCard, taskCards } from "../ledger/task-cards.ts";
 import { recordSources } from "../provenance.ts";
-import { ensureTaskGrant, listGrants, taskGrants, queryRefusal, revokeGrant } from "../authorization.ts";
+import { ensureTaskGrant, listGrants, taskGrants, queryAccess, consumeGrantUse, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
 import { invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
@@ -811,15 +811,16 @@ const botConfigure: Handler = async (ctx, args) => {
 // ----- sub-Bot execution set -----
 
 const dataQuery: Handler = async (ctx, args) => inTx(ctx, async tx => {
-  if (ctx.task) {
-    const refusal = await queryRefusal(tx, ctx.task.id, args.source);
-    if (refusal) throw new ToolError("PERMISSION_DENIED", refusal);
-  }
   const limit = typeof args.limit === "number" ? args.limit : 20;
   const from = args.from ? Date.parse(String(args.from)) : Date.now() - 7 * 86_400_000;
   const to = args.to ? Date.parse(String(args.to)) : Date.now();
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) throw new ToolError("VALIDATION_ERROR", "from/to 要是时间（ISO），且 from 早于 to。");
   if (to - from > 90 * 86_400_000) throw new ToolError("VALIDATION_ERROR", "时间范围最多 90 天。");
+  if (ctx.task) {
+    const access = await queryAccess(tx, ctx.task.id, args.source, args.objectRef);
+    if (!access.grantId || !(await consumeGrantUse(tx, access.grantId)).consumed)
+      throw new ToolError("PERMISSION_DENIED", access.refusal ?? "读取授权已变更、次数用完或未到检查时间。");
+  }
   const rows = (await tx.query<{ id: string; source_id: string; event_key: string; object_ref: string; happened_at: Date | null; received_at: Date; payload: unknown }>(
     `SELECT id,source_id,event_key,object_ref,happened_at,received_at,payload FROM source_events WHERE organization_id=$1 AND project_id=$2
       AND ($3::text IS NULL OR source_id=$3) AND ($4::text IS NULL OR object_ref=$4) AND ($5::text IS NULL OR event_key=$5)

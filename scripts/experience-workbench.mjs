@@ -183,15 +183,21 @@ try {
   const requests=["核对订单","核对发货"].map(title=>({id:randomUUID(),title,description:title,
     objectType:"订单",scope:"本周",timeWindow:{},status:"GAPS",createdAt:new Date().toISOString()}));
   await page.route(requestsUrl,route=>route.fulfill({json:{items:requests}}));
-  await page.route(gapsUrl,route=>route.fulfill({json:{items:[{
+  const sharedGap={
     id:randomUUID(),title:"缺少订单来源",reason:"尚未连接",impact:"",recommendation:"",
     requestIds:requests.map(r=>r.id),status:"OPEN",version:1
-  }]}}));
-  await click("监控缺口");
+  };
+  await page.route(gapsUrl,route=>route.fulfill({json:{items:[sharedGap]}}));
+  await click("监控需求");
+  await page.getByRole("button",{name:/^按问题查看/}).click();
+  const detailUrl=requestsUrl+"/"+requests[1].id;
+  await page.route(detailUrl,route=>route.fulfill({json:{request:requests[1],messages:[],gaps:[sharedGap]}}));
   await page.locator(".gap-requests summary").click();
   await click(requests[1].title);
   await page.locator(".request-row h3").getByText(requests[1].title,{exact:true}).waitFor();
   assert.equal(await page.locator(".request-row").count(),1);
+  await page.locator(".request-condition").getByText(sharedGap.reason,{exact:true}).waitFor();
+  await page.unroute(detailUrl);
   await page.unroute(requestsUrl);
   await page.unroute(gapsUrl);
   // Form data stays local. The pairs of ids and field names would collide if concatenated.

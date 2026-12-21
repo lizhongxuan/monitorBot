@@ -93,6 +93,9 @@ export async function refreshThread(tx: StoreTransaction, taskId: string, revisi
   const prior = previous?.manifest;
   if (!prior || prior.policyVersion !== policyVersion || !Array.isArray(prior.carried)) return true;
   if (prior.accessVersion !== current.accessVersion) return true;
+  if (prior.preferences?.length!==current.preferences?.length ||
+      prior.preferences?.some((p,i)=>p.id!==current.preferences?.[i]?.id || p.updatedAt!==current.preferences[i]?.updatedAt)) return true;
+  if (prior.preferences?.length && await manifestStale(tx,prior)) return true;
   if (previous.revision !== revision) return Boolean(prior.carried.length || current.carried.length);
   if (!prior.carried.length) return false;
   return (

@@ -1,3 +1,4 @@
+import { loadAttendance,updateAttendance, conflict, type AttendanceBinding,type AttendancePlan } from "./attendance-copy.ts";
 // OPT-16: Cascading impact graph across suggestions, maintained copies, quote cases,
 // waiting steps, and frozen delivered originals.
 // Strictly scoped by (organization_id, project_id, user_id, event_key, fact_key).
@@ -26,6 +27,8 @@ export const IMPACT_LINK_STATUSES = [
 export type ImpactLinkStatus = (typeof IMPACT_LINK_STATUSES)[number];
 
 export interface ImpactLinkRow {
+  binding?:AttendanceBinding;
+  output_file_id?:string;
   organization_id: string;
   project_id: string;
   user_id: string;
@@ -44,6 +47,7 @@ export interface ImpactLinkRow {
 }
 
 export interface ImpactLink {
+  outputFileId?:string;
   id: string;
   eventKey: string;
   factKey: string;
@@ -79,6 +83,7 @@ export interface PropagateFactChangeInput {
 }
 
 export interface QuoteDraftAction {
+  fileId?:string;
   linkId: string;
   targetRef: string;
   previousFactValue: unknown;
@@ -121,6 +126,7 @@ function toView(row: ImpactLinkRow): ImpactLink {
     eventKey: row.event_key,
     factKey: row.fact_key,
     factValue: row.fact_value,
+    ...(row.output_file_id ? {outputFileId:row.output_file_id}:{}),
     factVersion: row.fact_version,
     targetKind: row.target_kind,
     targetRef: row.target_ref,
@@ -201,6 +207,9 @@ export async function registerImpactLink(
        END,
        note = COALESCE(EXCLUDED.note, monitor_impact_links.note),
        updated_at = clock_timestamp()
+     WHERE NOT monitor_impact_links.owner_override
+       AND monitor_impact_links.target_kind <> 'delivered_original'
+       AND EXCLUDED.fact_version > monitor_impact_links.fact_version
      RETURNING *`,
     [
       scope.organizationId,
@@ -219,7 +228,11 @@ export async function registerImpactLink(
       note,
     ],
   );
-  return toView(rows[0]!);
+  if (rows[0]) return toView(rows[0]);
+  const existing=await tx.query<ImpactLinkRow>(`SELECT * FROM monitor_impact_links WHERE organization_id=$1
+    AND project_id=$2 AND user_id=$3 AND event_key=$4 AND fact_key=$5 AND target_kind=$6 AND target_ref=$7`,
+    [scope.organizationId,scope.projectId,scope.userId,eventKey,factKey,input.targetKind,targetRef]);
+  return toView(existing.rows[0]!);
 }
 
 export async function listImpactLinks(
@@ -276,6 +289,20 @@ export async function setOwnerOverride(
   return rows[0] ? toView(rows[0]) : null;
 }
 
+export async function bindAttendancePlan(tx:StoreTransaction,plan:AttendancePlan) {
+  const {digest}=await loadAttendance(tx,plan);
+  const scope=tx.scope;
+  for (const targetKind of ["maintained_copy","quote_case","delivered_original"] as const) {
+    const row=await registerImpactLink(tx,scope,{targetKind,eventKey:plan.eventKey,factKey:"headcount",
+      targetRef:plan.fileId,factValue:plan.headcount,writable:targetKind==="maintained_copy"});
+    if (targetKind!=="delivered_original" && !(await tx.query(`UPDATE monitor_impact_links SET binding=$5
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND fact_version=1 AND NOT owner_override
+        AND (binding IS NULL OR binding=$5)`,[scope.organizationId,scope.projectId,scope.userId,row.id,{...plan,digest}])).rowCount)
+      conflict("这项维护已变更。");
+  }
+  return listImpactLinks(tx,scope,{eventKey:plan.eventKey,factKey:"headcount"});
+}
+
 export async function propagateFactChange(
   tx: StoreTransaction,
   scope: StoreScope,
@@ -304,7 +331,21 @@ export async function propagateFactChange(
   const frozenOriginals: ImpactLink[] = [];
   const preservedOverrides: ImpactLink[] = [];
 
+  const files=new Map<string,Awaited<ReturnType<typeof updateAttendance>>>();
   for (const row of rows) {
+    if (row.binding && row.target_kind==="maintained_copy" && row.writable && !row.owner_override && newVersion>row.fact_version) {
+      if (!rows.some(r=>r.target_kind==="quote_case" && r.target_ref===row.target_ref && r.binding && !r.owner_override && r.fact_version===row.fact_version))
+        continue;
+      const result=await updateAttendance(tx,row.binding,row.id,input.newValue,newVersion);
+      files.set(row.target_ref,result);
+      await tx.query(`UPDATE monitor_impact_links SET output_file_id=CASE WHEN target_kind='quote_case' THEN $5::uuid ELSE $6::uuid END
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND event_key=$4 AND target_ref=$7
+          AND target_kind IN ('quote_case','maintained_copy') AND binding IS NOT NULL AND NOT owner_override`,
+        [scope.organizationId,scope.projectId,scope.userId,eventKey,result.draftId,result.outputId,row.target_ref]);
+    }
+  }
+  for (const row of rows) {
+    if (row.binding && !files.has(row.target_ref) && !row.owner_override) continue;
     // Delivered originals are permanently frozen and never mutated.
     if (row.target_kind === "delivered_original") {
       frozenOriginals.push(toView(row));
@@ -317,6 +358,9 @@ export async function propagateFactChange(
       continue;
     }
 
+    // The fact version belongs to the link. A draft or recheck is still outstanding
+    // until the target is independently verified, even if this fact is replayed.
+    if (newVersion <= row.fact_version) continue;
     if (row.target_kind === "maintained_copy" && row.writable) {
       const { rows: updated } = await tx.query<ImpactLinkRow>(
         `UPDATE monitor_impact_links
@@ -337,7 +381,7 @@ export async function propagateFactChange(
           row.id,
           JSON.stringify(input.newValue ?? null),
           newVersion,
-          baseNote ?? `已同步最新 ${factKey}（v${newVersion}）`,
+          files.get(row.target_ref)?.note ?? baseNote ?? `已同步最新 ${factKey}（v${newVersion}）`,
         ],
       );
       updatedCopies.push(toView(updated[0]!));
@@ -350,7 +394,7 @@ export async function propagateFactChange(
       ).slice(0, 400);
       const { rows: updated } = await tx.query<ImpactLinkRow>(
         `UPDATE monitor_impact_links
-         SET status = 'draft_ready',
+         SET status = 'draft_ready', fact_version=$6, fact_value=$7::jsonb,
              note = $5,
              updated_at = clock_timestamp()
          WHERE organization_id = $1
@@ -358,11 +402,12 @@ export async function propagateFactChange(
            AND user_id = $3
            AND id = $4
          RETURNING *`,
-        [scope.organizationId, scope.projectId, scope.userId, row.id, inquiryDraftNote],
+        [scope.organizationId, scope.projectId, scope.userId, row.id, inquiryDraftNote,newVersion,JSON.stringify(input.newValue ?? null)],
       );
       const view = toView(updated[0]!);
       quoteDrafts.push({
         linkId: view.id,
+        ...(view.outputFileId ? {fileId:view.outputFileId}:{}),
         targetRef: view.targetRef,
         previousFactValue: row.fact_value,
         newFactValue: input.newValue,
@@ -380,7 +425,7 @@ export async function propagateFactChange(
     ).slice(0, 400);
     const { rows: updated } = await tx.query<ImpactLinkRow>(
       `UPDATE monitor_impact_links
-       SET status = 'needs_recheck',
+       SET status = 'needs_recheck', fact_version=$6, fact_value=$7::jsonb,
            note = $5,
            updated_at = clock_timestamp()
        WHERE organization_id = $1
@@ -388,7 +433,7 @@ export async function propagateFactChange(
          AND user_id = $3
          AND id = $4
        RETURNING *`,
-      [scope.organizationId, scope.projectId, scope.userId, row.id, recheckNote],
+      [scope.organizationId, scope.projectId, scope.userId, row.id, recheckNote,newVersion,JSON.stringify(input.newValue ?? null)],
     );
     recheckTargets.push(toView(updated[0]!));
   }

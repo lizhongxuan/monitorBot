@@ -1,3 +1,4 @@
+export const MAX_LOCAL_FILES = 32;
 export type LocalSchedule = { minutes: number; deadline: string; end: string; update: boolean };
 export type LocalReceipt =
   | {
@@ -8,6 +9,7 @@ export type LocalReceipt =
       reviewGroups: number;
       droppedRows: number;
       latestBy: string;
+      earliest?: true;
     }
   | {
       type: "compare";
@@ -25,13 +27,17 @@ export type LocalReceipt =
       preferFreeCancellation: boolean;
     };
 export type LocalCheckState = "new" | "pending" | "active" | "stopped" | "declined" | "expired" | "done";
-export interface LocalDeliveryView {
-  watchOnly?: true;
+export type LocalDeliveryView = {
   caseId: string;
   revision: number;
-  file: { id: string; name: string };
-  receipt: LocalReceipt;
-  watch?: {
+  watch?: LocalWatch;
+} & (
+  | { watchOnly?: false; pendingDisplay?: string; file: { id: string; name: string }; receipt: LocalReceipt }
+  | { watchOnly: true; watch: LocalWatch }
+);
+export interface LocalWatch {
+  collection?: { names: string[]; received: number | null; noRemind: boolean; graceMinutes?: number; missingAt?: string; preparePartial?: boolean; draft?: { id: string; name: string } };
+
     generation: number;
     update: boolean;
     state: LocalCheckState;
@@ -41,5 +47,4 @@ export interface LocalDeliveryView {
     checked: string | null;
     next: string | null;
     problem: string | null;
-  };
 }

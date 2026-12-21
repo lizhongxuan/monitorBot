@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /**
- * OPT-19: 50-run real-server + real-PostgreSQL + real-Playwright latency & first-use benchmark.
+ * OPT-19: 50-run browser and local API component benchmark. No model or usability study.
  *
  * Usage:
  *   node --env-file-if-exists=.env --experimental-strip-types scripts/opt19-benchmark.mjs
  */
+import { resolve } from "node:path";
+import { withStack, until } from "../tests/monitor/flywheel-e2e/stack.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
+import { isDisposableTestDatabaseUrl } from "../server/monitor/test-database.ts";
 import { Pool } from "pg";
 import { createMonitorApp } from "../server/main.ts";
 import { ingestInboxItem } from "../server/monitor/inbox-triage.ts";
@@ -21,9 +24,9 @@ import { MonitorDatabase, applyMigrations } from "../server/monitor/store/index.
 const RUNS = 50;
 const RUN_TIMEOUT_MS = 10_000;
 
-const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL || process.env.DATABASE_URL;
-if (!databaseUrl) {
-  console.error("Missing MONITOR_TEST_DATABASE_URL or DATABASE_URL");
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
+if (!isDisposableTestDatabaseUrl(databaseUrl)) {
+  console.error("Set MONITOR_TEST_DATABASE_URL to a disposable loopback test database.");
   process.exit(1);
 }
 
@@ -202,7 +205,7 @@ async function main() {
     const { actor, csrfToken } = await sessionRes.json();
     const authHeaders = { "x-csrf-token": csrfToken };
 
-    // Seed real rows for detail_available_50 (today-attention + memory exposures)
+    // Seed real rows for attention_and_exposure_api_50 (today-attention + memory exposures)
     const seededTurnId = randomUUID();
     await database.transaction(actor, async (tx) => {
       await recordMemoryExposure(tx, actor, {
@@ -225,93 +228,112 @@ async function main() {
       });
     });
 
-    // Warm up one chat message so initial chat bootstrap / layout is settled
-    await composer.fill("OPT19-WARMUP");
-    await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
-    await composer.press("Enter");
-    await page.getByText("OPT19-WARMUP", { exact: true }).first().waitFor({ state: "visible" });
-
     // =========================================================================
     // Group 1: send_to_visible_50 (target P95 <= 100 ms for client DOM visible)
     // =========================================================================
     const sendVisibleSamples = [];
+    const recorded = [];
     const sendServerAckSamples = [];
     let sendTimeouts = 0;
     let sendFailures = 0;
 
-    for (let i = 0; i < RUNS; i++) {
-      const marker = `OPT19-MSG-${String(i + 1).padStart(2, "0")}-${randomUUID().slice(0, 6)}`;
-      try {
-        await runWithTimeout(async () => {
-          await composer.fill(marker);
-          await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
+    // Real personal mode, isolated OpenMausBot with a slow model. Never forward
+    // synthetic benchmark turns. The server must commit them while it is busy.
+    await withStack(resolve("tmp/opt19-"+Date.now()),async ctx=>{
+      const {page,api}=ctx;
+      const status=await until("assistant",async()=>{
+        const res=await api("chats/assistant-status");
+        return res.status===200 && res.body;
+      });
+      if (!status.mainBot) assert.ok((await api("chats/bots/main",{instanceId:"openaiCompat",model:ctx.omb.model})).status<300);
+      ctx.hold={match(){throw new Error("Benchmark is local only")}};
+      await page.reload();
+      const composer=page.getByLabel(/给 .+ 发消息/);
+      page.setDefaultTimeout(RUN_TIMEOUT_MS);
+      // Warm up one chat message so initial chat bootstrap / layout is settled
+      await composer.fill("OPT19-WARMUP");
+      await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
+      await composer.press("Enter");
+      await page.getByText("OPT19-WARMUP", { exact: true }).first().waitFor({ state: "visible" });
 
-          const serverStart = performance.now();
-          const serverResponsePromise = page
-            .waitForResponse(
-              (res) =>
-                res.request().method() === "POST" &&
-                /\/api\/monitor\/chats\/messages$/.test(new URL(res.url()).pathname),
-              { timeout: RUN_TIMEOUT_MS },
-            )
-            .then((res) => ({ status: res.status(), ms: performance.now() - serverStart }));
+      for (let i = 0; i < RUNS; i++) {
+        const marker = `OPT19-MSG-${String(i + 1).padStart(2, "0")}-${randomUUID().slice(0, 6)}`;
+        try {
+          await runWithTimeout(async () => {
+            await composer.fill(marker);
+            await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
 
-          // Measure exact browser optimistic DOM visibility latency from Enter dispatch to DOM appearance
-          const domVisibleMs = await page.evaluate(
-            ({ text }) =>
-              new Promise((resolve, reject) => {
-                const textarea = document.querySelector(".mb-compose textarea");
-                if (!textarea) {
-                  reject(new Error("Composer textarea not found"));
-                  return;
-                }
-                const root = document.querySelector(".mb-transcript") || document.body;
-                let done = false;
-                const t0 = performance.now();
-                const check = () => {
-                  if (done) return;
-                  if (root.textContent && root.textContent.includes(text)) {
-                    done = true;
-                    observer.disconnect();
-                    resolve(performance.now() - t0);
+            const serverStart = performance.now();
+            const serverResponsePromise = page
+              .waitForResponse(
+                (res) =>
+                  res.request().method() === "POST" &&
+                  /\/api\/monitor\/chats\/messages$/.test(new URL(res.url()).pathname),
+                { timeout: RUN_TIMEOUT_MS },
+              )
+              .then((res) => ({ status: res.status(), ms: performance.now() - serverStart }));
+
+            // Measure exact browser optimistic DOM visibility latency from Enter dispatch to DOM appearance
+            const domVisibleMs = await page.evaluate(
+              ({ text }) =>
+                new Promise((resolve, reject) => {
+                  const textarea = document.querySelector(".mb-compose textarea");
+                  if (!textarea) {
+                    reject(new Error("Composer textarea not found"));
+                    return;
                   }
-                };
-                const observer = new MutationObserver(check);
-                observer.observe(root, { childList: true, subtree: true, characterData: true });
-                const form = textarea.closest("form");
-                if (form) {
-                  form.requestSubmit();
-                } else {
-                  textarea.dispatchEvent(
-                    new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }),
-                  );
-                }
-                check();
-                setTimeout(() => {
-                  if (!done) {
-                    done = true;
-                    observer.disconnect();
-                    reject(new Error(`DOM visibility timed out for ${text}`));
+                  const root = document.querySelector(".mb-transcript") || document.body;
+                  let done = false;
+                  const t0 = performance.now();
+                  const check = () => {
+                    if (done) return;
+                    if (root.textContent && root.textContent.includes(text)) {
+                      done = true;
+                      observer.disconnect();
+                      resolve(performance.now() - t0);
+                    }
+                  };
+                  const observer = new MutationObserver(check);
+                  observer.observe(root, { childList: true, subtree: true, characterData: true });
+                  const form = textarea.closest("form");
+                  if (form) {
+                    form.requestSubmit();
+                  } else {
+                    textarea.dispatchEvent(
+                      new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }),
+                    );
                   }
-                }, 5000);
-              }),
-            { text: marker },
-          );
+                  check();
+                  setTimeout(() => {
+                    if (!done) {
+                      done = true;
+                      observer.disconnect();
+                      reject(new Error(`DOM visibility timed out for ${text}`));
+                    }
+                  }, 5000);
+                }),
+              { text: marker },
+            );
 
-          const serverAck = await serverResponsePromise;
-          assert.ok(
-            (serverAck.status >= 200 && serverAck.status < 300) || serverAck.status === 409,
-            `POST message unexpected HTTP ${serverAck.status}`,
-          );
-          sendVisibleSamples.push(domVisibleMs);
-          sendServerAckSamples.push(serverAck.ms);
-        });
-      } catch (err) {
-        if (err?.isTimeout) sendTimeouts++;
-        else sendFailures++;
+            const serverAck = await serverResponsePromise;
+            assert.ok(
+              serverAck.status >= 200 && serverAck.status < 300,
+              `POST message unexpected HTTP ${serverAck.status}`,
+            );
+            const turns=await ctx.sql("SELECT id FROM monitor_chat_turns WHERE message=$1",[marker]);
+            assert.equal(turns.length,1,"send must be committed exactly once");
+            recorded.push(performance.now()-serverStart);
+            sendVisibleSamples.push(domVisibleMs);
+            sendServerAckSamples.push(serverAck.ms);
+          });
+        } catch (err) {
+          if (!sendFailures && !sendTimeouts) console.error(err.message);
+          if (err?.isTimeout) sendTimeouts++;
+          else sendFailures++;
+        }
       }
-    }
 
+    },{model:"deepseek-flash",env:{MONITOR_BOT_API_RATE_LIMIT:String(RUNS+1)}});
     const sortedServerAck = [...sendServerAckSamples].sort((a, b) => a - b);
     const send_to_visible_50 = summarize(sendVisibleSamples, {
       timeouts: sendTimeouts,
@@ -329,7 +351,7 @@ async function main() {
     });
 
     // =========================================================================
-    // Group 2: persist_queryable_50 (target P95 <= 500 ms)
+    // Group 2: constraint_create_and_read_50 (target P95 <= 500 ms)
     // =========================================================================
     const persistSamples = [];
     const createdConstraintIds = [];
@@ -374,7 +396,7 @@ async function main() {
       }
     }
 
-    const persist_queryable_50 = summarize(persistSamples, {
+    const constraint_create_and_read_50 = summarize(persistSamples, {
       timeouts: persistTimeouts,
       failures: persistFailures,
       incomplete: RUNS - persistSamples.length - persistTimeouts - persistFailures,
@@ -382,7 +404,7 @@ async function main() {
     });
 
     // =========================================================================
-    // Group 3: detail_available_50 (target P95 <= 1000 ms)
+    // Group 3: attention_and_exposure_api_50 (target P95 <= 1000 ms)
     // =========================================================================
     const detailSamples = [];
     let detailTimeouts = 0;
@@ -411,7 +433,7 @@ async function main() {
       }
     }
 
-    const detail_available_50 = summarize(detailSamples, {
+    const attention_and_exposure_api_50 = summarize(detailSamples, {
       timeouts: detailTimeouts,
       failures: detailFailures,
       incomplete: RUNS - detailSamples.length - detailTimeouts - detailFailures,
@@ -419,7 +441,7 @@ async function main() {
     });
 
     // =========================================================================
-    // Group 4: decision_sync_50 (target P95 <= 1000 ms)
+    // Group 4: exception_and_revoke_api_50 (target P95 <= 1000 ms)
     // =========================================================================
     const decisionSamples = [];
     let decisionTimeouts = 0;
@@ -457,7 +479,7 @@ async function main() {
       }
     }
 
-    const decision_sync_50 = summarize(decisionSamples, {
+    const exception_and_revoke_api_50 = summarize(decisionSamples, {
       timeouts: decisionTimeouts,
       failures: decisionFailures,
       incomplete: RUNS - decisionSamples.length - decisionTimeouts - decisionFailures,
@@ -562,10 +584,12 @@ async function main() {
     };
 
     const groups = {
+      chat_send_to_database_50:summarize(recorded,{timeouts:sendTimeouts,failures:sendFailures,
+        incomplete:RUNS-recorded.length-sendTimeouts-sendFailures,targetP95Ms:500}),
       send_to_visible_50,
-      persist_queryable_50,
-      detail_available_50,
-      decision_sync_50,
+      constraint_create_and_read_50,
+      attention_and_exposure_api_50,
+      exception_and_revoke_api_50,
       merge_10_stores_50,
     };
 
@@ -577,7 +601,7 @@ async function main() {
       uiChecks.reducedMotion.pass &&
       uiChecks.keyboardFocusPreservation.pass &&
       uiChecks.pageErrors.length === 0;
-    const allLocalTargetsPassed = allGroupsPassed && allUiPassed;
+    const componentChecksPassed = allGroupsPassed && allUiPassed;
 
     const report = {
       environment: {
@@ -585,16 +609,17 @@ async function main() {
         platform: process.platform,
         arch: process.arch,
         runsPerGroup: RUNS,
+        isolatedSendLimit: RUNS + 1, modelCompletionMeasured: false,
         isolatedSchema: schema,
         timestamp: new Date().toISOString(),
       },
       groups,
       uiChecks,
-      allLocalTargetsPassed,
+      componentChecksPassed,
     };
 
     console.log(JSON.stringify(report, null, 2));
-    if (!allLocalTargetsPassed) {
+    if (!componentChecksPassed) {
       process.exitCode = 1;
     }
   } finally {

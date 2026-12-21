@@ -152,7 +152,7 @@ export async function lockMemory(tx:StoreTransaction, ref:MemoryRef) {
 async function forgetRows(tx: StoreTransaction, rows: Row[], where: { chatId?: string; turnId?: string }): Promise<Item[]> {
   if (!rows.length) return [];
   // updated_at stays: the forget is its own change (forgotten_at, revoke.ts), and taking it back is not a new save (定法 13).
-  const done = (await tx.query<Row>(`UPDATE monitor_preferences SET status='forgotten',forgotten_at=clock_timestamp()
+  const done = (await tx.query<Row>(`UPDATE monitor_preferences SET status='forgotten',version=version+1,forgotten_at=clock_timestamp()
     WHERE ${scoped} AND id=ANY($4::uuid[]) AND status='active' RETURNING *`, [...owner(tx), rows.map(r => r.id)])).rows;
   for (const r of done) await appendAudit(tx, { action: "memory.preference.forgotten", objectType: "preference", objectId: r.id, outcome: "SUCCEEDED",
     details: { kind: r.kind, ...(where.chatId ? { chatId: where.chatId } : {}), ...(where.turnId ? { turnId: where.turnId } : {}) } });
@@ -290,13 +290,14 @@ export async function forgottenTurns(tx: StoreTransaction, chatId: string): Prom
 }
 
 /** The delivery preferences for one business project ('' = none named: the general ones), ≤10 lines, ≤600 characters. */
-export async function briefPreferences(tx: StoreTransaction, project: string): Promise<string[]> {
+export async function briefPreferences(tx: StoreTransaction, project: string, refs?:{id:string;updatedAt:string}[]): Promise<string[]> {
   const out: string[] = [];
   let size = 0;
   for (const p of await preferencesFor(tx, project)) {
     if (p.kind !== "preference" || p.sensitive || p.use !== "交付") continue;
     const line = `${p.topic}：${p.value}`;
     if (out.length >= BRIEF_LINES || size + line.length + (out.length ? 1 : 0) > BRIEF_CHARS) break;
+    refs?.push({id:p.id,updatedAt:p.updatedAt});
     out.push(line);
     size += line.length + (out.length > 1 ? 1 : 0);
   }
@@ -307,7 +308,7 @@ export async function briefPreferences(tx: StoreTransaction, project: string): P
  * The owner card for one business project, as data with its digest (the main Bot gets it again only when this moves).
  * Over a cap the ones kept are this project's, then the last changed (design §4); they are shown in topic order.
  */
-export async function ownerCard(tx: StoreTransaction, { project = "" }: { project?: string } = {}): Promise<{ card: OwnerCard; text: string; digest: string }> {
+export async function ownerCard(tx: StoreTransaction, { project = "" }: { project?: string } = {}): Promise<{ card: OwnerCard; text: string; digest: string; candidates:{id:string}[]; injected:{id:string}[] }> {
   const items = await preferencesFor(tx, project);
   const name = items.find(p => p.kind === "name");
   const ranked = items.filter(p => p.kind === "preference")
@@ -324,5 +325,9 @@ export async function ownerCard(tx: StoreTransaction, { project = "" }: { projec
   };
   let n = ranked.length, body = fill(n);
   while (body.length > CARD_CHARS && n > 0) body = fill(--n);
-  return { card, text: body, digest: createHash("sha256").update(body).digest("hex") };
+  // Retain exact identities after project ranking and truncation, without duplicating the values.
+  const selected = [...(name ? [name] : []), ...ranked.slice(0,n), ...items.filter(p=>p.kind==="focus").slice(0,MAX_FOCUS)];
+  const entry = ({id}: {id:string}) => ({id});
+  return { card, text: body, digest: createHash("sha256").update(body).digest("hex"),
+    candidates:items.map(entry), injected:selected.map(entry) };
 }

@@ -1,3 +1,4 @@
+import { wakeDependentSteps } from "./task-commitments.ts";
 // OPT-12: Multi-artifact R&D delivery dependency graph, single-writer local copy lock,
 // substantive reply resolution with deadline & owner guards, and explicit missing-source blocking.
 import { randomUUID } from "node:crypto";
@@ -125,6 +126,11 @@ function toDeliveryItemView(row: DeliveryItemRow): DeliveryItemView {
   };
 }
 
+async function lockGraph(tx:StoreTransaction, scope:StoreScope, taskId:string) {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+    [JSON.stringify(["delivery",...ownerParams(scope),taskId])]);
+}
+
 export async function upsertDeliveryItem(
   tx: StoreTransaction,
   scope: StoreScope,
@@ -143,6 +149,23 @@ export async function upsertDeliveryItem(
   }
 
   const dependsOn = [...new Set((item.dependsOn ?? []).map(dep => dep.trim()).filter(Boolean))];
+  await lockGraph(tx,scope,item.taskId);
+  const graph = await listDeliveryItems(tx, scope, item.taskId);
+  const previous = graph.find(row => row.itemKey === itemKey);
+  // Traverse forward too, so a previously unresolved dependency cannot close a cycle.
+  const downstream = new Set([itemKey]);
+  for (const key of downstream)
+    for (const node of graph) if (node.dependsOn.includes(key)) downstream.add(node.itemKey);
+  if (dependsOn.some(key => downstream.has(key)))
+    throw Object.assign(new Error("交付步骤不能互相等待。"), {statusCode:400});
+  if (previous && (previous.versionHash !== (item.versionHash ?? null) ||
+      previous.dependsOn.length !== dependsOn.length || previous.dependsOn.some(key=>!dependsOn.includes(key)) ||
+      (previous.status === "verified" && status !== "verified"))) {
+    downstream.delete(itemKey);
+    await tx.query(`UPDATE monitor_delivery_items SET status='stale',updated_at=clock_timestamp()
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND item_key=ANY($5::text[])
+        AND status IN ('verified','ready')`, [...ownerParams(scope),item.taskId,[...downstream]]);
+  }
   const id = randomUUID();
   const result = await tx.query<DeliveryItemRow>(
     `INSERT INTO monitor_delivery_items (
@@ -287,10 +310,12 @@ export async function applyReplyResolution(
   scope: StoreScope,
   input: ApplyReplyResolutionInput,
 ): Promise<ApplyReplyResolutionResult> {
+  await lockGraph(tx,scope,input.taskId);
   const nowDate = toDate(input.now);
+  if (!Number.isFinite(nowDate.getTime())) return {applied:false,reason:"after_deadline",promotedKeys:[]};
   if (input.deadlineAt !== null && input.deadlineAt !== undefined) {
     const deadlineDate = toDate(input.deadlineAt);
-    if (nowDate.getTime() > deadlineDate.getTime()) {
+    if (!(nowDate.getTime() < deadlineDate.getTime())) {
       return { applied: false, reason: "after_deadline", promotedKeys: [] };
     }
   }
@@ -298,22 +323,22 @@ export async function applyReplyResolution(
   const found = await tx.query<DeliveryItemRow>(
     `SELECT * FROM monitor_delivery_items
      WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
-       AND task_id = $4 AND item_key = $5`,
+       AND task_id = $4 AND item_key = $5 FOR UPDATE`,
     [...ownerParams(scope), input.taskId, input.questionKey.trim()],
   );
   const question = found.rows[0];
-  if (!question) {
+  if (!question || question.kind !== "question") {
     return { applied: false, reason: "not_found", promotedKeys: [] };
   }
-  if (question.status === "closed") {
+  if (question.status !== "waiting_reply" && question.status !== "pending") {
     return { applied: false, reason: "already_closed", promotedKeys: [] };
   }
 
-  if (question.owner_ref && question.owner_ref !== input.authorRef) {
+  if (!question.owner_ref || question.owner_ref !== input.authorRef) {
     return { applied: false, reason: "unverified_author", promotedKeys: [] };
   }
 
-  if (!input.resolvesQuestion) {
+  if (!input.resolvesQuestion || !input.evidenceQuote?.trim() || !input.decision?.trim()) {
     if (question.status !== "waiting_reply") {
       await tx.query(
         `UPDATE monitor_delivery_items
@@ -374,6 +399,7 @@ export async function applyReplyResolution(
     promotedKeys.push(row.item_key);
   }
 
+  await wakeDependentSteps(tx, scope, question.item_key, input.taskId, nowDate);
   return { applied: true, question: updatedQuestion, promotedKeys };
 }
 

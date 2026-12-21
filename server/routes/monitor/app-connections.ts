@@ -1,3 +1,4 @@
+import { key } from "./task-model.ts";
 // The executor owns OAuth discovery, registration, PKCE, the loopback callback and tokens.
 // Only these specific read tools may enter the owner's main session, never a wildcard.
 export const providers = [
@@ -69,6 +70,13 @@ export interface AppServer {
   user?: string;
   email?: string;
 }
+// Share exactly the same account fingerprint between connection cards and execution.
+export function directAccountRef(entry:AppServer, bot:string, slug:string, status:string) {
+  const identity = [entry.accountId,entry.subject,entry.user,entry.email].find(v=>typeof v==="string" && v.trim())?.trim();
+  if (!identity && status === "connected") return undefined;
+  return key(bot,slug,entry.name,status,identity ?? "",entry.workspaceId ?? "");
+}
+
 export type AppGrant = { slug: string; name: string };
 export function ownedApp(s: AppServer, p: Provider, bot: string) {
   return (
@@ -169,8 +177,20 @@ export function isSingleItemScopedTool(
     matched = true;
   }
 
-  if (!matched) {
+  const idField: Record<string,readonly string[]> = {
+    get_issue:["id"],list_comments:["issueId"],getJiraIssue:["issueIdOrKey"],
+    getConfluencePage:["pageId"],"notion-fetch":["id","page_id"],get_issue_details:["issueId","issue_id"],
+  };
+  const ids = idField[action] ?? [];
+  const named = ids.filter(field => input[field] === resourceId);
+  if (!matched || named.length !== 1) {
     return { ok: false, reason: "resource_id_mismatch" };
+  }
+  for (const [field,value] of Object.entries(input)) {
+    if (field === named[0]) continue;
+    if (field === "cursor" && action === "list_comments" && typeof value === "string" && value.length <= 1000) continue;
+    if (field === "cloudId" && slug === "atlassian" && typeof value === "string" && value.length > 0) continue;
+    return {ok:false,reason:"unexpected_parameter"};
   }
   return { ok: true };
 }

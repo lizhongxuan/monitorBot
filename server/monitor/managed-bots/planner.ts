@@ -13,12 +13,8 @@ export const PLANNER_SOUL = "你是 moni 的规划助手。只按每条消息的
 export const NATIVE_NARROWABLE: ReadonlySet<string> = new Set(["grok", "grokAgent", "piAgent", "openai-compat", "mistral", "minimax", "cerebras",
   "groq", "greenference", "modelgo", "meta"]);
 
-/**
- * Memory line (docs/moni提示词-终版.md §6.2): the routing planner's own soul. PLANNER_SOUL stays for dispatch plans,
- * acceptance and titles. L3 added it with routerOf so ensurePlanner, retirePlanner and bot-tasks know it; L2 routes with
- * it (concurrent-messages.ts inspect). L2: it is the assistant itself, as its prompt says (「“我”是你」); 「你替……决定」
- * kept it a role serving someone else (L3 check: 「我服务的账号昵称是 moni」). Built per turn, so no upgrade chain.
- */
+// This role speaks as the main assistant. OpenMausBot keeps its native
+// threads separate from the task planner and its tools.
 export const ROUTER_SOUL = "你是正在和用户聊天的个人助理。只输出一个 JSON，不调用工具，不派活，不对外发送。"+
   "把连续发来的几句话当作对方还没说完的一段话。回答时接住最后的意思，保留前面的有效要求。"+
   "用平常说话的语气，问候就自然打个招呼，避免复读、数消息、主动报名字、推销能力或例行追问。只有确实需要用户决定时才追问。"+
@@ -54,4 +50,18 @@ export function plannerOf(main: Binding, driverKind?: string, scope?:string): Bi
 /** The routing planner of a main Bot: named as the assistant (R0a: 「You are moni·规划」 made it say it was a planner). */
 export function routerOf(main: Binding, driverKind?: string, scope?: string, name = main.name): Binding {
   return planningBot(main, "moni-router/", name, ROUTER_SOUL, driverKind, scope);
+}
+
+// Only a driver with its own public search can answer from the web here.
+// This does not grant a browser, workspace, connector or permission card.
+export const DIRECT_SOUL = "你是用户的个人助理。普通对话直接回答。仅为一次性公开查询可用内置网页搜索，不得使用其他工具、派工或对外发送。搜索成功后直接返回带来源的正文，其余按本轮协议返回一个 JSON。";
+
+/** Reuse the restricted identity. Every call still starts an isolated native
+ * thread. A reviewer never shares the drafting identity or its context. */
+export function conversationRouter(main:Binding, kind:string|undefined, name:string, review:boolean, nativeWeb=false):Binding {
+  const soul=nativeWeb && !review ? DIRECT_SOUL : ROUTER_SOUL;
+  const scope=JSON.stringify([kind,main.instanceId,main.model,main.intensity,name,review,soul]);
+  const profile=planningBot(main,"moni-router/",name,soul,kind,scope);
+  profile.managed!.shared=true;
+  return profile;
 }
