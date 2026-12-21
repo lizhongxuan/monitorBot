@@ -1334,3 +1334,9 @@ node --experimental-strip-types scripts/openmausbot-contract.mjs --two-threads
 - [x] [浏览器实测](../../tests/monitor/pages-workbench.mjs)覆盖 320 至 1320 像素六种宽度。核对添加监控只预填草稿、搜索与清除、分页、需求和缺口互相定位、试跑失败后重试、能力筛选与登记、只读权限。补充说明和重新检查已核对后台入队，未据此认定外部采集成功。[页面回归](../../scripts/experience-workbench.mjs)另覆盖深色、减少动效和键盘操作。
 - [x] [监控列表](../../scripts/monitor-watch-workbench.mjs)用测试 GitHub 响应、真实本地轮询和隔离数据库验证授权与拒绝、切换分支、读取失败与恢复、暂停与恢复、跨页查找、保留和删除。[规则版本](../../tests/monitor/reuse-goals-workbench.mjs)验证预览、保存后保持展开、退回、启用和回滚，切换版本不沿用审核输入。
 - [x] [定时任务](../../scripts/daily-controls.mjs)在隔离环境用真实 OpenMausBot 和 Codex GPT-6-Luna Fast 通过对话创建每日简报，在监控页暂停、改时、恢复和取消，另核对每周计划的管理入口与操作结果。构建及 5 个相关测试文件共 38 项通过。本人现有安排未改动。
+
+### 2026-12-21　本机只读执行追踪
+
+- [x] 用[追踪工具](../执行追踪.md)逐一读取本机当时可见的 66 轮对话、21 项任务、252 份采集回执、规则、采集器和来源记录。核对历史规划失败、改时前后的排期和真实通知状态，检查输出不含正文及工具参数。无关联编号的历史采集不按时间猜测来源。
+- [x] 在临时数据库、独立工作区和浏览器中，用真实 OpenMausBot 与 Codex GPT-6-Luna Fast 通过对话创建每日 09:00 提醒，再改为 08:00。用 CLI 从回复查到操作、旧排期关闭和唯一新排期，再从任务反查两轮输入。未等待次日实际触发。
+- [x] [对话](../../server/routes/monitor/concurrent-routing.test.ts)、[采集](../../server/monitor/source-collector-poll.test.ts)和[连续监控](../../server/monitor/managed-bots/managed.test.ts)共 46 项定向测试及类型检查通过。合成来源验证同一作业两次检查分别新增 5 条和 0 条，追到首批 5 份通知。无变化检查留记录，不重复提醒。重载本机服务后核对 4170 就绪、监控状态和排期未变。

@@ -1475,8 +1475,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       expect(await poll(1)).toMatchObject({status:"DONE",emitted:1});
       const {runPatrol}=await import("./patrol.ts");
       const {collectorCoverage}=await import("./collector-coverage.ts");
-      await pollCollector(database,worker,{id:randomUUID(),payload:{collectorId,collectorVersion:1}} as unknown as StoredJob,
-        {secret:config().sessionSecret,pluginFetch:async()=>({status:429,text:async()=>""})});
+      const beforeThrottle=Date.now();
+      const limited=await pollCollector(database,worker,{id:randomUUID(),payload:{collectorId,collectorVersion:1}} as unknown as StoredJob,
+        {secret:config().sessionSecret,pluginFetch:async()=>new Response("",{status:429,headers:{"Retry-After":"1800"}})});
+      expect(limited.status).toBe("UNKNOWN");
+      const {scheduleCollectorPoll}=await import("./collector-coverage.ts");
+      await tx(t=>scheduleCollectorPoll(t,{collectorId,collectorVersion:1,dedupeKey:randomUUID()}));
+      const pending=await q<{available_at:Date}>("SELECT available_at FROM jobs WHERE aggregate_id=$1 AND kind='collector.poll' AND status='QUEUED'",[collectorId]);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.available_at.getTime()).toBeGreaterThanOrEqual(beforeThrottle+1800000);
+      expect(await q("SELECT details->>'failureKind' AS cause, details->>'httpStatus' AS http FROM audit_log WHERE object_id=$1 AND action='collector.poll' ORDER BY occurred_at DESC LIMIT 1",[collectorId]))
+        .toEqual([{cause:"rate_limit",http:"429"}]);
       await runPatrol(database,user);
       const openGap=(await rule()).gaps[0];
       expect(openGap.recoveredAt).toBeNull();

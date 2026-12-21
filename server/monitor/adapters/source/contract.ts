@@ -13,7 +13,14 @@ export interface SourceVerificationInput {
   now?: Date;
 }
 
+export interface SourceReadFailure {
+  kind: "rate_limit" | "access_denied" | "connection" | "http";
+  status?: number;
+  retryAt?: number;
+}
+
 export interface SourceVerification {
+  failure?: SourceReadFailure;
   status: SourceVerificationStatus;
   sourceId: string;
   authorizedScope: JsonRecord;
@@ -85,11 +92,13 @@ export type SourceAdapterErrorCode =
 
 export class SourceAdapterError extends Error {
   readonly code: SourceAdapterErrorCode;
+  readonly failure?: SourceReadFailure;
 
-  constructor(code: SourceAdapterErrorCode, message: string) {
+  constructor(code: SourceAdapterErrorCode, message: string, failure?: SourceReadFailure) {
     super(message);
     this.name = "SourceAdapterError";
     this.code = code;
+    if (failure !== undefined) this.failure = failure;
   }
 }
 

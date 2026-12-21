@@ -8,6 +8,7 @@ import { ownedApp, providers, type AppServer, type Provider } from "./app-connec
 import { native, NativeHttpError, refuse } from "./native-bots.ts";
 import { clean, key, stamp, stateOf, validId } from "./task-model.ts";
 import { cadence } from "../../../web/monitor/src/watch-state.ts";
+import { routineOutcomes } from "./routine-outcome.ts";
 import type {
   AppConnection,
   AppDirectory,
@@ -342,6 +343,10 @@ type Plan = {
   sourceThreadId?: string;
 };
 type Run = {
+  id?: string;
+  errorCode?: string;
+  errorParams?: {why?:string; count?:number};
+  skipped?: {count?:number; behind?:string};
   botId: string;
   routineId: string;
   groupId?: string;
@@ -389,14 +394,15 @@ export function routineList(data: ScheduleData, bot: string): Routine[] {
         p.runOn === "maus",
     )
     .map((p) => {
-      const runs = data.runs
+      const history = routineOutcomes(data.runs
         .filter((r) => !r.groupId && r.botId === bot && r.routineId === p.id && stamp(r.scheduledFor))
-        .sort((a, b) => b.scheduledFor - a.scheduledFor)
+        .sort((a, b) => b.scheduledFor - a.scheduledFor));
+      const runs = history
         .slice(0, 20)
-        .map((r) => ({
+        .map(({run:r,code,message}) => ({
           time: r.finishedAt ?? r.startedAt ?? r.scheduledFor,
           state: stateOf(r.status),
-          result: maskToolText(r.error || r.attention || r.output || ""),
+          result: code && code!=="failed" && code!=="missed" ? message! : maskToolText(r.error || r.attention || r.output || message || ""),
         }));
       // Never flatten complex schedules, checks, or attachments into an ordinary time selector.
       const safe =
@@ -414,6 +420,7 @@ export function routineList(data: ScheduleData, bot: string): Routine[] {
         enabled: p.enabled,
         held: !!p.heldFor,
         limited: p.access === "read-and-draft",
+        ...(history[0]?.label ? {lastIssue:history[0].label} : {}),
         next: p.enabled && !p.heldFor && stamp(p.nextRunAt) ? p.nextRunAt : null,
         runs,
       };
@@ -576,7 +583,7 @@ export function registerBotHub(routes: FastifyInstance, config: AppConfig, db: M
   routes.get(base + "routine-monitors", async (req) => {
     const {items}=await routines(await local(req));
     return {items:items.filter(r=>r.schedule?.type!=="once" || r.next || r.schedule.at>Date.now())
-      .map(({id,name,frequency,schedule,enabled,held,next,revision})=>({id,name,frequency,schedule,enabled,held,next,revision}))};
+      .map(({id,name,frequency,schedule,enabled,held,next,revision,lastIssue})=>({id,name,frequency,schedule,enabled,held,next,revision,lastIssue}))};
   });
   routes.get(base + "routines", async (req) => {
     const owner = await local(req);

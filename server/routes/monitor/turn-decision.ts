@@ -489,6 +489,8 @@ export function correctionFor(raw:string) {
   if (!obj) return base;
   const action=obj.action;
   if (typeof action!=="string" || !Object.hasOwn(FIELDS,action)) return base;
+  if (action==="clarify") return base+"clarify 只回答任务卡的现有问题，必填 target，可选 option，不得附加 text。回答对话里的追问时，根据原要求和新补充选择实际动作。";
+  if (action==="github_cadence") return base+"github_cadence 需要 GitHub 监控序号 target、间隔整秒数 seconds 和完整新原话 quote。回答间隔追问时另附轮次 questionTurn。";
   if (action==="reschedule" && !validDailyTime(obj.at)) return base+"reschedule.at 不合要求。"+clockField;
   if (action==="daily_lookup" || action==="daily_reminder") {
     const field=dailyIssue(obj);
@@ -497,6 +499,8 @@ export function correctionFor(raw:string) {
   if (action==="work") {
     if (!Array.isArray(obj.items) || !obj.items.length) return base+"work.items 必须是非空工作项数组。";
     for (const item of obj.items) {
+      if (item?.kind==="monitor" && item.minutes!=null)
+        return base+"work.items[].monitor 不接受 minutes。调整已有 GitHub 检查间隔用 github_cadence；每天定点交付按内容选简报动作，不能用间隔检查替代。";
       if (item?.kind==="monitor" && item.githubDailyAt!=null && !validDailyTime(item.githubDailyAt))
         return base+"work.items[].githubDailyAt 不合要求。"+clockField;
       if (!workItem(item)) return base+"work.items 中有无效工作项。逐项核对 kind 所需字段、取值类型、范围及原文。";

@@ -887,7 +887,7 @@ export function Routines({ active, target }: { active: boolean; target:string|un
                     <strong>{r.name}</strong>
 
                     <small>
-                      {r.schedule?.type === "once" && r.next ? "仅一次" : frequency(r)} · {status(r)}
+                      {r.schedule?.type === "once" && r.next ? "仅一次" : frequency(r)} · {r.enabled && !r.held && r.lastIssue && r.next ? r.lastIssue+" · " : ""}{status(r)}
                     </small>
                   </span>
                   <span className="bh-action">查看</span>

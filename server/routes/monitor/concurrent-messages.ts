@@ -41,6 +41,7 @@ import { childRequestId } from "../../monitor/dispatch-keys.ts";
 import type { MessageQuote } from "../../../web/monitor/src/chat-contract.ts";
 import { orNoLink, attachWatch, reuseGuide, followGuide, linkIds, selectFollow, DRAFT_WITHHELD, type FollowBaseline } from "../../monitor/follow-links.ts";
 import { replyFacts, staleNotes, withNotes, type TurnFacts } from "../../monitor/reply-facts.ts";
+import { applyOwnerConstraintChoice } from "./chat.ts";
 import { setTimeout as wait } from "node:timers/promises";
 
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -63,7 +64,11 @@ export const ROUTE_REMEMBER = '主人要你记住、改称呼、说以后都怎�
   "每项都按意思填 sensitive：说的是主人自己或家人的健康、家庭、钱（我爸得了癌症、我失业了、我跟老婆分开住了）就填那一类；工作上的要求、格式和做法填「无」，" +
   "哪怕里面有这类字眼（房贷计算器的结果保留两位小数、相亲网站的竞品分析报告写三页、抑郁症用户的访谈纪要要脱敏）。" +
   "每项都按意思填 contact：值里有电话、邮箱、地址时，是主人自己的填「自己」，是别人的填「别人」，没有填「无」。" +
-  "存不存由服务端定：主人要你记住的，私事也照样用 remember 标好，不要自己用 answer 说不记。";
+  '存不存由服务端定：主人要你记住的，私事也照样用 remember 标好，不要自己用 answer 说不记。若主人明确要求记住健康、家庭或钱类敏感信息，在对应项加 explicitKeep: true，如 {"action":"remember","items":[{"kind":"preference","topic":"医疗提醒","value":"定期复查血压","quote":"帮我记住我要定期复查血压","sensitive":"健康","contact":"无","explicitKeep":true}]}。';
+export const ROUTE_CONSTRAIN =
+  '主人明确拒绝或禁止提醒、建议、执行、检查、跟进或记录某类信息（不要再提醒、别提建议、别自动执行、停止跟进、别记……）用 {"action":"constrain","constraints":[{"kind":"no_remind","scopeType":"topic","scopeRef":"日报","subject":"日报催促提醒","quote":"以后不要再提醒我写日报"}]}。' +
+  "kind 选 no_remind、no_suggest、no_execute、stop_check、stop_follow 或 no_store_category，scopeType 选 global、project、task、local_case 或 topic，scopeRef 和 ISO 格式 expiresAt 按需选填，quote 逐字摘录新消息，最多 5 项。" +
+  '主人仅对某条已生效限制放行这一次（仅这一次、这次破例）用 {"action":"allow_once","subject":"日报催促提醒","scopeRef":"日报"}，可按需附 exceptionRef。不要用 answer 口头声称已记住限制。';
 /** Codex X17's words (fix/dialog-round7 2afed63): a preference said while the main Bot is busy is not saved yet. chat.ts's
  *  scripted busy path says the same, imported from here, so the two never drift. */
 export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
@@ -327,7 +332,7 @@ ${targets.some(t=>t.cards?.length) ? `用户想整理、改写或补充卡片说
 单题 fields 有 title 时可改写提问。${QUESTION_CARD_GUIDE}` : ""}
 ${targets.length ? '主会话中，主人明确希望某件事少打扰、把授权取舍交给你处理时，用 {"action":"task_access","target":1,"mode":"existing","evidence":"本轮逐字要求","ack":"一句话说明处理方式和怎样恢复询问"}。这只限本版任务，使用已有权限，跳过未授权的普通读取，找替代办法，必要决定仍要本人确认。只有标记 optionalRead 的待审卡会自动核对并跳过未授权读取，其他卡依然需要本人确认。ack 说清这件事准备用什么办法继续，简短说明如何恢复询问。主人要恢复正常询问时 mode 用 ask。别用 clarify 回答权限卡。只想同意或拒绝某一次操作、抱怨、讨论、举例时不要改变模式。无法唯一定位先 ask。ack 不得声称已经操作、已授权、拒绝、保证成功或永不打扰。' : ""}
 先核对已答问题、当前目标和待审卡。已确定的选择不要再问，范围内的可逆实现细节自己决定。需要权限只走正式审核，不用澄清代替审核，不重复发卡，不替主人降低目标或改变提醒条件。
-用户回答近期对话里你自己的追问时，结合原要求选择实际动作。${targets.some(t=>t.questionVersion) ? '仅回答编号任务 cards 中现有非授权问题用 {"action":"clarify","target":1,"option":1}，不要附加 text，按原题 options 或 card.choices 的顺序编号，自填回答只保留 action 和 target。' : ""}不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"data_query"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。上面 configure、tool_off、source_off 以外的其他设置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}只有按间隔重复的本机检查才用 watch。固定时刻执行不能转成间隔分钟数，不能用 remember。不支持的时间安排要如实说明。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":1,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":1,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
+用户回答近期对话里你自己的追问时，结合原要求选择实际动作。${targets.some(t=>t.questionVersion) ? '仅回答编号任务 cards 中现有非授权问题用 {"action":"clarify","target":1,"option":1}，不要附加 text，按原题 options 或 card.choices 的顺序编号，自填回答只保留 action 和 target。' : ""}不得代为审核、授权。用户申请启用已关闭的工具用 {"action":"access","tool":"data_query"} 只发审核卡，支持 ${JSON.stringify(ACCESS_LABELS)}。上面 configure、tool_off、source_off 以外的其他设置（安静时段、巡检间隔、模型上限、频道、告警标准、阈值、告警接收人等）用 {"action":"chat"} 交给主助手去改，不用 answer 说已改，也不当成 access。撤回设置用 {"action":"revoke"}。${ROUTE_REMEMBER}${ROUTE_CONSTRAIN}只有按间隔重复的本机检查才用 watch。固定时刻执行不能转成间隔分钟数，不能用 remember。不支持的时间安排要如实说明。只记主人说他自己的事：这次一次性的要求、问句、假设、别人的事、密码和证件号都不记。只在明确匹配一条「可操作记忆」时用 {"action":"forget","memory":1,"topic":"逐字复制该主题","quote":"逐字摘录整条新消息"}。不存在的主题用 answer 如实告知未找到，不能删除别的偏好。有多个可能或要求全部清除时用 ask 让主人确认具体条目，不能猜选一条。同时要求交办或取消另一件事时，给 work 或 cancel 增加 forget 字段 {"memory":1,"topic":"逐字复制该主题","quote":"逐字摘录遗忘要求"}，其他事项的原文单独摘录，不能重叠或遗漏。问你记得他什么、知道他是谁，结合主人档案用 answer 自然回答。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务，也不能说已改设置、已开工具、以后不问或不再弹卡。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 remember。" : ""}不得虚构操作和进度。
 ${extra.later ? '优先遵守本段。本轮只处理「新消息」这一条。「随后收到」是已经到达、会分别处理的后续原话，必须一起理解，但不可替它们执行或回复。若本条的请求已被随后某条撤销、更正、合并或补充而不能独立执行，用 {"action":"superseded","by":1}，by 是随后收到的消息序号，从 1 起 留给那条结合本条处理。不重复交办已撤销的事项。独立的要求照常处理。' : ""}
@@ -659,6 +664,14 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       return row.routing.rechecked ? startReply(tx,actor,origin,row,{action:"chat"}) : reconsider(tx,actor,row);
     }
   }
+  if (row.routing.semantic && (choice.action==="constrain" || choice.action==="allow_once")) {
+    if (choice.action==="constrain" && choice.constraints.some(c=>!row.message.includes(c.quote))) {
+      mark("quote_mismatch");
+      return mismatch();
+    }
+    const out=await applyOwnerConstraintChoice(tx,choice,{chatId:row.chat_id,turnId:row.id});
+    return finish(out.answer,out.action);
+  }
   // Memory L2 (design §5.1): the old preference action names nothing to keep. It is read once more to get a remember;
   // said again, it goes to the main Bot as before.
   if (row.routing.semantic && choice.action==="preference" && !row.routing.rechecked) {
@@ -717,6 +730,7 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       const target=row.routing.candidates[choice.target-1];
       if (!target?.scheduleVersion) return mismatch();
       const result=await rescheduleDaily(tx,origin,{id:target.id,chat:row.chat_id,bot:row.routing.bot,
+        turnId:row.routing.batch?.at(-1) ?? row.id,
         revision:target.revision,version:target.scheduleVersion,at:choice.at,state:choice.state});
       if (!result) return finish(changed);
       return finish("「"+result.title+"」每天 "+result.at+"（北京时间）"+(result.paused ? "，已暂停。" : "，已启用。"),"reschedule",target.id);

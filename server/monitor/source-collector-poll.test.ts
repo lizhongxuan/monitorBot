@@ -1,4 +1,5 @@
 import { isDisposableTestDatabaseUrl } from "./test-database.ts";
+import { inspect } from "./trace/index.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -831,6 +832,21 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
         id: randomUUID(), payload: { notificationId: notification.id },
       } as unknown as StoredJob)).resolves.toMatchObject({ status: "DELIVERED" });
     }
+    // The two calls reused a job. Replaying it must not attribute the first five alerts to the empty poll.
+    await database.transaction(scope,async tx=>{
+      const read=(mode:"collector"|"poll"|"source",id:string)=>inspect(tx,{mode,id,limit:10,offset:0});
+      const history=await read("collector",simulatedCollector);
+      const polls=history.sections.polls!;
+      expect(polls.map(p=>p.emitted)).toEqual([0,5]);
+      expect(polls[0]!.job_id).toBe(job.id);
+      expect(polls[0]!.poll_id).not.toBe(polls[1]!.poll_id);
+      expect((await read("poll",String(polls[0]!.id))).sections.sources).toBeUndefined();
+      const report=await read("poll",String(polls[1]!.poll_id));
+      for (const key of ["sources","evaluation","events","tickets","notifications"]) expect(report.sections[key]).toHaveLength(5);
+      expect(report.sections.notifications!.every(row=>row.status==="DELIVERED")).toBe(true);
+      expect((await read("source",sourceRows.rows[0]!.id)).sections.notifications).toHaveLength(1);
+      expect(JSON.stringify(report)).not.toContain("riskScore");
+    });
     const workflow = await database.transaction(scope, async (tx) => tx.query<{
       events: number;
       verdicts: number;

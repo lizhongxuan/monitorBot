@@ -1015,6 +1015,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(resumed).toMatchObject({ status: "DONE", monitor: { watching: true } });
       await tick();
       expect((await task(watched!.id)).monitor).toMatchObject({ runs: 3, lastOk: true });
+      await tick();
+      expect((await task(watched!.id)).monitor).toMatchObject({ runs: 4, lastOk: true });
+      expect(await q("SELECT details->'runs' AS runs FROM audit_log WHERE action='task.watch.checked' AND object_id=$1",[watched!.id])).toEqual([{runs:4}]);
       expect((await q("SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'watch:%'", [watched!.id])).length).toBe(2);
       // R6 P0-2: the first check froze what the command depends on (nothing here but the command itself).
       const [crit] = await q<{ frozen_inputs: Record<string, string> | null }>("SELECT frozen_inputs FROM monitor_task_acceptance_criteria WHERE task_id=$1", [watched!.id]);

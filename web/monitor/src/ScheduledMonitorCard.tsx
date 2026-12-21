@@ -21,7 +21,7 @@ function when(at:string) {
 
 const types = {reminder:"每日提醒", brief:"每日简报", digest:"GitHub 提交简报"};
 export function matchesSchedule(s:ScheduledMonitor, query:string, filter:string, focus:string) {
-  const status=s.paused ? "已暂停" : "运行中";
+  const status=s.paused ? "已暂停" : s.lastOk===false ? "上次未完成" : "运行中";
   return (!focus || focus===s.id) && (!filter || filter===status || (filter==="采集异常" && s.lastOk===false)) &&
     [s.title,types[s.kind],"定时任务","每天",s.at,"北京时间","发回原对话",status].join(" ").toLowerCase().includes(query.trim().toLowerCase());
 }
@@ -41,7 +41,7 @@ export function ScheduledMonitorCard({schedule:s, disabled, change}:{
       </div>
       <MonitorControls disabled={disabled} title={s.title} remove={()=>void change({action:"cancel",version:s.version})}
         impact="将停止后续执行，已发到对话的内容会保留。">
-        <span className="watch-state" data-state={s.paused ? "paused" : "ok"} role="status">{s.paused ? "已暂停" : "运行中"}</span>
+        <span className="watch-state" data-state={s.paused ? "paused" : s.lastOk===false ? "error" : "ok"} role="status">{s.paused ? "已暂停" : s.lastOk===false ? "上次未完成" : "运行中"}</span>
         <button type="button" className={"button "+(s.paused ? "button-primary" : "button-secondary")} disabled={disabled}
           onClick={()=>void change({action:s.paused ? "resume" : "pause",version:s.version})}>{s.paused ? "恢复" : "暂停"}</button>
       </MonitorControls>
@@ -105,11 +105,11 @@ export function useRoutineMonitors(scope:string|undefined,generation:number) {
 }
 
 function routineState(r:RoutineSummary) {
-  return r.held || !r.enabled ? "已暂停" : r.next ? "运行中" : "等待首次检查";
+  return r.held || !r.enabled ? "已暂停" : r.lastIssue ?? (r.next ? "运行中" : "等待首次检查");
 }
 export function matchesRoutine(r:RoutineSummary,query:string,filter:string,focus:string) {
   const state=routineState(r);
-  return !focus && (!filter || filter===state) && [r.name,frequency(r),"定时任务",state]
+  return !focus && (!filter || filter===state || (filter==="采集异常" && !!r.lastIssue && r.enabled && !r.held)) && [r.name,frequency(r),"定时任务",state]
     .join(" ").toLowerCase().includes(query.trim().toLowerCase());
 }
 
@@ -129,7 +129,7 @@ export function RoutineMonitorCard({routine:r, disabled, change}:{
       <MonitorControls key={r.revision} disabled={disabled} title={r.name}
         remove={editable ? ()=>void change("remove") : undefined}
         impact="不再执行，也不再显示运行记录。已开始的执行不会中断。">
-        <span className="watch-state" data-state={r.next ? "ok" : "paused"}>{routineState(r)}</span>
+        <span className="watch-state" data-state={!r.enabled || r.held ? "paused" : r.lastIssue ? "error" : r.next ? "ok" : "waiting"}>{routineState(r)}</span>
         {editable && !r.held && !expired && <button type="button" className="button button-secondary" disabled={disabled}
           onClick={()=>void change(r.enabled?"pause":"resume")}>{r.enabled?"暂停":"恢复"}</button>}
       </MonitorControls>

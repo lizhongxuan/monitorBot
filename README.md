@@ -44,6 +44,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 ## 本地恢复与排查
 
+- 想知道助手答应后有没有真的执行，在项目根目录运行 `npm run -s trace -- turn` 查看最近一轮对话。用 `npm run -s trace -- recent --issues` 找失败记录。支持按回复片段、任务、采集和通知链路排查，见[本机执行追踪](docs/执行追踪.md)。
 - 页面暂时无法打开时，确认本地 API 和数据库正在运行。服务重启后刷新页面，即可重新获取本次运行的请求校验值。
 - 操作长期处于 `QUEUED` 时，确认 `npm run worker` 正在运行，并查看 API/Worker 输出及 `/readyz`。健康页出现“助手调用限流”或“等待限流重试”时，Worker 会保留任务并按 `Retry-After` 重试；数据库迁移使用 `npm run db:migrate`。
 - Bot 操作显示 `SUBMIT_UNKNOWN` 时，表示提交或回执状态不能确认。先查看 operation、异常和证据记录；系统不会把未知改成成功，也不会自动重发含糊提交。

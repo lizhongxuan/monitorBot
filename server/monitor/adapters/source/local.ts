@@ -108,6 +108,7 @@ export abstract class LocalSnapshotAdapter implements SourceAdapter {
         status: current.code === "SOURCE_SCOPE_MISMATCH" ? "SCOPE_MISMATCH" : current.code === "SOURCE_RECORD_INVALID" ? "UNKNOWN" : "UNAVAILABLE",
         sourceId: this.options.sourceId, authorizedScope: this.options.scope, observedAt: null,
         freshnessSeconds: this.options.freshnessSeconds, reason: current.message,
+        ...(current.failure ? {failure:current.failure} : {}),
       };
     }
     // The snapshot is taken after the poll started (and a producer may write meanwhile): that is not "in the future".

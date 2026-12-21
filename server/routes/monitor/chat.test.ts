@@ -40,6 +40,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     if (req.method === "GET") {
       inspections++;
       const thread = url.searchParams.get("thread");
+      if (thread?.startsWith("quiet_")) {
+        res.writeHead(202).end(JSON.stringify({ thread, status:"working" }));
+        return;
+      }
       if (thread?.startsWith("target_")) {
         inspected.push(thread);
         res.end(JSON.stringify({ thread, reply: "原线程已完成" }));
@@ -68,6 +72,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const routed = url.pathname === "/hooks/api/bots/chat-only/messages" && req.headers.authorization === "Bearer chat-only-fixture";
       res.end(JSON.stringify({ thread, reply: routed ? "独立 Bot" : "默认 Bot" }));
     }
+    else if (payload.message === "安静等待") res.writeHead(202).end(JSON.stringify({ thread:"quiet_"+randomUUID(), status: "working" }));
     else if (payload.message === "长时间处理") res.writeHead(202).end(JSON.stringify({ thread, status: "working" }));
     else if (payload.message === "断线") res.destroy();
     else if (payload.message === "乱序响应") res.end(JSON.stringify({ thread: "wrong_thread", reply: "其他会话内容" }));
@@ -228,6 +233,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(reopened.status).toBe("READY");
     expect(reopened.messages.filter(m => m.role === "ASSISTANT")).toHaveLength(1);
     expect(posts).toHaveLength(before + 1);
+  });
+
+  it("keeps the version and audit stable while the same job reports no change", async () => {
+    const {id}=(await send("安静等待")).json<ChatDetail>();
+    const snapshot=()=>database.transaction(scope,async t=>(await t.query(
+      "SELECT version,updated_at,(SELECT count(*) FROM audit_log WHERE object_id=$1::text AND action='chat.refreshed') AS n FROM monitor_chat_turns WHERE chat_id=$1::uuid",[id])).rows);
+    expect((await refresh(id)).json().status).toBe("WORKING");
+    const first=await snapshot();
+    expect((await refresh(id)).json().status).toBe("WORKING");
+    expect(await snapshot()).toEqual(first);
   });
 
   it("never retries unknown POSTs, or accepts a reply for another thread", async () => {

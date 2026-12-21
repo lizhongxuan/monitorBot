@@ -267,7 +267,7 @@ export async function confirmDigest(tx:StoreTransaction, id:string, prepared?:Pr
 // Called under the same task lock and lease as the watch job. Keep the last
 // successful cursor on failure so the next edition can cover the gap.
 export async function settleDigest(tx:StoreTransaction, taskId:string, revision:number, state:WatchState,
-    result:Edition | {error:string}, now:number) {
+    result:Edition | {error:string}, now:number, jobId?:string) {
   const digest = state.digest!;
   let next = nextDigestAt(digest.at,now);
   const ok = "sha" in result && await digestEnabled(tx,digest);
@@ -279,6 +279,6 @@ export async function settleDigest(tx:StoreTransaction, taskId:string, revision:
   await save(tx,taskId,{runs:state.runs+1,digest:{...digest,...(sent && {sha:result.sha}),failures},
     lastRunAt:new Date(now).toISOString(),lastOk:ok,lastDetail:summary,nextAt:new Date(next).toISOString()},summary);
   await appendAudit(tx,{action:"github.digest.check",objectType:"task",objectId:taskId,outcome:ok ? "SUCCEEDED" : "FAILED",
-    details:{revision,sent,failures}});
+    details:{revision,sent,failures,jobId,due:state.nextAt,runs:state.runs+1}});
   return next;
 }

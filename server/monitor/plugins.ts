@@ -10,6 +10,7 @@ import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
 import { HEAD_RESTRICTED, headRepository, headScope, advertisedHead, branchLabel } from "./github-head.ts";
+import type { SourceReadFailure } from "./adapters/source/contract.ts";
 import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
 
@@ -273,7 +274,7 @@ export async function writeApproved(tx: StoreTransaction, m: Manifest, by: Chang
   return (await getPlugin(tx, m.id))!;
 }
 
-export interface TrialResult { githubRestricted?: boolean; observedAt?: string; pages?: number; incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
+export interface TrialResult { failure?: SourceReadFailure; githubRestricted?: boolean; observedAt?: string; pages?: number; incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
 export type PluginFetch = (url: string, init: { method: "GET"; headers: Record<string, string>; redirect: "error"; signal: AbortSignal }) =>
   Promise<{ status: number; headers?: { get(name: string): string | null }; body?: ReadableStream<Uint8Array> | null; text(): Promise<string> }>;
 
@@ -301,6 +302,22 @@ async function sourceBody(response: Awaited<ReturnType<PluginFetch>>, remaining:
 }
 
 const pageLimit = (m: Manifest) => Math.min(20, m.endpoints[0]?.rateLimitPerMinute ?? 20);
+
+// Only response metadata can delay a poll. Do not retain arbitrary headers,
+// let ordinary 403s masquerade as quota errors, or let a server stall us forever.
+function readFailure({status,headers}:Awaited<ReturnType<PluginFetch>>):SourceReadFailure {
+  const now=Date.now();
+  const value=headers?.get("retry-after")?.trim() ?? "";
+  const after=/^\d+$/.test(value) ? now+Number(value)*1000 : value.endsWith("GMT") ? Date.parse(value) : NaN;
+  const depleted=headers?.get("x-ratelimit-remaining")==="0";
+  const reset=depleted ? Number(headers?.get("x-ratelimit-reset"))*1000 : 0;
+  const limited=status===429 || (status===403 && (depleted || Number.isFinite(after)));
+  const kind=limited ? "rate_limit" : status===401 || status===403 ? "access_denied" : "http";
+  if (!limited && status!==503) return {kind,status};
+  const until=Math.max(...[after,reset].filter(t=>Number.isFinite(t) && t>now));
+  const retryAt=until>now ? Math.min(until,now+86400000) : limited ? now+900000 : undefined;
+  return retryAt === undefined ? {kind,status} : {kind,status,retryAt};
+}
 
 /** Read the first authorized endpoint. Extra GETs require an approved, fixed cursor parameter. */
 export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch, pollLimit?: number): Promise<TrialResult> {
@@ -335,11 +352,16 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
     try {
       res = await f(url.href, { method: "GET", headers: { ...(branch ? {"Git-Protocol":"version=0",accept:"application/x-git-upload-pack-advertisement"} : {accept:"application/json"}), ...(token && !repository ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
         signal });
-    } catch (e) { return { ok: false, count: 0, reason: `连不上 ${url.host}：${String((e as Error).message).slice(0, 120)}`, sample: [] }; }
-    if (repository && res.status === 404) return { ok: false, count: 0, reason: "无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。", sample: [] };
-    if (repository && (res.status === 403 || res.status === 429)) return { ok: false, count: 0, githubRestricted: true, reason: HEAD_RESTRICTED, sample: [] };
-    if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
-    if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
+    } catch { return { ok: false, count: 0, failure:{kind:"connection"}, reason: `连不上 ${url.host}，请检查网络。`, sample: [] }; }
+    if (res.status < 200 || res.status >= 300) {
+      await res.body?.cancel().catch(()=>{});
+      const failure=readFailure(res);
+      const failed={ok:false,count:0,failure,sample:[]};
+      if (repository && res.status===404) return {...failed,reason:"无法公开读取该仓库。请核对名称和可见性，私有仓库需要另行授权。"};
+      if (repository && (res.status===403 || res.status===429)) return {...failed,githubRestricted:true,reason:HEAD_RESTRICTED};
+      if (failure.kind==="access_denied") return {...failed, reason:`${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`};
+      return {...failed,reason:`${m.name} 返回 ${res.status}，没读到数据。`};
+    }
     let body: unknown;
     try {
       const raw = await sourceBody(res, 2_000_000-bytes);

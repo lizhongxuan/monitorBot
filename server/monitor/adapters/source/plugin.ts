@@ -51,7 +51,10 @@ export class PluginHttpSourceAdapter extends LocalSnapshotAdapter {
   sourcePages = 0;
   protected async load() {
     const read = await readSource(this.plugin.manifest, this.plugin.keys, this.plugin.fetch, SOURCE_MAX_RECORDS);
-    if (!read.ok) throw new SourceAdapterError(/钥匙|401|403/.test(read.reason) ? "SOURCE_CREDENTIAL_INVALID" : "SOURCE_UNAVAILABLE", read.reason);
+    if (!read.ok) {
+      const denied = read.failure ? read.failure.kind==="access_denied" && !read.githubRestricted : /钥匙|401|403/.test(read.reason);
+      throw new SourceAdapterError(denied ? "SOURCE_CREDENTIAL_INVALID" : "SOURCE_UNAVAILABLE", read.reason, read.failure);
+    }
     this.sourcePages = read.pages ?? 1;
     const m = this.plugin.manifest;
     const records = read.sample.filter(r => {

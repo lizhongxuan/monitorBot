@@ -858,9 +858,28 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   // PA-21 L2: the final reply exactly as the Bot wrote it (answer is checkedAnswer's edited copy), for the report block.
   const partial={thread,run,...(typeof final?.text==="string"?{raw:final.text}:{}),
     gatewayLostAt: lostProgressToolAt(lines, (p as Binding).main?.server)};
-  if(job.state==="needs-input"){
-    const open=upToOpenCard(lines).at(-1), card=open?.card;
-    const action=open?.id===upToOpenCard(ordered).at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
+  // A driver can issue several permissions together. Responding to the last
+  // one patches it in place and may flip the job back to running while older
+  // calls still wait. Only recover *denials* on a tool-free turn. Never use
+  // a truncated history to allow a call, answer a question or replay a click.
+  let deniedOnly: Entry[] | undefined;
+  if ((job.state==="running" || job.state==="needs-input") && !job.hidden && !final &&
+      !out.decision && (out.refuseAll || run.refuseNative)) {
+    const at=ordered.findLastIndex(l=>l.kind==="options" && l.card && cardState(l.card)==="open");
+    const candidate=ordered[at];
+    if (candidate?.role==="bot" && candidate.requestMessageId===input.id &&
+        candidate.card?.requestType==="permission" && candidate.card.requestId &&
+        ordered.filter(l=>l.card?.requestId===candidate.card?.requestId).length===1 &&
+        ordered.slice(at+1).every(l=>l.role==="bot" && l.requestMessageId===input.id &&
+          (l.kind==="activity" || (l.kind==="options" && l.card?.requestType==="permission" && cardState(l.card)==="deny")))) {
+      const prefix=lines.slice(0,lines.indexOf(candidate)+1);
+      const action=currentAction(prefix,turnId,thread,p);
+      if (action?.kind==="permission" && !gatewayAction(action,p)) deniedOnly=prefix;
+    }
+  }
+  if(job.state==="needs-input" || deniedOnly){
+    const open=upToOpenCard(deniedOnly ?? lines).at(-1), card=open?.card;
+    const action=deniedOnly || open?.id===upToOpenCard(ordered).at(-1)?.id ? currentAction(deniedOnly ?? lines,turnId,thread,p) : undefined;
     if(!action && card?.requestType==="question" && card.questionRequest)
       return {...partial,status:"WAITING_APPROVAL",answer:"无法读取这组问题，请在原助手中核对。未提交任何回答。"};
     if(!action || !card || job.hidden || ordered.filter(l=>l.card?.requestId===card.requestId).length!==1)
@@ -906,7 +925,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       // versioned sub-Bot id (moni·网页小游戏助手·v1) and leaked into the owner's reply. Say it without a Bot name.
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?"要用一个工具，等你决定。":"请补充信息。"};
     }
-    const behavior=decision?.behavior??(broken || skipped ? "deny":"allow");
+    const behavior=decision?.behavior??(broken || skipped || deniedOnly ? "deny":"allow");
     const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:action.kind==="question" && action.questions ? answerSet(action.questions,decision.message) : decision.message.trim()}:{}),
       ...(gateway?.always && behavior==="allow"?{always:true}:{})};
     run.handled=[...run.handled??[],requestKey];

@@ -4995,6 +4995,7 @@ function minePage(){
     </section>
     ${block('routines','',`<div class="mine-row between"><strong>定时任务</strong><details><summary>新建任务</summary>要做什么 · 仅一次 / 每天 / 每周 · 时间 · 创建定时任务。切换分类保留未提交的内容。</details></div>
       <a class="mine-row between" href="#monitors/rules"><span>个人助理新闻简报<small>每天 09:00（北京时间） · 发回原对话</small></span>查看 ›</a>
+      <details class="mine-row"><summary>分支更新 · 上次未完成</summary>上次授权超时，操作未执行。若只需跟踪公开仓库的提交，可在监控列表添加 GitHub 监控。下次计划时间和运行结果分开显示。</details>
       <!-- 主对话保留完整分段和来源链接，每期只送达一次。失败时说明本次未能核实。定时安排只在监控列表管理，对话确认不附任务详情，普通任务列表和计数不收录。取消后保留历史结果并移除失效的管理链接。
            在原对话改时间，连续更正只回一次，回执注明任务名、最终北京时间和暂停状态。暂停不显示下次执行，恢复按新时间继续。固定文字提醒与公开简报共用时间和控制操作，详情区分「发回原对话」和「查询公开资料」。 -->
       <details class="mine-row"><summary>每日练习 · 每天 08:30</summary><p>下次执行 · 明天 08:30</p>编辑 · 暂停 · 删除 · 运行记录。执行中自动更新，完成后查看实际结果。</details>`)}
@@ -6147,6 +6148,7 @@ function library(){
   if(tab==='rules'&&exampleDaily&&(!filter||filter==='运行中')&&searchMatch('个人助理新闻简报','定时任务','每天 09:00')){
     rows.unshift(['个人助理新闻简报<small>定时任务 · 发回原对话</small>','每天 09:00（北京时间）','下次执行 · 明天 09:00',pill('运行中','green'),'<details><summary>修改时间</summary>每天 09:00 · 保存时间</details>'+exampleRemove('daily')]);
   }
+  // 失败的定时任务显示「上次未完成」和下次时间，纳入异常筛选。跳过的轮次合并显示次数，管理与记录保留原入口。
   const repoVisible=tab==='rules'&&!filter&&!query&&publicWatchStage!=='removed';
   const {start,end,foot}=pager(rows.length+Number(repoVisible),tab==='rules'?watchSize:8,tab==='rules');
   const slice=rows.slice(Math.max(0,start-Number(repoVisible)),end-Number(repoVisible));

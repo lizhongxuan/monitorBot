@@ -86,7 +86,8 @@ export async function prepareResearch({database,origin,signal}:ManagedDeps, user
     budgetExhausted=!(await taskBudgetLeft(tx)).left;
     if (budgetExhausted || !await alive(tx) || (await tx.query(`SELECT 1 FROM audit_log
       WHERE ${scoped} AND action='brief.model' AND object_id=$4 LIMIT 1`,[...keys,slot])).rowCount) throw new Error("BRIEF_NOT_RESERVED");
-    await appendAudit(tx,{action:"brief.model",objectType:"digest",objectId:slot,outcome:"ALLOWED",details:{taskId:p.taskId}});
+    await appendAudit(tx,{action:"brief.model",objectType:"digest",objectId:slot,outcome:"ALLOWED",
+      details:{taskId:p.taskId,revision:p.revision,due:new Date(due).toISOString()}});
   });
   const call={profile,policyRole:"worker" as const,turnId:"brief-"+slot.slice(0,32),publicLookup:true,task:{id:p.taskId,revision:p.revision}};
   const message="本期查询时间为北京时间 "+new Date().toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})+
@@ -122,18 +123,19 @@ export async function prepareResearch({database,origin,signal}:ManagedDeps, user
 
 // Called under the task row lock, in the same transaction as lease renewal.
 export async function settleResearch(tx:StoreTransaction, taskId:string, revision:number, title:string, state:WatchState,
-  edition:Edition, now:number) {
+  edition:Edition, now:number,jobId?:string) {
   const next=nextDigestAt(state.brief!.at,now);
   const key="digest:brief:"+taskId+":"+revision+":"+state.nextAt;
   const ok="body" in edition;
   const body=ok ? edition.body : edition.error;
   const detail=ok ? "已送达原对话" : body;
-  await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
-    VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+  const saved=await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+    VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING RETURNING id`,
     [randomUUID(),...owner(tx),key,taskId,revision,title.slice(0,300),body.length>2000 ? body.slice(0,1980)+"…（内容已截断）" : body]);
   const updated:WatchState={...state,runs:state.runs+1,lastOk:ok,lastRunAt:new Date(now).toISOString(),lastDetail:detail,nextAt:new Date(next).toISOString()};
   await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,updated_at=now() WHERE ${scoped} AND id=$4`,
     [...owner(tx),taskId,JSON.stringify(updated)]);
-  await appendAudit(tx,{action:"brief.delivery",objectType:"task",objectId:taskId,outcome:ok ? "SUCCEEDED":"FAILED",details:{due:state.nextAt}});
+  await appendAudit(tx,{action:"brief.delivery",objectType:"task",objectId:taskId,outcome:ok ? "SUCCEEDED":"FAILED",
+    details:{revision,jobId,due:state.nextAt,runs:updated.runs,reminderId:saved.rows[0]?.id,inserted:!!saved.rowCount}});
   return next;
 }

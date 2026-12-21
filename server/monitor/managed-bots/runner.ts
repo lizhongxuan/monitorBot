@@ -928,7 +928,7 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         if (!await completeJob(tx,{...lease,result:{stale:true}})) throw new Error("LEASE_LOST");
         return;
       }
-      const next=edition ? await settleResearch(tx,p.taskId,p.revision,locked.title,state,edition,Date.now()) : due;
+      const next=edition ? await settleResearch(tx,p.taskId,p.revision,locked.title,state,edition,Date.now(),job.id) : due;
       if (!await rescheduleJob(tx,{...lease,delayMs:Math.max(1000,next-Date.now())})) throw new Error("LEASE_LOST");
     });
   }
@@ -944,7 +944,7 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         if (!await completeJob(tx,{...lease,result:{stale:true}})) throw new Error("LEASE_LOST");
         return;
       }
-      const next = result ? await settleDigest(tx,p.taskId,p.revision,state,result,Date.now()) : due;
+      const next = result ? await settleDigest(tx,p.taskId,p.revision,state,result,Date.now(),job.id) : due;
       if (!await rescheduleJob(tx,{...lease,delayMs:Math.max(1000,next-Date.now())})) throw new Error("LEASE_LOST");
     });
   }
@@ -978,14 +978,17 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       ...(nextAt ? {nextAt} : {}) };
     await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
-    if (prev?.lastOk === ok) return;
+    // The same queue row is rescheduled. Preserve each check, even when no alert is needed.
+    const changed=prev?.lastOk!==ok;
+    await appendAudit(tx, { action: changed ? "task.watch.changed" : "task.watch.checked",
+      objectType: "task", objectId: p.taskId, outcome: ok ? "SUCCEEDED" : "FAILED",
+      details: { revision: p.revision, runs, ok, jobId:job.id, due:prev?.nextAt } });
+    if (!changed) return;
     // The result changed: one reminder, named after the task (PA-15 RESULT reminders carry the task).
     const reminder = watchReminder(p.taskId, p.revision, runs, locked!.title, ok);
     await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
       VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
       [randomUUID(), ...owner(tx), reminder.dedupeKey, p.taskId, p.revision, reminder.title, detail]);
-    await appendAudit(tx, { action: "task.watch.changed", objectType: "task", objectId: p.taskId, outcome: ok ? "SUCCEEDED" : "FAILED",
-      details: { revision: p.revision, runs, ok } });
   });
 }
 

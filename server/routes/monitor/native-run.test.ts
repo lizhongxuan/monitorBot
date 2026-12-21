@@ -382,6 +382,31 @@ describe("Kiro ACP integration",()=>{
     expect(sent).toBe(2);
   });
 
+  it("drains simultaneous forbidden calls once even if the executor reports running after one denial",async()=>{
+    const writes:unknown[]=[];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async (_,init)=>{
+      writes.push(JSON.parse(String(init?.body)));
+      return Response.json({ok:true,outcome:"rejected"});
+    });
+    const input={id:"q",role:"user",kind:"text",at:1,sendId:send.turnId};
+    const cards=[1,2,3,4].map(i=>({...ask,id:"card"+i,at:i+2,
+      card:{...permission,requestId:"req"+i,answered:undefined as string|undefined}}));
+    const job={threadId:send.thread,state:"needs-input",nodes:[],roots:[]};
+    const observation={thread:send.thread,job,run:{since:1,steps:[],refuseNative:true},ordered:[input,parent,...cards]};
+    for (const card of [...cards].reverse()) {
+      const result=await nativeSettle(origin,send,observation);
+      expect(result.status).toBe("WORKING");
+      await nativeSettle(origin,send,{...observation,run:result.run!});
+      job.state="running";
+      card.card.answered="deny";
+    }
+    expect(writes).toEqual([4,3,2,1].map(i=>({requestId:"req"+i,behavior:"deny"})));
+    cards[0]!.card.answered=undefined;
+    await nativeSettle(origin,send,{...observation,run:{since:1,steps:[]}});
+    await nativeSettle(origin,send,{...observation,ordered:[...observation.ordered,{...parent,requestMessageId:"other"}]});
+    expect(writes).toHaveLength(4);
+  });
+
   it("settles overlapping search calls individually and never reuses a sibling's permission",async()=>{
     const writes:unknown[]=[];
     vi.spyOn(globalThis,"fetch").mockImplementation(async (url,init)=>{

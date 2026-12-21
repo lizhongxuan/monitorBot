@@ -1276,7 +1276,7 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,native_run=$8,version=version+1,updated_at=clock_timestamp()
       WHERE ${scoped} AND id=$4 AND version=$5
-        AND NOT (status='WAITING_APPROVAL' AND $6='WAITING_APPROVAL' AND answer IS NOT DISTINCT FROM $7
+        AND NOT (status IN ('WAITING_APPROVAL','WORKING','SUBMIT_UNKNOWN') AND status=$6 AND answer IS NOT DISTINCT FROM $7
           AND native_run IS NOT DISTINCT FROM $8::jsonb)`, [...owner(tx), out.turnId, version, state.status, state.answer, "run" in state ? JSON.stringify(state.run) : null]);
     if (!updated.rowCount) return;
     if (out.replaceRequest && state.status==="FAILED") await restoreLookup(tx,out.turnId);

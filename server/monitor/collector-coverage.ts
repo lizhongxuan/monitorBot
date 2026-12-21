@@ -21,13 +21,14 @@ export async function scheduleCollectorPoll(tx: StoreTransaction, input: {
   collectorId: string; collectorVersion: number; dedupeKey: string; availableAt?: Date; payload?: Record<string, unknown>;
   /** The poll that is scheduling its successor; it is never the "other" chain. */
   excludeJobId?: string;
+  notBefore?: Date;
 }): Promise<"queued" | "reused"> {
   const scope = [tx.scope.organizationId, tx.scope.projectId];
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
     [`collector.poll:${scope.join(":")}:${input.collectorId}`]);
-  const at = input.availableAt ?? new Date();
-  const queued = await tx.query<{ id: string; availableAt: Date }>(
-    `SELECT id, available_at AS "availableAt" FROM jobs
+  const at = new Date(Math.max(input.availableAt?.getTime() ?? Date.now(),input.notBefore?.getTime() ?? 0));
+  const queued = await tx.query<{ id: string; availableAt: Date; floor: number | null }>(
+    `SELECT id, available_at AS "availableAt", payload->'notBeforeMs' AS floor FROM jobs
       WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll' AND aggregate_id = $3
         AND status = 'QUEUED' AND payload->>'collectorVersion' = $4 AND id IS DISTINCT FROM $5::uuid
       ORDER BY available_at, id LIMIT 1 FOR UPDATE`,
@@ -35,16 +36,20 @@ export async function scheduleCollectorPoll(tx: StoreTransaction, input: {
   );
   const existing = queued.rows[0];
   if (existing) {
-    if (at < new Date(existing.availableAt)) {
-      await tx.query(`UPDATE jobs SET available_at = $4, updated_at = now() WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
-        [...scope, existing.id, at]);
+    const floor=Math.max(existing.floor ?? 0,input.notBefore?.getTime() ?? 0);
+    const next=new Date(Math.max(floor,Math.min(at.getTime(),existing.availableAt.getTime())));
+    if (next.getTime()!==existing.availableAt.getTime() || floor!==(existing.floor ?? 0)) {
+      await tx.query(`UPDATE jobs SET available_at = $4, payload=payload || $5::jsonb, updated_at = now()
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [...scope, existing.id, next,JSON.stringify({scheduledFor:next.toISOString(),notBeforeMs:floor})]);
     }
     return "reused";
   }
   await enqueueJob(tx, {
     id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: input.collectorId,
     dedupeKey: input.dedupeKey, priority: 1, availableAt: at,
-    payload: { collectorId: input.collectorId, collectorVersion: input.collectorVersion, ...input.payload },
+    payload: { collectorId: input.collectorId, collectorVersion: input.collectorVersion, ...input.payload,
+      ...(input.notBefore ? {notBeforeMs:input.notBefore.getTime()} : {}) },
   });
   return "queued";
 }

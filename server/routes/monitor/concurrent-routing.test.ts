@@ -3,6 +3,7 @@
 // real model gave it; tests/monitor/flywheel-routing/route-probe.mts asks real DeepSeek for it instead.
 // Use the raw protocol for the review boundary, and explicit model verdicts for the task transactions.
 import { answerCases } from "./review-cases.ts";
+import { inspect as trace } from "../../monitor/trace/index.ts";
 import { finishRouting as submit, retryFailedPlan, planningMessage, readPending } from "./concurrent-messages.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
@@ -775,6 +776,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
       for (let i=0;i<2;i++)
         expect(await settleResearch(t,taskId,1,choice.title,state,edition,due+110000)).toBe(due+86400000);
       expect((await t.query("SELECT body FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'digest:brief:%'",[taskId])).rows).toEqual([edition]);
+      const log=await trace(t,{mode:"task",id:taskId,limit:50,offset:0});
+      const deliveries=log.sections.audit!.filter(r=>r.action==="brief.delivery");
+      expect(deliveries.filter(r=>r.reminder_inserted)).toMatchObject([{reminder_id:log.sections.reminders![0]!.id,due:state.nextAt}]);
+      expect(JSON.stringify(log)).not.toContain(edition.body);
       await commandTask(t,taskId,{kind:"pause",requestId:randomUUID(),expectedRevision:1});
       expect((await getTask(t,taskId))?.monitor?.watching).toBe(false);
       const [paused]=await scheduledMonitors(t);
@@ -861,6 +866,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     });
     const created=await inspect();
     expect(created.at).toBe("09:30");
+    const joined=await tx(t=>trace(t,{mode:"turn",id:first,limit:50,offset:0}));
+    expect(joined.sections.batch?.map(row=>row.id)).toEqual([first,second]);
+    expect(joined.sections.tasks).toMatchObject([{id,watching:true,daily_beijing:"09:30",active_slots:1}]);
+    expect(JSON.stringify(joined)).not.toContain(correction);
+    expect(JSON.stringify(joined)).not.toContain(dailyExample.query);
+    await expect(tx(t=>trace({...t,scope:{...t.scope,userId:"other"},query:t.query.bind(t)},
+      {mode:"task",id,limit:10,offset:0}))).rejects.toThrow("未找到可见任务");
     const quote="再往后半小时";
     const move=await send(quote);
     const proposal={action:"reschedule" as const,target:await number(move,id),at:"10:00",quote};
@@ -875,6 +887,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
       const action={action:"reschedule" as const,target:await number(input,id),at,quote:text,...(state && {state})};
       await decideLocal(input,action);
       expect((await turn(input)).routing).toMatchObject({action:"reschedule",taskId:id});
+      const report=await tx(t=>trace(t,{mode:"turn",id:input,limit:50,offset:0}));
+      expect(report.sections.audit).toContainEqual(expect.objectContaining({turn_id:input,daily_beijing:at,action:"task.reschedule"}));
+      expect(report.sections.jobs).toContainEqual(expect.objectContaining({closed_unclaimed:true}));
       const result=await inspect();
       await decideLocal(input,action);
       expect(await inspect()).toEqual(result);
@@ -885,6 +900,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const input=await send("彻底取消");
     await decideLocal(input,{action:"cancel",target:await number(input,id),evidence:"彻底取消"});
     expect(await inspect()).toMatchObject({status:"CANCELLED"});
+    const cancelled=await tx(t=>trace(t,{mode:"task",id,limit:1,offset:0}));
+    expect(cancelled.sections.tasks).toMatchObject([{id,watching:false,active_slots:0}]);
+    expect(cancelled.truncated).toContain("audit");
   });
 
 });
@@ -928,6 +946,8 @@ it("gives safe protocol feedback without replaying model-supplied values or keys
   }
   const guide=correctionFor(JSON.stringify({action:"clarify",target:1,text:"private value","private key":42}));
   expect(guide).toContain("clarify");
+  expect(guide).toContain("option");
+  expect(correctionFor(JSON.stringify({action:"work",items:[{kind:"monitor",minutes:60}]}))).toContain("github_cadence");
   expect(guide).not.toContain("private");
   expect(reviewFailure('{"valid":false,"covered":[1]}',1)).toBe("review_rejected");
   expect(reviewFailure('{"valid":true,"covered":[]}',1)).toBe("review_invalid_coverage");

@@ -2825,6 +2825,7 @@ function sourceError(error: unknown): SourceAdapterError {
 async function saveCollectorPage(
   database: MonitorDatabase,
   scope: StoreScope,
+  poll: { pollId: string; pollJobId: string },
   identity: CollectorCursorIdentity,
   adapter: SourceAdapter,
   objectType: string,
@@ -2954,7 +2955,7 @@ async function saveCollectorPage(
         await enqueueJob(tx, {
           id: randomUUID(), operationId: operation.id, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: inserted.id,
           dedupeKey: `source.event.evaluate:${inserted.id}`,
-          payload: { sourceEventId: inserted.id, sourceId: identity.capabilityId, objectType, objectRef: event.objectRef ?? "",
+          payload: { ...poll, sourceEventId: inserted.id, sourceId: identity.capabilityId, objectType, objectRef: event.objectRef ?? "",
             ...(adapter.sourcePages ? {readScope:{已读取页数:adapter.sourcePages,总页数:adapter.incomplete ? null : adapter.sourcePages,
               ...(identity.trustedSnapshot ? {asOf:page.observedAt} : {}),
               ...(adapter.incomplete ? {gap:adapter.incomplete.slice(0,240)} : {})}} : {}) },
@@ -3042,10 +3043,14 @@ export async function pollCollector(
     return { status: "SKIPPED", reason: "用户已暂停使用此采集器的监控。" };
   }
 
+  // A retry shares the job ID. Keep the individual poll on every committed page,
+  // even if the worker stops before writing its final audit.
+  const poll = { pollId: randomUUID(), pollJobId: job.id };
   const definition = configuration.definition;
   const objectType = safeText(definition.objectType, 120);
   const sampleEvents = definition.sampleEvents;
   let sourceUnknownReason: string | null = null;
+  let readFailure: SourceAdapterError["failure"];
   let errorCode: string | null = null;
   let identity: CollectorCursorIdentity | null = null;
   let adapter: SourceAdapter | null = null;
@@ -3131,6 +3136,7 @@ export async function pollCollector(
         now: startedAt,
       });
       if (verification.status !== "READY") {
+        readFailure = verification.failure;
         throw new SourceAdapterError("SOURCE_NOT_READY", verification.reason ?? `Source status is ${verification.status}.`);
       }
     } catch (error) {
@@ -3162,7 +3168,7 @@ export async function pollCollector(
     try {
       for (let pageIndex = 0; pageIndex < SOURCE_MAX_PAGES; pageIndex += 1) {
         const result = await saveCollectorPage(
-          database, scope, identity, adapter, objectType, startedAt, seenCursors, totalRead,
+          database, scope, poll, identity, adapter, objectType, startedAt, seenCursors, totalRead,
         );
         totalRead += result.read;
         emitted += result.emitted;
@@ -3191,7 +3197,7 @@ export async function pollCollector(
 
   // D8: the member's "这条每 30 秒查一次" (monitor.cadence_seconds:<collector>) wins over the version's cadence.
   const cadenceSeconds = await database.transaction(scope, (tx) => collectorCadence(tx, collectorId, configuration.cadenceSeconds));
-  const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
+  const nextRunAt = new Date(Math.max(Date.now() + cadenceSeconds * 1000,readFailure?.retryAt ?? 0));
   await database.transaction(scope, async (tx) => {
     // A previous branch's HTTP request can finish after the switch. Fence
     // rescheduling and health receipts too, including errors before insertion.
@@ -3199,12 +3205,6 @@ export async function pollCollector(
       AND id=$3 AND status='ACTIVE' AND running_version=$4 FOR SHARE`,
       [scope.organizationId,scope.projectId,collectorId,configuration.version]);
     if (!active.rowCount) return;
-    // Line E: a second chain (a resume or rollback poll queued meanwhile) is merged, not doubled.
-    await scheduleCollectorPoll(tx, {
-      collectorId, collectorVersion: configuration.version, availableAt: nextRunAt,
-      dedupeKey: `collector.poll:${collectorId}:${configuration.version}:${nextRunAt.toISOString()}`,
-      payload: { scheduledFor: nextRunAt.toISOString() }, excludeJobId: job.id,
-    });
     // Fence the outcome as well as the rows. Coverage reads the latest collector.poll
     // audit; an older request finishing last must not change it in either direction.
     if (identity?.generation) {
@@ -3213,6 +3213,13 @@ export async function pollCollector(
         [scope.organizationId, scope.projectId, identity.capabilityId, identity.capabilityVersion, identity.generation]);
       if (!current.rowCount) return;
     }
+    // A stale request must not move the successor of a newer poll.
+    await scheduleCollectorPoll(tx, {
+      collectorId, collectorVersion: configuration.version, availableAt: nextRunAt,
+      dedupeKey: `collector.poll:${collectorId}:${configuration.version}:${nextRunAt.toISOString()}`,
+      payload: { scheduledFor: nextRunAt.toISOString() }, excludeJobId: job.id,
+      ...(readFailure?.retryAt ? { notBefore: nextRunAt } : {}),
+    });
     if (identity && errorCode) {
       // Verification can fail on the very first GET, before a cursor exists.
       await tx.query(`INSERT INTO collector_poll_cursors
@@ -3235,6 +3242,7 @@ export async function pollCollector(
       objectId: collectorId,
       outcome: sourceUnknownReason ? "FAILED" : "SUCCEEDED",
       details: {
+        ...poll, collectorVersion: configuration.version, attempt: job.attempts,
         startedAt: startedAt.toISOString(),
         completedAt: new Date().toISOString(),
         pages,
@@ -3246,6 +3254,8 @@ export async function pollCollector(
         ...(conflicts ? { conflictingRepeats: conflicts } : {}),
         ...(coverageGap ? { coverageGapId: coverageGap.id, backfill: coverageGap.backfill } : {}),
         ...(sourceUnknownReason ? { error: sourceUnknownReason, errorCode } : {}),
+        ...(readFailure ? {failureKind:readFailure.kind,httpStatus:readFailure.status,
+          ...(readFailure.retryAt ? {retryAt:nextRunAt.toISOString()} : {})} : {}),
       },
     });
   });

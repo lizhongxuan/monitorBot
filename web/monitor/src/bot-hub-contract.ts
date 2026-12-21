@@ -28,6 +28,7 @@ export type CredentialEdit =
 export type Timing = { type: "daily"; time: string; weekdays: number[] } | { type: "once"; at: number };
 export type RoutineFields = { name: string; prompt: string; schedule: Timing };
 export type Routine = {
+  lastIssue?: string;
   id: string;
   name: string;
   prompt: string;
@@ -40,7 +41,7 @@ export type Routine = {
   revision: number;
   runs: { time: number; state: string; result: string }[];
 };
-export type RoutineSummary = Pick<Routine, "id" | "name" | "frequency" | "schedule" | "enabled" | "held" | "next" | "revision">;
+export type RoutineSummary = Pick<Routine, "id" | "name" | "frequency" | "schedule" | "enabled" | "held" | "next" | "revision" | "lastIssue">;
 type Target = Pick<Routine, "id" | "revision">;
 export type RoutineEdit =
   | ({ action: "create" } & RoutineFields)

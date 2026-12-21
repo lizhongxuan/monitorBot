@@ -816,6 +816,7 @@ async function saveDailySchedule(tx:StoreTransaction, taskId:string, task:DailyT
 // Only an independently reviewed change to an existing daily delivery. Never
 // replace the query, branch cursor, execution history, or delivery destination.
 export async function rescheduleDaily(tx:StoreTransaction, origin:string, input:{
+  turnId?:string;
   id:string; chat:string; bot:string; revision:number; version:string; at:string; state?:"pause"|"resume"|undefined
 }) {
   const task=(await tx.query<DailyTask & {status:string;title:string}>(`SELECT revision,holder_seq,attempt,watch_state,status,title
@@ -831,7 +832,7 @@ export async function rescheduleDaily(tx:StoreTransaction, origin:string, input:
   if (before!==input.at || paused!==(task.status==="PAUSED")) {
     await saveDailySchedule(tx,input.id,task,input.at,paused);
     await appendAudit(tx,{action:"task.reschedule",objectType:"task",objectId:input.id,outcome:"SUCCEEDED",
-      details:{before,at:input.at,paused}});
+      details:{before,at:input.at,paused,turnId:input.turnId}});
   }
   return {at:input.at,paused,title:task.title};
 }

@@ -2076,6 +2076,7 @@ export async function listAudit(
        FROM audit_log a WHERE organization_id = $1 AND project_id = $2
          AND ($3::text IS NULL OR object_type = $3) AND ($4::text IS NULL OR object_id = $4)
          AND ($5::text IS NULL OR action = $5)
+         AND ($5::text IS NOT NULL OR action <> 'task.watch.checked')
          AND (NOT $7::boolean OR a.action <> 'growth.model.request' OR NOT EXISTS (
            SELECT 1 FROM audit_log newer
             WHERE newer.organization_id=$1 AND newer.project_id=$2 AND newer.action=a.action
