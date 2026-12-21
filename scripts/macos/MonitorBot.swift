@@ -185,6 +185,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.beginSheetModal(for: window) { result in completionHandler(result == .OK ? panel.urls : nil) }
     }
+    @available(macOS 12.0, *)
+    func webView(_ webView: WKWebView,
+                 requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        if origin.protocol == "http", origin.host == "127.0.0.1", origin.port == port {
+            decisionHandler(.prompt)
+        } else {
+            decisionHandler(.deny)
+        }
+    }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if (error as NSError).code != NSURLErrorCancelled { unavailable() }
     }

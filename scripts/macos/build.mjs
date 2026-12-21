@@ -127,6 +127,7 @@ function nativeApp() {
     NSDocumentsFolderUsageDescription: "按你的要求处理文稿中的文件。",
     NSDesktopFolderUsageDescription: "按你的要求处理桌面上的文件。",
     NSDownloadsFolderUsageDescription: "按你的要求处理下载文件夹中的文件。",
+    NSMicrophoneUsageDescription: "用于对话中的语音听写和实时语音会话。",
   }));
   run("plutil", ["-convert", "xml1", plist]);
 }

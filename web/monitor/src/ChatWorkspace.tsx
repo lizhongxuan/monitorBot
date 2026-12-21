@@ -33,6 +33,8 @@ import { REVISE_TOO_LONG, type TaskCommandKind, type TaskCommandView, type TaskV
 import { ReviewRecord, TaskConfirmCard, taskHeaderControls, type CardDraft } from "./TaskControls";
 import { eventLabel, noticeBrief } from "./monitor-notice";
 import { MonitorActivity, LocalReminders, ReceiptDetails, useLocalReminders } from "./LocalReminders";
+import { ombApi } from "./omb/omb-api";
+import { OmbChatWorkspace } from "./omb/OmbChatWorkspace";
 import { pendingApi, pinnedUpdates, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
 import { useUnreadReviews } from "./review-reads";
@@ -226,6 +228,15 @@ function DeliveredFile({ id, index, name, version, onOpen, ...actions }: ActionP
 export function ChatWorkspace({ scope, personal, feedback, incoming, searching, fileTarget, clearFileTarget, linkedChat, clearLinkedChat, citation, clearCitation, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
   visible, page = "chat", sayFromSettings, simulator, events, unread, eventProblem, refresh, openEvent, openRequest, openGap, navigate, publishFinder }: Props) {
   const [mainId, setMainId] = useState<string | null>(null);
+  const [ombAvailable, setOmbAvailable] = useState(false);
+  const [legacyChatMode, setLegacyChatMode] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    ombApi.status()
+      .then(st => { if (!cancelled) setOmbAvailable(Boolean(st.available)); })
+      .catch(() => { if (!cancelled) setOmbAvailable(false); });
+    return () => { cancelled = true; };
+  }, [scope]);
   const [mainResolved, setMainResolved] = useState(false);
   const [mainTried, setMainTried] = useState(false);
   // "main" or the id of a sub-session row.
@@ -1730,7 +1741,20 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     }}
       botSettings={botSettings} onBotActive={setBotTabActive} />
   </main>;
-  return <>{tasksPage}{settingsPage}<div hidden={page !== "chat"}
+  const useNativeOmb = ombAvailable && !legacyChatMode && isMain && !linkedChat && !fileTarget;
+  return <>{tasksPage}{settingsPage}
+    {ombAvailable && !legacyChatMode && (
+      <OmbChatWorkspace
+        visible={page === "chat" && useNativeOmb}
+        {...(prefill ? { prefill } : {})}
+        {...(clearPrefill ? { onClearPrefill: clearPrefill } : {})}
+        onOpenLegacyHistory={() => setLegacyChatMode(true)}
+        onOpenBusinessTasks={() => navigate("tasks")}
+        onOpenBusinessSettings={() => { location.hash = mineHash(); }}
+        onEngineUnavailable={() => setLegacyChatMode(true)}
+      />
+    )}
+    <div hidden={page !== "chat" || useNativeOmb}
     style={railWidth && !phone && !foldRail ? { "--custom-rail": railWidth + "px" } as React.CSSProperties : undefined}
     className={"mb-workspace" + (railWidth && !phone && !foldRail ? " resized-rail" : "") + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
     <aside className="mb-side" aria-label="会话">{wide && side}</aside>
@@ -1749,13 +1773,18 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           {readOnly && meta && !row?.direct && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}
         </span>
         <span className="mb-line">
+          {ombAvailable && legacyChatMode && (
+            <button type="button" className="omb-btn-primary small" onClick={() => setLegacyChatMode(false)}>
+              返回原生 Bot 对话
+            </button>
+          )}
           {personal && isMain && page === "chat" && <Growth key={scope} name={name} />}
           <button ref={railToggle} className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
             aria-description={unreadHint} data-unread={unreadHint ? true : undefined} title={unreadHint ?? (phone || foldRail ? railLabel : "收起详情栏")}
             aria-expanded={phone ? undefined : !foldRail} aria-haspopup={phone ? "dialog" : undefined} onClick={toggleRail}><Icon name="rail" /></button>
         </span>
       </header>
-      <div id="chat-feed" className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
+      <div id={useNativeOmb ? "legacy-chat-feed" : "chat-feed"} className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
         {empty ? <div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
