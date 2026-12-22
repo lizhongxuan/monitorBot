@@ -11,7 +11,7 @@ describe("OpenMausBot proxy & native-bots safety", () => {
   let upstream: Server;
   let upstreamOrigin: string;
   let app: FastifyInstance;
-  let lastRequest: { method?: string; url?: string; origin?: string; contentType?: string; body?: string; rawLength?: number } = {};
+  let lastRequest: { method?: string | undefined; url?: string | undefined; origin?: string | undefined; contentType?: string | undefined; body?: string; rawLength?: number } = {};
 
   beforeAll(async () => {
     upstream = createServer((req, res) => {

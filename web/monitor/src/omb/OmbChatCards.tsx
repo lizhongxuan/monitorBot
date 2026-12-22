@@ -1,10 +1,18 @@
 import { useEffect, useState } from "react";
 import { ombApi } from "./omb-api";
 import type {
-  OmbBriefingCard,
+  LiveRequestItem,
+  LiveToolItem,
+  OmbCompaction,
   OmbConnectorCard,
-  OmbRequestCard,
-  OmbToolInfo,
+  OmbGoalRunCard,
+  OmbOptionCard,
+  OmbRoutineRunCard,
+  OmbSecretCard,
+  OmbSignInCard,
+  OmbWidgetNode,
+  OmbWidgetPayload,
+  OmbWireTool,
 } from "./omb-types";
 
 export function OmbToolActivityCard({
@@ -12,13 +20,25 @@ export function OmbToolActivityCard({
   threadId,
   messageId,
 }: {
-  tool: OmbToolInfo;
+  tool: OmbWireTool | LiveToolItem;
   threadId?: string;
   messageId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
+
+  const isLive = "status" in tool;
+  const statusTone = isLive
+    ? tool.status
+    : tool.partial
+      ? "running"
+      : tool.ok === false
+        ? "error"
+        : "done";
+  const statusGlyph = statusTone === "running" ? "◌" : statusTone === "error" ? "✕" : "✓";
+  const displayName = (!isLive && tool.label) || tool.name;
+  const clipped = !isLive && Boolean(tool.clipped);
 
   const loadFull = async () => {
     if (!threadId || !messageId || fullOutput !== null || loadingFull) return;
@@ -33,9 +53,6 @@ export function OmbToolActivityCard({
     }
   };
 
-  const statusTone = tool.status === "running" ? "running" : tool.ok === false || tool.status === "error" ? "error" : "done";
-  const statusGlyph = statusTone === "running" ? "◌" : statusTone === "error" ? "✕" : "✓";
-
   return (
     <details
       className={`omb-tool-card ${statusTone}`}
@@ -44,14 +61,14 @@ export function OmbToolActivityCard({
     >
       <summary className="omb-tool-summary">
         <span className={`omb-tool-dot ${statusTone}`} aria-hidden="true">{statusGlyph}</span>
-        <span className="omb-tool-name">{tool.title || tool.name}</span>
+        <span className="omb-tool-name">{displayName}</span>
         {tool.summary && <span className="omb-tool-brief">{tool.summary}</span>}
       </summary>
       <div className="omb-tool-body">
-        {tool.input !== undefined && (
+        {tool.input && (
           <div className="omb-tool-block">
             <div className="omb-tool-label">参数</div>
-            <pre>{typeof tool.input === "string" ? tool.input : JSON.stringify(tool.input, null, 2)}</pre>
+            <pre>{tool.input}</pre>
           </div>
         )}
         {(fullOutput !== null || tool.output) && (
@@ -60,7 +77,7 @@ export function OmbToolActivityCard({
             <pre>{fullOutput ?? tool.output}</pre>
           </div>
         )}
-        {tool.clipped && fullOutput === null && threadId && messageId && (
+        {clipped && fullOutput === null && threadId && messageId && (
           <button type="button" className="omb-btn-ghost small" disabled={loadingFull} onClick={() => void loadFull()}>
             {loadingFull ? "加载完整输出…" : "查看完整输出"}
           </button>
@@ -83,57 +100,63 @@ export function OmbConnectorCardView({
   messageId: string;
   onConnected?: () => void;
 }) {
-  const [status, setStatus] = useState(card.connected ? "connected" : card.status || "pending");
-  const [polling, setPolling] = useState(false);
+  const [status, setStatus] = useState<OmbConnectorCard["status"]>(card.status);
+  const [dismissed, setDismissed] = useState(Boolean(card.dismissed));
+  const [polling, setPolling] = useState(card.status === "authorizing");
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(card.error ?? null);
 
   useEffect(() => {
-    if (!polling || status === "connected" || status === "dismissed") return;
+    setStatus(card.status);
+    if (card.status === "authorizing") setPolling(true);
+    if (card.status === "connected") setPolling(false);
+  }, [card.status]);
+
+  useEffect(() => {
+    if (!polling || status === "connected" || dismissed) return;
     let cancelled = false;
 
     const check = async () => {
       try {
         const res = await ombApi.getConnectorCardStatus(botId, messageId, threadId);
         if (cancelled) return;
-        if (res.connected || res.status === "connected") {
+        if (res.connected || res.status === "connected" || res.status === "active") {
           setStatus("connected");
           setPolling(false);
           await ombApi.resumeConnectorCard(botId, messageId, threadId).catch(() => undefined);
           onConnected?.();
-        } else if (res.status === "expired") {
-          setStatus("expired");
+        } else if (res.status === "failed") {
+          setStatus("failed");
           setPolling(false);
         }
       } catch {
-        // Keep polling on transient network errors
+        // Keep polling on transient error
       }
     };
 
     const timer = setInterval(() => void check(), 4000);
     const onFocus = () => void check();
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
     return () => {
       cancelled = true;
       clearInterval(timer);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [polling, status, botId, messageId, threadId, onConnected]);
+  }, [polling, status, dismissed, botId, messageId, threadId, onConnected]);
 
-  if (status === "dismissed") return null;
+  if (dismissed || card.superseded) return null;
 
   const handleAuthorize = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const res = await ombApi.authorizeConnectorCard(botId, messageId, threadId);
-      const url = res.url || res.redirectUrl || res.authorizeUrl || card.authorizeUrl;
-      if (url) {
-        window.open(url, "_blank", "noopener,noreferrer");
+      const res = await ombApi.authorizeConnectorCard(botId, messageId, threadId, card.alias);
+      if (res.url) {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+        setStatus("authorizing");
         setPolling(true);
-      } else if (res.ok) {
-        setStatus("connected");
-        onConnected?.();
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "发起安全连接失败");
@@ -146,24 +169,23 @@ export function OmbConnectorCardView({
     setBusy(true);
     try {
       await ombApi.dismissConnectorCard(botId, messageId, threadId);
-      setStatus("dismissed");
+      setDismissed(true);
     } catch {
-      setStatus("dismissed");
+      setDismissed(true);
     } finally {
       setBusy(false);
     }
   };
 
-  const title = card.name || card.slug;
-
   return (
-    <div className="omb-connector-card" role="region" aria-label={`安全连接 ${title}`}>
+    <div className="omb-connector-card" role="region" aria-label={`安全连接 ${card.label}`}>
       <div className="omb-connector-head">
         <div className="omb-connector-title">
           <span className="omb-connector-plug" aria-hidden="true">⚡</span>
-          <strong>{title}</strong>
+          <strong>{card.label || card.slug}</strong>
+          {card.source === "mcp" && <span className="omb-badge-neutral">MCP</span>}
           {status === "connected" && <span className="omb-badge-success">已连接</span>}
-          {status === "expired" && <span className="omb-badge-warn">已过期</span>}
+          {status === "failed" && <span className="omb-badge-warn">连接失败</span>}
         </div>
         {status !== "connected" && (
           <button type="button" className="omb-icon-btn" aria-label="关闭卡片" disabled={busy} onClick={() => void handleDismiss()}>
@@ -178,28 +200,14 @@ export function OmbConnectorCardView({
         请在安全连接页面登录或输入应用密钥——绝不要在聊天里输入。
       </p>
 
-      {card.related && card.related.length > 0 && (
-        <div className="omb-connector-related">
-          <span>也有用</span>
-          {card.related.map(rel => (
-            <span key={rel.slug} className="omb-chip">{rel.name}</span>
-          ))}
-        </div>
-      )}
-
       {err && <div className="omb-inline-error">{err}</div>}
 
       <div className="omb-connector-foot">
-        <span className="omb-muted">{card.requestedBy || "由你的机器人请求"}</span>
+        <span className="omb-muted">由你的机器人请求</span>
         {status === "connected" ? (
           <span className="omb-connected-text">✓ 已完成安全连接，机器人正在继续处理</span>
         ) : (
-          <button
-            type="button"
-            className="omb-btn-dark"
-            disabled={busy}
-            onClick={() => void handleAuthorize()}
-          >
+          <button type="button" className="omb-btn-dark" disabled={busy} onClick={() => void handleAuthorize()}>
             ⚡ {polling ? "等待完成连接…" : busy ? "打开中…" : "安全连接"}
           </button>
         )}
@@ -208,94 +216,232 @@ export function OmbConnectorCardView({
   );
 }
 
-export function OmbRequestCardView({
-  request,
+export function OmbSecretCardView({
+  card,
   botId,
   threadId,
+  messageId,
 }: {
-  request: OmbRequestCard;
+  card: OmbSecretCard;
   botId: string;
   threadId: string;
+  messageId: string;
 }) {
+  const [value, setValue] = useState("");
+  const [provided, setProvided] = useState(Boolean(card.provided));
+  const [dismissed, setDismissed] = useState(Boolean(card.dismissed));
   const [busy, setBusy] = useState(false);
-  const [answerText, setAnswerText] = useState("");
-  const [resolved, setResolved] = useState(request.resolved ?? false);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(card.error ?? null);
 
-  const respond = async (behavior: "allow" | "deny" | "answer", opts?: { message?: string; always?: boolean }) => {
+  if (dismissed || card.superseded) return null;
+
+  const submit = async () => {
+    if (!value.trim()) return;
     setBusy(true);
     setErr(null);
     try {
-      await ombApi.respondRequest(botId, {
-        threadId,
-        requestId: request.requestId,
-        behavior,
-        ...(opts?.message ? { message: opts.message } : {}),
-        ...(opts?.always ? { always: true } : {}),
-      });
-      setResolved(true);
+      await ombApi.saveSecretCard(botId, messageId, threadId, value.trim());
+      setValue("");
+      setProvided(true);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "提交回复失败");
+      setErr(e instanceof Error ? e.message : "保存密钥失败");
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className={`omb-request-card${resolved ? " resolved" : ""}`} role="region" aria-label="需要你决定">
-      <div className="omb-request-head">
-        <span className="omb-badge-accent">{request.requestType === "question" ? "机器人提问" : "需要授权"}</span>
-        {request.tool && <code className="omb-code-pill">{request.tool}</code>}
-        {resolved && <span className="omb-badge-success">已处理</span>}
+    <div className="omb-connector-card" role="region" aria-label={`安全密钥 ${card.label}`}>
+      <div className="omb-connector-head">
+        <div className="omb-connector-title">
+          <span aria-hidden="true">🔐</span>
+          <strong>{card.label}</strong>
+          {provided && <span className="omb-badge-success">已提供</span>}
+        </div>
+        {!provided && (
+          <button
+            type="button"
+            className="omb-icon-btn"
+            aria-label="关闭"
+            onClick={() => {
+              void ombApi.dismissSecretCard(botId, messageId, threadId).catch(() => undefined);
+              setDismissed(true);
+            }}
+          >
+            ✕
+          </button>
+        )}
       </div>
-      {request.summary && <p className="omb-request-summary">{request.summary}</p>}
+      <p className="omb-connector-desc">{card.description}</p>
       {err && <div className="omb-inline-error">{err}</div>}
-      {!resolved && (
+      {!provided && (
+        <div className="omb-request-answer-row">
+          <input
+            type="password"
+            value={value}
+            onChange={e => setValue(e.target.value)}
+            placeholder={card.placeholder || "安全输入密钥（不会写入聊天记录）"}
+          />
+          <button type="button" className="omb-btn-primary small" disabled={busy || !value.trim()} onClick={() => void submit()}>
+            {busy ? "保存中…" : "安全保存"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OmbSignInCardView({
+  card,
+  botId,
+  threadId,
+  messageId,
+}: {
+  card: OmbSignInCard;
+  botId: string;
+  threadId: string;
+  messageId: string;
+}) {
+  const [done, setDone] = useState(Boolean(card.done));
+  const [cancelled, setCancelled] = useState(Boolean(card.cancelled));
+  const [busy, setBusy] = useState(false);
+
+  if (cancelled || card.superseded) return null;
+
+  return (
+    <div className="omb-connector-card" role="region" aria-label={`登录 ${card.site}`}>
+      <div className="omb-connector-head">
+        <div className="omb-connector-title">
+          <span aria-hidden="true">🔑</span>
+          <strong>登录 {card.site}</strong>
+          {done && <span className="omb-badge-success">已完成</span>}
+          {card.expired && <span className="omb-badge-warn">已过期</span>}
+        </div>
+      </div>
+      <p className="omb-connector-desc">{card.instruction || card.reason || `需要你完成 ${card.site} 登录以便继续。`}</p>
+      {!done && (
+        <div className="omb-connector-foot">
+          <a className="omb-inline-link" href={card.url} target="_blank" rel="noopener noreferrer">
+            打开登录页面 ↗
+          </a>
+          <div className="omb-row-gap">
+            <button
+              type="button"
+              className="omb-btn-ghost small"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                await ombApi.cancelSignInCard(botId, messageId, threadId).catch(() => undefined);
+                setCancelled(true);
+                setBusy(false);
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="omb-btn-primary small"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                await ombApi.completeSignInCard(botId, messageId, threadId).catch(() => undefined);
+                setDone(true);
+                setBusy(false);
+              }}
+            >
+              已完成登录
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OmbOptionCardView({
+  card,
+  botId,
+  threadId,
+}: {
+  card: OmbOptionCard | LiveRequestItem;
+  botId: string;
+  threadId: string;
+}) {
+  const isLive = !("options" in card);
+  const requestId = card.requestId;
+  const requestType = card.requestType ?? "permission";
+  const title = isLive ? (requestType === "question" ? "机器人提问" : "需要授权") : card.title;
+  const summary = isLive ? card.summary : card.subtitle;
+  const options = isLive ? (card.choices ?? []) : card.options;
+  const alreadyAnswered = !isLive && Boolean(card.answered || card.dismissed);
+
+  const [busy, setBusy] = useState(false);
+  const [answerText, setAnswerText] = useState("");
+  const [resolved, setResolved] = useState(alreadyAnswered);
+  const [err, setErr] = useState<string | null>(null);
+
+  const respond = async (behavior: "allow" | "deny" | "answer", opts?: { message?: string; always?: boolean }) => {
+    if (!requestId) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await ombApi.respondRequest(botId, {
+        threadId,
+        requestId,
+        behavior,
+        ...(opts?.message ? { message: opts.message } : {}),
+        ...(opts?.always ? { always: true } : {}),
+      });
+      setResolved(true);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "提交失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={`omb-request-card${resolved ? " resolved" : ""}`} role="region" aria-label={title}>
+      <div className="omb-request-head">
+        <strong>{title}</strong>
+        {card.tool && <code className="omb-code-pill">{card.tool}</code>}
+        {resolved && <span className="omb-badge-success">{!isLive && card.answered ? card.answered : "已处理"}</span>}
+      </div>
+      {summary && <p className="omb-request-summary">{summary}</p>}
+      {err && <div className="omb-inline-error">{err}</div>}
+      {!resolved && requestId && (
         <div className="omb-request-actions">
-          {request.choices && request.choices.length > 0 ? (
-            request.choices.map((ch, idx) => (
+          {options.length > 0 ? (
+            options.map((opt, idx) => (
               <button
-                key={ch.id || ch.label || idx}
+                key={`${opt}-${idx}`}
                 type="button"
                 className={idx === 0 ? "omb-btn-primary small" : "omb-btn-secondary small"}
                 disabled={busy}
-                onClick={() => void respond("answer", { message: ch.value || ch.label })}
+                onClick={() => void respond(requestType === "question" ? "answer" : idx === 0 ? "allow" : "deny", { message: opt })}
               >
-                {ch.label}
+                {opt}
               </button>
             ))
-          ) : request.requestType === "question" ? (
+          ) : requestType === "question" ? (
             <div className="omb-request-answer-row">
               <input
                 value={answerText}
                 onChange={e => setAnswerText(e.target.value)}
                 placeholder="输入回复…"
                 onKeyDown={e => {
-                  if (e.key === "Enter" && answerText.trim() && !busy) {
-                    void respond("answer", { message: answerText.trim() });
-                  }
+                  if (e.key === "Enter" && answerText.trim() && !busy) void respond("answer", { message: answerText.trim() });
                 }}
               />
-              <button
-                type="button"
-                className="omb-btn-primary small"
-                disabled={busy || !answerText.trim()}
-                onClick={() => void respond("answer", { message: answerText.trim() })}
-              >
+              <button type="button" className="omb-btn-primary small" disabled={busy || !answerText.trim()} onClick={() => void respond("answer", { message: answerText.trim() })}>
                 回复
               </button>
             </div>
           ) : (
             <>
-              <button type="button" className="omb-btn-primary small" disabled={busy} onClick={() => void respond("allow")}>
-                允许一次
-              </button>
-              <button type="button" className="omb-btn-secondary small" disabled={busy} onClick={() => void respond("allow", { always: true })}>
-                始终允许
-              </button>
-              <button type="button" className="omb-btn-ghost small" disabled={busy} onClick={() => void respond("deny")}>
-                拒绝
-              </button>
+              <button type="button" className="omb-btn-primary small" disabled={busy} onClick={() => void respond("allow")}>允许一次</button>
+              <button type="button" className="omb-btn-secondary small" disabled={busy} onClick={() => void respond("allow", { always: true })}>始终允许</button>
+              <button type="button" className="omb-btn-ghost small" disabled={busy} onClick={() => void respond("deny")}>拒绝</button>
             </>
           )}
         </div>
@@ -304,37 +450,69 @@ export function OmbRequestCardView({
   );
 }
 
-export function OmbBriefingCardView({
-  briefing,
-  onOpen,
-}: {
-  briefing: OmbBriefingCard;
-  onOpen?: () => void;
-}) {
+function collectWidgetLines(node?: OmbWidgetNode): Array<{ text: string; url?: string }> {
+  if (!node) return [];
+  const out: Array<{ text: string; url?: string }> = [];
+  if (node.text || node.label) out.push({ text: node.text || node.label!, ...(node.url ? { url: node.url } : {}) });
+  for (const child of node.children ?? []) out.push(...collectWidgetLines(child));
+  return out;
+}
+
+export function OmbWidgetCardView({ widget }: { widget: OmbWidgetPayload }) {
+  const root = widget.root;
+  const title = root?.title || "你的简报";
+  const caption = root?.caption;
+  const lines = collectWidgetLines(root).slice(0, 6);
   return (
     <div className="omb-briefing-card">
       <div className="omb-briefing-head">
-        <strong>{briefing.title || "你的简报"}</strong>
-        {onOpen && (
-          <button type="button" className="omb-btn-secondary small" onClick={onOpen}>
-            打开
-          </button>
-        )}
+        <strong>{title}</strong>
+        {caption && <span className="omb-muted small">{caption}</span>}
       </div>
-      {briefing.summary && <p className="omb-muted">{briefing.summary}</p>}
-      {briefing.items && briefing.items.length > 0 && (
+      {lines.length > 0 && (
         <ul className="omb-briefing-list">
-          {briefing.items.slice(0, 5).map((item, idx) => (
-            <li key={idx}>
-              {item.url ? (
-                <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a>
-              ) : (
-                <span>{item.title}</span>
-              )}
+          {lines.map((line, i) => (
+            <li key={i}>
+              {line.url ? <a href={line.url} target="_blank" rel="noopener noreferrer">{line.text}</a> : line.text}
             </li>
           ))}
         </ul>
       )}
     </div>
+  );
+}
+
+export function OmbGoalRunCardView({ goalRun }: { goalRun: OmbGoalRunCard }) {
+  return (
+    <div className="omb-briefing-card">
+      <div className="omb-briefing-head">
+        <strong>◎ 做到完成 · {goalRun.goal}</strong>
+        <span className="omb-badge-accent">{goalRun.status} ({goalRun.turnCount}/{goalRun.maxTurns})</span>
+      </div>
+      {goalRun.detail && <p className="omb-muted">{goalRun.detail}</p>}
+    </div>
+  );
+}
+
+export function OmbRoutineRunCardView({ routineRun }: { routineRun: OmbRoutineRunCard }) {
+  return (
+    <div className="omb-briefing-card">
+      <div className="omb-briefing-head">
+        <strong>⏱ {routineRun.routineName}</strong>
+        <span className={routineRun.status === "failed" ? "omb-badge-warn" : "omb-badge-success"}>{routineRun.status}</span>
+      </div>
+      {(routineRun.summary || routineRun.error) && <p className="omb-muted">{routineRun.error || routineRun.summary}</p>}
+    </div>
+  );
+}
+
+export function OmbCompactionDivider({ compaction }: { compaction: OmbCompaction }) {
+  return (
+    <details className="omb-compaction-divider">
+      <summary>
+        {compaction.fresh ? "已开启全新上下文" : `已压缩上下文（原 ${Math.round(compaction.tokensBefore / 1000)}k tokens）`}
+      </summary>
+      {compaction.summary && <p className="omb-muted">{compaction.summary}</p>}
+    </details>
   );
 }

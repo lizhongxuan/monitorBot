@@ -5,235 +5,407 @@ export interface OmbModelSelection {
   variant?: string;
 }
 
-export interface OmbContextUsage {
-  contextTokens?: number;
-  contextWindow?: number;
-  input?: number;
-  output?: number;
-  cachedInput?: number;
-  reasoning?: number;
+export interface OmbContextReading {
+  tokens: number;
+  window?: number;
 }
 
 export interface OmbContextBreakdownCategory {
-  key: string;
-  label: string;
+  id: string;
+  kind: "used" | "buffer" | "free";
   tokens: number;
-  percent?: number;
 }
 
 export interface OmbContextBreakdown {
-  total?: number;
-  window?: number;
-  free?: number;
-  compactionReserve?: number;
-  categories?: OmbContextBreakdownCategory[];
-  [key: string]: unknown;
+  tokens: number;
+  window: number;
+  categories: OmbContextBreakdownCategory[];
+  messages?: {
+    toolCalls: number;
+    toolResults: number;
+    attachments: number;
+    assistant: number;
+    user: number;
+  };
+  autoCompact?: boolean;
+  autoCompactAt?: number;
 }
 
-export interface OmbToolInfo {
+export interface OmbWireTool {
   name: string;
-  title?: string;
-  summary?: string;
-  input?: unknown;
-  output?: string;
   ok?: boolean;
-  status?: "running" | "done" | "error";
+  spoken?: string;
+  summary?: string;
+  input?: string;
+  output?: string;
   clipped?: boolean;
-  step?: number;
-  callId?: string;
+  label?: string;
+  partial?: boolean;
+  problem?: string;
+  itemId?: string;
+  fullResult?: boolean;
+  step?: { activity?: string; target?: string; detail?: string };
 }
 
 export interface OmbConnectorCard {
+  source?: "composio" | "mcp" | "github";
   slug: string;
-  name?: string;
-  description?: string;
-  status?: "pending" | "connected" | "dismissed" | "expired" | "error";
-  connected?: boolean;
-  related?: Array<{ slug: string; name: string }>;
-  mcpServer?: string;
-  requestedBy?: string;
-  authorizeUrl?: string;
+  person?: string;
+  label: string;
+  description: string;
+  status: "required" | "authorizing" | "connected" | "failed";
+  resumeKey: string;
+  alias?: string;
+  error?: string;
+  dismissed?: boolean;
+  superseded?: boolean;
+  resumed?: boolean;
+  stopped?: boolean;
 }
 
-export interface OmbRequestCard {
-  requestId: string;
-  requestType: "permission" | "question" | "approval";
+export interface OmbSecretCard {
+  target: string;
+  label: string;
+  description: string;
+  placeholder?: string;
+  helpUrl?: string;
+  reason?: string;
+  requestKey: string;
+  provided?: boolean;
+  dismissed?: boolean;
+  superseded?: boolean;
+  resumed?: boolean;
+  error?: string;
+  stopped?: boolean;
+}
+
+export interface OmbSignInCard {
+  url: string;
+  site: string;
+  reason?: string;
+  instruction?: string;
+  need?: "sign_in" | "captcha" | "payment" | "approval" | "other";
+  place?: string;
+  done?: boolean;
+  cancelled?: boolean;
+  superseded?: boolean;
+  expired?: boolean;
+  savedLogin?: string;
+  resumed?: boolean;
+  error?: string;
+  stopped?: boolean;
+}
+
+export interface OmbOptionCard {
+  title: string;
+  subtitle?: string;
+  options: string[];
+  requestType?: "permission" | "question";
+  answered?: string;
+  answeredText?: string;
+  dismissed?: boolean;
+  requestId?: string;
   tool?: string;
-  summary?: string;
-  choices?: Array<{ id?: string; label: string; value?: string; description?: string }>;
-  questions?: Array<{ id?: string; question: string; options?: string[]; multiSelect?: boolean }>;
-  resolved?: boolean;
-  resolution?: { behavior: string; message?: string };
+  expired?: boolean;
+  stopped?: boolean;
+  allowSession?: boolean;
+  questionRequest?: {
+    version: 1;
+    questions: Array<{
+      question: string;
+      header?: string;
+      multiSelect?: boolean;
+      options: Array<{ label: string; description?: string }>;
+      custom?: false;
+      optional?: boolean;
+    }>;
+  };
 }
 
-export interface OmbBriefingCard {
+export interface OmbWidgetNode {
+  type: string;
+  id?: string;
   title?: string;
-  summary?: string;
-  items?: Array<{ title: string; summary?: string; url?: string }>;
-  openAction?: string;
+  caption?: string;
+  text?: string;
+  label?: string;
+  url?: string;
+  children?: OmbWidgetNode[];
 }
 
-export interface OmbAttachment {
+export interface OmbWidgetPayload {
+  v?: number;
+  root?: OmbWidgetNode;
+}
+
+export interface OmbGoalRunCard {
+  runId: string;
+  goal: string;
+  status: "working" | "completed" | "needs-input" | "blocked" | "limit-reached" | "paused" | "stopped" | "failed";
+  coordinatorBotId?: string;
+  coordinatorName?: string;
+  turnCount: number;
+  maxTurns: number;
+  detail?: string;
+  startedAt?: number;
+  finishedAt?: number;
+}
+
+export interface OmbRoutineRunCard {
+  runId: string;
+  routineId?: string;
+  routineName: string;
+  status: "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled" | "missed";
+  summary?: string;
+  error?: string;
+  scheduledFor?: number;
+}
+
+export interface OmbCompaction {
+  summary: string;
+  firstKeptId?: string;
+  foldedThroughId?: string;
+  tokensBefore: number;
+  by: "person" | "harness";
+  fresh?: true;
+}
+
+export interface OmbWireAttachment {
+  kind: "image" | "file" | "audio";
+  path: string;
+  mime: string;
+  name?: string;
+  source?: string;
+  durationMs?: number;
+  text?: string;
+}
+
+export interface OmbUploadedAttachment {
+  kind: "image" | "file";
+  path: string;
+  mime: string;
   name: string;
-  filename?: string;
-  mimeType?: string;
-  size?: number;
-  url?: string;
-  isImage?: boolean;
+  bytes: number;
 }
 
 export interface OmbMessage {
   id: string;
-  role: "user" | "assistant" | "system" | "tool";
+  role: "bot" | "user" | "assistant";
+  kind?:
+    | "text"
+    | "options"
+    | "activity"
+    | "screen"
+    | "connector"
+    | "secret"
+    | "signin"
+    | "routine.run"
+    | "goal.run"
+    | "burst"
+    | "digest"
+    | "compaction"
+    | "call"
+    | "widget"
+    | "app";
   text?: string;
-  content?: string;
-  reasoning?: string;
-  createdAt?: string | number;
-  ts?: number;
+  at: number;
   replyToId?: string;
-  botId?: string;
-  threadId?: string;
   sendId?: string;
-  mode?: "chat" | "goal";
-  attachments?: OmbAttachment[];
-  tools?: OmbToolInfo[];
-  tool?: OmbToolInfo;
-  connectorCard?: OmbConnectorCard;
+  turnId?: string;
+  itemId?: string;
+  from?: { botId: string; name: string; color?: string };
+  tool?: OmbWireTool;
   connector?: OmbConnectorCard;
-  requestCard?: OmbRequestCard;
-  briefing?: OmbBriefingCard;
-  goalRun?: { id?: string; status?: string; steps?: number; summary?: string };
-  kind?: string;
-  meta?: Record<string, unknown>;
+  secret?: OmbSecretCard;
+  signIn?: OmbSignInCard;
+  card?: OmbOptionCard;
+  widget?: OmbWidgetPayload;
+  serverCard?: boolean;
+  goalRun?: OmbGoalRunCard;
+  routineRun?: OmbRoutineRunCard;
+  compaction?: OmbCompaction;
+  attachments?: OmbWireAttachment[];
+  png?: string;
+  mime?: string;
+}
+
+export interface OmbTaskUsage {
+  input: number;
+  output: number;
+  cachedInput?: number;
+  costUsd: number | null;
+  turns: number;
+  context?: OmbContextReading;
 }
 
 export interface OmbTask {
-  id: string;
   threadId: string;
-  title?: string;
+  title: string;
+  createdAt: number;
+  updatedAt?: number;
+  pinned?: boolean;
+  unread?: boolean;
   busy?: boolean;
-  updatedAt?: string | number;
-  createdAt?: string | number;
+  activity?: string;
   modelSelection?: OmbModelSelection;
-  usage?: {
-    context?: OmbContextUsage;
-    input?: number;
-    output?: number;
-    cost?: number;
-  };
+  usage?: OmbTaskUsage;
   messages?: OmbMessage[];
-  unreadCount?: number;
 }
 
 export interface OmbBot {
   id: string;
+  threadId: string;
+  mainThreadId?: string;
   name: string;
-  avatar?: string;
-  avatarUrl?: string;
-  emoji?: string;
+  title?: string;
+  description?: string;
   color?: string;
-  status?: string;
-  busy?: boolean;
+  avatarUrl?: string | null;
+  unread?: boolean;
   pinned?: boolean;
-  needsAttention?: boolean;
-  unreadCount?: number;
+  busy?: boolean;
+  activity?: "working" | "waiting-on-you" | "idle" | "no-signal" | "dead" | "parked.computer" | string;
   modelSelection?: OmbModelSelection;
   approvalMode?: string;
   memoryEnabled?: boolean;
-  mcpServers?: string[] | null;
-  activeThreadId?: string;
+  mcpServers?: string[];
+  computer?: string;
   tasks?: OmbTask[];
-  lastMessagePreview?: string;
-  lastMessageAt?: string | number;
+  createdAt?: number;
+}
+
+export interface OmbGroup {
+  id: string;
+  threadId: string;
+  name: string;
+  memberIds: string[];
+  description?: string | null;
+  unread?: boolean;
+  working?: boolean;
+  busyBotId?: string | null;
+  memberContext?: Record<string, { tokens: number; window: number; compactRequested?: true }> | null;
 }
 
 export interface OmbQueuedMessage {
   id: string;
-  botId: string;
+  botId?: string;
   threadId?: string;
   text: string;
-  createdAt?: number;
+  at?: number;
 }
 
-export interface OmbInstanceModel {
+export interface OmbInstanceModelOption {
   id: string;
-  name?: string;
   label?: string;
-  supportsEffort?: boolean;
+  name?: string;
   efforts?: string[];
   variants?: string[];
-  contextWindow?: number;
 }
 
 export interface OmbInstance {
-  id: string;
-  name?: string;
-  provider?: string;
-  engine?: string;
-  status?: string;
-  available?: boolean;
-  authenticated?: boolean;
-  updateAvailable?: boolean;
-  models?: Array<string | OmbInstanceModel>;
+  instanceId: string;
+  driverKind?: string;
+  displayName?: string;
+  snapshot?: {
+    state?: string;
+    authenticated?: boolean;
+    version?: string;
+    reason?: string;
+    busy?: boolean;
+  };
+  models?: {
+    default?: string;
+    options?: Array<string | OmbInstanceModelOption>;
+  };
+  capabilities?: {
+    effortLevels?: string[];
+    modelVariants?: boolean;
+    queueing?: boolean;
+  };
+  access?: string;
+  readOnly?: boolean;
 }
 
-export interface OmbConnectorItem {
+export interface OmbCatalogCard {
   slug: string;
-  name: string;
-  description?: string;
-  category?: string;
+  label: string;
+  blurb: string;
+  logo?: string | null;
+  noAuth?: boolean;
+  domain?: string | null;
   categories?: string[];
-  logo?: string;
-  icon?: string;
-  partner?: boolean;
-  recommended?: boolean;
-  connected?: boolean;
-  signupUrl?: string;
-  mcp?: boolean;
-  accounts?: Array<{ id: string; alias?: string; email?: string; status?: string }>;
+}
+
+export interface OmbConnectedService {
+  connected: boolean;
+  pending: boolean;
+  status: string;
+  accounts?: Array<{ id: string; alias?: string; status: string }>;
 }
 
 export interface OmbMcpServer {
   name: string;
-  type?: "http" | "sse" | "stdio" | "url" | string;
+  type?: "http" | "sse" | "stdio" | string;
   url?: string;
   command?: string;
   args?: string[];
-  env?: Record<string, string>;
-  headers?: Record<string, string>;
+  envKeys?: string[];
   headerKeys?: string[];
-  enabled?: boolean;
+  enabled: boolean;
   apps?: boolean;
+  auth?: "signed-in" | "needs-sign-in";
   bot?: string;
-  authRequired?: boolean;
-  signedIn?: boolean;
-  toolCount?: number;
-  status?: string;
+  scope?: "team" | "person";
+  managedBy?: string;
+  offFor?: string[];
 }
 
-export interface OmbInboxItem {
+export interface OmbInboxRow {
   id: string;
-  lineId?: string;
+  kind: "message" | "ask" | "result" | "notice";
+  tab: "needs-you" | "info" | "done";
+  from: { name: string; email?: string; botId?: string };
+  via?: { botId: string; name: string };
+  origin?: { botId: string; threadId: string; title: string; groupId?: string; messageId?: string };
+  text: string;
+  at: number;
+  unread: boolean;
+  reason?: string;
+  card?: OmbOptionCard;
+  secret?: OmbSecretCard;
+  signIn?: OmbSignInCard;
+  connector?: OmbConnectorCard;
+}
+
+export interface OmbInboxView {
+  botId: string | null;
+  threadId: string | null;
+  rows: OmbInboxRow[];
+  anchor: string | null;
+}
+
+export interface OmbNeedsYouItem {
+  kind: string;
+  id: string;
+  at: number;
   botId?: string;
-  botName?: string;
+  botIds?: string[];
   threadId?: string;
-  threadTitle?: string;
-  messageId?: string;
-  kind?: string;
-  title?: string;
-  summary?: string;
-  subtitle?: string;
-  unread?: boolean;
-  done?: boolean;
-  createdAt?: string | number;
-  ts?: number;
-  mine?: boolean;
-  category?: "all" | "my_work";
+  app?: string;
+  text?: string;
+  from?: string;
 }
 
 export interface OmbVaultState {
   logins?: Array<{ id: string; name?: string; site?: string; username?: string; bots?: string[] | "all" }>;
-  secrets?: Array<{ id: string; name: string; bots?: string[] | "all"; source?: string; createdAt?: string | number }>;
+  secrets?: Array<{
+    id: string;
+    name: string;
+    source?: string;
+    bots?: string[] | "all";
+    createdAt?: number;
+    readOnly?: boolean;
+  }>;
   onePassword?: { connected?: boolean; status?: string };
   bitwarden?: { connected?: boolean; status?: string };
   bitwardenSecrets?: { connected?: boolean; status?: string };
@@ -243,23 +415,45 @@ export interface OmbConfig {
   features?: {
     claudeUserMcp?: boolean;
     claudeUserSkills?: boolean;
+    showToolCalls?: boolean;
     [key: string]: unknown;
   };
-  voice?: Record<string, unknown>;
+  profile?: { name?: string; email?: string; aboutMe?: string; avatarUrl?: string };
+  computerName?: string;
   tts?: Record<string, unknown>;
-  appearance?: Record<string, unknown>;
+  live?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
+export interface LiveToolItem {
+  itemId: string;
+  name: string;
+  summary?: string;
+  input?: string;
+  output?: string;
+  status: "running" | "done" | "error";
+  ok?: boolean;
+}
+
+export interface LiveRequestItem {
+  requestId: string;
+  requestType: "permission" | "question";
+  tool?: string;
+  summary: string;
+  choices?: string[];
+  allowSession?: boolean;
+}
+
 export interface LiveTurnState {
-  botId: string;
   threadId: string;
+  botId?: string;
   turnId?: string;
   active: boolean;
   assistantText: string;
   reasoningText: string;
-  tools: Map<string, OmbToolInfo>;
-  openRequests: OmbRequestCard[];
+  activityLabel?: string;
+  tools: Map<string, LiveToolItem>;
+  openRequests: LiveRequestItem[];
   summarizing?: boolean;
   error?: string;
   notice?: string;

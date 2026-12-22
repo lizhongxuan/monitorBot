@@ -3,21 +3,26 @@ import { MarkdownReply } from "../MarkdownReply";
 import { ombApi } from "./omb-api";
 import { OmbAppsDialog } from "./OmbAppsDialog";
 import {
-  OmbBriefingCardView,
+  OmbCompactionDivider,
   OmbConnectorCardView,
-  OmbRequestCardView,
+  OmbGoalRunCardView,
+  OmbOptionCardView,
+  OmbRoutineRunCardView,
+  OmbSecretCardView,
+  OmbSignInCardView,
   OmbToolActivityCard,
+  OmbWidgetCardView,
 } from "./OmbChatCards";
 import { OmbComposer } from "./OmbComposer";
 import { OmbInboxPanel } from "./OmbInboxPanel";
 import { OmbModelPicker, OmbSettingsDialog } from "./OmbSettingsDialog";
 import { useOmbStore } from "./omb-store";
-import type { OmbAttachment, OmbMessage } from "./omb-types";
+import type { OmbMessage } from "./omb-types";
 import "./omb.css";
 
-function formatMsgTime(ts?: string | number): string {
-  if (!ts) return "";
-  const d = new Date(typeof ts === "number" ? ts : ts);
+function formatMsgTime(ms?: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 }
@@ -48,21 +53,21 @@ export function OmbChatWorkspace({
   const [appsOpen, setAppsOpen] = useState(false);
   const [appsInitialTab, setAppsInitialTab] = useState<"apps" | "mcp">("apps");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>({});
   const [replyingTo, setReplyingTo] = useState<OmbMessage | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
   const feedRef = useRef<HTMLDivElement>(null);
 
-  // Sync prefill from business pages (e.g., "追问" or "去对话说")
   useEffect(() => {
-    if (!prefill || !store.selectedBotId) return;
-    const key = store.selectedThreadId || store.selectedBotId;
+    if (!prefill) return;
+    const key = store.selectedThreadId || store.selectedBotId || "default";
     setDraftsByThread(prev => ({ ...prev, [key]: prefill }));
     onClearPrefill?.();
   }, [prefill, store.selectedBotId, store.selectedThreadId, onClearPrefill]);
 
-  // Auto-scroll only when user is already at bottom (never steal scroll position while reading history)
   useEffect(() => {
     const el = feedRef.current;
     if (!el || !atBottom) return;
@@ -72,8 +77,7 @@ export function OmbChatWorkspace({
   const handleScroll = () => {
     const el = feedRef.current;
     if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAtBottom(distance < 48);
+    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 48);
   };
 
   const scrollToBottom = () => {
@@ -85,36 +89,49 @@ export function OmbChatWorkspace({
 
   const filteredBots = useMemo(() => {
     const q = sidebarSearch.trim().toLowerCase();
-    if (!q) return store.bots;
-    return store.bots.filter(b => b.name.toLowerCase().includes(q) || (b.lastMessagePreview ?? "").toLowerCase().includes(q));
+    const list = store.bots.filter(b => !q || b.name.toLowerCase().includes(q) || (b.description ?? "").toLowerCase().includes(q));
+    return list.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   }, [store.bots, sidebarSearch]);
 
-  const draftKey = store.selectedThreadId || store.selectedBotId || "default";
+  const filteredGroups = useMemo(() => {
+    const q = sidebarSearch.trim().toLowerCase();
+    return store.groups.filter(g => !q || g.name.toLowerCase().includes(q));
+  }, [store.groups, sidebarSearch]);
+
+  const draftKey = store.selectedThreadId || store.selectedBotId || store.selectedGroupId || "default";
   const currentDraft = draftsByThread[draftKey] ?? "";
 
-  const handleSend = useCallback(async (opts: { text: string; mode: "chat" | "goal"; attachments: OmbAttachment[] }) => {
-    if (!store.selectedBotId) return;
+  const handleSend = useCallback(async (opts: { text: string; displayText: string; mode: "chat" | "goal" }) => {
     const sendId = `mb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    let threadId = store.selectedThreadId ?? undefined;
+    const threadId = store.selectedThreadId ?? undefined;
     if (threadId) {
       store.appendOptimisticMessage(threadId, {
         id: sendId,
         sendId,
         role: "user",
-        text: opts.text,
-        createdAt: Date.now(),
-        mode: opts.mode,
-        attachments: opts.attachments,
+        kind: "text",
+        text: opts.displayText,
+        at: Date.now(),
         ...(replyingTo ? { replyToId: replyingTo.id } : {}),
       });
     }
+    if (store.selectedGroupId) {
+      await ombApi.sendGroupMessage(store.selectedGroupId, {
+        text: opts.text,
+        ...(threadId ? { threadId } : {}),
+        sendId,
+      });
+      setReplyingTo(null);
+      setAtBottom(true);
+      return;
+    }
+    if (!store.selectedBotId) return;
     const res = await ombApi.sendMessage(store.selectedBotId, {
       text: opts.text,
       ...(threadId ? { threadId } : {}),
       sendId,
       mode: opts.mode,
       ...(replyingTo ? { replyToId: replyingTo.id } : {}),
-      ...(opts.attachments.length ? { attachments: opts.attachments } : {}),
     });
     setReplyingTo(null);
     if (res.threadId && res.threadId !== store.selectedThreadId) {
@@ -129,6 +146,7 @@ export function OmbChatWorkspace({
   }, [store.selectedBotId, store.selectedThreadId]);
 
   const handleNewThread = async () => {
+    setNewMenuOpen(false);
     if (!store.selectedBotId) return;
     const res = await ombApi.createThread(store.selectedBotId).catch(() => null);
     const tid = res?.task?.threadId || res?.threadId;
@@ -138,9 +156,32 @@ export function OmbChatWorkspace({
     }
   };
 
+  const handleCreateBot = async () => {
+    setNewMenuOpen(false);
+    const name = window.prompt("输入新机器人的名称：");
+    if (!name?.trim()) return;
+    const res = await ombApi.createBot({ name: name.trim() }).catch(() => null);
+    if (res?.bot?.id) {
+      await store.refreshAll();
+      store.selectBot(res.bot.id);
+    }
+  };
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(prev => (prev === id ? null : prev)), 1500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const bot = store.selectedBot;
+  const group = store.selectedGroup;
+  const activeTitle = group?.name || bot?.name || "Bot 对话";
   const live = store.activeLiveTurn;
-  const isBusy = Boolean(live?.active || bot?.busy);
+  const isBusy = Boolean(live?.active || bot?.busy || group?.working);
 
   if (store.loading && !store.status) {
     return (
@@ -173,7 +214,7 @@ export function OmbChatWorkspace({
 
   return (
     <div className="omb-shell" hidden={!visible}>
-      {/* Left Bot & Thread Sidebar */}
+      {/* Left Sidebar: Search, Inbox, New, Groups (Everyone), Bots, Threads, Connect Apps */}
       <aside className={`omb-sidebar${sidebarOpen ? "" : " collapsed"}`} aria-label="机器人与会话">
         <div className="omb-sidebar-top">
           {sidebarOpen && (
@@ -197,21 +238,51 @@ export function OmbChatWorkspace({
               📥
               {store.inboxUnreadCount > 0 && <span className="omb-count-badge">{store.inboxUnreadCount}</span>}
             </button>
-            <button
-              type="button"
-              className="omb-icon-btn"
-              title="新建对话"
-              aria-label="新建对话"
-              onClick={() => void handleNewThread()}
-            >
-              +
-            </button>
+            <div style={{ position: "relative" }}>
+              <button
+                type="button"
+                className="omb-icon-btn"
+                title="新建对话或机器人"
+                aria-label="新建对话或机器人"
+                onClick={() => setNewMenuOpen(v => !v)}
+              >
+                +
+              </button>
+              {newMenuOpen && (
+                <div className="omb-popover omb-plus-menu" style={{ top: "calc(100% + 6px)", bottom: "auto", left: "auto", right: 0 }}>
+                  <button type="button" onClick={() => void handleNewThread()}>💬 新建会话线程</button>
+                  <button type="button" onClick={() => void handleCreateBot()}>🤖 新建机器人</button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         <div className="omb-bot-list" role="list">
+          {filteredGroups.map(g => {
+            const active = g.id === store.selectedGroupId;
+            return (
+              <button
+                key={`g-${g.id}`}
+                type="button"
+                role="listitem"
+                className={`omb-bot-row${active ? " active" : ""}`}
+                onClick={() => store.selectGroup(g.id)}
+              >
+                <span className="omb-bot-avatar" aria-hidden="true">👥</span>
+                {sidebarOpen && (
+                  <span className="omb-bot-meta">
+                    <span className="omb-bot-name-row"><strong>{g.name}</strong></span>
+                    <span className="omb-bot-preview">{g.memberIds.length} 位机器人</span>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
           {filteredBots.map(b => {
-            const active = b.id === store.selectedBotId;
+            const active = !store.selectedGroupId && b.id === store.selectedBotId;
+            const waitingOnYou = b.activity === "waiting-on-you";
             return (
               <button
                 key={b.id}
@@ -221,17 +292,18 @@ export function OmbChatWorkspace({
                 onClick={() => store.selectBot(b.id)}
               >
                 <span className="omb-bot-avatar" aria-hidden="true">
-                  {b.avatarUrl ? <img src={b.avatarUrl} alt="" /> : (b.emoji || b.name.slice(0, 1).toUpperCase())}
-                  {b.needsAttention && <span className="omb-attn-dot" title="需要你处理" />}
+                  {b.avatarUrl ? <img src={b.avatarUrl} alt="" /> : b.name.slice(0, 1).toUpperCase()}
+                  {waitingOnYou && <span className="omb-attn-dot" title="需要你处理" />}
                   {b.busy && <span className="omb-busy-dot" title="运行中" />}
                 </span>
                 {sidebarOpen && (
                   <span className="omb-bot-meta">
                     <span className="omb-bot-name-row">
                       <strong>{b.name}</strong>
+                      {b.pinned && <span title="已置顶">📌</span>}
                       {store.gatewayBoundBots[b.id] && <span className="omb-gw-dot" title="已接入 MonitorBot 业务工具" />}
                     </span>
-                    {b.lastMessagePreview && <span className="omb-bot-preview">{b.lastMessagePreview}</span>}
+                    {b.description && <span className="omb-bot-preview">{b.description}</span>}
                   </span>
                 )}
               </button>
@@ -257,39 +329,20 @@ export function OmbChatWorkspace({
         )}
 
         <div className="omb-sidebar-foot">
-          <button
-            type="button"
-            className="omb-sidebar-foot-btn"
-            onClick={() => { setAppsInitialTab("apps"); setAppsOpen(true); }}
-          >
+          <button type="button" className="omb-sidebar-foot-btn" onClick={() => { setAppsInitialTab("apps"); setAppsOpen(true); }}>
             <span>🔌</span>
             {sidebarOpen && <span>连接应用</span>}
           </button>
-          <button
-            type="button"
-            className="omb-sidebar-foot-btn"
-            title="MCP 服务器与 Claude Code 工具"
-            onClick={() => { setAppsInitialTab("mcp"); setAppsOpen(true); }}
-          >
+          <button type="button" className="omb-sidebar-foot-btn" title="MCP 服务器与 Claude Code 工具" onClick={() => { setAppsInitialTab("mcp"); setAppsOpen(true); }}>
             <span>⊞</span>
             {sidebarOpen && <span>MCP 服务器</span>}
           </button>
-          <button
-            type="button"
-            className="omb-sidebar-foot-btn"
-            title="引擎与保险库设置"
-            onClick={() => setSettingsOpen(true)}
-          >
+          <button type="button" className="omb-sidebar-foot-btn" title="引擎与保险库设置" onClick={() => setSettingsOpen(true)}>
             <span>⚙</span>
             {sidebarOpen && <span>引擎设置</span>}
           </button>
           {onOpenLegacyHistory && (
-            <button
-              type="button"
-              className="omb-sidebar-foot-btn subtle"
-              title="查看迁移前的 MonitorBot 历史会话"
-              onClick={onOpenLegacyHistory}
-            >
+            <button type="button" className="omb-sidebar-foot-btn subtle" title="查看迁移前的 MonitorBot 历史会话" onClick={onOpenLegacyHistory}>
               <span>🕘</span>
               {sidebarOpen && <span>历史会话</span>}
             </button>
@@ -310,16 +363,14 @@ export function OmbChatWorkspace({
             >
               ☰
             </button>
-            <strong className="omb-active-bot-name">{bot?.name || "Bot 对话"}</strong>
+            <strong className="omb-active-bot-name">{activeTitle}</strong>
             <span className={`omb-conn-pill ${store.connected ? "ok" : "warn"}`}>
               {store.connected ? "原生直连" : "重连中…"}
             </span>
           </div>
 
           <div className="omb-row-gap">
-            {bot && (
-              <OmbModelPicker bot={bot} instances={store.instances} onUpdated={store.refreshAll} />
-            )}
+            {bot && <OmbModelPicker bot={bot} instances={store.instances} onUpdated={() => store.refreshAll()} />}
             <button
               type="button"
               className={`omb-btn-ghost small${inboxOpen ? " active" : ""}`}
@@ -336,7 +387,7 @@ export function OmbChatWorkspace({
             {store.activeMessages.length === 0 && !live ? (
               <div className="omb-welcome">
                 <div className="omb-welcome-mark" aria-hidden="true">✦</div>
-                <h2>和 {bot?.name || "moni"} 开始对话</h2>
+                <h2>和 {activeTitle} 开始对话</h2>
                 <p className="omb-muted">
                   直接对接 OpenMausBot 原生引擎，支持实时工具调用、安全应用连接、长上下文压缩，以及 MonitorBot 任务与监控网关。
                 </p>
@@ -355,57 +406,66 @@ export function OmbChatWorkspace({
             ) : (
               store.activeMessages.map(msg => {
                 const isUser = msg.role === "user";
-                const text = msg.text ?? msg.content ?? "";
-                const connector = msg.connectorCard ?? msg.connector;
-                const tools = msg.tools ?? (msg.tool ? [msg.tool] : []);
+                const activeBotId = store.selectedBotId || msg.from?.botId || "";
+                const activeTid = store.selectedThreadId || "";
+
+                if (msg.kind === "compaction" && msg.compaction) {
+                  return <OmbCompactionDivider key={msg.id} compaction={msg.compaction} />;
+                }
 
                 return (
                   <article key={msg.id} className={`omb-msg ${isUser ? "mine" : "bot"}`}>
-                    {msg.reasoning && (
-                      <details className="omb-reasoning">
-                        <summary>思考过程</summary>
-                        <pre>{msg.reasoning}</pre>
-                      </details>
+                    {msg.from && !isUser && store.selectedGroupId && (
+                      <span className="omb-muted small">{msg.from.name}</span>
                     )}
 
-                    {tools.length > 0 && (
+                    {msg.kind === "activity" && msg.tool && (
                       <div className="omb-tools-stack">
-                        {tools.map((t, idx) => (
-                          <OmbToolActivityCard
-                            key={t.callId || `${msg.id}-t-${idx}`}
-                            tool={t}
-                            {...(store.selectedThreadId ? { threadId: store.selectedThreadId } : {})}
-                            messageId={msg.id}
-                          />
-                        ))}
+                        <OmbToolActivityCard
+                          tool={msg.tool}
+                          {...(activeTid ? { threadId: activeTid } : {})}
+                          messageId={msg.id}
+                        />
                       </div>
                     )}
 
-                    {connector && store.selectedBotId && store.selectedThreadId && (
+                    {msg.kind === "connector" && msg.connector && activeBotId && activeTid && (
                       <OmbConnectorCardView
-                        card={connector}
-                        botId={store.selectedBotId}
-                        threadId={store.selectedThreadId}
+                        card={msg.connector}
+                        botId={activeBotId}
+                        threadId={activeTid}
                         messageId={msg.id}
                         onConnected={() => void store.refreshInbox()}
                       />
                     )}
 
-                    {msg.requestCard && store.selectedBotId && store.selectedThreadId && (
-                      <OmbRequestCardView
-                        request={msg.requestCard}
-                        botId={store.selectedBotId}
-                        threadId={store.selectedThreadId}
-                      />
+                    {msg.kind === "secret" && msg.secret && activeBotId && activeTid && (
+                      <OmbSecretCardView card={msg.secret} botId={activeBotId} threadId={activeTid} messageId={msg.id} />
                     )}
 
-                    {msg.briefing && (
-                      <OmbBriefingCardView briefing={msg.briefing} />
+                    {msg.kind === "signin" && msg.signIn && activeBotId && activeTid && (
+                      <OmbSignInCardView card={msg.signIn} botId={activeBotId} threadId={activeTid} messageId={msg.id} />
                     )}
 
-                    {text && (
+                    {msg.kind === "options" && msg.card && activeBotId && activeTid && (
+                      <OmbOptionCardView card={msg.card} botId={activeBotId} threadId={activeTid} />
+                    )}
+
+                    {msg.kind === "widget" && msg.widget && (
+                      <OmbWidgetCardView widget={msg.widget} />
+                    )}
+
+                    {msg.kind === "goal.run" && msg.goalRun && (
+                      <OmbGoalRunCardView goalRun={msg.goalRun} />
+                    )}
+
+                    {msg.kind === "routine.run" && msg.routineRun && (
+                      <OmbRoutineRunCardView routineRun={msg.routineRun} />
+                    )}
+
+                    {msg.text && msg.kind !== "activity" && (
                       <div className={`omb-bubble ${isUser ? "mine" : "bot"}`}>
-                        {isUser ? <div className="omb-user-text">{text}</div> : <MarkdownReply content={text} />}
+                        {isUser ? <div className="omb-user-text">{msg.text}</div> : <MarkdownReply content={msg.text} />}
                       </div>
                     )}
 
@@ -413,24 +473,29 @@ export function OmbChatWorkspace({
                       <div className="omb-msg-attachments">
                         {msg.attachments.map((att, idx) => (
                           <a
-                            key={`${att.name}-${idx}`}
+                            key={`${att.path}-${idx}`}
                             className="omb-attach-link"
-                            href={att.url || ombApi.attachmentUrl(att.name)}
+                            href={ombApi.attachmentUrl(att.path)}
                             target="_blank"
                             rel="noopener noreferrer"
                           >
-                            {att.isImage ? "🖼" : "📎"} {att.filename || att.name}
+                            {att.kind === "image" ? "🖼" : att.kind === "audio" ? "🔊" : "📎"} {att.name || att.path.split("/").pop()}
                           </a>
                         ))}
                       </div>
                     )}
 
                     <div className="omb-msg-meta">
-                      <span>{formatMsgTime(msg.createdAt ?? msg.ts)}</span>
-                      {!isUser && text && (
-                        <button type="button" className="omb-msg-action" onClick={() => setReplyingTo(msg)}>
-                          引用
-                        </button>
+                      <span>{formatMsgTime(msg.at)}</span>
+                      {msg.text && (
+                        <>
+                          <button type="button" className="omb-msg-action" onClick={() => void handleCopy(msg.id, msg.text!)}>
+                            {copiedId === msg.id ? "已复制" : "复制"}
+                          </button>
+                          <button type="button" className="omb-msg-action" onClick={() => setReplyingTo(msg)}>
+                            引用
+                          </button>
+                        </>
                       )}
                     </div>
                   </article>
@@ -438,7 +503,7 @@ export function OmbChatWorkspace({
               })
             )}
 
-            {/* Live streaming turn (preserves multi-segment messages without overwriting previous bubbles) */}
+            {/* Live streaming turn */}
             {live && (
               <article className="omb-msg bot live">
                 {live.reasoningText && (
@@ -450,22 +515,22 @@ export function OmbChatWorkspace({
 
                 {live.tools.size > 0 && (
                   <div className="omb-tools-stack">
-                    {Array.from(live.tools.values()).map((t, idx) => (
-                      <OmbToolActivityCard key={t.callId || `live-t-${idx}`} tool={t} />
+                    {Array.from(live.tools.values()).map(t => (
+                      <OmbToolActivityCard key={t.itemId} tool={t} />
                     ))}
                   </div>
                 )}
 
-                {live.openRequests.map(req => (
+                {live.openRequests.map(req =>
                   store.selectedBotId && store.selectedThreadId ? (
-                    <OmbRequestCardView
+                    <OmbOptionCardView
                       key={req.requestId}
-                      request={req}
+                      card={req}
                       botId={store.selectedBotId}
                       threadId={store.selectedThreadId}
                     />
-                  ) : null
-                ))}
+                  ) : null,
+                )}
 
                 {live.assistantText ? (
                   <div className="omb-bubble bot">
@@ -473,7 +538,7 @@ export function OmbChatWorkspace({
                   </div>
                 ) : live.active ? (
                   <div className="omb-typing" role="status">
-                    <span className="spinner" /> {live.summarizing ? "正在压缩上下文…" : "正在处理…"}
+                    <span className="spinner" /> {live.summarizing ? "正在压缩上下文…" : live.activityLabel || "正在处理…"}
                   </div>
                 ) : null}
 
@@ -490,23 +555,22 @@ export function OmbChatWorkspace({
           )}
         </div>
 
-        {/* Reply / Quote Banner */}
         {replyingTo && (
           <div className="omb-reply-banner">
-            <span>引用回复：{(replyingTo.text ?? replyingTo.content ?? "").slice(0, 80)}</span>
+            <span>引用回复：{(replyingTo.text ?? "").slice(0, 80)}</span>
             <button type="button" className="omb-icon-btn" aria-label="取消引用" onClick={() => setReplyingTo(null)}>✕</button>
           </div>
         )}
 
-        {/* Composer */}
-        {bot && (
+        {(bot || group) && (
           <OmbComposer
-            botId={bot.id}
-            botName={bot.name}
+            botId={bot?.id || group?.id || ""}
+            botName={activeTitle}
             threadId={store.selectedThreadId}
+            isGroup={Boolean(group)}
             busy={isBusy}
             summarizing={Boolean(live?.summarizing)}
-            contextUsage={store.activeContextUsage}
+            contextReading={store.activeContext}
             queued={store.activeQueue}
             draftText={currentDraft}
             onDraftChange={text => setDraftsByThread(prev => ({ ...prev, [draftKey]: text }))}
@@ -520,7 +584,8 @@ export function OmbChatWorkspace({
       {/* Side-by-side Inbox Panel */}
       {inboxOpen && (
         <OmbInboxPanel
-          items={store.inboxItems}
+          rows={store.inboxRows}
+          needsYou={store.needsYouItems}
           onSelectThread={(botId, threadId) => store.selectBot(botId, threadId)}
           onRefresh={store.refreshInbox}
           onClose={() => setInboxOpen(false)}
@@ -544,7 +609,7 @@ export function OmbChatWorkspace({
         instances={store.instances}
         config={store.config}
         onConfigUpdated={store.setConfig}
-        onRefreshInstances={store.refreshAll}
+        onRefreshInstances={fresh => store.refreshAll(fresh)}
         onClose={() => setSettingsOpen(false)}
       />
     </div>

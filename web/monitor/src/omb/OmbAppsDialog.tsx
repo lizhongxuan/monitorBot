@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ombApi } from "./omb-api";
-import type { OmbBot, OmbConfig, OmbConnectorItem, OmbMcpServer } from "./omb-types";
+import type {
+  OmbBot,
+  OmbCatalogCard,
+  OmbConfig,
+  OmbConnectedService,
+  OmbMcpServer,
+} from "./omb-types";
 
 const CATEGORIES = [
   { id: "all", label: "全部" },
@@ -14,6 +20,15 @@ const CATEGORIES = [
 ] as const;
 
 type CategoryId = (typeof CATEGORIES)[number]["id"];
+
+function sanitizeMcpName(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .slice(0, 32);
+  return cleaned || `mcp-${Date.now().toString(36).slice(-6)}`;
+}
 
 export interface OmbAppsDialogProps {
   open: boolean;
@@ -37,20 +52,20 @@ export function OmbAppsDialog({
   const [category, setCategory] = useState<CategoryId>(initialTab === "mcp" ? "mcp_servers" : "all");
   const [viewConnected, setViewConnected] = useState(false);
   const [search, setSearch] = useState("");
-  const [catalog, setCatalog] = useState<OmbConnectorItem[]>([]);
-  const [connectedServices, setConnectedServices] = useState<OmbConnectorItem[]>([]);
+  const [catalog, setCatalog] = useState<OmbCatalogCard[]>([]);
+  const [connectedMap, setConnectedMap] = useState<Record<string, OmbConnectedService>>({});
   const [mcpServers, setMcpServers] = useState<OmbMcpServer[]>([]);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedAccess, setExpandedAccess] = useState<Record<string, boolean>>({});
   const [busySlug, setBusySlug] = useState<string | null>(null);
 
-  // Add MCP Server inline form
+  // Inline Add MCP Server form
   const [showAddMcp, setShowAddMcp] = useState(false);
   const [mcpInput, setMcpInput] = useState("");
   const [showMcpDetails, setShowMcpDetails] = useState(false);
   const [mcpName, setMcpName] = useState("");
-  const [mcpType, setMcpType] = useState<"http" | "stdio">("http");
+  const [mcpType, setMcpType] = useState<"http" | "sse" | "stdio">("http");
   const [mcpHeaders, setMcpHeaders] = useState("");
   const [mcpSaving, setMcpSaving] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
@@ -62,20 +77,17 @@ export function OmbAppsDialog({
     }
   }, [open, initialTab]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (noCache = false) => {
     setLoading(true);
     setNotice(null);
     try {
       const [catRes, connRes, mcpRes] = await Promise.all([
-        ombApi.getConnectorsCatalog().catch(() => ({ cards: [], items: [] })),
-        ombApi.getConnectedApps().catch(() => ({ services: [] })),
+        ombApi.getConnectorsCatalog().catch(() => ({ configured: false, cards: [] })),
+        ombApi.getConnectedApps(noCache).catch(() => ({ configured: false, services: {} })),
         ombApi.listMcpServers().catch(() => ({ servers: [] })),
       ]);
-      const cards = Array.isArray(catRes.cards) ? catRes.cards : Array.isArray(catRes.items) ? catRes.items : [];
-      const connected = Array.isArray(connRes.services) ? connRes.services : [];
-      const connectedSlugs = new Set(connected.map(c => c.slug));
-      setCatalog(cards.map(c => ({ ...c, connected: c.connected || connectedSlugs.has(c.slug) })));
-      setConnectedServices(connected);
+      setCatalog(Array.isArray(catRes.cards) ? catRes.cards : []);
+      setConnectedMap((connRes.services && typeof connRes.services === "object" ? connRes.services : {}) as Record<string, OmbConnectedService>);
       setMcpServers(Array.isArray(mcpRes.servers) ? mcpRes.servers : []);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "加载应用目录失败");
@@ -88,18 +100,25 @@ export function OmbAppsDialog({
     if (open) void loadData();
   }, [open, mcpRevision, loadData]);
 
+  const connectedSlugs = useMemo(
+    () => new Set(Object.entries(connectedMap).filter(([, v]) => v?.connected).map(([k]) => k)),
+    [connectedMap],
+  );
+
   const filteredApps = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = viewConnected ? connectedServices : catalog;
+    const list = viewConnected
+      ? catalog.filter(c => connectedSlugs.has(c.slug))
+      : catalog;
     return list.filter(item => {
       if (q) {
-        const hay = `${item.name} ${item.slug} ${item.description ?? ""} ${item.category ?? ""}`.toLowerCase();
+        const hay = `${item.label} ${item.slug} ${item.blurb ?? ""} ${(item.categories ?? []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (!viewConnected && category !== "all" && category !== "mcp_servers") {
-        const cats = [item.category ?? "", ...(item.categories ?? [])].join(" ").toLowerCase();
+        const cats = (item.categories ?? []).join(" ").toLowerCase();
         if (category === "messaging") return cats.includes("messag") || item.slug === "telegram";
-        if (category === "mcp_catalog") return item.mcp || cats.includes("mcp") || cats.includes("model context");
+        if (category === "mcp_catalog") return cats.includes("mcp") || cats.includes("model context");
         if (category === "developer") return cats.includes("dev") || cats.includes("git") || cats.includes("code");
         if (category === "analytics") return cats.includes("analy") || cats.includes("data");
         if (category === "social") return cats.includes("social");
@@ -107,19 +126,18 @@ export function OmbAppsDialog({
       }
       return true;
     });
-  }, [catalog, connectedServices, viewConnected, search, category]);
+  }, [catalog, connectedSlugs, viewConnected, search, category]);
 
   const handleConnect = async (slug: string) => {
     setBusySlug(slug);
     setNotice(null);
     try {
       const res = await ombApi.authorizeConnector(slug);
-      const url = res.url || res.redirectUrl || res.authorizeUrl;
-      if (url) {
-        window.open(url, "_blank", "noopener,noreferrer");
+      if (res.url) {
+        window.open(res.url, "_blank", "noopener,noreferrer");
         setNotice(`已打开 ${slug} 安全连接页面，完成登录后请点击刷新。`);
       } else {
-        await loadData();
+        await loadData(true);
       }
     } catch (e) {
       setNotice(e instanceof Error ? e.message : `连接 ${slug} 失败`);
@@ -133,7 +151,7 @@ export function OmbAppsDialog({
     setNotice(null);
     try {
       await ombApi.disconnectConnector(slug);
-      await loadData();
+      await loadData(true);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : `断开 ${slug} 失败`);
     } finally {
@@ -149,28 +167,47 @@ export function OmbAppsDialog({
     try {
       if (raw.startsWith("{")) {
         await ombApi.importMcpServers(raw);
-      } else if (/^https?:\/\//i.test(raw) || mcpType === "http") {
-        const name = mcpName.trim() || new URL(raw).hostname.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 32);
-        const headers: Record<string, string> = {};
-        if (mcpHeaders.trim()) {
-          for (const line of mcpHeaders.split("\n")) {
-            const idx = line.indexOf(":");
-            if (idx > 0) headers[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
-          }
-        }
-        await ombApi.addMcpServer({
-          name,
-          type: "http",
-          url: raw,
-          ...(Object.keys(headers).length ? { headers } : {}),
-          enabled: true,
-        });
       } else {
-        const parts = raw.split(/\s+/).filter(Boolean);
-        const command = parts[0]!;
-        const args = parts.slice(1);
-        const name = mcpName.trim() || command.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 32);
-        await ombApi.addMcpServer({ name, type: "stdio", command, args, enabled: true });
+        const isUrl = /^https?:\/\//i.test(raw);
+        let serverName: string;
+        if (isUrl || mcpType !== "stdio") {
+          const parsedUrl = new URL(raw);
+          serverName = sanitizeMcpName(mcpName.trim() || parsedUrl.hostname.split(".")[0] || "mcp");
+          const headers: Record<string, string> = {};
+          if (mcpHeaders.trim()) {
+            for (const line of mcpHeaders.split("\n")) {
+              const idx = line.indexOf(":");
+              if (idx > 0) headers[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+            }
+          }
+          await ombApi.addMcpServer({
+            name: serverName,
+            type: mcpType === "sse" ? "sse" : "http",
+            url: raw,
+            ...(Object.keys(headers).length ? { headers } : {}),
+            enabled: false,
+          });
+        } else {
+          const parts = raw.split(/\s+/).filter(Boolean);
+          const command = parts[0]!;
+          const args = parts.slice(1);
+          serverName = sanitizeMcpName(mcpName.trim() || command);
+          await ombApi.addMcpServer({ name: serverName, type: "stdio", command, args, enabled: false });
+        }
+        // Mirror OpenMausBot McpServersPanel: probe first, auto-enable when ok
+        const probe = await ombApi.testMcpServer(serverName).catch(() => null);
+        if (probe?.ok) {
+          await ombApi.patchMcpServer(serverName, { enabled: true }).catch(() => undefined);
+          setTestResults(prev => ({
+            ...prev,
+            [serverName]: { ok: true, text: `已连接并启用 · ${probe.total ?? probe.tools?.length ?? 0} 个工具` },
+          }));
+        } else if (probe) {
+          setTestResults(prev => ({
+            ...prev,
+            [serverName]: { ok: false, text: probe.error || probe.reason || "已添加但尚未连通，请检查配置或登录后启用" },
+          }));
+        }
       }
       setMcpInput("");
       setMcpName("");
@@ -196,7 +233,10 @@ export function OmbAppsDialog({
           [name]: { ok: true, text: `已连接 · ${count} 个工具${preview ? `（${preview}${count > 4 ? " 等" : ""}）` : ""}` },
         }));
       } else {
-        setTestResults(prev => ({ ...prev, [name]: { ok: false, text: res.reason || "连接测试失败" } }));
+        setTestResults(prev => ({
+          ...prev,
+          [name]: { ok: false, text: res.error || res.reason || (res.auth === "required" ? "需要先完成 OAuth 登录" : "连接测试失败") },
+        }));
       }
     } catch (e) {
       setTestResults(prev => ({ ...prev, [name]: { ok: false, text: e instanceof Error ? e.message : "测试失败" } }));
@@ -205,8 +245,9 @@ export function OmbAppsDialog({
 
   const handleToggleMcp = async (server: OmbMcpServer) => {
     try {
-      await ombApi.patchMcpServer(server.name, { enabled: !server.enabled });
-      await loadData();
+      const res = await ombApi.patchMcpServer(server.name, { enabled: !server.enabled });
+      if (Array.isArray(res.servers)) setMcpServers(res.servers);
+      else await loadData();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "切换状态失败");
     }
@@ -214,8 +255,9 @@ export function OmbAppsDialog({
 
   const handleDeleteMcp = async (name: string) => {
     try {
-      await ombApi.deleteMcpServer(name);
-      await loadData();
+      const res = await ombApi.deleteMcpServer(name);
+      if (Array.isArray(res.servers)) setMcpServers(res.servers);
+      else await loadData();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "删除失败");
     }
@@ -223,7 +265,7 @@ export function OmbAppsDialog({
 
   const handleToggleClaudeFeature = async (key: "claudeUserMcp" | "claudeUserSkills", value: boolean) => {
     try {
-      const next = await ombApi.patchConfig({ features: { ...(config?.features ?? {}), [key]: value } });
+      const next = await ombApi.patchConfig({ features: { [key]: value } });
       onConfigUpdated(next);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "保存设置失败");
@@ -243,7 +285,7 @@ export function OmbAppsDialog({
 
   if (!open) return null;
 
-  const connectedCount = connectedServices.length + mcpServers.filter(s => s.enabled !== false).length;
+  const connectedCount = connectedSlugs.size + mcpServers.filter(s => s.enabled).length;
   const claudeUserMcp = Boolean(config?.features?.claudeUserMcp);
   const claudeUserSkills = Boolean(config?.features?.claudeUserSkills);
 
@@ -263,7 +305,7 @@ export function OmbAppsDialog({
             >
               {connectedCount} 个已连接 ›
             </button>
-            <button type="button" className="omb-icon-btn" title="刷新" aria-label="刷新" onClick={() => void loadData()} disabled={loading}>
+            <button type="button" className="omb-icon-btn" title="刷新" aria-label="刷新" onClick={() => void loadData(true)} disabled={loading}>
               ↻
             </button>
             <button type="button" className="omb-icon-btn" title="关闭" aria-label="关闭" onClick={onClose}>
@@ -308,7 +350,7 @@ export function OmbAppsDialog({
                   <p className="omb-muted">添加一次 MCP 服务器——可以是这台电脑上运行的命令，或是一个 URL 服务器——所有兼容的机器人都能使用它的工具。</p>
                 </div>
                 <div className="omb-row-gap">
-                  <button type="button" className="omb-icon-btn" title="刷新服务器列表" onClick={() => void loadData()}>↻</button>
+                  <button type="button" className="omb-icon-btn" title="刷新服务器列表" onClick={() => void loadData(true)}>↻</button>
                   <button type="button" className="omb-btn-secondary" onClick={() => setShowAddMcp(v => !v)}>
                     + 添加 MCP 服务器
                   </button>
@@ -318,7 +360,7 @@ export function OmbAppsDialog({
               {showAddMcp && (
                 <div className="omb-mcp-add-card">
                   <h4>添加 MCP 服务器</h4>
-                  <label className="omb-field-label">粘贴服务器的链接，或你拿到的设置命令</label>
+                  <label className="omb-field-label">粘贴服务器的链接，或你拿到的设置命令（也支持直接粘贴 mcpServers JSON）</label>
                   <textarea
                     rows={3}
                     value={mcpInput}
@@ -331,17 +373,18 @@ export function OmbAppsDialog({
                   {showMcpDetails && (
                     <div className="omb-mcp-details-grid">
                       <label>
-                        <span>名称</span>
+                        <span>名称（小写字母、数字、连字符）</span>
                         <input value={mcpName} onChange={e => setMcpName(e.target.value)} placeholder="my-mcp-server" />
                       </label>
                       <label>
                         <span>连接方式</span>
-                        <select value={mcpType} onChange={e => setMcpType(e.target.value as "http" | "stdio")}>
+                        <select value={mcpType} onChange={e => setMcpType(e.target.value as "http" | "sse" | "stdio")}>
                           <option value="http">HTTP / Streamable URL</option>
+                          <option value="sse">SSE URL</option>
                           <option value="stdio">本机命令 (stdio)</option>
                         </select>
                       </label>
-                      {mcpType === "http" && (
+                      {mcpType !== "stdio" && (
                         <label className="omb-span-2">
                           <span>请求头（每行 Key: Value，可选）</span>
                           <textarea rows={2} value={mcpHeaders} onChange={e => setMcpHeaders(e.target.value)} placeholder="Authorization: Bearer ..." />
@@ -352,7 +395,7 @@ export function OmbAppsDialog({
                   <div className="omb-card-actions-right">
                     <button type="button" className="omb-btn-ghost" onClick={() => setShowAddMcp(false)}>取消</button>
                     <button type="button" className="omb-btn-primary" disabled={!mcpInput.trim() || mcpSaving} onClick={() => void handleAddMcp()}>
-                      {mcpSaving ? "添加中…" : "添加"}
+                      {mcpSaving ? "添加并测试中…" : "添加"}
                     </button>
                   </div>
                 </div>
@@ -371,34 +414,30 @@ export function OmbAppsDialog({
                             {isMoniGateway && <span className="omb-badge-accent">MonitorBot 内置网关</span>}
                             {srv.bot && <span className="omb-badge-neutral">仅限指定 Bot</span>}
                             <span className="omb-badge-neutral">{srv.type || (srv.url ? "http" : "stdio")}</span>
+                            {srv.auth === "signed-in" && <span className="omb-badge-success">已登录</span>}
                           </div>
                           <div className="omb-mcp-item-sub">
                             {srv.url || [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ") || "已配置"}
                           </div>
-                          {test && (
-                            <div className={`omb-mcp-test-msg ${test.ok ? "ok" : "err"}`}>{test.text}</div>
-                          )}
+                          {test && <div className={`omb-mcp-test-msg ${test.ok ? "ok" : "err"}`}>{test.text}</div>}
                         </div>
                         <div className="omb-mcp-item-actions">
                           <button type="button" className="omb-btn-ghost small" onClick={() => void handleTestMcp(srv.name)}>测试</button>
-                          {srv.authRequired && !srv.signedIn && (
+                          {srv.auth === "needs-sign-in" && (
                             <button
                               type="button"
                               className="omb-btn-secondary small"
                               onClick={async () => {
                                 const r = await ombApi.signInMcpServer(srv.name).catch(() => null);
-                                if (r?.url || r?.authorizeUrl) window.open(r.url || r.authorizeUrl, "_blank", "noopener,noreferrer");
+                                const url = r?.url || r?.authorizationUrl;
+                                if (url) window.open(url, "_blank", "noopener,noreferrer");
                               }}
                             >
                               登录
                             </button>
                           )}
-                          <label className="omb-switch" title={srv.enabled === false ? "已停用" : "已启用"}>
-                            <input
-                              type="checkbox"
-                              checked={srv.enabled !== false}
-                              onChange={() => void handleToggleMcp(srv)}
-                            />
+                          <label className="omb-switch" title={srv.enabled ? "已启用" : "已停用"}>
+                            <input type="checkbox" checked={srv.enabled} onChange={() => void handleToggleMcp(srv)} />
                             <span className="omb-slider" />
                           </label>
                           {!isMoniGateway && (
@@ -458,28 +497,24 @@ export function OmbAppsDialog({
               ) : (
                 <div className="omb-apps-grid">
                   {filteredApps.map(app => {
+                    const isConnected = connectedSlugs.has(app.slug);
                     const expanded = Boolean(expandedAccess[app.slug]);
                     return (
                       <div key={app.slug} className="omb-app-card">
                         <div className="omb-app-card-top">
                           <div className="omb-app-icon" aria-hidden="true">
-                            {app.logo ? <img src={app.logo} alt="" /> : app.name.slice(0, 2).toUpperCase()}
+                            {app.logo ? <img src={app.logo} alt="" /> : app.label.slice(0, 2).toUpperCase()}
                           </div>
                           <div className="omb-app-info">
                             <div className="omb-app-title-row">
-                              <strong>{app.name}</strong>
-                              {app.partner && <span className="omb-badge-neutral">合作伙伴</span>}
-                              {app.connected && <span className="omb-badge-success">已连接</span>}
+                              <strong>{app.label}</strong>
+                              {isConnected && <span className="omb-badge-success">已连接</span>}
+                              {app.noAuth && <span className="omb-badge-neutral">免登录</span>}
                             </div>
-                            <p className="omb-muted omb-clamp-2">{app.description || app.slug}</p>
-                            {app.signupUrl && !app.connected && (
-                              <a className="omb-inline-link" href={app.signupUrl} target="_blank" rel="noopener noreferrer">
-                                没有账号？注册 ↗
-                              </a>
-                            )}
+                            <p className="omb-muted omb-clamp-2">{app.blurb || app.slug}</p>
                           </div>
                           <div>
-                            {app.connected ? (
+                            {isConnected ? (
                               <button
                                 type="button"
                                 className="omb-btn-ghost small"

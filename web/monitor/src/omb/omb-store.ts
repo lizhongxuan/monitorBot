@@ -1,38 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ombApi } from "./omb-api";
 import type {
+  LiveRequestItem,
+  LiveToolItem,
   LiveTurnState,
   OmbBot,
   OmbConfig,
-  OmbContextUsage,
-  OmbInboxItem,
+  OmbContextReading,
+  OmbGroup,
+  OmbInboxRow,
   OmbInstance,
   OmbMessage,
+  OmbNeedsYouItem,
   OmbQueuedMessage,
-  OmbRequestCard,
   OmbStatusResponse,
-  OmbToolInfo,
 } from "./omb-types";
 
-export interface OmbStoreState {
-  status: OmbStatusResponse | null;
-  loading: boolean;
-  connected: boolean;
-  error: string | null;
-  bots: OmbBot[];
-  selectedBotId: string | null;
-  selectedThreadId: string | null;
-  messagesByThread: Record<string, OmbMessage[]>;
-  queuedByBot: Record<string, OmbQueuedMessage[]>;
-  liveTurns: Record<string, LiveTurnState>;
-  contextUsageByThread: Record<string, OmbContextUsage>;
-  instances: OmbInstance[];
-  inboxItems: OmbInboxItem[];
-  inboxUnreadCount: number;
-  config: OmbConfig | null;
-  gatewayBoundBots: Record<string, boolean>;
-  mcpRevision: number;
-}
+const ACTIVITY_LABELS: Record<string, string> = {
+  write: "正在写入文件",
+  edit: "正在修改文件",
+  command: "正在执行命令",
+  web: "正在浏览网页",
+  read: "正在读取文件",
+  fetch: "正在抓取数据",
+  search: "正在搜索资料",
+  tool: "正在调用工具",
+};
 
 function upsertMessage(list: OmbMessage[], msg: OmbMessage): OmbMessage[] {
   const idx = list.findIndex(m => m.id === msg.id || (msg.sendId && m.sendId === msg.sendId));
@@ -44,24 +37,24 @@ function upsertMessage(list: OmbMessage[], msg: OmbMessage): OmbMessage[] {
   return [...list, msg];
 }
 
-function threadKey(botId: string, threadId: string): string {
-  return `${botId}:${threadId}`;
-}
-
 export function useOmbStore(enabled: boolean) {
   const [status, setStatus] = useState<OmbStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bots, setBots] = useState<OmbBot[]>([]);
+  const [groups, setGroups] = useState<OmbGroup[]>([]);
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [messagesByThread, setMessagesByThread] = useState<Record<string, OmbMessage[]>>({});
   const [queuedByBot, setQueuedByBot] = useState<Record<string, OmbQueuedMessage[]>>({});
+  // Keyed by threadId so RuntimeEvents without botId are NEVER dropped
   const [liveTurns, setLiveTurns] = useState<Record<string, LiveTurnState>>({});
-  const [contextUsageByThread, setContextUsageByThread] = useState<Record<string, OmbContextUsage>>({});
+  const [contextByThread, setContextByThread] = useState<Record<string, OmbContextReading>>({});
   const [instances, setInstances] = useState<OmbInstance[]>([]);
-  const [inboxItems, setInboxItems] = useState<OmbInboxItem[]>([]);
+  const [inboxRows, setInboxRows] = useState<OmbInboxRow[]>([]);
+  const [needsYouItems, setNeedsYouItems] = useState<OmbNeedsYouItem[]>([]);
   const [config, setConfig] = useState<OmbConfig | null>(null);
   const [gatewayBoundBots, setGatewayBoundBots] = useState<Record<string, boolean>>({});
   const [mcpRevision, setMcpRevision] = useState(0);
@@ -70,30 +63,15 @@ export function useOmbStore(enabled: boolean) {
   const boundAttemptedRef = useRef<Set<string>>(new Set());
 
   const refreshInbox = useCallback(async () => {
-    try {
-      const [inbox, needs] = await Promise.all([
-        ombApi.getInbox().catch(() => null),
-        ombApi.getNeedsYou().catch(() => null),
-      ]);
-      const combined: OmbInboxItem[] = [];
-      const seen = new Set<string>();
-      const push = (item: OmbInboxItem) => {
-        const key = item.lineId || item.id;
-        if (!key || seen.has(key)) return;
-        seen.add(key);
-        combined.push(item);
-      };
-      for (const item of inbox?.unread ?? []) push({ ...item, unread: true });
-      for (const item of inbox?.items ?? []) push(item);
-      for (const item of inbox?.earlier ?? []) push({ ...item, unread: item.unread ?? false });
-      for (const item of needs?.items ?? []) push({ ...item, unread: item.unread ?? true });
-      setInboxItems(combined);
-    } catch {
-      // Non-fatal
-    }
+    const [inboxRes, needsRes] = await Promise.all([
+      ombApi.getInbox().catch(() => null),
+      ombApi.getNeedsYou().catch(() => null),
+    ]);
+    if (inboxRes && Array.isArray(inboxRes.rows)) setInboxRows(inboxRes.rows);
+    if (needsRes && Array.isArray(needsRes.items)) setNeedsYouItems(needsRes.items);
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (freshInstances = false) => {
     if (!enabled) return;
     setLoading(true);
     setError(null);
@@ -106,34 +84,32 @@ export function useOmbStore(enabled: boolean) {
       }
       const [botsRes, instRes, cfgRes] = await Promise.all([
         ombApi.listBots(40, 40),
-        ombApi.listInstances().catch(() => ({ instances: [] })),
+        ombApi.listInstances(freshInstances).catch(() => ({ instances: [] })),
         ombApi.getConfig().catch(() => null),
       ]);
-      const list = Array.isArray(botsRes.bots) ? botsRes.bots : [];
-      setBots(list);
+      const botList = Array.isArray(botsRes.bots) ? botsRes.bots : [];
+      const groupList = Array.isArray(botsRes.groups) ? botsRes.groups : [];
+      setBots(botList);
+      setGroups(groupList);
       if (botsRes.botQueuedMessages) setQueuedByBot(botsRes.botQueuedMessages);
       setInstances(Array.isArray(instRes.instances) ? instRes.instances : []);
       if (cfgRes) setConfig(cfgRes);
 
-      // Hydrate initial messages & context usage from tasks
       const msgMap: Record<string, OmbMessage[]> = {};
-      const usageMap: Record<string, OmbContextUsage> = {};
-      for (const b of list) {
+      const ctxMap: Record<string, OmbContextReading> = {};
+      for (const b of botList) {
         for (const t of b.tasks ?? []) {
-          if (t.threadId && Array.isArray(t.messages)) {
-            msgMap[t.threadId] = t.messages;
-          }
-          if (t.threadId && t.usage?.context) {
-            usageMap[t.threadId] = t.usage.context;
-          }
+          if (t.threadId && Array.isArray(t.messages)) msgMap[t.threadId] = t.messages;
+          if (t.threadId && t.usage?.context) ctxMap[t.threadId] = t.usage.context;
         }
       }
       setMessagesByThread(prev => ({ ...prev, ...msgMap }));
-      setContextUsageByThread(prev => ({ ...prev, ...usageMap }));
+      setContextByThread(prev => ({ ...prev, ...ctxMap }));
 
       setSelectedBotId(prev => {
-        if (prev && list.some(b => b.id === prev)) return prev;
-        return list[0]?.id ?? null;
+        if (selectedGroupId) return prev;
+        if (prev && botList.some(b => b.id === prev)) return prev;
+        return botList[0]?.id ?? null;
       });
       await refreshInbox();
     } catch (e) {
@@ -141,27 +117,30 @@ export function useOmbStore(enabled: boolean) {
     } finally {
       setLoading(false);
     }
-  }, [enabled, refreshInbox]);
+  }, [enabled, refreshInbox, selectedGroupId]);
 
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
 
-  // Keep selectedThreadId synced with selectedBotId
+  // Keep selectedThreadId synced with selectedBotId or selectedGroupId
   useEffect(() => {
+    if (selectedGroupId) {
+      const g = groups.find(x => x.id === selectedGroupId);
+      if (g && g.threadId !== selectedThreadId) setSelectedThreadId(g.threadId);
+      return;
+    }
     if (!selectedBotId) return;
     const bot = bots.find(b => b.id === selectedBotId);
     if (!bot) return;
     const validThread =
-      selectedThreadId && bot.tasks?.some(t => t.threadId === selectedThreadId)
+      selectedThreadId && (selectedThreadId === bot.threadId || bot.tasks?.some(t => t.threadId === selectedThreadId))
         ? selectedThreadId
-        : bot.activeThreadId || bot.tasks?.[0]?.threadId || null;
-    if (validThread !== selectedThreadId) {
-      setSelectedThreadId(validThread);
-    }
-  }, [bots, selectedBotId, selectedThreadId]);
+        : bot.threadId || bot.mainThreadId || bot.tasks?.[0]?.threadId || null;
+    if (validThread !== selectedThreadId) setSelectedThreadId(validThread);
+  }, [bots, groups, selectedBotId, selectedGroupId, selectedThreadId]);
 
-  // Load thread messages if not yet hydrated
+  // Hydrate messages for selectedThreadId when missing
   useEffect(() => {
     if (!selectedThreadId || !status?.available) return;
     if (messagesByThread[selectedThreadId]) return;
@@ -176,7 +155,7 @@ export function useOmbStore(enabled: boolean) {
     return () => { cancelled = true; };
   }, [selectedThreadId, status?.available, messagesByThread]);
 
-  // Automatically incrementally bind MonitorBot MCP gateway to the active native Bot (non-destructive!)
+  // Automatically incrementally bind MonitorBot MCP gateway to the active native Bot (non-destructive)
   useEffect(() => {
     if (!selectedBotId || !status?.available) return;
     if (boundAttemptedRef.current.has(selectedBotId)) return;
@@ -188,7 +167,7 @@ export function useOmbStore(enabled: boolean) {
       .catch(() => undefined);
   }, [selectedBotId, status?.available]);
 
-  // Live SSE Event Stream from OpenMausBot
+  // Real-time SSE Event Stream from OpenMausBot
   useEffect(() => {
     if (!enabled || !status?.available) return;
     let closed = false;
@@ -231,6 +210,20 @@ export function useOmbStore(enabled: boolean) {
             }
             return [...prev, bot];
           });
+          // Also sync context usage from updated tasks
+          if (Array.isArray(bot.tasks)) {
+            setContextByThread(prev => {
+              let changed = false;
+              const next = { ...prev };
+              for (const t of bot.tasks!) {
+                if (t.threadId && t.usage?.context) {
+                  next[t.threadId] = t.usage.context;
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
         }
         return;
       }
@@ -238,6 +231,22 @@ export function useOmbStore(enabled: boolean) {
       if (kind === "bot.deleted") {
         const botId = frame.botId as string | undefined;
         if (botId) setBots(prev => prev.filter(b => b.id !== botId));
+        return;
+      }
+
+      if (kind === "group") {
+        const group = frame.group as OmbGroup | undefined;
+        if (group?.id) {
+          setGroups(prev => {
+            const idx = prev.findIndex(g => g.id === group.id);
+            if (idx >= 0) {
+              const next = prev.slice();
+              next[idx] = { ...next[idx], ...group };
+              return next;
+            }
+            return [...prev, group];
+          });
+        }
         return;
       }
 
@@ -266,53 +275,59 @@ export function useOmbStore(enabled: boolean) {
         const ev = frame.event as Record<string, unknown> | undefined;
         if (!ev) return;
         const type = ev.type as string | undefined;
-        const botId = (ev.botId as string | undefined) || "";
         const threadId = (ev.threadId as string | undefined) || "";
-        if (!type) return;
+        const botId = typeof ev.botId === "string" ? ev.botId : undefined;
+        if (!type || !threadId) return;
 
-        if (type === "thread.token-usage.updated" && threadId) {
-          setContextUsageByThread(prev => ({
-            ...prev,
-            [threadId]: {
-              ...prev[threadId],
-              ...(typeof ev.contextTokens === "number" ? { contextTokens: ev.contextTokens } : {}),
-              ...(typeof ev.contextWindow === "number" ? { contextWindow: ev.contextWindow } : {}),
-              ...(typeof ev.input === "number" ? { input: ev.input } : {}),
-              ...(typeof ev.output === "number" ? { output: ev.output } : {}),
-              ...(typeof ev.cachedInput === "number" ? { cachedInput: ev.cachedInput } : {}),
-              ...(typeof ev.reasoning === "number" ? { reasoning: ev.reasoning } : {}),
-            },
-          }));
+        if (type === "thread.token-usage.updated") {
+          const tokens = typeof ev.contextTokens === "number" ? ev.contextTokens : undefined;
+          const win = typeof ev.contextWindow === "number" ? ev.contextWindow : undefined;
+          if (tokens !== undefined || win !== undefined) {
+            setContextByThread(prev => ({
+              ...prev,
+              [threadId]: {
+                tokens: tokens ?? prev[threadId]?.tokens ?? 0,
+                ...(win !== undefined ? { window: win } : prev[threadId]?.window !== undefined ? { window: prev[threadId]!.window! } : {}),
+              },
+            }));
+          }
           return;
         }
 
-        if (!botId || !threadId) return;
-        const key = threadKey(botId, threadId);
-
         setLiveTurns(prev => {
-          const cur: LiveTurnState = prev[key] ?? {
-            botId,
+          const cur: LiveTurnState = prev[threadId] ?? {
             threadId,
+            ...(botId ? { botId } : {}),
             active: true,
             assistantText: "",
             reasoningText: "",
-            tools: new Map<string, OmbToolInfo>(),
+            tools: new Map<string, LiveToolItem>(),
             openRequests: [],
           };
 
           if (type === "turn.started") {
             return {
               ...prev,
-              [key]: {
-                botId,
+              [threadId]: {
                 threadId,
+                ...(botId ? { botId } : {}),
                 ...(typeof ev.turnId === "string" ? { turnId: ev.turnId } : {}),
                 active: true,
                 assistantText: "",
                 reasoningText: "",
-                tools: new Map<string, OmbToolInfo>(),
+                tools: new Map<string, LiveToolItem>(),
                 openRequests: [],
               },
+            };
+          }
+
+          if (type === "turn.progress") {
+            const act = typeof ev.activity === "string" ? ev.activity : "tool";
+            const target = typeof ev.target === "string" ? ev.target : typeof ev.file === "string" ? ev.file : "";
+            const base = ACTIVITY_LABELS[act] || "正在处理";
+            return {
+              ...prev,
+              [threadId]: { ...cur, active: true, activityLabel: target ? `${base}：${target}` : base },
             };
           }
 
@@ -320,82 +335,79 @@ export function useOmbStore(enabled: boolean) {
             const delta = typeof ev.delta === "string" ? ev.delta : "";
             const streamKind = ev.streamKind as string | undefined;
             if (streamKind === "reasoning_text") {
-              return { ...prev, [key]: { ...cur, active: true, reasoningText: cur.reasoningText + delta } };
+              return { ...prev, [threadId]: { ...cur, active: true, activityLabel: "正在思考…", reasoningText: cur.reasoningText + delta } };
             }
-            return { ...prev, [key]: { ...cur, active: true, assistantText: cur.assistantText + delta } };
+            return { ...prev, [threadId]: { ...cur, active: true, assistantText: cur.assistantText + delta } };
           }
 
           if (type === "item.started" || type === "item.updated" || type === "item.output" || type === "item.completed") {
             const itemType = ev.itemType as string | undefined;
             if (itemType === "tool" || type === "item.output") {
-              const itemId = String(ev.itemId ?? ev.callId ?? ev.step ?? "tool");
+              const itemId = String(ev.itemId ?? "tool");
               const tools = new Map(cur.tools);
               const existing = tools.get(itemId);
-              const chunk = typeof ev.delta === "string" ? ev.delta : typeof ev.chunk === "string" ? ev.chunk : "";
-              const title = typeof ev.title === "string" ? ev.title : existing?.title;
-              const summary = typeof ev.summary === "string" ? ev.summary : existing?.summary;
-              const output =
-                type === "item.output"
-                  ? (existing?.output ?? "") + chunk
+              const outText =
+                type === "item.output" && typeof ev.text === "string"
+                  ? ev.whole ? ev.text : (existing?.output ?? "") + ev.text
                   : typeof ev.output === "string"
                     ? ev.output
                     : existing?.output;
+              const summary = typeof ev.summary === "string" ? ev.summary : existing?.summary;
+              const input = typeof ev.input === "string" ? ev.input : existing?.input;
               const ok = typeof ev.ok === "boolean" ? ev.ok : existing?.ok;
-              const nextTool: OmbToolInfo = {
-                name: typeof ev.title === "string" ? ev.title : typeof ev.name === "string" ? ev.name : existing?.name || "工具",
-                ...(title !== undefined ? { title } : {}),
+              const nextTool: LiveToolItem = {
+                itemId,
+                name: typeof ev.title === "string" ? ev.title : existing?.name || "工具调用",
                 ...(summary !== undefined ? { summary } : {}),
-                ...(ev.input !== undefined ? { input: ev.input } : existing?.input !== undefined ? { input: existing.input } : {}),
-                ...(output !== undefined ? { output } : {}),
+                ...(input !== undefined ? { input } : {}),
+                ...(outText !== undefined ? { output: outText } : {}),
                 status: type === "item.completed" ? (ev.ok === false ? "error" : "done") : "running",
                 ...(ok !== undefined ? { ok } : {}),
-                callId: itemId,
               };
               tools.set(itemId, nextTool);
-              return { ...prev, [key]: { ...cur, active: true, tools } };
+              return { ...prev, [threadId]: { ...cur, active: true, tools } };
             }
             return prev;
           }
 
           if (type === "request.opened") {
-            const req: OmbRequestCard = {
+            const req: LiveRequestItem = {
               requestId: String(ev.requestId ?? ""),
-              requestType: (ev.requestType as OmbRequestCard["requestType"]) || "permission",
+              requestType: ev.requestType === "question" ? "question" : "permission",
               ...(typeof ev.tool === "string" ? { tool: ev.tool } : {}),
-              ...(typeof ev.summary === "string" ? { summary: ev.summary } : {}),
-              ...(Array.isArray(ev.choices) ? { choices: ev.choices as NonNullable<OmbRequestCard["choices"]> } : {}),
-              ...(Array.isArray(ev.questions) ? { questions: ev.questions as NonNullable<OmbRequestCard["questions"]> } : {}),
-              resolved: false,
+              summary: typeof ev.summary === "string" ? ev.summary : "需要你的确认",
+              ...(Array.isArray(ev.choices) ? { choices: ev.choices.filter((c): c is string => typeof c === "string") } : {}),
+              ...(typeof ev.allowSession === "boolean" ? { allowSession: ev.allowSession } : {}),
             };
             const openRequests = [...cur.openRequests.filter(r => r.requestId !== req.requestId), req];
-            return { ...prev, [key]: { ...cur, openRequests } };
+            return { ...prev, [threadId]: { ...cur, openRequests } };
           }
 
           if (type === "request.resolved") {
             const rid = String(ev.requestId ?? "");
             const openRequests = cur.openRequests.filter(r => r.requestId !== rid);
-            return { ...prev, [key]: { ...cur, openRequests } };
+            return { ...prev, [threadId]: { ...cur, openRequests } };
           }
 
           if (type === "context.summarizing") {
-            return { ...prev, [key]: { ...cur, summarizing: ev.active !== false } };
+            return { ...prev, [threadId]: { ...cur, summarizing: ev.active !== false } };
           }
 
           if (type === "context.compacted") {
-            return { ...prev, [key]: { ...cur, summarizing: false, notice: "上下文已压缩" } };
+            return { ...prev, [threadId]: { ...cur, summarizing: false, notice: "上下文已完成压缩" } };
           }
 
           if (type === "runtime.error") {
-            return { ...prev, [key]: { ...cur, error: typeof ev.message === "string" ? ev.message : "运行出错" } };
+            return { ...prev, [threadId]: { ...cur, error: typeof ev.message === "string" ? ev.message : "运行出错" } };
           }
 
           if (type === "runtime.notice") {
-            return { ...prev, [key]: { ...cur, notice: typeof ev.message === "string" ? ev.message : "" } };
+            return { ...prev, [threadId]: { ...cur, notice: typeof ev.message === "string" ? ev.message : "" } };
           }
 
           if (type === "turn.completed") {
             const next = { ...prev };
-            delete next[key];
+            delete next[threadId];
             return next;
           }
 
@@ -414,10 +426,9 @@ export function useOmbStore(enabled: boolean) {
       es.onmessage = (event) => {
         if (event.lastEventId) cursorRef.current = event.lastEventId;
         try {
-          const parsed = JSON.parse(event.data) as Record<string, unknown>;
-          handleFrame(parsed);
+          handleFrame(JSON.parse(event.data) as Record<string, unknown>);
         } catch {
-          // Ignore malformed heartbeat
+          // Ignore non-JSON heartbeat
         }
       };
       es.onerror = () => {
@@ -440,19 +451,31 @@ export function useOmbStore(enabled: boolean) {
   }, [enabled, status?.available, refreshInbox]);
 
   const selectBot = useCallback((botId: string, threadId?: string) => {
+    setSelectedGroupId(null);
     setSelectedBotId(botId);
     if (threadId) setSelectedThreadId(threadId);
     void ombApi.markBotRead(botId, threadId).catch(() => undefined);
   }, []);
 
-  const inboxUnreadCount = useMemo(
-    () => inboxItems.filter(i => i.unread !== false && !i.done).length,
-    [inboxItems],
-  );
+  const selectGroup = useCallback((groupId: string) => {
+    setSelectedGroupId(groupId);
+    const g = groups.find(x => x.id === groupId);
+    if (g?.threadId) setSelectedThreadId(g.threadId);
+  }, [groups]);
+
+  const inboxUnreadCount = useMemo(() => {
+    const unreadRows = inboxRows.filter(r => r.tab === "needs-you" && r.unread).length;
+    return unreadRows + needsYouItems.length;
+  }, [inboxRows, needsYouItems]);
 
   const selectedBot = useMemo(
-    () => bots.find(b => b.id === selectedBotId) ?? null,
-    [bots, selectedBotId],
+    () => (selectedGroupId ? null : bots.find(b => b.id === selectedBotId) ?? null),
+    [bots, selectedBotId, selectedGroupId],
+  );
+
+  const selectedGroup = useMemo(
+    () => (selectedGroupId ? groups.find(g => g.id === selectedGroupId) ?? null : null),
+    [groups, selectedGroupId],
   );
 
   const activeMessages = useMemo(
@@ -461,13 +484,13 @@ export function useOmbStore(enabled: boolean) {
   );
 
   const activeLiveTurn = useMemo(
-    () => (selectedBotId && selectedThreadId ? liveTurns[threadKey(selectedBotId, selectedThreadId)] ?? null : null),
-    [liveTurns, selectedBotId, selectedThreadId],
+    () => (selectedThreadId ? liveTurns[selectedThreadId] ?? null : null),
+    [liveTurns, selectedThreadId],
   );
 
-  const activeContextUsage = useMemo(
-    () => (selectedThreadId ? contextUsageByThread[selectedThreadId] ?? null : null),
-    [contextUsageByThread, selectedThreadId],
+  const activeContext = useMemo(
+    () => (selectedThreadId ? contextByThread[selectedThreadId] ?? null : null),
+    [contextByThread, selectedThreadId],
   );
 
   const activeQueue = useMemo(
@@ -488,17 +511,22 @@ export function useOmbStore(enabled: boolean) {
     connected,
     error,
     bots,
+    groups,
     selectedBot,
+    selectedGroup,
     selectedBotId,
+    selectedGroupId,
     selectedThreadId,
     setSelectedThreadId,
     selectBot,
+    selectGroup,
     activeMessages,
     activeLiveTurn,
-    activeContextUsage,
+    activeContext,
     activeQueue,
     instances,
-    inboxItems,
+    inboxRows,
+    needsYouItems,
     inboxUnreadCount,
     config,
     setConfig,

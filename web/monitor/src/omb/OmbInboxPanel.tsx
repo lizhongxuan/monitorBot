@@ -1,11 +1,9 @@
 import { useMemo, useState } from "react";
 import { ombApi } from "./omb-api";
-import type { OmbInboxItem } from "./omb-types";
+import type { OmbInboxRow, OmbNeedsYouItem } from "./omb-types";
 
-function relativeTime(ts?: string | number): string {
-  if (!ts) return "";
-  const ms = typeof ts === "number" ? ts : Date.parse(ts);
-  if (Number.isNaN(ms)) return "";
+function relativeTime(ms?: number): string {
+  if (!ms) return "";
   const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60_000));
   if (diffMin < 1) return "刚刚";
   if (diffMin < 60) return `${diffMin} 分钟前`;
@@ -15,12 +13,14 @@ function relativeTime(ts?: string | number): string {
 }
 
 export function OmbInboxPanel({
-  items,
+  rows,
+  needsYou,
   onSelectThread,
   onRefresh,
   onClose,
 }: {
-  items: OmbInboxItem[];
+  rows: OmbInboxRow[];
+  needsYou: OmbNeedsYouItem[];
   onSelectThread: (botId: string, threadId?: string) => void;
   onRefresh: () => Promise<void>;
   onClose: () => void;
@@ -30,11 +30,15 @@ export function OmbInboxPanel({
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const activeItems = useMemo(() => items.filter(i => !i.done && i.unread !== false), [items]);
-  const earlierItems = useMemo(() => items.filter(i => i.done || i.unread === false), [items]);
-  const myWorkItems = useMemo(() => activeItems.filter(i => i.mine || i.category === "my_work"), [activeItems]);
+  const activeRows = useMemo(() => rows.filter(r => r.tab === "needs-you"), [rows]);
+  const earlierRows = useMemo(() => rows.filter(r => r.tab !== "needs-you"), [rows]);
+  const myWorkRows = useMemo(
+    () => activeRows.filter(r => r.kind === "ask" || Boolean(r.connector || r.card || r.secret || r.signIn)),
+    [activeRows],
+  );
 
-  const visibleActive = tab === "my_work" ? (myWorkItems.length ? myWorkItems : activeItems) : activeItems;
+  const totalCount = activeRows.length + needsYou.length;
+  const visibleRows = tab === "my_work" ? myWorkRows : activeRows;
 
   const handleMarkAllRead = async () => {
     setBusy(true);
@@ -46,18 +50,23 @@ export function OmbInboxPanel({
     }
   };
 
-  const handleOpenItem = async (item: OmbInboxItem) => {
-    if (item.botId) onSelectThread(item.botId, item.threadId);
-    const lineId = item.lineId || item.id;
-    if (lineId && item.unread !== false) {
-      void ombApi.markInboxLine(lineId, "read").then(() => onRefresh()).catch(() => undefined);
+  const openRow = (row: OmbInboxRow) => {
+    const botId = row.origin?.botId || row.via?.botId || row.from.botId;
+    if (botId) onSelectThread(botId, row.origin?.threadId);
+    if (row.unread) {
+      void ombApi.markInboxLine(row.id, "read").then(() => onRefresh()).catch(() => undefined);
     }
+  };
+
+  const openNeedsYou = (item: OmbNeedsYouItem) => {
+    const botId = item.botId || item.botIds?.[0];
+    if (botId) onSelectThread(botId, item.threadId);
   };
 
   return (
     <aside className={`omb-inbox-panel${expanded ? " expanded" : ""}`} aria-label="收件箱">
       <div className="omb-inbox-head">
-        <h2>{activeItems.length > 0 ? `${activeItems.length} 项需要你处理` : "收件箱"}</h2>
+        <h2>{totalCount > 0 ? `${totalCount} 项需要你处理` : "收件箱"}</h2>
         <div className="omb-row-gap">
           <button
             type="button"
@@ -75,78 +84,70 @@ export function OmbInboxPanel({
       </div>
 
       <div className="omb-inbox-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "all"}
-          className={tab === "all" ? "active" : ""}
-          onClick={() => setTab("all")}
-        >
-          全部 <span>{activeItems.length}</span>
+        <button type="button" role="tab" aria-selected={tab === "all"} className={tab === "all" ? "active" : ""} onClick={() => setTab("all")}>
+          全部 <span>{totalCount}</span>
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "my_work"}
-          className={tab === "my_work" ? "active" : ""}
-          onClick={() => setTab("my_work")}
-        >
-          我的工作 <span>{myWorkItems.length || activeItems.length}</span>
+        <button type="button" role="tab" aria-selected={tab === "my_work"} className={tab === "my_work" ? "active" : ""} onClick={() => setTab("my_work")}>
+          我的工作 <span>{myWorkRows.length + needsYou.length}</span>
         </button>
       </div>
 
-      <p className="omb-inbox-hint">点开任意一项，即可在对应机器人会话中直接处理。</p>
+      <p className="omb-inbox-hint">点开任意一项，即可在对应机器人会话中直接回复或完成安全连接。</p>
 
       <div className="omb-inbox-list">
-        {visibleActive.length === 0 ? (
-          <div className="omb-empty small">目前没有待你处理的事项。</div>
-        ) : (
-          visibleActive.map(item => (
-            <button
-              key={item.lineId || item.id}
-              type="button"
-              className={`omb-inbox-card${item.unread !== false ? " unread" : ""}`}
-              onClick={() => void handleOpenItem(item)}
-            >
-              <div className="omb-inbox-card-top">
-                <span className="omb-inbox-dot" aria-hidden="true" />
-                <strong>{item.title || "问过你"}</strong>
-                <span className="omb-inbox-time">{relativeTime(item.createdAt ?? item.ts)}</span>
-              </div>
-              <div className="omb-inbox-meta">
-                {item.botName || "Bot"}{item.threadTitle ? ` · ${item.threadTitle}` : ""}
-              </div>
-              {item.summary && <div className="omb-inbox-summary">{item.summary}</div>}
-            </button>
-          ))
-        )}
+        {needsYou.map(item => (
+          <button key={`ny-${item.id}`} type="button" className="omb-inbox-card unread" onClick={() => openNeedsYou(item)}>
+            <div className="omb-inbox-card-top">
+              <span className="omb-inbox-dot" aria-hidden="true" />
+              <strong>{item.kind === "connection" ? `连接 ${item.app || "应用"}` : item.kind === "question" ? "问过你" : "需要处理"}</strong>
+              <span className="omb-inbox-time">{relativeTime(item.at)}</span>
+            </div>
+            {item.text && <div className="omb-inbox-summary">{item.text}</div>}
+          </button>
+        ))}
+
+        {visibleRows.map(row => (
+          <button
+            key={row.id}
+            type="button"
+            className={`omb-inbox-card${row.unread ? " unread" : ""}`}
+            onClick={() => openRow(row)}
+          >
+            <div className="omb-inbox-card-top">
+              {row.unread && <span className="omb-inbox-dot" aria-hidden="true" />}
+              <strong>{row.connector ? `连接 ${row.connector.label}` : row.kind === "ask" ? "问过你" : row.from.name}</strong>
+              <span className="omb-inbox-time">{relativeTime(row.at)}</span>
+            </div>
+            <div className="omb-inbox-meta">
+              {row.from.name}{row.origin?.title ? ` 在 ${row.origin.title}` : ""}
+            </div>
+            {row.text && <div className="omb-inbox-summary">{row.text}</div>}
+          </button>
+        ))}
+
+        {totalCount === 0 && <div className="omb-empty small">目前没有待你处理的事项。</div>}
       </div>
 
       <div className="omb-inbox-foot">
         <button type="button" className="omb-text-toggle" onClick={() => setShowEarlier(v => !v)}>
-          {showEarlier ? "▾" : "▸"} 查看更早记录 ({earlierItems.length})
+          {showEarlier ? "▾" : "▸"} 查看更早记录 ({earlierRows.length})
         </button>
-        {activeItems.length > 0 && (
+        {totalCount > 0 && (
           <button type="button" className="omb-link-btn" disabled={busy} onClick={() => void handleMarkAllRead()}>
             全部标为已读
           </button>
         )}
       </div>
 
-      {showEarlier && earlierItems.length > 0 && (
+      {showEarlier && earlierRows.length > 0 && (
         <div className="omb-inbox-earlier">
-          {earlierItems.slice(0, 20).map(item => (
-            <button
-              key={item.lineId || item.id}
-              type="button"
-              className="omb-inbox-card earlier"
-              onClick={() => void handleOpenItem(item)}
-            >
+          {earlierRows.slice(0, 20).map(row => (
+            <button key={row.id} type="button" className="omb-inbox-card earlier" onClick={() => openRow(row)}>
               <div className="omb-inbox-card-top">
-                <strong>{item.title || item.botName || "记录"}</strong>
-                <span className="omb-inbox-time">{relativeTime(item.createdAt ?? item.ts)}</span>
+                <strong>{row.from.name}</strong>
+                <span className="omb-inbox-time">{relativeTime(row.at)}</span>
               </div>
-              {item.summary && <div className="omb-inbox-summary">{item.summary}</div>}
+              <div className="omb-inbox-summary">{row.text}</div>
             </button>
           ))}
         </div>

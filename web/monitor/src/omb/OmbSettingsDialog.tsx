@@ -23,6 +23,7 @@ export function OmbModelPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -34,16 +35,23 @@ export function OmbModelPicker({
   }, [open]);
 
   const current = bot.modelSelection;
+  const activeInstance = instances.find(i => i.instanceId === current?.instanceId);
+  const supportedEfforts = activeInstance?.capabilities?.effortLevels;
+  const effortChoices = supportedEfforts && supportedEfforts.length > 0 ? ["", ...supportedEfforts] : ["", "low", "medium", "high"];
+
   const label = current
     ? [current.model, current.variant, EFFORT_LABELS[current.effort ?? ""] || current.effort].filter(Boolean).join(" · ")
     : "选择模型";
 
   const pick = async (selection: OmbModelSelection) => {
     setSaving(true);
+    setErr(null);
     try {
       await ombApi.setBotModel(bot.id, selection);
       await onUpdated();
       setOpen(false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "切换模型失败");
     } finally {
       setSaving(false);
     }
@@ -51,13 +59,7 @@ export function OmbModelPicker({
 
   return (
     <div className="omb-model-picker" ref={ref}>
-      <button
-        type="button"
-        className="omb-model-pill"
-        aria-expanded={open}
-        disabled={saving}
-        onClick={() => setOpen(v => !v)}
-      >
+      <button type="button" className="omb-model-pill" aria-expanded={open} disabled={saving} onClick={() => setOpen(v => !v)}>
         <span className="omb-model-dot" aria-hidden="true" />
         <span>{label}</span>
         <span className="omb-caret" aria-hidden="true">▾</span>
@@ -65,11 +67,12 @@ export function OmbModelPicker({
 
       {open && (
         <div className="omb-popover omb-model-menu" role="menu">
+          {err && <div className="omb-inline-error">{err}</div>}
           {current && (
             <div className="omb-effort-row">
               <span className="omb-muted small">推理强度</span>
               <div className="omb-effort-pills">
-                {(["", "low", "medium", "high"] as const).map(eff => (
+                {effortChoices.map(eff => (
                   <button
                     key={eff || "auto"}
                     type="button"
@@ -79,11 +82,10 @@ export function OmbModelPicker({
                         instanceId: current.instanceId,
                         model: current.model,
                         ...(eff ? { effort: eff } : {}),
-                        ...(current.variant ? { variant: current.variant } : {}),
                       })
                     }
                   >
-                    {EFFORT_LABELS[eff]}
+                    {EFFORT_LABELS[eff] || eff}
                   </button>
                 ))}
               </div>
@@ -95,29 +97,41 @@ export function OmbModelPicker({
               <div className="omb-empty small">暂无可用模型提供方</div>
             ) : (
               instances.map(inst => {
-                const models = inst.models ?? [];
+                const options = inst.models?.options ?? [];
+                const available = inst.snapshot?.state !== "unavailable";
                 return (
-                  <div key={inst.id} className="omb-model-group">
+                  <div key={inst.instanceId} className="omb-model-group">
                     <div className="omb-model-group-title">
-                      <span>{inst.name || inst.provider || inst.id}</span>
-                      {inst.updateAvailable && <span className="omb-badge-warn">有更新</span>}
+                      <span>{inst.displayName || inst.driverKind || inst.instanceId}</span>
+                      {!available && <span className="omb-badge-warn">未就绪</span>}
                     </div>
-                    {models.length === 0 ? (
-                      <div className="omb-muted small">未配置模型</div>
+                    {options.length === 0 ? (
+                      inst.models?.default ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`omb-model-option${current?.instanceId === inst.instanceId && current?.model === inst.models.default ? " active" : ""}`}
+                          onClick={() => void pick({ instanceId: inst.instanceId, model: inst.models!.default! })}
+                        >
+                          <span>{inst.models.default}</span>
+                        </button>
+                      ) : (
+                        <div className="omb-muted small">未配置模型</div>
+                      )
                     ) : (
-                      models.map(m => {
-                        const modelId = typeof m === "string" ? m : m.id;
-                        const modelName = typeof m === "string" ? m : m.label || m.name || m.id;
-                        const active = current?.instanceId === inst.id && current?.model === modelId;
+                      options.map(opt => {
+                        const modelId = typeof opt === "string" ? opt : opt.id;
+                        const modelLabel = typeof opt === "string" ? opt : opt.label || opt.name || opt.id;
+                        const active = current?.instanceId === inst.instanceId && current?.model === modelId;
                         return (
                           <button
                             key={modelId}
                             type="button"
                             role="menuitem"
                             className={`omb-model-option${active ? " active" : ""}`}
-                            onClick={() => void pick({ instanceId: inst.id, model: modelId })}
+                            onClick={() => void pick({ instanceId: inst.instanceId, model: modelId })}
                           >
-                            <span>{modelName}</span>
+                            <span>{modelLabel}</span>
                             {active && <span>✓</span>}
                           </button>
                         );
@@ -146,7 +160,7 @@ export function OmbSettingsDialog({
   instances: OmbInstance[];
   config: OmbConfig | null;
   onConfigUpdated: (cfg: OmbConfig) => void;
-  onRefreshInstances: () => Promise<void>;
+  onRefreshInstances: (fresh?: boolean) => Promise<void>;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<"ai" | "vault" | "features">("ai");
@@ -200,7 +214,7 @@ export function OmbSettingsDialog({
 
   const toggleFeature = async (key: string, value: boolean) => {
     try {
-      const next = await ombApi.patchConfig({ features: { ...(config?.features ?? {}), [key]: value } });
+      const next = await ombApi.patchConfig({ features: { [key]: value } });
       onConfigUpdated(next);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "更新设置失败");
@@ -231,22 +245,25 @@ export function OmbSettingsDialog({
             <div className="omb-settings-section">
               <div className="omb-section-head">
                 <h3>已连接的模型提供方</h3>
-                <button type="button" className="omb-btn-secondary small" onClick={() => void onRefreshInstances()}>重新检查</button>
+                <button type="button" className="omb-btn-secondary small" onClick={() => void onRefreshInstances(true)}>重新检查</button>
               </div>
               <div className="omb-provider-list">
-                {instances.map(inst => (
-                  <div key={inst.id} className="omb-provider-card">
-                    <div>
-                      <strong>{inst.name || inst.provider || inst.id}</strong>
-                      <div className="omb-muted small">
-                        {(inst.models ?? []).length} 个模型 · {inst.authenticated === false ? "未登录" : "可用"}
+                {instances.map(inst => {
+                  const ok = inst.snapshot?.state === "available" || inst.snapshot?.authenticated !== false;
+                  const count = inst.models?.options?.length ?? (inst.models?.default ? 1 : 0);
+                  return (
+                    <div key={inst.instanceId} className="omb-provider-card">
+                      <div>
+                        <strong>{inst.displayName || inst.driverKind || inst.instanceId}</strong>
+                        <div className="omb-muted small">
+                          {count} 个模型{inst.snapshot?.version ? ` · v${inst.snapshot.version}` : ""}
+                          {inst.snapshot?.reason ? ` · ${inst.snapshot.reason}` : ""}
+                        </div>
                       </div>
+                      <span className={ok ? "omb-badge-success" : "omb-badge-warn"}>{ok ? "正常" : "需检查"}</span>
                     </div>
-                    <span className={inst.available === false ? "omb-badge-warn" : "omb-badge-success"}>
-                      {inst.available === false ? "需检查" : "正常"}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
                 {instances.length === 0 && <div className="omb-empty small">尚未检测到已配置的 AI 提供方。</div>}
               </div>
             </div>
@@ -258,17 +275,8 @@ export function OmbSettingsDialog({
               <p className="omb-muted">凭据仅保存在 OpenMausBot 本机安全存储中，绝不回传明文，也不进入聊天记录。</p>
 
               <div className="omb-vault-add">
-                <input
-                  value={secretName}
-                  onChange={e => setSecretName(e.target.value)}
-                  placeholder="密钥名称（例如 GITLAB_TOKEN）"
-                />
-                <input
-                  type="password"
-                  value={secretValue}
-                  onChange={e => setSecretValue(e.target.value)}
-                  placeholder="输入密钥值"
-                />
+                <input value={secretName} onChange={e => setSecretName(e.target.value)} placeholder="密钥名称（例如 GITLAB_TOKEN）" />
+                <input type="password" value={secretValue} onChange={e => setSecretValue(e.target.value)} placeholder="输入密钥值" />
                 <button type="button" className="omb-btn-primary small" disabled={busy || !secretName.trim() || !secretValue.trim()} onClick={() => void handleAddSecret()}>
                   添加密钥
                 </button>
@@ -281,14 +289,14 @@ export function OmbSettingsDialog({
                       <strong>{sec.name}</strong>
                       <div className="omb-muted small">•••••••• · {sec.bots === "all" ? "所有机器人可用" : "指定机器人可用"}</div>
                     </div>
-                    <button type="button" className="omb-btn-ghost small" disabled={busy} onClick={() => void handleDeleteSecret(sec.id)}>
-                      删除
-                    </button>
+                    {!sec.readOnly && (
+                      <button type="button" className="omb-btn-ghost small" disabled={busy} onClick={() => void handleDeleteSecret(sec.id)}>
+                        删除
+                      </button>
+                    )}
                   </div>
                 ))}
-                {(vault?.secrets ?? []).length === 0 && (
-                  <div className="omb-empty small">还没有保存的登录或密钥。</div>
-                )}
+                {(vault?.secrets ?? []).length === 0 && <div className="omb-empty small">还没有保存的登录或密钥。</div>}
               </div>
 
               <div className="omb-vault-providers">
@@ -299,6 +307,10 @@ export function OmbSettingsDialog({
                 <div className="omb-provider-card">
                   <strong>Bitwarden</strong>
                   <span className="omb-badge-neutral">{vault?.bitwarden?.connected ? "已连接" : "未连接"}</span>
+                </div>
+                <div className="omb-provider-card">
+                  <strong>Bitwarden Secrets Manager</strong>
+                  <span className="omb-badge-neutral">{vault?.bitwardenSecrets?.connected ? "已连接" : "未连接"}</span>
                 </div>
               </div>
             </div>
@@ -312,11 +324,7 @@ export function OmbSettingsDialog({
                   <p className="omb-muted">开启后，Claude 机器人也会加载你本机 Claude Code 配置中的 MCP 服务器。</p>
                 </div>
                 <label className="omb-switch">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(config?.features?.claudeUserMcp)}
-                    onChange={e => void toggleFeature("claudeUserMcp", e.target.checked)}
-                  />
+                  <input type="checkbox" checked={Boolean(config?.features?.claudeUserMcp)} onChange={e => void toggleFeature("claudeUserMcp", e.target.checked)} />
                   <span className="omb-slider" />
                 </label>
               </div>
@@ -326,11 +334,7 @@ export function OmbSettingsDialog({
                   <p className="omb-muted">开启后，Claude 机器人会加载 ~/.claude/skills 中的技能。</p>
                 </div>
                 <label className="omb-switch">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(config?.features?.claudeUserSkills)}
-                    onChange={e => void toggleFeature("claudeUserSkills", e.target.checked)}
-                  />
+                  <input type="checkbox" checked={Boolean(config?.features?.claudeUserSkills)} onChange={e => void toggleFeature("claudeUserSkills", e.target.checked)} />
                   <span className="omb-slider" />
                 </label>
               </div>

@@ -1,17 +1,20 @@
 import { request } from "../api";
 import type {
-  OmbAttachment,
   OmbBot,
+  OmbCatalogCard,
   OmbConfig,
-  OmbConnectorItem,
+  OmbConnectedService,
   OmbContextBreakdown,
-  OmbInboxItem,
+  OmbGroup,
+  OmbInboxView,
   OmbInstance,
   OmbMcpServer,
   OmbMessage,
   OmbModelSelection,
+  OmbNeedsYouItem,
   OmbQueuedMessage,
   OmbStatusResponse,
+  OmbUploadedAttachment,
   OmbVaultState,
 } from "./omb-types";
 
@@ -21,8 +24,33 @@ function enc(s: string): string {
   return encodeURIComponent(s);
 }
 
+function xmlAttrEscape(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\t/g, "&#9;")
+    .replace(/\r/g, "&#13;")
+    .replace(/\n/g, "&#10;");
+}
+
+/**
+ * OpenMausBot wire format for attachments in POST /api/bots/:id/messages:
+ * files/images are uploaded first, then embedded as inline XML tags in `text`.
+ */
+export function composeOmbMessageText(text: string, attachments: OmbUploadedAttachment[]): string {
+  const tags = attachments.map(att => {
+    const tag = att.kind === "image" ? "attached-image" : "attached-file";
+    return `<${tag} path="${xmlAttrEscape(att.path)}" name="${xmlAttrEscape(att.name)}" />`;
+  });
+  const trimmed = text.trim();
+  if (!tags.length) return trimmed;
+  return trimmed ? `${tags.join("\n")}\n\n${trimmed}` : tags.join("\n");
+}
+
 export const ombApi = {
-  // Status & MonitorBot MCP Gateway binding
+  // Status & MonitorBot non-destructive MCP Gateway binding
   status: () => request<OmbStatusResponse>(`${BASE}/status`),
   bindGateway: (botId: string, readOnly?: boolean) =>
     request<{ ok: boolean; server?: string; mode?: "readonly" | "full" }>(`${BASE}/bind-gateway`, {
@@ -30,18 +58,18 @@ export const ombApi = {
       body: JSON.stringify({ botId, ...(readOnly !== undefined ? { readOnly } : {}) }),
     }),
 
-  // Bots & Threads
+  // Bots, Groups & Threads
   listBots: (messages = 40, tail = 40) =>
     request<{
       bots: OmbBot[];
+      groups?: OmbGroup[];
       botQueuedMessages?: Record<string, OmbQueuedMessage[]>;
-      groups?: Array<{ id: string; name: string; memberIds?: string[] }>;
     }>(`${BASE}/bots?messages=${messages}&tail=${tail}`),
 
   getBot: (botId: string, messages = 40) =>
     request<{ bot: OmbBot }>(`${BASE}/bots/${enc(botId)}?messages=${messages}`),
 
-  createBot: (body: { name: string; modelSelection?: OmbModelSelection; soul?: string }) =>
+  createBot: (body: { name: string; modelSelection?: OmbModelSelection; description?: string; soul?: string }) =>
     request<{ bot: OmbBot }>(`${BASE}/bots`, { method: "POST", body: JSON.stringify(body) }),
 
   patchBot: (botId: string, patch: Record<string, unknown>) =>
@@ -51,7 +79,7 @@ export const ombApi = {
     }),
 
   createThread: (botId: string, title?: string) =>
-    request<{ task?: { id: string; threadId: string; title?: string }; threadId?: string }>(
+    request<{ task?: { threadId: string; title?: string }; threadId?: string }>(
       `${BASE}/bots/${enc(botId)}/tasks`,
       { method: "POST", body: JSON.stringify(title ? { title } : {}) },
     ),
@@ -67,7 +95,7 @@ export const ombApi = {
   },
 
   getToolOutput: (threadId: string, msgId: string) =>
-    request<{ output?: string; input?: unknown; text?: string }>(
+    request<{ output?: string; input?: string; text?: string }>(
       `${BASE}/threads/${enc(threadId)}/messages/${enc(msgId)}/tool`,
     ),
 
@@ -77,7 +105,7 @@ export const ombApi = {
       body: JSON.stringify(threadId ? { threadId } : {}),
     }),
 
-  // Messaging, Queueing, Interrupt, Goals ("做到完成")
+  // Messaging, Queueing, Interrupt, Edit, Goals ("做到完成")
   sendMessage: (
     botId: string,
     payload: {
@@ -87,13 +115,25 @@ export const ombApi = {
       replyToId?: string;
       followUp?: "steer" | "queue" | "restart";
       mode?: "chat" | "goal";
-      attachments?: OmbAttachment[];
+      mentions?: string[];
     },
   ) =>
-    request<{ ok?: boolean; threadId?: string; message?: OmbMessage; queued?: boolean }>(
+    request<{ ok?: boolean; threadId?: string; message?: OmbMessage; queued?: boolean; queueId?: string }>(
       `${BASE}/bots/${enc(botId)}/messages`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
+
+  sendGroupMessage: (groupId: string, payload: { text: string; threadId?: string; sendId?: string }) =>
+    request<{ ok?: boolean; threadId?: string; message?: OmbMessage }>(
+      `${BASE}/groups/${enc(groupId)}/messages`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+
+  editMessage: (botId: string, msgId: string, text: string, threadId?: string) =>
+    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/messages/${enc(msgId)}/edit`, {
+      method: "POST",
+      body: JSON.stringify({ text, ...(threadId ? { threadId } : {}) }),
+    }),
 
   interrupt: (botId: string, threadId?: string) =>
     request<{ ok?: boolean; outcome?: string }>(`${BASE}/bots/${enc(botId)}/interrupt`, {
@@ -130,7 +170,7 @@ export const ombApi = {
 
   // Context Meter & Compaction
   getContextBreakdown: (botId: string, threadId?: string) =>
-    request<{ threadId?: string; breakdown?: OmbContextBreakdown }>(
+    request<{ threadId: string; breakdown: OmbContextBreakdown | null }>(
       `${BASE}/bots/${enc(botId)}/context`,
       { method: "POST", body: JSON.stringify(threadId ? { threadId } : {}) },
     ),
@@ -148,112 +188,149 @@ export const ombApi = {
     ),
 
   // Models & Providers
-  listInstances: () => request<{ instances: OmbInstance[] }>(`${BASE}/instances`),
+  listInstances: (fresh = false) =>
+    request<{ instances: OmbInstance[] }>(`${BASE}/instances${fresh ? "?fresh=1" : ""}`),
 
-  setBotModel: (botId: string, selection: OmbModelSelection) =>
-    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/model`, {
+  setBotModel: (botId: string, selection: OmbModelSelection) => {
+    // OpenMausBot PATCH /api/bots/:id/model: effort and variant are mutually exclusive
+    const body: Record<string, string> = {
+      instanceId: selection.instanceId,
+      model: selection.model,
+    };
+    if (selection.variant) body.variant = selection.variant;
+    else if (selection.effort) body.effort = selection.effort;
+    return request<{ bot?: OmbBot }>(`${BASE}/bots/${enc(botId)}/model`, {
       method: "PATCH",
-      body: JSON.stringify(selection),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
 
-  // Connectors / Apps Directory & In-chat Connector Cards
+  // Connectors / Apps Directory & In-chat Connector / Secret / Sign-in Cards
   getConnectorsCatalog: () =>
-    request<{ configured?: boolean; cards?: OmbConnectorItem[]; items?: OmbConnectorItem[] }>(
-      `${BASE}/connectors/catalog`,
-    ),
+    request<{
+      configured: boolean;
+      mode?: string;
+      setup?: string;
+      source?: string;
+      cards: OmbCatalogCard[];
+    }>(`${BASE}/connectors/catalog`),
 
-  getConnectedApps: () =>
-    request<{ configured?: boolean; services?: OmbConnectorItem[] }>(
-      `${BASE}/connectors/connected`,
-    ),
+  getConnectedApps: (noCache = false) =>
+    request<{
+      configured: boolean;
+      credentialStore?: string;
+      inventoryComplete?: boolean;
+      services: Record<string, OmbConnectedService>;
+    }>(`${BASE}/connectors/connected`, noCache ? { headers: { "Cache-Control": "no-cache" } } : {}),
 
   authorizeConnector: (slug: string, alias?: string) =>
-    request<{ url?: string; redirectUrl?: string; authorizeUrl?: string; ok?: boolean }>(
-      `${BASE}/connectors/${enc(slug)}/authorize`,
-      { method: "POST", body: JSON.stringify(alias ? { alias } : {}) },
-    ),
+    request<{ url: string }>(`${BASE}/connectors/${enc(slug)}/authorize`, {
+      method: "POST",
+      body: JSON.stringify(alias ? { alias } : {}),
+    }),
 
   disconnectConnector: (slug: string) =>
     request<{ ok?: boolean }>(`${BASE}/connectors/${enc(slug)}`, { method: "DELETE" }),
 
-  authorizeConnectorCard: (botId: string, msgId: string, threadId?: string) =>
-    request<{ url?: string; redirectUrl?: string; authorizeUrl?: string; ok?: boolean }>(
-      `${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/authorize`,
-      { method: "POST", body: JSON.stringify(threadId ? { threadId } : {}) },
-    ),
-
-  getConnectorCardStatus: (botId: string, msgId: string, threadId?: string) =>
-    request<{ connected?: boolean; pending?: boolean; status?: string }>(
-      `${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/status${threadId ? `?threadId=${enc(threadId)}` : ""}`,
-    ),
-
-  resumeConnectorCard: (botId: string, msgId: string, threadId?: string) =>
-    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/resume`, {
+  authorizeConnectorCard: (botId: string, msgId: string, threadId: string, alias?: string) =>
+    request<{ url: string }>(`${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/authorize`, {
       method: "POST",
-      body: JSON.stringify(threadId ? { threadId } : {}),
+      body: JSON.stringify({ threadId, ...(alias ? { alias } : {}) }),
     }),
 
-  dismissConnectorCard: (botId: string, msgId: string, threadId?: string) =>
-    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/dismiss`, {
+  getConnectorCardStatus: (botId: string, msgId: string, threadId: string) =>
+    request<{ connected: boolean; pending: boolean; status: string }>(
+      `${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/status?threadId=${enc(threadId)}`,
+    ),
+
+  resumeConnectorCard: (botId: string, msgId: string, threadId: string) =>
+    request<{ resumed?: boolean }>(`${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/resume`, {
       method: "POST",
-      body: JSON.stringify(threadId ? { threadId } : {}),
+      body: JSON.stringify({ threadId }),
     }),
 
-  // Custom MCP Servers
+  dismissConnectorCard: (botId: string, msgId: string, threadId: string) =>
+    request<{ dismissed?: boolean }>(`${BASE}/bots/${enc(botId)}/connector-cards/${enc(msgId)}/dismiss`, {
+      method: "POST",
+      body: JSON.stringify({ threadId }),
+    }),
+
+  // Secret cards
+  saveSecretCard: (botId: string, msgId: string, threadId: string, value: string) =>
+    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/secret-cards/${enc(msgId)}/save`, {
+      method: "POST",
+      body: JSON.stringify({ threadId, value }),
+    }),
+
+  dismissSecretCard: (botId: string, msgId: string, threadId: string) =>
+    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/secret-cards/${enc(msgId)}/dismiss`, {
+      method: "POST",
+      body: JSON.stringify({ threadId }),
+    }),
+
+  // Sign-in cards
+  completeSignInCard: (botId: string, msgId: string, threadId: string) =>
+    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/sign-in-cards/${enc(msgId)}/done`, {
+      method: "POST",
+      body: JSON.stringify({ threadId }),
+    }),
+
+  cancelSignInCard: (botId: string, msgId: string, threadId: string) =>
+    request<{ ok?: boolean }>(`${BASE}/bots/${enc(botId)}/sign-in-cards/${enc(msgId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ threadId }),
+    }),
+
+  // Custom MCP Servers (exact OpenMausBot schema)
   listMcpServers: () => request<{ servers: OmbMcpServer[] }>(`${BASE}/mcp/servers`),
 
   addMcpServer: (payload: Record<string, unknown>) =>
-    request<{ ok?: boolean; server?: OmbMcpServer }>(`${BASE}/mcp/servers`, {
+    request<{ servers: OmbMcpServer[] }>(`${BASE}/mcp/servers`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
   importMcpServers: (json: string) =>
-    request<{ ok?: boolean; imported?: string[] }>(`${BASE}/mcp/servers/import`, {
+    request<{ servers?: OmbMcpServer[]; imported?: string[] }>(`${BASE}/mcp/servers/import`, {
       method: "POST",
       body: JSON.stringify({ json }),
     }),
 
-  updateMcpServer: (name: string, payload: Record<string, unknown>) =>
-    request<{ ok?: boolean }>(`${BASE}/mcp/servers/${enc(name)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
-
-  patchMcpServer: (name: string, patch: { enabled?: boolean; apps?: boolean }) =>
-    request<{ ok?: boolean }>(`${BASE}/mcp/servers/${enc(name)}`, {
+  patchMcpServer: (name: string, patch: { enabled: boolean } | { apps: boolean }) =>
+    request<{ servers: OmbMcpServer[] }>(`${BASE}/mcp/servers/${enc(name)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
 
   deleteMcpServer: (name: string) =>
-    request<{ ok?: boolean }>(`${BASE}/mcp/servers/${enc(name)}`, { method: "DELETE" }),
+    request<{ servers: OmbMcpServer[] }>(`${BASE}/mcp/servers/${enc(name)}`, { method: "DELETE" }),
 
   testMcpServer: (name: string) =>
-    request<{ ok: boolean; tools?: Array<{ name: string; description?: string }>; total?: number; auth?: boolean; reason?: string }>(
-      `${BASE}/mcp/servers/${enc(name)}/test`,
-      { method: "POST", body: JSON.stringify({}) },
-    ),
+    request<{
+      ok: boolean;
+      tools?: Array<{ name: string; description?: string }>;
+      total?: number;
+      error?: string;
+      auth?: "required";
+      reason?: string;
+    }>(`${BASE}/mcp/servers/${enc(name)}/test`, { method: "POST", body: JSON.stringify({}) }),
 
   signInMcpServer: (name: string) =>
-    request<{ url?: string; authorizeUrl?: string; flowId?: string }>(
+    request<{ url?: string; authorizationUrl?: string; flowId?: string }>(
       `${BASE}/mcp/servers/${enc(name)}/sign-in`,
       { method: "POST", body: JSON.stringify({}) },
     ),
 
-  // Inbox / Needs You
-  getInbox: () =>
-    request<{ items?: OmbInboxItem[]; unread?: OmbInboxItem[]; earlier?: OmbInboxItem[]; count?: number }>(
-      `${BASE}/inbox`,
-    ),
+  // Inbox / Needs You (exact InboxView & NeedsYouItem)
+  getInbox: () => request<OmbInboxView>(`${BASE}/inbox`),
 
-  getNeedsYou: () => request<{ items?: OmbInboxItem[] }>(`${BASE}/needs-you`),
+  getNeedsYou: () => request<{ items: OmbNeedsYouItem[] }>(`${BASE}/needs-you`),
 
   markAllInboxRead: () =>
-    request<{ ok?: boolean }>(`${BASE}/inbox/read-all`, { method: "POST", body: JSON.stringify({}) }),
+    request<OmbInboxView>(`${BASE}/inbox/read-all`, { method: "POST", body: JSON.stringify({}) }),
 
   markInboxLine: (lineId: string, action: "read" | "unread" | "done") =>
-    request<{ ok?: boolean }>(`${BASE}/inbox/${enc(lineId)}/${action}`, {
+    request<OmbInboxView>(`${BASE}/inbox/${enc(lineId)}/${action}`, {
       method: "POST",
       body: JSON.stringify({}),
     }),
@@ -267,7 +344,7 @@ export const ombApi = {
   getVault: () => request<OmbVaultState>(`${BASE}/vault`),
 
   addVaultSecret: (payload: { name: string; value: string; bots: "all" | string[] }) =>
-    request<{ ok?: boolean; id?: string }>(`${BASE}/vault/secrets`, {
+    request<{ secret: { id: string; name: string } }>(`${BASE}/vault/secrets`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -275,26 +352,30 @@ export const ombApi = {
   deleteVaultSecret: (id: string) =>
     request<{ ok?: boolean }>(`${BASE}/vault/secrets/${enc(id)}`, { method: "DELETE" }),
 
-  // Binary File / Image Attachments & Voice Dictation
-  uploadFile: async (file: File): Promise<OmbAttachment> => {
-    const isImage = file.type.startsWith("image/");
-    const endpoint = isImage
-      ? `${BASE}/attachments`
-      : `${BASE}/files?name=${enc(file.name)}`;
+  // Binary Uploads & Voice
+  uploadFile: async (file: File): Promise<OmbUploadedAttachment> => {
+    const isImage = /^image\/(png|jpeg|gif|webp)$/.test(file.type);
+    const endpoint = isImage ? `${BASE}/attachments` : `${BASE}/files?name=${enc(file.name)}`;
     const buf = await file.arrayBuffer();
-    const res = await request<OmbAttachment>(endpoint, {
+    const res = await request<{ path: string; mime: string; name?: string; bytes: number }>(endpoint, {
       method: "POST",
       headers: { "Content-Type": file.type || "application/octet-stream" },
       body: buf,
     });
-    return { ...res, filename: res.filename || file.name, mimeType: res.mimeType || file.type, isImage };
+    return {
+      kind: isImage ? "image" : "file",
+      path: res.path,
+      mime: res.mime || file.type,
+      name: res.name || file.name,
+      bytes: res.bytes ?? file.size,
+    };
   },
 
-  transcribeAudio: (wavOrAudio: ArrayBuffer, mimeType = "audio/wav") =>
+  transcribeAudio: (audio: ArrayBuffer, mimeType = "audio/wav") =>
     request<{ text?: string; transcript?: string }>(`${BASE}/tts/transcribe`, {
       method: "POST",
       headers: { "Content-Type": mimeType },
-      body: wavOrAudio,
+      body: audio,
     }),
 
   startLiveCall: (botId: string, threadId?: string) =>
@@ -309,8 +390,9 @@ export const ombApi = {
       body: JSON.stringify({}),
     }),
 
-  eventsUrl: (since?: string) =>
-    `${BASE}/events${since ? `?since=${enc(since)}` : ""}`,
-
-  attachmentUrl: (name: string) => `${BASE}/attachments/${enc(name)}`,
+  eventsUrl: (since?: string) => `${BASE}/events${since ? `?since=${enc(since)}` : ""}`,
+  attachmentUrl: (nameOrPath: string) => {
+    const leaf = nameOrPath.split("/").pop() || nameOrPath;
+    return `${BASE}/attachments/${enc(leaf)}`;
+  },
 };

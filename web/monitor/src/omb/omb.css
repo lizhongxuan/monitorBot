@@ -685,6 +685,23 @@
   flex-direction: column;
   gap: 8px;
 }
+.omb-composer-wrap.dragging .omb-composer-bar {
+  border-color: var(--accent, #5546dc);
+  box-shadow: 0 0 0 3px rgba(85, 70, 220, 0.16);
+}
+.omb-compaction-divider {
+  margin: 8px auto;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px dashed var(--edge, #e5e8ef);
+  background: #f8f9fc;
+  color: var(--muted, #657289);
+  font-size: 12px;
+  max-width: 560px;
+}
+.omb-compaction-divider summary {
+  cursor: pointer;
+}
 .omb-queue-strip {
   display: flex;
   flex-direction: column;
