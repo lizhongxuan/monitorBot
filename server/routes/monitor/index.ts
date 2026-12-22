@@ -22,7 +22,6 @@ import { registerToolGatewayRoutes } from "./tool-mcp.ts";
 import { registerToolAdminRoutes } from "./tool-admin.ts";
 import { registerMySettingsRoutes } from "./my-settings.ts";
 import { registerProactivityRoutes } from "./proactivity.ts";
-import { registerOmbProxyRoutes } from "./omb-proxy.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -54,6 +53,5 @@ export async function registerMonitorRoutes(
   await registerMySettingsRoutes(app, deps);
   // P1 & P2 proactivity capabilities (constraints, commitments, explain-judgment, experts, delivery-graph, item-sync, attention/inbox, impact-graph, defects).
   await registerProactivityRoutes(app, deps);
-  // Direct OpenMausBot native API & SSE proxy (authenticated via MonitorBot session).
-  await registerOmbProxyRoutes(app, deps);
+  // Use member-scoped chat routes. The old full-page proxy exposed global engine events.
 }

@@ -1130,7 +1130,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // The reply keeps the request's numeric id (a coerced "1" made the executor drop every reply).
       expect(listing.id).toBe(1);
       const listed = listing.result.tools.map(t => t.name);
-      expect(listed).toEqual(["task_progress", "task_cancel", "asset_health", "ledger_query", "task_pause", "task_resume", "monitor_status", "moni_find", "moni_call"]);
+      expect(listed).toEqual(["task_progress", "task_cancel", "asset_health", "ledger_query", "task_pause", "task_resume", "monitor_status", "monitor_workflow", "moni_find", "moni_call"]);
       expect((await rpc({ method: "tools/list" }, { origin: "http://127.0.0.1:4170" })).statusCode).toBe(401);
       expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", payload: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).statusCode).toBe(401);
       const progress = (await rpc({ method: "tools/call", params: { name: "task_progress", arguments: {} } })).json<{ result: { content: { text: string }[]; isError?: boolean } }>();

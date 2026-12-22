@@ -301,7 +301,6 @@ export function OmbChatWorkspace({
                     <span className="omb-bot-name-row">
                       <strong>{b.name}</strong>
                       {b.pinned && <span title="已置顶">📌</span>}
-                      {store.gatewayBoundBots[b.id] && <span className="omb-gw-dot" title="已接入 MonitorBot 业务工具" />}
                     </span>
                     {b.description && <span className="omb-bot-preview">{b.description}</span>}
                   </span>

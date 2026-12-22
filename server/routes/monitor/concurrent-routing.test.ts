@@ -980,11 +980,13 @@ it("keeps dedicated and mixed work out of the generic registration review",()=>{
   expect(isMonitorRegistration({...proposal,forget:[{quote:"忘记"}]})).toBe(false);
   const prompt=reviewPrompt(proposal,[item.quote],{});
   expect(prompt).not.toContain("rowPolicy");
-  const [pass,veto,redirect]=examples(prompt,"valid");
+  const [pass,veto,redirect,daily]=examples(prompt,"valid");
   expect(reviewVerdict(pass!,1)).toEqual({independent:false});
   expect(reviewVerdict(veto!,1)).toBeUndefined();
   expect(reviewVerdict(redirect!,1)).toBeUndefined();
   expect(rejectedService(redirect!,proposal)).toBe("github_daily");
+  expect(reviewVerdict(daily!,1)).toBeUndefined();
+  expect(rejectedService(daily!,proposal)).toBe("daily_lookup");
 });
 
 it("accepts only the daily public lookup protocol, with no model-supplied channel, tool or authority",()=>{

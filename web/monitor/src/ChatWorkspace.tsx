@@ -33,8 +33,6 @@ import { REVISE_TOO_LONG, type TaskCommandKind, type TaskCommandView, type TaskV
 import { ReviewRecord, TaskConfirmCard, taskHeaderControls, type CardDraft } from "./TaskControls";
 import { eventLabel, noticeBrief } from "./monitor-notice";
 import { MonitorActivity, LocalReminders, ReceiptDetails, useLocalReminders } from "./LocalReminders";
-import { ombApi } from "./omb/omb-api";
-import { OmbChatWorkspace } from "./omb/OmbChatWorkspace";
 import { pendingApi, pinnedUpdates, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
 import { useUnreadReviews } from "./review-reads";
@@ -110,7 +108,9 @@ function mergeRecent(current: ChatDetail | undefined, next: ChatDetail): ChatDet
 }
 
 // Keep incremental Markdown renders local to the active bubble. Only history supplies the final message.
-function StreamingReply({ id, turn, name, transcript, follow, progress }: {
+function StreamingReply({ id, turn, name, transcript, follow, progress, settled, activity }: {
+  activity: string | undefined;
+  settled?: RefObject<((turn: string) => void) | undefined>;
   id: string; turn: string; name: string; transcript: RefObject<HTMLDivElement | null>; follow: boolean; progress: string | undefined;
 }) {
   const [live, setText] = useState("");
@@ -124,17 +124,22 @@ function StreamingReply({ id, turn, name, transcript, follow, progress }: {
         if (typeof content === "string") setText(content);
       } catch { source.close(); }
     };
+    source.addEventListener("settled", () => {
+      source.close();
+      settled?.current?.(turn);
+    });
     // Let EventSource resume on a transient disconnect. The server replays a scoped snapshot
     // or returns 204 to end the subscription when only persisted history remains.
     return () => source.close();
-  }, [id, turn]);
+  }, [id, turn, settled]);
   useLayoutEffect(() => {
     const root = transcript.current;
     if (root && follow && text) root.scrollTop = root.scrollHeight;
   }, [text, follow, transcript]);
-  if (!text) return <p className="mb-progress" role="status">等待 {name} 回复…</p>;
+  if (!text) return <p className="mb-progress" role="status">{activity ?? `等待 ${name} 回复…`}</p>;
   return <ChatLine className="mb-streaming" author={name} aria-busy="true" aria-live="off">
     <MarkdownReply content={text} />
+    {activity && <small className="mb-receipt">{activity}</small>}
   </ChatLine>;
 }
 
@@ -228,15 +233,6 @@ function DeliveredFile({ id, index, name, version, onOpen, ...actions }: ActionP
 export function ChatWorkspace({ scope, personal, feedback, incoming, searching, fileTarget, clearFileTarget, linkedChat, clearLinkedChat, citation, clearCitation, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
   visible, page = "chat", sayFromSettings, simulator, events, unread, eventProblem, refresh, openEvent, openRequest, openGap, navigate, publishFinder }: Props) {
   const [mainId, setMainId] = useState<string | null>(null);
-  const [ombAvailable, setOmbAvailable] = useState(false);
-  const [legacyChatMode, setLegacyChatMode] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    ombApi.status()
-      .then(st => { if (!cancelled) setOmbAvailable(Boolean(st.available)); })
-      .catch(() => { if (!cancelled) setOmbAvailable(false); });
-    return () => { cancelled = true; };
-  }, [scope]);
   const [mainResolved, setMainResolved] = useState(false);
   const [mainTried, setMainTried] = useState(false);
   // "main" or the id of a sub-session row.
@@ -1243,6 +1239,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     const timer = setInterval(pollHistory, paused ? 500 : chat.lookingUp ? 800 : following ? 1500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [visible, chat, autoWaiting, busy, paused, isMain, readOnly, row?.status, outbound.length, missingDelivery,digestRevision]);
+  const onSettled = useRef<((turn: string) => void) | undefined>(undefined);
   const polledTurn = useRef<string | undefined>(undefined);
   useEffect(() => {
     const hydrate = paused && chat?.nativeBot && !chat.pending;
@@ -1275,7 +1272,30 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
       timer = setTimeout(() => void poll(current), delay);
     }
     let timer = setTimeout(() => void poll(chat), delay);
-    return () => { cancelled = true; clearTimeout(timer); };
+    onSettled.current = turn => {
+      if (turn !== chat.liveTurn || cancelled || readOnly) return;
+      cancelled = true;
+      clearTimeout(timer);
+      // The final patch can beat the job's idle transition or join an older background read.
+      // Recheck that exact live turn once, then let normal polling recover a stalled engine.
+      const active = () => rev === sessionRevision.current && onSettled.current === settle;
+      const settle = onSettled.current;
+      const refresh = async (retry: boolean) => {
+        try {
+          const next = await chatApi.refresh(chat.id);
+          if (!active()) return;
+          if (retry && next.liveTurn === turn && next.status === "WORKING") {
+            timer = setTimeout(() => void refresh(false), 60);
+            return;
+          }
+          setChat(current => current === chat ? mergeRecent(chat, next) : current);
+        } catch {
+          if (active()) setChat(current => current === chat ? {...chat} : current);
+        }
+      };
+      void refresh(true);
+    };
+    return () => { cancelled = true; clearTimeout(timer); onSettled.current = undefined; };
   }, [chat, visible, busy, problem, autoWaiting, paused, readOnly, outbound.length]);
   useEffect(() => {
     const panel = dialog.current;
@@ -1741,20 +1761,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
     }}
       botSettings={botSettings} onBotActive={setBotTabActive} />
   </main>;
-  const useNativeOmb = ombAvailable && !legacyChatMode && isMain && !linkedChat && !fileTarget;
-  return <>{tasksPage}{settingsPage}
-    {ombAvailable && !legacyChatMode && (
-      <OmbChatWorkspace
-        visible={page === "chat" && useNativeOmb}
-        {...(prefill ? { prefill } : {})}
-        {...(clearPrefill ? { onClearPrefill: clearPrefill } : {})}
-        onOpenLegacyHistory={() => setLegacyChatMode(true)}
-        onOpenBusinessTasks={() => navigate("tasks")}
-        onOpenBusinessSettings={() => { location.hash = mineHash(); }}
-        onEngineUnavailable={() => setLegacyChatMode(true)}
-      />
-    )}
-    <div hidden={page !== "chat" || useNativeOmb}
+  return <>{tasksPage}{settingsPage}<div hidden={page !== "chat"}
     style={railWidth && !phone && !foldRail ? { "--custom-rail": railWidth + "px" } as React.CSSProperties : undefined}
     className={"mb-workspace" + (railWidth && !phone && !foldRail ? " resized-rail" : "") + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
     <aside className="mb-side" aria-label="会话">{wide && side}</aside>
@@ -1773,18 +1780,13 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
           {readOnly && meta && !row?.direct && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}
         </span>
         <span className="mb-line">
-          {ombAvailable && legacyChatMode && (
-            <button type="button" className="omb-btn-primary small" onClick={() => setLegacyChatMode(false)}>
-              返回原生 Bot 对话
-            </button>
-          )}
           {personal && isMain && page === "chat" && <Growth key={scope} name={name} />}
           <button ref={railToggle} className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
             aria-description={unreadHint} data-unread={unreadHint ? true : undefined} title={unreadHint ?? (phone || foldRail ? railLabel : "收起详情栏")}
             aria-expanded={phone ? undefined : !foldRail} aria-haspopup={phone ? "dialog" : undefined} onClick={toggleRail}><Icon name="rail" /></button>
         </span>
       </header>
-      <div id={useNativeOmb ? "legacy-chat-feed" : "chat-feed"} className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
+      <div id="chat-feed" className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
         {empty ? <div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
@@ -1930,7 +1932,7 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
             return live?.uncertain || live?.queued
               ? <p key={id} className="mb-progress" role="status">{live.uncertain ? "正在核对发送结果…" : "已接收，等待执行…"}</p>
               : <StreamingReply key={id} id={chat.id} turn={id} name={name} progress={live?.progress??(id===streaming?chat.liveProgress:undefined)}
-                  transcript={transcript} follow={atBottom} />;
+                  activity={id===streaming ? chat.liveTool : undefined} settled={onSettled} transcript={transcript} follow={atBottom} />;
           })}
           {!busy && chat?.routing?.some(id=>!activeStreams.has(id)) && <p className="mb-progress" role="status">{name} 正在回复…</p>}
           {busy && !outbound.length && <p className="mb-progress" role="status">{busy}</p>}
@@ -2113,6 +2115,8 @@ export function ChatWorkspace({ scope, personal, feedback, incoming, searching, 
         <button disabled={!canAttach || hasFiles} onClick={() => void attach()}><Icon name="point" />截屏说明</button>
         {mergeDemo.menu && <button disabled={!canUseTools || locked || !!blocked || hasContext || !!tool?.goal}
           onClick={() => { close(); mergeDemo.menu?.(); }}><Icon name="doc" />示范一次合表</button>}
+        {chat?.context && <small>上下文已用 {chat.context.tokens.toLocaleString("zh-CN")}
+          {chat.context.window ? " / "+chat.context.window.toLocaleString("zh-CN") : ""} tokens</small>}
         {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
           : attached.length === MAX_LOCAL_FILES ? <small>一条消息最多附加 {MAX_LOCAL_FILES} 个文件。</small>

@@ -13,12 +13,14 @@ import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
 import { cardState, cardText as text, permissionContent } from "../../monitor/adapters/openmausbot/cards.ts";
 import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
-import { NativeHttpError,native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
+import { NativeHttpError,native,verify,refuse,selectionOf,mainInstruction,type Binding } from "./native-bots.ts";
 import { isKiro, requireListed } from "./kiro-models.ts";
 import { callable, entry, readBatch } from "../../monitor/tools/registry.ts";
 import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
+  context?: import("../../../web/monitor/src/omb/omb-types.ts").OmbContextReading;
+  workflowRequested?: boolean;
   policyVersion?: string;
   policyRole?: PolicyRole;
   sendId?:string;
@@ -367,6 +369,26 @@ function readGatewayQuery(l:Entry):boolean {
  * server and the tool with ONE underscore, moni1a2b3c4d_task_progress, so the separator is one or two underscores.
  */
 const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__?|\/)([a-z_]{1,40})$/;
+// Only a successful, standalone tool receipt on the bound main server can request a handoff.
+// A user quote, a tool from another MCP server, or an already attempted write cannot do so.
+export function workflowReceipt(lines: Line[], server: string, request: string) {
+  let requested=false;
+  for (const line of lines) {
+    if (line.kind!=="activity") continue;
+    if (line.role!=="bot" || !line.tool?.name) return false;
+    const {name,input,ok}=line.tool;
+    if (line.requestMessageId!==request || GATEWAY_TOOL.exec(name)?.[1]!==server) return false;
+    const tool=gatewayStepName(name,input);
+    // Discovery and a read of current schedules are safe. Never repeat a possible write.
+    if (!tool || entry(tool)?.risk!=="read" || tool==="moni_call") return false;
+    if (tool==="monitor_workflow") {
+      if (requested || ok!==true || line.tool.clipped) return false;
+      requested=true;
+    }
+  }
+  return requested;
+}
+
 /**
  * The gateway tool this card is for, when it is this Bot's own gateway (the main Bot's, or a sub-Bot version's);
  * undefined otherwise. Review P1-e: moni_call carries every tool under one name, so its card is judged by the
@@ -532,6 +554,18 @@ export function savedAnswer(text:string, run?:NativeRun | null) {
   return text.replace(/(https?:\/\/[^\s<>。，“”！？、【】（）\]`]+)（本轮未核验）/gi, "$1");
 }
 
+// Project only verified tool labels and outcomes. Inputs, URLs and raw results
+// belong to the protected task view, never the chat preview.
+export function conversationTools(run?:NativeRun | null):string[] {
+  if (!run?.conversation || !Array.isArray(run.steps)) return [];
+  return run.steps.flatMap(({tool,label,result})=>{
+    if (!tool || tool==="monitor_workflow" || tool==="moni_find") return [];
+    const title=tool==="web_search" ? "搜索网页" : tool==="kiro_fetch_url" ? "获取网页"
+      : entry(tool) ? toolWords(tool) : label;
+    return [title+(result ? " · "+result : "")];
+  });
+}
+
 export function chatTranscript(answer: string, run?: NativeRun | null) {
   if (!run || run.goal || run.filename || run.startIssue) return answer;
   // Older turns kept only the short public progress summaries.
@@ -642,10 +676,15 @@ export async function nativeSubmit(origin:string,out:Call & {message:string; cre
     const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
     if(!stamp(now))refuse(502,"无法定位本轮执行");
     const policyRole = out.policyRole ?? "main";
+    const server=(p as Binding).main?.server;
+    // Only the exact, current shipped prompt is sufficient. A custom soul, another
+    // role, a managed execution or an older engine still gets the full policy.
+    const policy=out.conversation && policyRole==="main" && server && bot.soul===mainInstruction(server)
+      ? "" : policyInstruction(policyRole);
     run={policyVersion,policyRole,sendId:turnId,since:now,steps:[],...(order?{order}:{}),...(out.conversation?{conversation:true}:{}),...(out.publicLookup?{publicLookup:true}:{}),...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
     await out.beforeSend?.(thread);
     sent=true;
-    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:policyInstruction(policyRole)+(order ? text+timelineFormat(order,now) : text),sendId:turnId,...(out.replaceRequest?{followUp:"queue"}:{}),...(run.goal?{mode:"goal"}:{})});
+    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:policy+(order ? text+timelineFormat(order,now) : text),sendId:turnId,...(out.replaceRequest?{followUp:"queue"}:{}),...(run.goal?{mode:"goal"}:{})});
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
     if(reply.queued===true){
       run.queued=true;
@@ -698,9 +737,17 @@ export interface NativeObservation { run:NativeRun; thread:string; job:Job; orde
 export async function nativeInspect(origin:string,out:Call):Promise<NativeObservation> {
   const {profile:p,turnId}=out;
   const thread=out.thread;
-  await verify(origin,p,thread,"check");
+  const bot=await verify(origin,p,thread,"check");
   if(!out.run||!thread)refuse(409,"无法定位原任务。");
   const run={...out.run};
+  // Reuse the verified task's reading. Never fetch a second user's default thread
+  // or estimate a missing reading from the transcript's length.
+  delete run.context;
+  const usage=run.conversation && bot.tasks.find(t=>t.threadId===thread)?.usage?.context;
+  if(usage && Number.isSafeInteger(usage.tokens) && usage.tokens>=0) {
+    const limit=usage.window;
+    run.context={tokens:usage.tokens,...(limit && Number.isSafeInteger(limit) && limit>0 ? {window:limit} : {})};
+  }
   delete run.pending;
   delete run.respondingAt;
   const path="threads/"+thread;
@@ -1071,6 +1118,9 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       return {...partial,status:"FAILED",answer:"这次没有取得公开搜索或网页读取结果，请稍后重试。"};
     if(run.refuseNative && read) run.webReceipt=read.id;
     const order=run.order ?? run.newsOrder;
+    const server=(p as Binding).main?.server;
+    if (server && run.conversation && !run.fallback && !run.refuseNative && !retries.size &&
+        workflowReceipt(lines,server,input.id)) run.workflowRequested=true;
     return {...partial,status:"READY",answer:order ? orderTimeline(answer,order,run.since) : answer};
   }
   const mismatch=job.nodes.filter(n=>!n.parentId).map(toolScopeFailure).find(Boolean);

@@ -1,11 +1,24 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import fastify, { type FastifyInstance } from "fastify";
+import { registerMonitorRoutes } from "./index.ts";
 import { registerOmbProxyRoutes } from "./omb-proxy.ts";
 import { mainInstruction, shippedMainPrompt } from "./native-bots.ts";
 import { AJV_OPTIONS, rejectUnknownFields } from "../../strict-schemas.ts";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
+
+it("keeps the retired global engine proxy out of the product routes", async () => {
+  const app = fastify({ logger: false, ajv: AJV_OPTIONS });
+  try {
+    await registerMonitorRoutes(app, {config:{} as AppConfig, database:{} as MonitorDatabase});
+    await app.ready();
+    expect(app.hasRoute({method:"POST",url:"/api/monitor/chats/messages"})).toBe(true);
+    for (const url of ["/api/monitor/omb/events","/api/monitor/omb/bots","/api/monitor/omb/*"]) {
+      expect(app.hasRoute({method:"GET",url})).toBe(false);
+    }
+  } finally { await app.close(); }
+});
 
 describe("OpenMausBot proxy & native-bots safety", () => {
   let upstream: Server;

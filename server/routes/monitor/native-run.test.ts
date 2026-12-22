@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, canReplaceLookup, chatTranscript, checkedAnswer, savedAnswer, currentAction, findSend, FIND_SEND_PAGES, gatewayAction, gatewayStepName, nativeInspect, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { conversationTools, workflowReceipt, asksFileContent, browserPermission, canReplaceLookup, chatTranscript, checkedAnswer, savedAnswer, currentAction, findSend, FIND_SEND_PAGES, gatewayAction, gatewayStepName, nativeInspect, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -10,6 +10,31 @@ const ask={...parent,at:2,id:"card",kind:"options",parentId:"call"};
 const permission={tool:"tool",requestType:"permission",requestId:"r",subtitle:"@browser/agent_browser_open"};
 const open={...parent,tool:{name:permission.subtitle,input:'{"url":"https://example.org/"}'}};
 const card={...ask,card:permission};
+
+it("shows only the activity and outcome in a chat tool preview",()=>{
+  const steps=sourceSteps([{...parent,tool:{name:"web_search",input:'{"query":"hidden"}',output:"secret",ok:true}},
+    {...parent,tool:{name:"moni12345678_monitor_workflow",ok:true}}]);
+  expect(conversationTools({since:1,steps,conversation:true})).toEqual(["搜索网页 · 成功"]);
+  expect(conversationTools({since:1,steps})).toEqual([]);
+});
+
+describe("native workflow receipt",()=>{
+  const server="moni12345678";
+  const step=(name:string,input="{}")=>({...parent,tool:{name:server+"_"+name,input,ok:true}});
+  const request=step("monitor_workflow");
+  it("only hands off a successful main tool in the exact request, including after a read",()=>{
+    expect(workflowReceipt([step("monitor_status"),request],server,"q")).toBe(true);
+    expect(workflowReceipt([request],server,"other")).toBe(false);
+    expect(workflowReceipt([request],"moni12345679","q")).toBe(false);
+    expect(workflowReceipt([{...parent,kind:"message",text:request.tool.name}],server,"q")).toBe(false);
+    expect(workflowReceipt([{...request,tool:{...request.tool,ok:false}}],server,"q")).toBe(false);
+  });
+  it("rejects ambiguous, foreign or mixed write receipts",()=>{
+    for(const other of [request,parent,step("task_pause"),step("moni_call",'{"name":"task_cancel"}'),
+        step("moni_call","{"),{...request,tool:{...request.tool,name:"other_monitor_workflow"}}])
+      expect(workflowReceipt([request,other],server,"q")).toBe(false);
+  });
+});
 
 describe("dedicated app read cards",()=>{
   const name="mb_linear_0123456789abcdef";

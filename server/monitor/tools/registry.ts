@@ -293,6 +293,10 @@ export const REGISTRY: readonly RegistryEntry[] = [
     description: "The owner's continuous monitors: how often each checks, its last result and next run. 查持续监控。",
     keywords: ["持续监控", "定时检查", "监控结果", "下次检查", "monitor", "watch"],
     inputSchema: obj({}) },
+  // A request for a business review only. No model-supplied text, target or authority.
+  { no: 0, name: "monitor_workflow", group: "monitor", stage: 1, kind: "tool", roles: ["main"], risk: "read", effect: "none", resident: true,
+    description: "Ask MonitorBot to process the current user's original message for a scheduled check, reminder, task change, standing instruction or decision. Call alone. Does not execute or authorize changes.",
+    keywords: [], inputSchema: obj({}) },
   { no: 0, name: "moni_find", group: "meta", stage: 1, kind: "tool", roles: ["main"], risk: "read", effect: "none", resident: true,
     description: "Find a MonitorBot tool not listed above (groups: bots and tasks, grants, rules and collectors, gaps and trials, lessons, preferences, assets). " +
       "Returns at most 3 tools with full input schema; run one with moni_call. 找不在上面的 MonitorBot 工具。",
@@ -307,7 +311,7 @@ export const entry = (name: string, registry: readonly RegistryEntry[] = REGISTR
 /** No nested, native, approval or side-effecting tools, even if a caller marks them read-only. */
 function parallelRead(name: unknown, registry: readonly RegistryEntry[]) {
   const def = typeof name === "string" && entry(name, registry);
-  return def && def.kind === "tool" && def.group !== "meta" && def.roles.includes("main") &&
+  return def && def.kind === "tool" && def.group !== "meta" && def.name !== "monitor_workflow" && def.roles.includes("main") &&
     def.risk === "read" && def.effect === "none" && !def.confirm ? def : undefined;
 }
 export function readBatch(input: unknown, registry: readonly RegistryEntry[] = REGISTRY) {

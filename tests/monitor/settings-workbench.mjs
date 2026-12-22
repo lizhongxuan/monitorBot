@@ -238,6 +238,8 @@ try {
   await page.setViewportSize({width:1440,height:900});
   await checkTab("Bot 设置");
   assert.ok(page.url().endsWith("#settings/mine/bot"));
+  // hashchange precedes React unmounting the roster. Still reject any other open dialog.
+  await page.getByRole("dialog", {name:"子 Bot",exact:true}).waitFor({state:"hidden"});
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.equal(await mine.locator(".mine-tabs button:not([role=tab])").count(), 0);
   assert.doesNotMatch(await mine.locator("#mine-panel-bot").innerText(), /记忆与偏好|习惯决定|设置 · 偏好/);

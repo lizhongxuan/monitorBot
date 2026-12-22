@@ -109,7 +109,7 @@ function watchMenu(watches:Routing["watches"]) {
   return watches?.map((w,i)=>({监控序号:i+1,仓库:w.repo,分支:w.branch ?? "默认分支",间隔秒:w.seconds,
     读取范围:"每次只检查分支最新的提交编号。两次检查之间的中间提交可能看不到。",可调整间隔:w.active && w.ready,状态:w.active ? "已启用" : w.paused ? "已暂停" : "未启用",上次成功:w.checkedAt,最近提交:w.sha,最近失败:w.failedAt,检查超时:w.overdue}));
 }
-const dailyLookupGuide = `每天固定时间检索公开信息并把结果发回这里，用 daily_lookup。at ${clockField}quote 逐字复制本轮完整原话，title 只写主题，不写执行时间。query 只描述每期要查的公开主题、时效与交付要求。ack 用一句话确认安排，含时间、查询内容、发回这里。以下只示范格式，所有值按用户本次要求填写，不能照搬。
+const dailyLookupGuide = `每天固定时间检索公开信息并把结果发回这里，直接用顶层 daily_lookup。普通监控登记只记录需求，不能定时送达。at ${clockField}quote 逐字复制本轮完整原话，title 只写主题，不写执行时间。query 只描述每期要查的公开主题、时效与交付要求。ack 用一句话确认安排，含时间、查询内容、发回这里。以下只示范格式，所有值按用户本次要求填写，不能照搬。
 ${JSON.stringify(dailyExample)}
 到点重新查，没有更新也会反馈。结合上下文补全指代，不复制历史结论、个人信息或过期日期。回执仅在保存成功后发出。缺少必要时间或主题用 ask。仅限本人明确要求新建，每日一次，不接受其他周期、截止时间、第三方接收、私有数据、文件、写入或执行命令。不确定或超出能力就澄清范围，不能自行降级。指定 GitHub 分支提交简报仍用 githubDailyAt。固定时刻交付不能用间隔 watch、一次性 lookup、普通 task 或记忆代替。
 每天提醒本人必须有本人指定或确认的时刻。缺少时刻时用 ask 只问时间，不代选也不套用示例。已指定固定时刻提醒本人一件事，用 {"action":"daily_reminder","at":"17:30","title":"取快递","text":"记得取快递。","quote":"每天下午五点半提醒我取快递","ack":"每天 17:30 在这里提醒你取快递。"}。时间格式和 quote 同上。text 是到点直接显示的固定提醒，不写易过时的时间，不查资料或执行动作。不能用普通 task 或脚本代替定时。需要每期最新资料用 daily_lookup。
@@ -134,6 +134,7 @@ ${ROUTE_CONSTRAIN}
 其他需要操作的事项，包括写成文件、改动已有安排、专用 GitHub 监控、定时提醒、撤回偏好、授权、多项交办，先用 {"action":"new"} 取得对应操作协议，不代表已经受理或执行。`;
 
 interface Routing {
+  workflow?:boolean;
   direct?:boolean;
   dailyLookup?:boolean | undefined;
   driver?:string;
@@ -400,7 +401,7 @@ ${original ? '对“正在回复”的同一公开查询追加限制用 {"action
 ${row.routing.dailyLookup ? dailyLookupGuide : ""}
 若本轮已开放内置搜索，单次公开资料或时效查询直接搜索，用 answer 返回结果和可核对的来源链接。没有内置搜索，或用户明确要求按时间排序，才用 {"action":"lookup","ack":"我会查最近一周的公开消息，附上来源。"}。ack 按本轮需求说明查询范围，不预告结果。lookup 和 refine 仅在用户要求时间排序时附 order 字段，asc 从早到晚，desc 从新到旧，未指定方向用 desc。
 ${row.routing.semantic ? `
-以下均为格式示例，编号按对应清单从 1 开始，所有参数必须按原话和本轮数据填写，不能照抄。用户明确委托执行时用 {"action":"work","items":[{"kind":"task","quote":"原文"}]}，最多12项，保留原顺序。外层 action 固定为 work，以下类型只能放在 items 内。每项 quote 逐字复制新消息中该项的完整要求，不能改写。单项用完整新消息。各项格式：
+以下均为格式示例，编号按对应清单从 1 开始，所有参数必须按原话和本轮数据填写，不能照抄。需要普通任务或组合交办时用 {"action":"work","items":[{"kind":"task","quote":"原文"}]}，最多12项，保留原顺序。以下 kind 只能放在 work.items 内。已有专用定时动作时优先使用对应顶层动作。每项 quote 逐字复制新消息中该项的完整要求，不能改写。单项用完整新消息。各项格式：
 {"kind":"update","target":1,"quote":"原文"} 一条消息交代多个目标时，重合部分更新对应编号任务，每个目标最多一次，独立部分才新建。只改一个进行中的任务直接用外层 update；
 {"kind":"task","quote":"原文","title":"动作和成果","ack":"我打算怎么做"} 一次性操作或交付产物。title 用 16 字内概括这件事，ack 用第一人称自然接话，一两句说清接下来怎么做和交付什么。不要预报计算结果，也不要补充用户没有指定的条件。选行时仅比较列缺失才按缺失规则处理。结合前面的要求和这次选择，不重复标题、不说已接下、不声称正在执行或已经完成、不承诺发到别处。比如上轮要一张图，问画什么，这次说“随机”，就用 {"kind":"task","quote":"随机","title":"随机生成一张图片","ack":"那我来挑主题和画风，画好后把图放在这里。"}。只给选择时沿用用户已指定的条件。
 若 task 是在回答先前澄清或恢复中断的交办，给该项加 "contextTurns":[相关原要求和后续补充的轮次]，含之前确定的条件，跳过无关插话。只选必要轮次，轮次来自近期对话。pendingQuestion 表示此前有待确认的内容，接续时必须用 contextTurns 选中原要求。独立任务可给空数组。
@@ -506,7 +507,7 @@ export async function reconsider(tx:StoreTransaction, actor:Actor, row:Row, fall
   if ((formatRetry ? !row.routing.formatRetry : !row.routing.rechecked) && await inspectionAvailable(tx)) {
     const candidates=(await activeTargets(tx,row.chat_id,row.routing.semantic)).map(snapshot);
     const next:Routing={
-      state:"start",bot:row.routing.bot,dailyLookup:row.routing.dailyLookup,candidates,...(row.routing.solo ? {solo:true} : {}),
+      state:"start",bot:row.routing.bot,...(row.routing.workflow ? {workflow:true} : {}),dailyLookup:row.routing.dailyLookup,candidates,...(row.routing.solo ? {solo:true} : {}),
       ...(!formatRetry || row.routing.rechecked ? {rechecked:true} : {}),
       ...(formatRetry ? {formatRetry} : row.routing.formatRetry ? {formatRetry:row.routing.formatRetry} : {}),
       // A format repair stays on the same read-only protocol. Rebuild
@@ -582,6 +583,9 @@ export async function restoreLookup(tx:StoreTransaction, replacement:string) {
 }
 
 async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:Row, choice:Choice, workspaceRoot?:string) {
+  // The workflow already has a native send receipt. Never submit the user message
+  // again when the operation planner cannot produce an actionable proposal.
+  if (row.routing.workflow) return complete(tx,actor,row,"未核实要执行的操作，未作更改。原消息已保留。","unavailable");
   const botId=prefix(origin)+row.routing.bot;
   const keys=[...owner(tx),row.chat_id];
   const chat=(await tx.query<{thread_id:string|null}>(`SELECT thread_id FROM monitor_chats h

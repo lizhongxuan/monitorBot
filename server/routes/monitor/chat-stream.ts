@@ -117,11 +117,13 @@ export class ChatStreams {
       if (frame === preview) return;
       preview = frame;
       for (const client of clients) {
-        if (client.writableLength > 512_000) client.end();
+        if (client.writableEnded || client.destroyed) clients.delete(client);
+        else if (client.writableLength > 512_000) client.end();
         else client.write(frame);
       }
     };
     const consume = (frame: Frame) => {
+      if (controller.signal.aborted) return; // More frames can already be buffered after a terminal patch.
       // Worker lookups reserve the generated sendId before the upstream thread exists.
       // A subscriber must still match the DB thread and exact user receipt below.
       if(!thread && frame.kind==="message" && frame.message?.role==="user" && frame.message.sendId===turn && frame.threadId)
@@ -134,6 +136,10 @@ export class ChatStreams {
       }
       if(request && terminalFor(frame,thread,request)){
         if(flush){clearTimeout(flush);publish();}
+        // Signal only the matching receipt. The authenticated inspector still owns the result.
+        if (expected === request) for (const client of clients) {
+          if (!client.writableEnded && !client.destroyed) client.write("event: settled\ndata: {}\n\n");
+        }
         return stop();
       }
       const e = frame.event;
@@ -154,7 +160,8 @@ export class ChatStreams {
       }
       item = e.itemId ?? item;
       text += e.delta;
-      flush ??= setTimeout(publish, 50);
+      if (!preview) publish();
+      else flush ??= setTimeout(publish, 32);
     };
     // Subscribe before POST, including on a new thread. A missing feed must not block sending.
     const connect = setTimeout(stop, 1000);

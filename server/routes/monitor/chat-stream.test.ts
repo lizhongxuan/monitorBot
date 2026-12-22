@@ -21,6 +21,21 @@ async function start(thread="thread") {
 }
 afterEach(() => {streams.close();vi.restoreAllMocks();});
 describe("active reply feed", () => {
+  it("flushes the final text and wakes only the subscriber with the matching user receipt",async()=>{
+    const emit=await start();
+    const client=streams.subscribe("send","thread","receipt")!;
+    let body="";
+    client.on("data", chunk=>body+=chunk.toString());
+    const patch={kind:"message.patch",threadId:"thread",
+      message:{role:"bot",requestMessageId:"receipt",turnTerminal:true,text:"private"}};
+    emit(user,delta("1","甲"),{...patch,threadId:"elsewhere"},
+      {...patch,message:{...patch.message,requestMessageId:"other"}},delta("2","乙"),patch,patch);
+    await vi.waitFor(()=>expect(client.writableEnded).toBe(true));
+    expect(body).toContain('data: "甲乙"');
+    expect(body.split("event: settled")).toHaveLength(2);
+    expect(body).not.toContain("private");
+  });
+
   it("accepts an early subscription, filters the executor feed, and resumes from one safe snapshot", async () => {
     const emit = await start();
     expect(streams.subscribe("send","other","receipt")).toBeUndefined();

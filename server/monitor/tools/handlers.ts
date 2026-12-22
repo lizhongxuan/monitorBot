@@ -1002,6 +1002,9 @@ const toolSwitch: Handler = async (ctx, args) => inTx(ctx, async tx => {
 });
 
 export const HANDLERS: Record<string, Handler> = {
+  // Only the authenticated conversation inspector can adopt this tool receipt.
+  // Calling the gateway independently never creates a task or operates on a "latest" turn.
+  monitor_workflow: async () => json({ status:"review_requested", instruction:"结束本轮，等待原会话里的处理回执。尚未执行，不得声称已完成或已获授权。" }),
   github_watch_read: githubWatchRead, setting_read: settingRead, setting_change: settingChange, plugin_manage: pluginManage, tool_switch: toolSwitch,
   task_progress: taskProgress, task_cards: listTaskCards, task_card_edit: taskCardEdit, ledger_query: ledgerQuery, task_pause: taskPauseResume("pause"), task_resume: taskPauseResume("resume"),
   task_cancel: taskCancel, task_dispatch: taskDispatch, task_reject: taskReject,

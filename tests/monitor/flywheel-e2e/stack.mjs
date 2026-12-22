@@ -86,7 +86,12 @@ async function stop(p, ms = 8000) {
 export async function withStack(out, work, options = {}) {
   assert(process.env.DEEPSEEK_API_KEY, "run with --env-file=<main workspace>/.env (DeepSeek key only read from there)");
   const omb = process.env.OMB_SOURCE;
-  assert(omb && existsSync(join(omb, "server/index.ts")), "set OMB_SOURCE to the local OpenMausBot source (read-only)");
+  assert(omb, "set OMB_SOURCE to the local OpenMausBot source or bundle resources (read-only)");
+  const fromSource = existsSync(join(omb, "server/index.ts"));
+  const entrypoint = join(omb, fromSource ? "server/index.ts" : "server/index.js");
+  const webRoot = join(omb, fromSource ? "dist" : "ui");
+  assert(existsSync(entrypoint), "missing OpenMausBot server");
+  if (options.compareNativeUI) assert(existsSync(join(webRoot, "index.html")), "missing OpenMausBot client");
   assert(existsSync(join(ROOT, "dist/web/index.html")), "run npm run build first (the page is served from dist/web)");
   const tmp = await mkdtemp("/tmp/flya-");
   const logs = join(out, "logs");
@@ -177,6 +182,14 @@ export async function withStack(out, work, options = {}) {
           if (item.data && req.url.startsWith("/v1/models")) rec.models = item.data.map(m => m.id);
           said += item.choices?.[0]?.delta?.content ?? item.choices?.[0]?.message?.content ?? "";
         }
+        // Optional diagnostic for the isolated schedule test. Never log the prompt or reply.
+        if (options.traceChoices && rec.tools === 0 && said) {
+          try {
+            const choice = JSON.parse(said);
+            if (choice?.action || typeof choice?.valid === "boolean")
+              rec.choice = { action: choice.action, kinds: choice.items?.map(item => item.kind), valid: choice.valid, service: choice.service };
+          } catch { /* not a structured routing receipt */ }
+        }
         // Probes Pa2/Pb (R3b follow-up): the routing planner's own output, kept as it answered (synthetic tables only).
         // Its thread is deleted once it has answered (retirePlanner), so this is the one place it can be read back.
         const last = req.method === "POST" ? JSON.parse(body).messages?.findLast(m => m.role === "user") : undefined;
@@ -207,8 +220,11 @@ export async function withStack(out, work, options = {}) {
     await writeFile(join(ombHome, ".config/opencode/opencode.json"), JSON.stringify(openCodeConfig(`http://127.0.0.1:${relayPort}/v1`, proxyToken, options.reviewCommands === true)), { mode: 0o600 });
     const ombPort = await freePort(), ombHook = await freePort();
     const model = options.model ?? process.env.FLYA_MODEL ?? "deepseek-chat";
-    procs.omb = daemon("openmausbot", process.execPath, ["--experimental-strip-types", join(omb, "server/index.ts")], { cwd: ombHome, logs,
-      env: { ...base, ...(options.ombResources ? {
+    procs.omb = daemon("openmausbot", process.execPath, ["--experimental-strip-types", entrypoint], { cwd: ombHome, logs,
+      env: { ...base,
+        // Optional reference UI, only on this disposable server and private test profile.
+        ...(options.compareNativeUI ? { OMB_STATIC_DIR: webRoot } : {}),
+        ...(options.ombResources ? {
           // Use the installed bundle's own headless shell in the disposable HOME.
           OMB_RESOURCES_PATH: options.ombResources, OMB_BROWSER_LEGACY_SHELL: "1",
         } : {}),

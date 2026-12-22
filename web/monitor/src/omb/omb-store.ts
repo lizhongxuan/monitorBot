@@ -56,11 +56,9 @@ export function useOmbStore(enabled: boolean) {
   const [inboxRows, setInboxRows] = useState<OmbInboxRow[]>([]);
   const [needsYouItems, setNeedsYouItems] = useState<OmbNeedsYouItem[]>([]);
   const [config, setConfig] = useState<OmbConfig | null>(null);
-  const [gatewayBoundBots, setGatewayBoundBots] = useState<Record<string, boolean>>({});
   const [mcpRevision, setMcpRevision] = useState(0);
 
   const cursorRef = useRef<string | undefined>(undefined);
-  const boundAttemptedRef = useRef<Set<string>>(new Set());
 
   const refreshInbox = useCallback(async () => {
     const [inboxRes, needsRes] = await Promise.all([
@@ -154,18 +152,6 @@ export function useOmbStore(enabled: boolean) {
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, [selectedThreadId, status?.available, messagesByThread]);
-
-  // Automatically incrementally bind MonitorBot MCP gateway to the active native Bot (non-destructive)
-  useEffect(() => {
-    if (!selectedBotId || !status?.available) return;
-    if (boundAttemptedRef.current.has(selectedBotId)) return;
-    boundAttemptedRef.current.add(selectedBotId);
-    ombApi.bindGateway(selectedBotId)
-      .then(res => {
-        if (res.ok) setGatewayBoundBots(prev => ({ ...prev, [selectedBotId]: true }));
-      })
-      .catch(() => undefined);
-  }, [selectedBotId, status?.available]);
 
   // Real-time SSE Event Stream from OpenMausBot
   useEffect(() => {
@@ -530,7 +516,6 @@ export function useOmbStore(enabled: boolean) {
     inboxUnreadCount,
     config,
     setConfig,
-    gatewayBoundBots,
     mcpRevision,
     refreshAll,
     refreshInbox,
